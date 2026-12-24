@@ -1,6 +1,7 @@
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -11,10 +12,17 @@ use x_hosts::{
     cpus::Choice,
     ssh::{self, Ssh},
 };
+use x_time::jiff::{Zoned, tz::TimeZone};
 use xdis_store::HostRow;
 use xdis_wire::{AgentFacts, AgentReply, AgentRequest, AgentStats, Limits, VERSION};
 
-use crate::{deploy, transfer::Remote};
+use xdis_core::settings::LP;
+
+use crate::{
+    busy, deploy, heat,
+    schedule::{self, Levels, Window},
+    transfer::Remote,
+};
 
 const PING: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(60);
@@ -40,17 +48,67 @@ pub(crate) struct Options {
     cores: Option<Cores>,
     #[serde(rename = "yield")]
     yields: bool,
+    /// The encoder's `lp` on this machine, instead of the profile's (G15.5).
+    lp: Option<u8>,
+    /// The most that tasks may use of the processor, such as `50` or `"50%"`.
+    cpu: Option<Percent>,
+    /// In °C and watts: the share of the processor goes down where there is more (G17.3).
+    max_temp: Option<u16>,
+    max_watts: Option<u32>,
     /// `"pieces"`, the default for a machine without `library`: chunks come as pieces of their
     /// source (backlog.md G27). `"whole"`: the whole source is staged.
     staging: Option<String>,
+    /// The ssh address under which other workers may copy sources from it (G25.3).
+    peer: Option<String>,
+    /// Such as `"50M"`: the most that copies to it take a second, and those from it.
+    bandwidth: Option<String>,
     optional: bool,
+    /// Settings by the clock (G17.1).
+    schedule: Vec<schedule::Entry>,
+    /// Stepping back for other programs (G17.2).
+    busy: Option<busy::Entry>,
+    /// Such as `"Europe/Berlin"`, when the machine does not say so itself.
+    time_zone: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
-enum Cores {
+pub(crate) enum Cores {
     Count(i64),
     Text(String),
+}
+
+impl Cores {
+    pub(crate) fn choice(self) -> Result<Choice> {
+        let choice = match self {
+            Self::Count(count) => count.to_string().parse(),
+            Self::Text(text) => text.parse(),
+        };
+        let choice = choice.map_err(|error| anyhow::anyhow!("cores: {error}"))?;
+        ensure!(
+            choice != Choice::Cores(0),
+            "cores: at least one core is needed"
+        );
+        Ok(choice)
+    }
+}
+
+/// Percent of the processor, as a number or with its sign.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Percent {
+    Number(i64),
+    Text(String),
+}
+
+impl Percent {
+    pub(crate) fn number(self) -> Result<u8> {
+        let text = match self {
+            Self::Number(number) => number.to_string(),
+            Self::Text(text) => text,
+        };
+        xdis_core::parse_percent(&text).map_err(anyhow::Error::msg)
+    }
 }
 
 pub(crate) struct Target {
@@ -63,12 +121,32 @@ pub(crate) struct Target {
     pub cores: Option<Choice>,
     /// Tasks run at the lowest priority, so that other programs go first.
     pub yields: bool,
+    pub lp: Option<u8>,
+    /// Where other workers may copy its sources from.
+    pub peer: Option<String>,
+    /// In percent of the processor, or no limit.
+    pub cpu: Option<u8>,
     pub scratch_floor: u64,
     /// hosts.toml's choice: chunks as pieces of their source (G27). By default, for a machine
     /// without `library`.
     pub pieces: bool,
+    /// hosts.toml's limit of copies in bytes a second, or 0.
+    pub bandwidth: u64,
     /// It comes and goes, so nobody is told when it does.
     pub optional: bool,
+    /// What hosts.toml says without the clock. The settings above are those in force now.
+    pub file: Levels,
+    pub windows: Vec<Window>,
+    /// The settings that a rule sets now, each with the rule's name.
+    pub rules: std::collections::BTreeMap<&'static str, &'static str>,
+    pub busy: Option<busy::Rule>,
+    pub others: busy::State,
+    /// The limits of heat and power.
+    pub most: heat::Limits,
+    pub heat: heat::State,
+    /// Since when the rule for other programs has paused it.
+    pub paused_since: Option<i64>,
+    zone: Option<TimeZone>,
     pub(crate) scratch: PathBuf,
     pub(crate) executable: Option<String>,
     runtime: Option<String>,
@@ -96,35 +174,83 @@ impl Target {
         Ok(Hosts::from_hosts(vec![self.entry.clone()])?.to_toml())
     }
 
-    /// hosts.toml's cores in one word: a choice, or a list of CPUs.
+    /// hosts.toml's cores for now in one word: a choice, or a list of CPUs.
     pub(crate) fn file_cores(&self) -> String {
-        match (&self.cpus, self.cores) {
-            (Some(cpus), _) => {
-                let cpus: Vec<_> = cpus.iter().map(|&cpu| usize::from(cpu)).collect();
-                format!("cpus {}", x_hosts::cpus::list(&cpus))
-            }
-            (None, choice) => choice.unwrap_or(Choice::All).to_string(),
+        cores_name(self.cpus.as_deref(), self.cores)
+    }
+
+    /// The time where the machine is. `reported` is the zone that its agent named.
+    pub(crate) fn time(&self, reported: Option<&str>) -> Zoned {
+        let now = x_time::now();
+        let reported = || reported.and_then(|name| TimeZone::get(name).ok());
+        match self.zone.clone().or_else(reported) {
+            Some(zone) => now.with_time_zone(zone),
+            None => now,
         }
     }
 
-    /// The limits for the host's agent, with the live changes `cores` and `yields` on top. An
-    /// agent without `live` limits gets what it knows.
-    pub(crate) fn limits(
+    pub(crate) fn clock_differs(&self, now: &Zoned) -> bool {
+        let levels = Levels {
+            slots: self.defaults.slots,
+            min_free_mib: self.defaults.min_free_mib,
+            cpus: self.cpus.clone(),
+            cores: self.cores,
+            yields: self.yields,
+            cpu: self.cpu,
+            bandwidth: self.bandwidth,
+        };
+        (levels, self.rules.clone(), self.paused_since) != self.ruled(now)
+    }
+
+    /// The settings with the schedule's on hosts.toml's, and those for other programs on both.
+    fn ruled(
         &self,
-        live: bool,
-        min_free_mib: u64,
-        cores: Option<&str>,
-        yields: Option<bool>,
-    ) -> Limits {
+        now: &Zoned,
+    ) -> (
+        Levels,
+        std::collections::BTreeMap<&'static str, &'static str>,
+        Option<i64>,
+    ) {
+        let (mut levels, names) = schedule::at(&self.windows, &self.file, now);
+        let mut rules: std::collections::BTreeMap<_, _> =
+            names.into_iter().map(|name| (name, "schedule")).collect();
+        let Some((rule, away)) = self.busy.as_ref().zip(self.others.away()) else {
+            return (levels, rules, None);
+        };
+        let names = rule.apply(&mut levels);
+        rules.extend(names.into_iter().map(|name| (name, "busy")));
+        (levels, rules, rule.pause.then_some(away.since_ms))
+    }
+
+    /// Takes up what the rules say at `now`.
+    pub(crate) fn follow_clock(&mut self, now: &Zoned) {
+        let (levels, rules, paused_since) = self.ruled(now);
+        self.rules = rules;
+        self.paused_since = paused_since;
+        self.defaults.slots = levels.slots;
+        self.defaults.min_free_mib = levels.min_free_mib;
+        self.cpus = levels.cpus;
+        self.cores = levels.cores;
+        self.yields = levels.yields;
+        self.cpu = levels.cpu;
+        self.bandwidth = levels.bandwidth;
+    }
+
+    /// The limits for the host's agent, with the live changes of `row` on top. An agent without
+    /// `live` limits gets what it knows.
+    pub(crate) fn limits(&self, live: bool, row: &HostRow) -> Limits {
         let mut limits = Limits {
-            min_free_mib,
+            min_free_mib: row.min_free_mib,
             cpus: self.cpus.clone(),
             ..Limits::default()
         };
         if live {
-            limits.yields = yields.unwrap_or(self.yields);
+            limits.yields = row.yields.unwrap_or(self.yields);
+            limits.cpu = self.cpu(row);
+            limits.lp = self.lp;
+            limits.others = self.busy.as_ref().map(|rule| rule.programs.clone());
             limits.choice = self.cores.map(|choice| choice.to_string());
-            if let Some(cores) = cores {
+            if let Some(cores) = &row.cores {
                 limits.cpus = None;
                 limits.choice = Some(cores.to_owned());
             }
@@ -134,12 +260,19 @@ impl Target {
         limits
     }
 
+    /// The most that tasks may use of the processor now, in percent: a change by hand, a rule or
+    /// hosts.toml, and never more than heat and power allow.
+    pub(crate) fn cpu(&self, row: &HostRow) -> Option<u8> {
+        let asked = row.cpu.or(self.cpu).filter(|cpu| *cpu < 100);
+        [asked, self.heat.percent()].into_iter().flatten().min()
+    }
+
     pub(crate) fn remote(&self) -> Option<Remote> {
         self.remote.clone()
     }
 
     pub(crate) fn uses_xsh(&self) -> bool {
-        matches!(self.remote, Some(Remote::Xsh(_)))
+        matches!(self.remote, Some(Remote::Xsh(..)))
     }
 
     pub(crate) fn command(
@@ -149,7 +282,7 @@ impl Target {
         deployed: Option<&str>,
         scratch: &Path,
     ) -> Command {
-        if let Some(Remote::Xsh(peer)) = &self.remote {
+        if let Some(Remote::Xsh(peer, _)) = &self.remote {
             let program = std::env::var_os("XS_XSH_BIN")
                 .filter(|program| !program.is_empty())
                 .unwrap_or_else(|| "xsh".into());
@@ -213,6 +346,16 @@ pub(crate) fn options_for(host: &Host) -> Result<Options> {
         .transpose()
         .with_context(|| format!("[host.xdis] for {}", host.name))?
         .unwrap_or_default())
+}
+
+pub(crate) fn cores_name(cpus: Option<&[u16]>, cores: Option<Choice>) -> String {
+    match cpus {
+        Some(cpus) => {
+            let cpus: Vec<_> = cpus.iter().map(|&cpu| usize::from(cpu)).collect();
+            format!("cpus {}", x_hosts::cpus::list(&cpus))
+        }
+        None => cores.unwrap_or(Choice::All).to_string(),
+    }
 }
 
 pub(crate) fn shell_program(path: &str) -> String {
@@ -296,14 +439,11 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
     );
     let cores = options
         .cores
-        .map(|cores| match cores {
-            Cores::Count(count) => count.to_string().parse(),
-            Cores::Text(text) => text.parse(),
-        })
+        .map(Cores::choice)
         .transpose()
-        .map_err(|error| anyhow::anyhow!("{}: xdis cores: {error}", host.name))?;
+        .with_context(|| format!("{}: xdis", host.name))?;
     ensure!(
-        cores != Some(Choice::Cores(0)) && (cores.is_none() || options.cpus.is_none()),
+        cores.is_none() || options.cpus.is_none(),
         "{}: specify positive physical cores or a logical CPU list",
         host.name
     );
@@ -326,30 +466,128 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         ),
     };
     let remote = if host.transport == Transport::Xsh {
-        Some(Remote::Xsh(host.name.clone()))
+        Some(Remote::Xsh(host.name.clone(), Arc::default()))
     } else if host.is_local() {
         None
     } else {
         Some(Remote::Ssh {
             ssh: Ssh::for_host(&defaults.ssh, &host)?,
             xs: options.xs.clone().unwrap_or_else(|| "xs-rs".into()),
+            pace: Arc::default(),
         })
     };
     let local = remote.is_none();
+    let bandwidth = options
+        .bandwidth
+        .as_deref()
+        .map_or(Ok(0), xdis_core::bandwidth::parse)
+        .map_err(|error| anyhow::anyhow!("{}: xdis {error}", host.name))?;
+    ensure!(
+        !local || bandwidth == 0,
+        "{}: nothing is copied to this machine over a network, so bandwidth has no use",
+        host.name
+    );
+    let windows = options
+        .schedule
+        .into_iter()
+        .enumerate()
+        .map(|(n, entry)| {
+            Window::new(entry).with_context(|| format!("{}: xdis schedule {}", host.name, n + 1))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let busy = options
+        .busy
+        .map(busy::Rule::new)
+        .transpose()
+        .with_context(|| format!("{}: xdis busy", host.name))?;
+    ensure!(
+        !local
+            || !(windows.iter().any(Window::limits_copies)
+                || busy.as_ref().is_some_and(busy::Rule::limits_copies)),
+        "{}: nothing is copied to this machine over a network, so bandwidth has no use",
+        host.name
+    );
+    let zone = options
+        .time_zone
+        .as_deref()
+        .map(TimeZone::get)
+        .transpose()
+        .with_context(|| {
+            format!(
+                "{}: xdis time_zone is a name such as \"Europe/Berlin\"",
+                host.name
+            )
+        })?;
+    ensure!(
+        options
+            .max_temp
+            .is_none_or(|most| (30..=120).contains(&most))
+            && options.max_watts.is_none_or(|most| most > 0),
+        "{}: max_temp is 30 to 120 °C, and max_watts more than 0",
+        host.name
+    );
+    ensure!(
+        options.lp.is_none_or(|lp| LP.contains(&lp)),
+        "{}: xdis lp is 1 to 6",
+        host.name
+    );
+    ensure!(
+        options.peer.as_deref().is_none_or(|peer| {
+            !local
+                && !peer.is_empty()
+                && !peer.starts_with('-')
+                && peer
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
+        }),
+        "{}: xdis peer is the ssh address of a worker, such as \"me@192.168.1.5\"",
+        host.name
+    );
+    let cpu = options
+        .cpu
+        .map(Percent::number)
+        .transpose()
+        .with_context(|| host.name.clone())?
+        .filter(|cpu| *cpu < 100);
+    let file = Levels {
+        slots: slot_target as u16,
+        min_free_mib: options.min_free_mib.unwrap_or(defaults.floor),
+        cpus: options.cpus,
+        cores,
+        yields: options.yields,
+        cpu,
+        bandwidth,
+    };
     Ok(Target {
         entry,
         remote,
         defaults: HostRow {
             name: host.name,
-            slots: slot_target as u16,
-            min_free_mib: options.min_free_mib.unwrap_or(defaults.floor),
+            slots: file.slots,
+            min_free_mib: file.min_free_mib,
             ..HostRow::default()
         },
         library: options.library,
-        cpus: options.cpus,
+        cpus: file.cpus.clone(),
         cores,
-        yields: options.yields,
+        yields: file.yields,
+        cpu,
         pieces,
+        bandwidth,
+        file,
+        windows,
+        rules: Default::default(),
+        busy,
+        others: Default::default(),
+        lp: options.lp,
+        peer: options.peer,
+        most: heat::Limits {
+            max_temp: options.max_temp.map(f64::from),
+            max_watts: options.max_watts.map(f64::from),
+        },
+        heat: Default::default(),
+        paused_since: None,
+        zone,
         optional: options.optional,
         xs: options.xs,
         scratch_floor: options
@@ -427,6 +665,8 @@ pub(crate) struct Session {
     pub generation: u64,
     pub unavailable: Option<String>,
     pub limits_blocked: Option<String>,
+    /// What holds its tasks to their share of the processor.
+    pub share: Option<xdis_wire::Share>,
     /// Its tasks are frozen, and it gets no new ones.
     pub paused: bool,
     pub disconnected: Option<Instant>,
@@ -449,6 +689,7 @@ impl Session {
             generation: 0,
             unavailable: None,
             limits_blocked: None,
+            share: None,
             disconnected: Some(Instant::now()),
             retry_at: Instant::now(),
             backoff: PING,
@@ -476,8 +717,12 @@ impl Session {
 
     /// Takes up a changed hosts.toml entry. True when that needs a new connection, which this
     /// starts; tasks run on meanwhile.
-    pub fn retarget(&mut self, target: Target) -> bool {
+    pub fn retarget(&mut self, mut target: Target) -> bool {
         let reconnect = self.target.connection() != target.connection();
+        // Copies that run now keep to the limit of the new entry too.
+        if let (Some(new), Some(old)) = (&mut target.remote, &self.target.remote) {
+            new.keep_pace(old);
+        }
         self.target = target;
         if reconnect {
             self.reconnect("hosts.toml changed");

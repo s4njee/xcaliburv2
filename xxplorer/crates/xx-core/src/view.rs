@@ -795,6 +795,8 @@ pub struct ViewSettings {
     pub sort: SortSpec,
     /// The list and icon views show groups with headings (MAC-A14).
     pub group: Option<GroupBy>,
+    /// Pictures of what is in the files, in place of their icons (S28).
+    pub thumbnails: bool,
     pub icon_zoom: u8,
     pub list_zoom: u8,
     /// The thumbnails of the gallery's strip, among [`ICON_SIZES`].
@@ -810,6 +812,7 @@ impl Default for ViewSettings {
             mode: ViewMode::List,
             sort: SortSpec::default(),
             group: None,
+            thumbnails: true,
             icon_zoom: DEFAULT_ICON_ZOOM,
             list_zoom: 0,
             strip_zoom: DEFAULT_STRIP_ZOOM,
@@ -952,8 +955,13 @@ impl ViewSettings {
             .map(|(c, w)| format!("{}:{w}", c.token()))
             .collect::<Vec<_>>();
         let group = (self.group).map_or_else(String::new, |by| format!(" group={}", by.token()));
+        let thumbnails = if self.thumbnails {
+            ""
+        } else {
+            " no-thumbnails"
+        };
         format!(
-            "{mode} {key} {} {} z{} l{} g{} cols={} widths={} panes={},{}{group}",
+            "{mode} {key} {} {} z{} l{} g{} cols={} widths={} panes={},{}{group}{thumbnails}",
             if self.sort.descending { "desc" } else { "asc" },
             if self.sort.folders_first {
                 "folders-first"
@@ -984,6 +992,7 @@ impl ViewSettings {
                 "desc" => v.sort.descending = true,
                 "folders-first" => v.sort.folders_first = true,
                 "mixed" => v.sort.folders_first = false,
+                "no-thumbnails" => v.thumbnails = false,
                 t => {
                     if let Some(by) = t.strip_prefix("group=") {
                         v.group = GroupBy::from_token(by);
@@ -1135,6 +1144,8 @@ impl ViewStore {
     /// with the last-used view's sorting and widths, else the last-used view.
     pub fn for_new_folder(&self) -> ViewSettings {
         let mut view = self.default.clone();
+        // Turned off for a folder, not for the next ones.
+        view.thumbnails = true;
         if let Some(chosen) = &self.new_folders {
             view.mode = chosen.mode;
             view.icon_zoom = chosen.icon_zoom.min(ICON_SIZES.len() as u8 - 1);
@@ -1580,6 +1591,25 @@ mod tests {
             v.columns,
             [Column::Permissions, Column::Modified, Column::Size]
         );
+    }
+
+    #[test]
+    fn thumbnails_are_turned_off_for_one_folder() {
+        let card = Path::new("/media/card");
+        let mut s = ViewStore::default();
+        let off = ViewSettings {
+            thumbnails: false,
+            ..ViewSettings::default()
+        };
+        s.set(card, off.clone());
+        let mut s = ViewStore::parse(&s.serialize());
+        assert!(!s.get(card).thumbnails);
+        assert!(s.get(Path::new("/elsewhere")).thumbnails);
+        // Unless it's asked for everywhere, or below.
+        s.apply_below(card, &off);
+        assert!(!s.get(&card.join("DCIM")).thumbnails);
+        s.toggle_global(off);
+        assert!(!s.get(Path::new("/elsewhere")).thumbnails);
     }
 
     #[test]

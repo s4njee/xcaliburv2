@@ -9,11 +9,14 @@ use std::sync::mpsc::Receiver;
 use xdis_store::Intent;
 
 use super::*;
-use crate::publish::CommitError;
+use crate::publish::{CommitError, PrepareError, Prepared};
 
 /// How long a shutdown waits for file work to end. What it leaves, the next start finishes or
 /// does again.
 const SHUTDOWN: Duration = Duration::from_secs(5);
+
+/// How long a file that does not fit waits before it is tried again.
+const NO_SPACE: Duration = Duration::from_secs(if cfg!(debug_assertions) { 1 } else { 30 });
 
 pub(super) struct Publishing {
     cancelled: Arc<AtomicBool>,
@@ -23,7 +26,7 @@ pub(super) struct Publishing {
 }
 
 pub(crate) enum Step {
-    Prepared(Result<Intent, String>),
+    Prepared(Result<Prepared, PrepareError>),
     Committed(Result<(), CommitError>),
     /// A part nobody wants any more is gone.
     Discarded,
@@ -31,10 +34,15 @@ pub(crate) enum Step {
 
 impl Coordinator {
     /// Starts publishing a checked mux, unless that job's earlier file work is still running.
-    pub(super) fn publish_mux(&mut self, job: &JobRow) {
-        if self.publishing.contains_key(&job.id) {
-            return;
+    pub(super) fn publish_mux(&mut self, job: &JobRow) -> Result<()> {
+        let later = self
+            .no_space
+            .get(&job.id)
+            .is_some_and(|at| *at > Instant::now());
+        if later || self.publishing.contains_key(&job.id) {
+            return Ok(());
         }
+        let replaced = self.store.replaced(job.id)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.publishing.insert(
             job.id,
@@ -46,8 +54,10 @@ impl Coordinator {
         let (id, spec, mux) = (job.id, job.spec.clone(), self.layout.mux(job.id));
         self.publish_step(id, move || {
             let wanted = || !cancelled.load(Ordering::SeqCst);
-            Step::Prepared(publish::prepare(id, &spec, &mux, &wanted))
+            let replaced = replaced.as_ref();
+            Step::Prepared(publish::prepare(id, &spec, &mux, replaced, &wanted))
         });
+        Ok(())
     }
 
     fn publish_step(&self, job: i64, step: impl FnOnce() -> Step + Send + 'static) {
@@ -55,6 +65,26 @@ impl Coordinator {
         std::thread::spawn(move || {
             let _ = output.send(Completion::Publish { job, step: step() });
         });
+    }
+
+    pub(super) fn waits_for_space(&self, job: i64) -> bool {
+        self.no_space.contains_key(&job)
+    }
+
+    /// Forgets waiting jobs that were stopped, and says when none is left.
+    pub(super) fn space_settled(&mut self) -> Result<()> {
+        let waiting: Vec<i64> = self.no_space.keys().copied().collect();
+        for id in waiting {
+            if self.store.job(id).ok().map(|job| job.state) != Some(JobState::Muxing) {
+                self.no_space.remove(&id);
+            }
+        }
+        // After a restart, a file that still does not fit has not been tried again yet.
+        let none_left = self.store.jobs(Some(&[JobState::Muxing]))?.is_empty();
+        if self.no_space.is_empty() && none_left {
+            self.concern("publishing", None, None)?;
+        }
+        Ok(())
     }
 
     pub(super) fn committing(&self, job: i64) -> bool {
@@ -69,7 +99,10 @@ impl Coordinator {
 
     pub(super) fn published_step(&mut self, id: i64, step: Step) -> Result<()> {
         match step {
-            Step::Prepared(Ok(intent)) => {
+            Step::Prepared(Ok(Prepared { intent, old })) => {
+                if self.no_space.remove(&id).is_some() && self.no_space.is_empty() {
+                    self.concern("publishing", None, None)?;
+                }
                 let job = self.store.job(id)?;
                 // It may have been stopped meanwhile, and then renamed or opened again. The next
                 // pass starts over if it is to be published after all.
@@ -83,11 +116,22 @@ impl Coordinator {
                         publishing.committing = true;
                     }
                     self.publish_step(id, move || {
-                        Step::Committed(publish::commit(&job.spec, &intent))
+                        Step::Committed(publish::commit(&job.spec, &intent, old.as_ref()))
                     });
                 }
             }
-            Step::Prepared(Err(error)) => {
+            Step::Prepared(Err(PrepareError::NoSpace(message))) => {
+                self.publishing.remove(&id);
+                if self
+                    .no_space
+                    .insert(id, Instant::now() + NO_SPACE)
+                    .is_none()
+                {
+                    eprintln!("xdis2: job {id}: {message}");
+                }
+                self.concern("publishing", None, Some(&message))?;
+            }
+            Step::Prepared(Err(PrepareError::Failed(error))) => {
                 let wanted = self.publish_wanted(&self.store.job(id)?);
                 self.publishing.remove(&id);
                 if wanted {

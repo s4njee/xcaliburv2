@@ -1,0 +1,59 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-COMPARE 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-compare \- Encode samples of a file with several settings, to choose one
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 compare\fR [\fB\-\-config\fR] [\fB\-\-crf\fR] [\fB\-\-db\fR] [\fB\-\-film\-grain\fR] [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-socket\fR] [\fB\-q\fR|\fB\-\-queue\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-seconds\fR] [\fB\-\-save\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFILE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Encode samples of a file with several settings, to choose one
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-crf\fR \fI<N,N>\fR
+The qualities to try; lower is better and larger [default: the profile\*(Aqs, and 6 each way]
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-film\-grain\fR \fI<N,N>\fR
+The amounts of film grain to try [default: the profile\*(Aqs]
+.TP
+\fB\-p\fR, \fB\-\-profile\fR \fI<PROFILE>\fR
+The profile that everything else comes from
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-q\fR, \fB\-\-queue\fR \fI<QUEUE>\fR [default: default]
+The queue, whose profile applies when none is given
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<DIR>\fR
+The folder for the samples to look at [default: the file\*(Aqs name with \-compare, here]
+.TP
+\fB\-\-seconds\fR \fI<SECONDS>\fR [default: 10]
+The length of each sample in seconds
+.TP
+\fB\-\-save\fR \fI<PROFILE>\fR
+Ask which one is best, and write it into this profile of the settings file
+.TP
+\fB\-\-json\fR
+One JSON object per setting
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIFILE\fR>
+The video file to take samples from
+.SH "SEE ALSO"
+.BR xdis2 (1)

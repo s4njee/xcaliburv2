@@ -5,10 +5,17 @@ mod bandwidth;
 pub mod bench;
 pub mod cli;
 pub mod config;
+mod desk;
 pub mod doctor;
 pub mod exit;
+pub mod files;
 pub mod hosts;
 pub mod iface;
+mod invites;
+// Only Linux can capture the screen edge so far.
+pub mod audit;
+pub mod hooks;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod kvm;
 pub mod launcher;
 pub mod list;
@@ -18,6 +25,7 @@ pub mod reconnect;
 pub mod remote;
 pub mod route;
 pub mod serve;
+pub mod sessions;
 pub mod signal;
 pub mod ssh;
 pub mod view;

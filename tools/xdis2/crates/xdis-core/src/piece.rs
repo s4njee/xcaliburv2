@@ -26,6 +26,8 @@ pub fn refused(d: &Decision) -> Option<&'static str> {
     if d.qtgmc {
         // The filter reads a few frames each way; that the margin covers them is not shown yet.
         Some("QTGMC reads frames outside a piece's margin (G27.4)")
+    } else if d.script.is_some() {
+        Some("the profile's script may read frames outside a piece's margin")
     } else if d.assume_rate {
         // BestSource misreads these timestamps, so a frame's time is not where it is.
         Some("the source's timestamps are misread, so its frames cannot be placed by time")

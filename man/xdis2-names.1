@@ -1,0 +1,59 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XDIS2-NAMES 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xdis2\-names \- Find out which episodes the files of a disc are, and write a recipe that names them
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxdis2 names\fR [\fB\-\-config\fR] <\fB\-\-show\fR> [\fB\-\-db\fR] <\fB\-\-season\fR> [\fB\-\-from\fR] [\fB\-\-socket\fR] <\fB\-o\fR|\fB\-\-output\fR> [\fB\-p\fR|\fB\-\-profile\fR] [\fB\-\-recipe\fR] [\fB\-\-yes\fR] [\fB\-\-database\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPATH\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Find out which episodes the files of a disc are, and write a recipe that names them
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<FILE>\fR
+The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
+.TP
+\fB\-\-show\fR \fI<NAME>\fR
+The show\*(Aqs name. It is sent to TVmaze (tvmaze.com) to get the season\*(Aqs episodes. A number is a show\*(Aqs number there, for one that the name does not find
+.TP
+\fB\-\-db\fR \fI<FILE>\fR
+The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]
+.TP
+\fB\-\-season\fR \fI<N>\fR
+The season on the discs
+.TP
+\fB\-\-from\fR \fI<N>\fR [default: 1]
+The first episode on the discs
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<DIR>\fR
+The folder that the recipe publishes into
+.TP
+\fB\-p\fR, \fB\-\-profile\fR \fI<PROFILE>\fR
+The profile that the recipe names
+.TP
+\fB\-\-recipe\fR \fI<FILE>\fR
+The recipe to write [default: the show and the season, here]
+.TP
+\fB\-\-yes\fR
+Write the recipe without asking
+.TP
+\fB\-\-database\fR \fI<URL>\fR [default: https://api.tvmaze.com]
+Another server with TVmaze\*(Aqs API
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPATH\fR>
+The files of the season, or the folders of its discs, in the discs\*(Aq order
+.SH "SEE ALSO"
+.BR xdis2 (1)

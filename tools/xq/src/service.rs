@@ -1,5 +1,5 @@
-//! `xq service install`: systemd user units, so the daemon starts when a client first connects
-//! (socket activation) and again after a reboot.
+//! `xq service install`: systemd user units, or on macOS a launchd agent, so the daemon starts
+//! when a client first connects (socket activation) and again after a reboot.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -40,6 +40,8 @@ pub fn service_unit(exe: &str) -> String {
          Environment=XCALIBUR_TOOL=xq\n\
          # Jobs end with the daemon; the next start reports them interrupted (or queues them again).\n\
          KillMode=control-group\n\
+         # Each job gets a cgroup of its own below this unit, for its limits and its accounting.\n\
+         Delegate=yes\n\
          Restart=on-failure\n"
     )
 }
@@ -61,6 +63,14 @@ fn systemctl(args: &[&str]) -> Result<(), (String, i32)> {
 }
 
 pub(crate) fn run(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
+    if cfg!(target_os = "macos") {
+        launchd(paths, action, out)
+    } else {
+        systemd(paths, action, out)
+    }
+}
+
+fn systemd(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
     let dir = unit_dir()?;
     match action {
         ServiceAction::Install { dry_run } => {
@@ -120,5 +130,185 @@ pub(crate) fn run(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
             let _ = systemctl(&["daemon-reload"]);
             Ok(exit::OK)
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------ launchd
+
+const LABEL: &str = "org.xcalibur.xq";
+
+/// An agent starts with launchd's few variables: these say where xq's files are, so it gets the
+/// ones set now.
+const KEPT: &[&str] = &[
+    "XCAL_XQ_DIR",
+    "XCAL_XQ_CONFIG",
+    "XCAL_XQ_LOG_MAX",
+    "XCAL_HOSTS",
+    "XCAL_SSH",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "PATH",
+];
+
+fn xml(text: &str) -> Result<String, String> {
+    if text.chars().any(|c| c < ' ') {
+        return Err(format!("{text:?} cannot be written in a launchd agent"));
+    }
+    Ok(text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;"))
+}
+
+/// The agent's property list. launchd makes the socket and starts the daemon on its first client.
+pub fn agent(
+    exe: &str,
+    socket: &str,
+    log: &str,
+    env: &[(String, String)],
+) -> Result<String, String> {
+    let mut variables = String::from("<key>XCALIBUR_TOOL</key><string>xq</string>\n");
+    for (name, value) in env {
+        variables += &format!(
+            "<key>{}</key><string>{}</string>\n",
+            xml(name)?,
+            xml(value)?
+        );
+    }
+    let (exe, socket, log) = (xml(exe)?, xml(socket)?, xml(log)?);
+    // The mode is 0600: property lists have no octal numbers.
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict>\n\
+         <key>Label</key><string>{LABEL}</string>\n\
+         <key>ProgramArguments</key><array><string>{exe}</string><string>daemon</string></array>\n\
+         <key>EnvironmentVariables</key><dict>\n{variables}</dict>\n\
+         <key>Sockets</key><dict><key>Listeners</key><dict>\n\
+         <key>SockPathName</key><string>{socket}</string>\n\
+         <key>SockPathMode</key><integer>{}</integer>\n\
+         </dict></dict>\n\
+         <key>ThrottleInterval</key><integer>1</integer>\n\
+         <key>StandardOutPath</key><string>{log}</string>\n\
+         <key>StandardErrorPath</key><string>{log}</string>\n\
+         </dict></plist>\n",
+        0o600
+    ))
+}
+
+fn launchctl(args: &[&str]) -> Result<(), (String, i32)> {
+    let out = Command::new("launchctl")
+        .args(args)
+        .output()
+        .map_err(|e| (format!("launchctl: {e}"), exit::UNAVAILABLE))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err((
+            format!("launchctl {} failed: {why}", args.join(" ")),
+            exit::UNAVAILABLE,
+        ))
+    }
+}
+
+/// Takes the agent out of whichever of the user's domains it is in.
+fn unload(domains: &[String; 2]) -> bool {
+    domains
+        .iter()
+        .any(|domain| launchctl(&["bootout", &format!("{domain}/{LABEL}")]).is_ok())
+}
+
+fn launchd(paths: &Paths, action: ServiceAction, out: &Out) -> Outcome {
+    let home = std::env::var_os("HOME").ok_or(("no home folder".to_string(), exit::CONFIG))?;
+    let dir = PathBuf::from(home).join("Library/LaunchAgents");
+    let file = dir.join(format!("{LABEL}.plist"));
+    // SAFETY: a plain system call.
+    let uid = unsafe { libc::geteuid() };
+    // `gui` is the login session's; without one (over ssh) there is only `user`.
+    let domains = [format!("gui/{uid}"), format!("user/{uid}")];
+    let ServiceAction::Install { dry_run } = action else {
+        unload(&domains);
+        if std::fs::remove_file(&file).is_ok() {
+            out.say(&format!("removed {}", file.display()));
+        }
+        return Ok(exit::OK);
+    };
+    paths.check_socket().map_err(|e| (e, exit::CONFIG))?;
+    let text = |path: &std::path::Path| {
+        path.to_str()
+            .map(String::from)
+            .ok_or((format!("{} is not UTF-8", path.display()), exit::CONFIG))
+    };
+    let exe = std::env::current_exe().map_err(|e| (e.to_string(), exit::SOFTWARE))?;
+    let env: Vec<(String, String)> = KEPT
+        .iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect();
+    let plist = agent(
+        &text(&exe)?,
+        &text(&paths.socket)?,
+        &text(&paths.daemon_log())?,
+        &env,
+    )
+    .map_err(|e| (e, exit::CONFIG))?;
+    if dry_run {
+        println!("<!-- {} -->\n{plist}", file.display());
+        return Ok(exit::OK);
+    }
+    // An agent already there makes the socket answer: connecting would start its daemon.
+    let installed = domains
+        .iter()
+        .any(|domain| launchctl(&["print", &format!("{domain}/{LABEL}")]).is_ok());
+    if installed {
+        return Err((
+            "the agent is installed already: xq service uninstall first".into(),
+            exit::REFUSED,
+        ));
+    }
+    if std::os::unix::net::UnixStream::connect(&paths.socket).is_ok() {
+        return Err((
+            "a daemon is running: xq shutdown first, then install".into(),
+            exit::REFUSED,
+        ));
+    }
+    let cannot = |path: &std::path::Path, e: std::io::Error| {
+        (format!("{}: {e}", path.display()), exit::CANT_CREATE)
+    };
+    crate::logs::private_dir(&paths.state).map_err(|e| cannot(&paths.state, e))?;
+    if let Some(parent) = paths.socket.parent() {
+        crate::logs::private_dir(parent).map_err(|e| cannot(parent, e))?;
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| cannot(&dir, e))?;
+    // The log is made here, for its mode: launchd would make it readable by others.
+    crate::logs::private_append(&paths.daemon_log()).map_err(|e| cannot(&paths.daemon_log(), e))?;
+    std::fs::write(&file, plist).map_err(|e| cannot(&file, e))?;
+    let name = text(&file)?;
+    let loaded = launchctl(&["bootstrap", &domains[0], &name])
+        .or_else(|e| launchctl(&["bootstrap", &domains[1], &name]).map_err(|_| e));
+    if let Err(e) = loaded {
+        let _ = std::fs::remove_file(&file);
+        return Err(e);
+    }
+    out.say(&format!("wrote {}", file.display()));
+    out.say("the agent is loaded: the daemon starts when xq is first used, and after a login");
+    Ok(exit::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_names_its_socket_and_escapes_what_it_holds() {
+        let env = [("PATH".to_string(), "/a&b:/usr/bin".to_string())];
+        let text = agent("/opt/x <y>/xq", "/s/xq.sock", "/s/daemon.log", &env).unwrap();
+        assert!(text.contains("<string>/opt/x &lt;y&gt;/xq</string><string>daemon</string>"));
+        assert!(text.contains("<key>PATH</key><string>/a&amp;b:/usr/bin</string>"));
+        assert!(text.contains("<key>SockPathMode</key><integer>384</integer>"));
+        assert!(text.contains("<key>Listeners</key>"));
+        assert!(agent("/a\nb", "", "", &[]).is_err());
     }
 }

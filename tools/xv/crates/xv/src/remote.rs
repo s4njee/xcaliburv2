@@ -122,7 +122,8 @@ impl ForwardedPeers {
         }
     }
 
-    pub fn off_lan(&self, control_peer: SocketAddr) -> bool {
+    /// The peer's plain address, and its iroh connection if it came through one.
+    fn find(&self, control_peer: SocketAddr) -> (SocketAddr, Option<Connection>) {
         let socket = match control_peer {
             SocketAddr::V6(peer) => peer
                 .ip()
@@ -131,6 +132,22 @@ impl ForwardedPeers {
             SocketAddr::V4(_) => control_peer,
         };
         let forwarded = self.0.lock().unwrap().get(&socket).cloned();
+        (socket, forwarded)
+    }
+
+    /// Where a viewer really is, in words.
+    pub fn describe(&self, control_peer: SocketAddr) -> String {
+        match self.find(control_peer) {
+            (socket, None) => socket.ip().to_string(),
+            (_, Some(connection)) => match selected_direct(&connection) {
+                Some(address) => format!("{} (iroh)", address.ip()),
+                None => "an iroh relay".into(),
+            },
+        }
+    }
+
+    pub fn off_lan(&self, control_peer: SocketAddr) -> bool {
+        let (socket, forwarded) = self.find(control_peer);
         match forwarded {
             Some(connection) => !selected_direct(&connection).is_some_and(crate::iface::on_lan),
             None => !crate::iface::on_lan(socket),

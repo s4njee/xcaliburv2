@@ -95,7 +95,9 @@ impl Encoder {
                 scene::draw(scenario, phase, y, &mut row[..self.width]);
                 if scenario.sends_input() && y < MARKER_SIZE {
                     for (bit, cell) in row[..MARKERS * MARKER_SIZE]
-                        .chunks_exact_mut(MARKER_SIZE)
+                        .as_chunks_mut::<MARKER_SIZE>()
+                        .0
+                        .iter_mut()
                         .enumerate()
                     {
                         cell.fill(if markers & (1 << bit) != 0 { 224 } else { 32 });

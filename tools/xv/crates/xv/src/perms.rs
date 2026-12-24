@@ -37,11 +37,13 @@ pub fn names(p: Permissions) -> Vec<String> {
 }
 
 /// Turns `name` on or off. "clipboard", "files" and "all" cover several. Taking away view takes
-/// everything; giving anything else gives view too.
+/// everything; giving anything else gives view too. Giving files gives chat as well, which carries a
+/// viewer's requests for the shared folder.
 pub fn apply(mut p: Permissions, name: &str, allow: bool) -> Result<Permissions> {
     let name = name.to_ascii_lowercase();
     let fields: Vec<&str> = match name.as_str() {
         "clipboard" => vec!["clipboard-read", "clipboard-write"],
+        "files" | "file" if allow => vec!["file-send", "file-receive", "chat"],
         "files" | "file" => vec!["file-send", "file-receive"],
         "all" => NAMES.to_vec(),
         n if NAMES.contains(&n) => vec![NAMES.iter().copied().find(|x| *x == n).unwrap()],

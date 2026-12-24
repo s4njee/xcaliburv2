@@ -89,6 +89,7 @@ root. They check that xs still talks to hosts that have not been upgraded.
 - **[Features](docs/features.md)**: what xs does today and what is planned, by topic
 - **[Architecture](ARCHITECTURE.md)**: how the Rust engine moves a tree, what each file costs, and why
 - **[Transports](docs/transports.md)** and **[cryptography](docs/crypto.md)**: what protects a transfer
+- **[Folders for media players](docs/media-source.md)**: `xs-helper serve`
 - **[The engine as a library](rs/README.md#xs-engine-as-a-library)**: running transfers in-process
 - **[Benchmarks](benchmarks/README.md)**: the lab, its harness and how results are recorded
 - **[Backlog](backlog.md)**: open work, in order

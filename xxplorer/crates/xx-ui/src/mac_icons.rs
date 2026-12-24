@@ -120,6 +120,15 @@ pub fn get(e: &Entry, size: f32, all: bool, cx: &App) -> Option<Arc<Image>> {
     None
 }
 
+/// The item at `path` was given another icon: draw it again.
+pub fn changed(path: &std::path::Path, cx: &mut App) {
+    if let Some(shared) = cx.try_global::<Shared>() {
+        (shared.0.borrow_mut().known)
+            .retain(|key, _| !matches!(&key.look, Look::Item(item, _) if item == path));
+    }
+    cx.refresh_windows();
+}
+
 /// Twice the logical size for Retina, in the sizes icons are made in.
 fn pixels(size: f32) -> u32 {
     let wanted = (f32::from(crate::scale::px(size)) * 2.).round() as u32;

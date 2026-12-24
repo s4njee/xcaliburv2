@@ -2018,6 +2018,22 @@ fn xq_orders_lookahead_moves_and_withdraws_jobs() {
     assert_eq!(notices.len(), 1);
 }
 
+/// Encodes wait for this file, which is made once both hosts encode. Without it a host that is
+/// slow to get its source finds that the other one has done everything.
+fn release_when_both_encode(f: &FleetFixture, hold: &Path, process: &mut std::process::Child) {
+    await_child(
+        process,
+        || {
+            let log = f.fixture.log();
+            ["north: encode", "south: encode"]
+                .iter()
+                .all(|start| log.iter().any(|line| line.starts_with(start)))
+        },
+        || f.diagnostics(),
+    );
+    std::fs::write(hold, "").unwrap();
+}
+
 #[test]
 fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     let f = FleetFixture::new();
@@ -2034,7 +2050,13 @@ fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     let key = job.source_key();
     let caches =
         ["north", "south"].map(|host| f.fixture.root().join(host).join("xdis2/sources").join(&key));
-    let mut first = f.daemon();
+    let hold = f.fixture.root().join("release");
+    let holding = || {
+        f.daemon_with(|daemon| {
+            daemon.env("XDIS2_FAKE_HOLD", &hold);
+        })
+    };
+    let mut first = holding();
     let mut client = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::piped())
@@ -2055,13 +2077,14 @@ fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     let result = client.wait_with_output().unwrap();
     assert_eq!(result.status.code(), Some(75), "{}", f.diagnostics());
 
-    let mut restarted = f.daemon();
+    let mut restarted = holding();
     let mut client = f
         .command(&["job", "run", "1", "--progress=json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    release_when_both_encode(&f, &hold, &mut client);
     await_child(
         &mut client,
         || f.fixture.output().is_file(),
@@ -2087,11 +2110,13 @@ fn fleet_transfers_and_repairs_a_coordinator_crash_without_reencoding() {
     );
     assert!(
         log.iter().any(|line| line.starts_with("north: encode")),
-        "{log:?}"
+        "{log:?}\n{}",
+        f.diagnostics()
     );
     assert!(
         log.iter().any(|line| line.starts_with("south: encode")),
-        "{log:?}"
+        "{log:?}\n{}",
+        f.diagnostics()
     );
     assert!(log.iter().any(|line| line == "mux"), "{log:?}");
     let verified = f.fixture.probe(&f.fixture.output());
@@ -2288,13 +2313,31 @@ fn completed_chunks_share_a_checked_return_transfer() {
         ),
     )
     .unwrap();
-    let mut coordinator = f.daemon();
+    // They end together, whatever time each one needed to start. An agent looks every half second,
+    // so of three at least two are reported together.
+    let hold = f.fixture.root().join("release");
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_HOLD", &hold);
+    });
     let client = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let encodes = || {
+        f.fixture
+            .log()
+            .iter()
+            .filter(|l| l.contains(": encode "))
+            .count()
+    };
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || encodes() == 3,
+        || f.diagnostics(),
+    );
+    std::fs::write(&hold, "").unwrap();
     await_child(
         coordinator.0.as_mut().unwrap(),
         || f.fixture.output().is_file(),
@@ -2542,6 +2585,159 @@ fn fleet_host(f: &FleetFixture, name: &str) -> Value {
         .find(|host| host["name"] == name)
         .unwrap()
         .clone()
+}
+
+/// G16.3 and G16.4: the monitor adds and removes machines, and asks before it removes one. All of
+/// it also works over ssh.
+#[test]
+fn the_monitor_adds_and_removes_machines() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let mut text = std::fs::read_to_string(&f.hosts).unwrap();
+    text.push_str("\n[[host]]\nname = \"west\"\nssh = \"west.lan\"\n");
+    let xdis2 = f.command(&[]);
+    let program: Vec<_> = std::iter::once(xdis2.get_program())
+        .chain(xdis2.get_args())
+        .collect();
+    // This one has the coordinator, but does not encode.
+    text.push_str(&format!(
+        "\n[[host]]\nname = \"main\"\nssh = \"main.lan\"\n[host.xdis]\nmonitor = {program:?}\n"
+    ));
+    std::fs::write(&f.hosts, &text).unwrap();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("west.lan"), "").unwrap();
+    let mut daemon = f.daemon();
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || fleet_host(&f, "north")["online"] == true,
+        || f.diagnostics(),
+    );
+    let addable = fleet_json(&f, &["fleet", "add", "--json"]);
+    assert_eq!(addable, json!({"hosts": ["west", "main"]}));
+
+    let press = |monitor: &[&str], steps: &[&str]| {
+        let monitor = f.command(monitor);
+        let mut command = Command::new("python3");
+        command
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/monitor.py"))
+            .args(steps)
+            .arg("--")
+            .arg(monitor.get_program())
+            .args(monitor.get_args())
+            .env("XDIS2_FAKE_DOWN", &down);
+        for (key, value) in monitor.get_envs() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        let out = command.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}\n{}", f.diagnostics());
+    };
+    for monitor in [&["monitor"][..], &["monitor", "--on", "main"]] {
+        press(monitor, &["=north", "a=west", "\r=ssh does not work yet"]);
+        // `here` is the first machine, and `north` the second.
+        press(monitor, &["=north", "\x1b[Cx=Remove north?"]);
+        assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), text);
+    }
+    let remote = ["monitor", "--on", "main"];
+    press(&remote, &["=north", "\x1b[C+=north slots 1 → 2 (monitor)"]);
+    assert_eq!(fleet_host(&f, "north")["slots"], 2);
+    let removed = "north has left the fleet";
+    press(
+        &remote,
+        &["=north", "\x1b[Cx=Remove north?", &format!("y={removed}")],
+    );
+    let addable = fleet_json(&f, &["fleet", "add", "--json"]);
+    assert_eq!(addable, json!({"hosts": ["north", "west", "main"]}));
+}
+
+/// G20.4: a language without a model is told before the start.
+#[test]
+fn plan_says_which_subtitles_have_no_reader() {
+    let f = Fixture::new();
+    let (source, out) = (f.root().join("library"), f.root().join("out"));
+    let args = [
+        "plan",
+        source.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-p",
+        "test",
+    ];
+    let said = |env: &[(&str, &str)]| {
+        let out = f.run(&args, env);
+        assert!(out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(!said(&[]).contains("model"));
+    let said = said(&[("XDIS2_FAKE_NO_READER", "eng")]);
+    assert!(
+        said.contains("eng: no model reads subtitle track 1 of 1 file"),
+        "{said}"
+    );
+}
+
+/// G14.5: numbers of slots are measured during an encode, and nothing stays changed without --apply.
+#[test]
+fn tune_measures_slots_and_puts_them_back() {
+    let f = FleetFixture::empty();
+    let episode = f.fixture.root().join("library").join(EPISODE);
+    let media = std::fs::read_to_string(&episode).unwrap();
+    let longer = media.replace("\"packets\":375", "\"packets\":6000");
+    assert_ne!(media, longer);
+    std::fs::write(&episode, longer).unwrap();
+    f.fixture.add();
+    let _daemon = f.daemon_with(|daemon| {
+        // Long enough that two chunks run side by side for a while, also on a slow machine.
+        daemon
+            .env("XDIS2_FAKE_DELAY", "0.4")
+            .env("XDIS2_FAKE_STEPS", "25");
+    });
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    fleet_json(&f, &["fleet", "drain", "south", "--json"]);
+    let tune = |more: &[&str]| {
+        let mut args = vec!["fleet", "tune", "north", "--json"];
+        args.extend([
+            "--slots",
+            "2,1",
+            "--for",
+            "2s",
+            "--settle",
+            "0s",
+            "--patience",
+            "100s",
+        ]);
+        args.extend(more);
+        let out = f.command(&args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}\n{}", f.diagnostics());
+        let tuned: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let tried = tuned["tried"].as_array().unwrap();
+        let slots: Vec<_> = tried.iter().map(|row| &row["slots"]).collect();
+        assert_eq!(slots, [&json!(1), &json!(2)]);
+        assert!(
+            tried.iter().all(|row| row["fps"].as_f64().unwrap() > 0.0),
+            "{tuned}"
+        );
+        tuned
+    };
+    assert_eq!(tune(&[])["applied"], false);
+    let north = fleet_host(&f, "north");
+    assert_eq!(north["slots"], 1);
+    assert!(north.get("normal_slots").is_none(), "{north}");
+
+    let tuned = tune(&["--apply"]);
+    let north = fleet_host(&f, "north");
+    assert_eq!(north["slots"], tuned["recommended"]);
+    client.kill().unwrap();
+    client.wait().unwrap();
 }
 
 /// G12.3, G12.4 and G14.3: one request changes several settings of several hosts or nothing, says
@@ -3178,7 +3374,905 @@ fn a_host_that_is_away_is_cleaned_when_it_returns() {
         || f.diagnostics(),
     );
     let log = f.diagnostics();
-    assert!(log.contains("deleted: 5.0 MiB freed"), "{log}");
+    // The source, and the scripts and fonts that the agent just put there.
+    assert!(log.contains("deleted: 5."), "{log}");
+}
+
+/// G23.3 and G23.4: a full disk holds back the finished file and nothing fails; it is told once,
+/// also over a restart, and once when it is over.
+#[test]
+fn a_full_disk_only_delays_publishing() {
+    let f = FleetFixture::new();
+    let full = f.fixture.root().join("full");
+    std::fs::write(&full, "").unwrap();
+    let daemon = || {
+        f.daemon_with(|daemon| {
+            daemon.env("XDIS2_TEST_FULL", &full);
+        })
+    };
+    let notices = || {
+        let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+        let events = store.events(0, 1000).unwrap();
+        let notices = events.into_iter().filter(|e| e.kind == "notification");
+        notices
+            .map(|event| event.body["kind"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut coordinator = daemon();
+    let start = || {
+        f.command(&["job", "run", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut client = start();
+    await_child(
+        &mut client,
+        || notices() == ["attention"],
+        || f.diagnostics(),
+    );
+    assert_eq!(f.fixture.show()["state"], "muxing");
+    coordinator.crash();
+    let _ = client.wait();
+    let _second = daemon();
+    let mut client = start();
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(client.try_wait().unwrap().is_none(), "{}", f.diagnostics());
+    assert_eq!(notices(), ["attention"]);
+    assert!(!f.fixture.output().exists());
+
+    std::fs::remove_file(&full).unwrap();
+    assert!(client.wait().unwrap().success(), "{}", f.diagnostics());
+    assert_eq!(f.fixture.show()["state"], "published");
+    assert_eq!(notices(), ["attention", "attention-over"]);
+    let encodes = f.fixture.log();
+    assert_eq!(
+        encodes.iter().filter(|l| l.contains(": encode")).count(),
+        3,
+        "{encodes:?}"
+    );
+}
+
+/// G24: what the machines did for a title is still known after it, also the energy of the one
+/// that has a meter.
+#[test]
+fn a_report_says_who_did_what() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        r#"
+[[sensor]]
+host = "north"
+command = ["/usr/bin/printf", "%s", '{"label":"Wall","value":3600,"unit":"W"}']
+"#,
+    );
+    std::fs::write(config, text).unwrap();
+    let hold = root.join("release");
+    let _daemon = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_HOLD", &hold);
+    });
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    await_child(
+        &mut client,
+        || {
+            let log = f.fixture.log();
+            ["north: encode", "south: encode"]
+                .iter()
+                .all(|start| log.iter().any(|line| line.starts_with(start)))
+        },
+        || f.diagnostics(),
+    );
+    // Long enough for the meter to be read and counted.
+    std::thread::sleep(Duration::from_secs(4));
+    std::fs::write(&hold, "").unwrap();
+    assert!(client.wait().unwrap().success(), "{}", f.diagnostics());
+
+    let title = f.fixture.show()["title"].as_str().unwrap().to_owned();
+    let report = |more: &[&str]| {
+        let out = f
+            .command(&[&["report", &title], more].concat())
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{error}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let json: Value = serde_json::from_str(&report(&["--json", "--price", "0.5"])).unwrap();
+    assert_eq!(
+        (&json["published"], &json["total"]["chunks"]),
+        (&json!(1), &json!(3)),
+        "{json}"
+    );
+    let machines = json["machines"].as_array().unwrap();
+    let on = |host: &str| {
+        machines
+            .iter()
+            .find(|machine| machine["host"] == host)
+            .unwrap()
+    };
+    for host in ["north", "south"] {
+        assert!(on(host)["frames"].as_u64().unwrap() > 0, "{json}");
+        assert!(on(host)["copied_bytes"].as_u64().unwrap() > 0, "{json}");
+    }
+    // 3600 W for some seconds is as many thousandths of a kilowatt hour.
+    let kwh = on("north")["kwh"].as_f64().unwrap();
+    assert!((0.001..0.2).contains(&kwh), "{json}");
+    assert_eq!(on("north")["cost"].as_f64().unwrap(), kwh * 0.5);
+    let text = report(&[]);
+    assert!(
+        text.contains("1 of 1 episode published") && text.contains("Machines"),
+        "{text}"
+    );
+    assert!(report(&["--html"]).starts_with("<!DOCTYPE html>"));
+    let speed = f.command(&["report", "--speed"]).output().unwrap();
+    let speed = String::from_utf8(speed.stdout).unwrap();
+    assert!(
+        speed.contains("north") && speed.contains("south"),
+        "{speed}"
+    );
+    let here = on("here");
+    assert_eq!(here["idle_ms"], 0, "the queue may not use it: {json}");
+}
+
+fn err(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Publishes the fixture's episode, and adds a profile to encode it again with.
+fn published_with_another_profile() -> (FleetFixture, String) {
+    let f = FleetFixture::new();
+    let config = f.fixture.root().join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[profile.better]\nvideo = { chunk_seconds = 5, crf = 18 }\nsubtitles = { mode = \"none\" }\n");
+    std::fs::write(config, text).unwrap();
+    assert_eq!(f.fixture.job_run(&[]).status.code(), Some(0));
+    let old = std::fs::read_to_string(f.fixture.output()).unwrap();
+    (f, old)
+}
+
+fn add_again(f: &FleetFixture, more: &[&str]) -> Output {
+    let root = f.fixture.root();
+    let (source, out) = (root.join("library"), root.join("out"));
+    let (source, out) = (source.to_str().unwrap(), out.to_str().unwrap());
+    let args = ["job", "add", source, "-o", out, "-p", "better", "-q", "tv"];
+    f.fixture.run(&[&args[..], more].concat(), &[])
+}
+
+/// G22.2: a better encode takes the name of the published file only when it is done, the old one
+/// is kept, and a file that is not xdis2's own any more stays.
+#[test]
+fn a_better_encode_takes_the_place_of_the_published_one() {
+    let (f, old) = published_with_another_profile();
+    let root = f.fixture.root();
+    let output = f.fixture.output();
+    let keep = root.join("replaced");
+    let replace = ["--replace", "--keep-old", keep.to_str().unwrap()];
+    assert_ne!(add_again(&f, &[]).status.code(), Some(0));
+    for _ in 0..2 {
+        let added = add_again(&f, &replace);
+        assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+    }
+    let store = || xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    assert_eq!(store().jobs(None).unwrap().len(), 2);
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), old);
+
+    let _daemon = f.daemon();
+    let run = |job: &str| f.command(&["job", "run", job]).output().unwrap();
+    let ran = run("2");
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let new = std::fs::read_to_string(&output).unwrap();
+    assert_ne!(new, old);
+    let kept = keep.join(output.file_name().unwrap());
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
+    let jobs = store().jobs(None).unwrap();
+    assert_eq!(
+        jobs.iter().map(|job| job.state).collect::<Vec<_>>(),
+        [
+            xdis_core::JobState::Withdrawn,
+            xdis_core::JobState::Published
+        ]
+    );
+    assert!(f.fixture.run(&["verify"], &[]).status.success());
+
+    // Back to the first settings, but the file is touched before the new one is there.
+    let root_text = |name: &str| root.join(name).display().to_string();
+    let (source, out) = (root_text("library"), root_text("out"));
+    let again = [
+        "job",
+        "add",
+        &source,
+        "-o",
+        &out,
+        "-p",
+        "test",
+        "-q",
+        "tv",
+        "--replace",
+    ];
+    let added = f.fixture.run(&again, &[]);
+    assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+    std::fs::write(&output, "mine now").unwrap();
+    let ran = run("3");
+    assert_ne!(ran.status.code(), Some(0));
+    assert!(err(&ran).contains("it stays"), "{}", err(&ran));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "mine now");
+}
+
+/// A crash at any point of a replacement leaves the old file or the new one, and the next start
+/// finishes it.
+#[test]
+fn an_interrupted_replacement_is_finished() {
+    use xdis_core::JobState;
+    use xdis_fleet::{publish, replace};
+    for moved in [false, true] {
+        let (f, old) = published_with_another_profile();
+        let root = f.fixture.root();
+        let output = f.fixture.output();
+        let keep = root.join("replaced");
+        let added = add_again(&f, &["--replace", "--keep-old", keep.to_str().unwrap()]);
+        assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+        let mut store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+        for state in [JobState::Open, JobState::Muxing] {
+            store.set_job_state(2, state, None).unwrap();
+        }
+        let mux = root.join("mux.mkv");
+        std::fs::write(&mux, "new").unwrap();
+        let spec = store.job(2).unwrap().spec;
+        let replaced = store.replaced(2).unwrap();
+        let ready = publish::prepare(2, &spec, &mux, replaced.as_ref(), &|| true);
+        let Ok(publish::Prepared {
+            intent,
+            old: Some(before),
+        }) = ready
+        else {
+            panic!("nothing to replace");
+        };
+        store.begin_publish(&intent).unwrap();
+        if moved {
+            replace::put_away(&output, &before).unwrap();
+            assert!(!output.exists());
+        }
+        assert_eq!(
+            publish::recover(&mut store, 2).unwrap(),
+            Some(output.clone())
+        );
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "new");
+        let kept = keep.join(output.file_name().unwrap());
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+        assert_eq!(store.job(1).unwrap().state, JobState::Withdrawn);
+        assert_eq!(store.job(2).unwrap().state, JobState::Published);
+    }
+}
+
+/// G20.1: another look of the subtitles makes a new join. The picture and the sound come from the
+/// published file, and no other machine gets the source.
+#[test]
+fn a_new_look_of_the_subtitles_encodes_nothing() {
+    let (f, _) = published_with_another_profile();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[profile.styled]\nvideo = { chunk_seconds = 5 }\nsubtitles = { mode = \"tesseract\", style = \"roboto\" }\n");
+    std::fs::write(config, text).unwrap();
+    let count = |what: &str| {
+        let log = f.fixture.log();
+        log.iter().filter(|line| line.contains(what)).count()
+    };
+    let (encodes, sounds) = (count("encode"), count("audio"));
+    let text = |name: &str| root.join(name).display().to_string();
+    let (source, out, keep) = (text("library"), text("out"), text("replaced"));
+    let add = [
+        "job",
+        "add",
+        &source,
+        "-o",
+        &out,
+        "-p",
+        "styled",
+        "-q",
+        "tv",
+        "--replace",
+        "--keep-old",
+        &keep,
+    ];
+    let added = f.fixture.run(&add, &[]);
+    assert_eq!(added.status.code(), Some(0), "{}", err(&added));
+    let _daemon = f.daemon();
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    assert_eq!((count("encode"), count("audio")), (encodes, sounds));
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let events = store.events(0, 1000).unwrap();
+    assert!(
+        events.iter().all(|event| event.kind != "transfer"),
+        "{events:?}"
+    );
+    let made: Value = serde_json::from_slice(&std::fs::read(f.fixture.output()).unwrap()).unwrap();
+    let of = |kind: &str| {
+        let streams = made["streams"].as_array().unwrap().iter();
+        streams
+            .filter(|stream| stream["codec_type"] == kind)
+            .map(|stream| stream["codec_name"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("video"), ["av1"]);
+    assert_eq!(of("audio"), ["opus"]);
+    assert_eq!(of("subtitle"), ["ass", "ass"]);
+    assert_eq!(of("attachment").len(), 2);
+}
+
+/// G20.2: the subtitles are read again and nothing else, the old file is kept, and the title is
+/// afterwards as it was. A reading that misses lines changes nothing.
+#[test]
+fn subtitles_are_read_again_without_an_encode() {
+    let (f, old) = published_with_another_profile();
+    let root = f.fixture.root();
+    let output = f.fixture.output();
+    let count = |what: &str| {
+        let log = f.fixture.log();
+        log.iter().filter(|line| line.contains(what)).count()
+    };
+    let (encodes, sounds, readings) = (count("encode"), count("audio"), count("ocr"));
+    let keep = root.join("replaced");
+    let redo = |more: &[&str]| {
+        let args = ["redo", "subtitles", "1", "--no-xq", "--keep-old"];
+        f.fixture
+            .run(&[&args[..], &[keep.to_str().unwrap()], more].concat(), &[])
+    };
+    let store = || xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let before = store().job(1).unwrap();
+    let ask = |args: &[&str]| {
+        let told = f.fixture.run(&[&["job"], args].concat(), &[]);
+        assert_eq!(told.status.code(), Some(0), "{}", err(&told));
+        String::from_utf8(told.stdout).unwrap()
+    };
+    // G20.3: a line that is put right is used by the next reading.
+    let doubts = ask(&["doubts", "1"]);
+    assert!(doubts.contains("00:00:01.000  hello") && doubts.contains("other reader: he11o"));
+    assert!(ask(&["doubts", "1", "--html"]).contains("data:image/png;base64,UE5H"));
+    assert!(ask(&["show", "1"]).contains("doubtful    2 of 2"));
+    let far = f.fixture.run(&["job", "correct", "1", "0:09", "x"], &[]);
+    assert_ne!(far.status.code(), Some(0));
+    ask(&["correct", "1", "0:01", "Hello,", "you"]);
+    assert!(ask(&["show", "1"]).contains("doubtful    1 of 2"));
+    let asked = redo(&[]);
+    assert_eq!(asked.status.code(), Some(0), "{}", err(&asked));
+    assert_ne!(redo(&[]).status.code(), Some(0), "it is on its way already");
+
+    let run = |longer: Option<&str>| {
+        let args = [
+            "job",
+            "run",
+            "2",
+            "--local",
+            "--slots",
+            "2",
+            "--min-free-mib",
+            "0",
+            "--scratch",
+        ];
+        let scratch = root.join("scratch");
+        let env: Vec<_> = longer
+            .map(|on| ("XDIS2_FAKE_LONGER_TEXT", on))
+            .into_iter()
+            .collect();
+        f.fixture
+            .run(&[&args[..], &[scratch.to_str().unwrap()]].concat(), &env)
+    };
+    let short = run(Some("1"));
+    assert_ne!(short.status.code(), Some(0));
+    assert!(err(&short).contains("1 lines for 9"), "{}", err(&short));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), old);
+
+    let ran = run(None);
+    assert_eq!(ran.status.code(), Some(0), "{}", err(&ran));
+    assert_eq!((count("encode"), count("audio")), (encodes, sounds));
+    assert!(count("ocr") > readings);
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .contains(r"Hello,\nyou\n")
+    );
+    let kept = keep.join(output.file_name().unwrap());
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+    let job = store().job(2).unwrap();
+    assert_eq!(job.state, xdis_core::JobState::Published);
+    assert_eq!(job.identity, before.identity);
+    assert!(f.fixture.run(&["verify"], &[]).status.success());
+}
+
+/// G19.1: samples of one file with several settings, on the whole fleet. The table says what each
+/// setting does, the choice goes into the settings file, and the ledger is left without the jobs.
+#[test]
+fn settings_are_compared_on_samples() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let _daemon = f.daemon();
+    let source = root.join("library").join(EPISODE);
+    let out = root.join("looks");
+    let compare = |more: &[&str]| {
+        let mut command = f.command(&["compare", "-p", "test", "--seconds", "2"]);
+        command.env("XDG_CACHE_HOME", root.join("cache"));
+        command.args(more).arg("-o").arg(&out).arg(&source);
+        command
+    };
+    let mut asked = compare(&["--crf", "20,40", "--film-grain", "8", "--save", "best"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut asked.stdin.take().unwrap(), b"2\n").unwrap();
+    let told = asked.wait_with_output().unwrap();
+    let text = String::from_utf8(told.stdout.clone()).unwrap();
+    assert_eq!(
+        told.status.code(),
+        Some(0),
+        "{text}{}{}",
+        err(&told),
+        f.diagnostics()
+    );
+    assert!(text.contains(" 95.0 ") && text.contains(" 90.0 "), "{text}");
+    assert!(text.contains("choose the grain with your eyes"), "{text}");
+    let config = xdis_core::Config::load(&root.join("xdis2.toml")).unwrap();
+    let video = config.settings(Some("best"), None).unwrap().video;
+    assert_eq!((video.crf, video.chunk_seconds), (40, 5));
+    assert_eq!(
+        video.svt_av1_params.as_deref(),
+        Some("keyint=10s:film-grain=8")
+    );
+
+    let files: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
+    assert_eq!(files.len(), 4);
+    let dark = std::fs::read_to_string(out.join("1-dark.mkv")).unwrap();
+    let dark: Value = serde_json::from_str(&dark).unwrap();
+    assert_eq!(dark["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(dark["chapters"][0]["tags"]["title"], "CRF 20, film grain 8");
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let samples = store.jobs(None).unwrap();
+    let samples: Vec<_> = samples
+        .iter()
+        .filter(|job| job.queue == "samples")
+        .collect();
+    assert_eq!(samples.len(), 8);
+    for job in samples {
+        assert_eq!(job.state, xdis_core::JobState::Withdrawn);
+    }
+    assert_eq!(
+        std::fs::read_dir(root.join("cache/xcalibur/xdis2"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+/// G19.2 and G19.3: samples say how large a title will be, and find the CRF for a score. A later
+/// file of the title gets the same one without a new search.
+#[test]
+fn a_title_is_estimated_and_aimed_at_a_score() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let _daemon = f.daemon();
+    let library = root.join("library");
+    let run = |args: &[&str]| {
+        let mut command = f.command(args);
+        command.env("XDG_CACHE_HOME", root.join("cache"));
+        let done = command
+            .args(["-p", "test", "-o"])
+            .arg(root.join("aimed"))
+            .arg(&library)
+            .output()
+            .unwrap();
+        assert_eq!(
+            done.status.code(),
+            Some(0),
+            "{}{}",
+            err(&done),
+            f.diagnostics()
+        );
+        (
+            String::from_utf8(done.stdout.clone()).unwrap(),
+            err(&done).to_string(),
+        )
+    };
+    let (told, _) = run(&["plan", "--estimate"]);
+    assert!(
+        told.contains("expected: ") && told.contains(" together"),
+        "{told}"
+    );
+    assert!(!root.join("aimed").exists());
+
+    // The stand-in encoder has 100 - crf / 4.
+    let (_, said) = run(&["job", "add", "--vmaf", "92.6"]);
+    assert!(said.contains("CRF 29, VMAF 92.8"), "{said}");
+    let crf = || {
+        let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+        let jobs = store.jobs(None).unwrap();
+        let mine = jobs
+            .iter()
+            .filter(|job| job.spec.output.starts_with(root.join("aimed")));
+        mine.map(|job| job.spec.settings.video.crf)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(crf(), [29]);
+    let (_, said) = run(&["job", "add", "--vmaf", "92.6"]);
+    assert!(said.contains("CRF 29, as job"), "{said}");
+    assert_eq!(crf(), [29]);
+
+    let mut small = f.command(&["job", "add", "--max-size", "1M"]);
+    assert_eq!(small.arg(&library).output().unwrap().status.code(), Some(2));
+}
+
+/// G21.1: bars that are there all through the file go, and copied picture subtitles move with the
+/// picture. Without the setting nothing changes.
+#[test]
+fn black_bars_are_cropped() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let source = root.join("library").join(EPISODE);
+    let text = std::fs::read_to_string(&source).unwrap();
+    let mut media: Value = serde_json::from_str(&text).unwrap();
+    media["streams"][0]["test_picture"] = serde_json::json!([1920, 800, 0, 140]);
+    std::fs::write(&source, media.to_string()).unwrap();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "\n[profile.cropped]\nvideo = { chunk_seconds = 5, crop = \"auto\" }\n\
+         subtitles = { mode = \"copy\" }\n",
+    );
+    std::fs::write(config, text).unwrap();
+    let title = |command: &[&str], profile: &str| {
+        let mut command = f.command(command);
+        command
+            .args(["-p", profile, "-o"])
+            .arg(root.join("cropped"));
+        let done = command.arg(root.join("library")).output().unwrap();
+        assert_eq!(done.status.code(), Some(0), "{}", err(&done));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let told = title(&["plan"], "cropped");
+    assert!(
+        told.contains("cropped to 1920x800 from 1920x1080"),
+        "{told}"
+    );
+    assert!(!title(&["plan"], "test").contains("cropped to"));
+
+    let _daemon = f.daemon();
+    title(&["job", "add"], "cropped");
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let made = std::fs::read_dir(root.join("cropped")).unwrap();
+    let made: Vec<_> = made.map(|entry| entry.unwrap().path()).collect();
+    let made: Value = serde_json::from_slice(&std::fs::read(&made[0]).unwrap()).unwrap();
+    assert_eq!(made["streams"][0]["height"], 800);
+    assert_eq!(made["streams"][2]["codec_name"], "hdmv_pgs_subtitle");
+    assert_eq!(made["streams"][2]["tags"]["title"], "SDH");
+}
+
+/// G21.3: the profile's height counts for the whole picture, and a smaller source stays as it is.
+#[test]
+fn a_picture_is_scaled_and_denoised() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "\n[profile.small]\nvideo = { chunk_seconds = 5, height = 720, denoise = \"light\" }\n\
+         \n[profile.large]\nvideo = { chunk_seconds = 5, height = 2160 }\n",
+    );
+    std::fs::write(config, text).unwrap();
+    let title = |command: &[&str], profile: &str| {
+        let mut command = f.command(command);
+        command.args(["-p", profile, "-o"]).arg(root.join("made"));
+        let done = command.arg(root.join("library")).output().unwrap();
+        assert_eq!(done.status.code(), Some(0), "{}", err(&done));
+        String::from_utf8(done.stdout).unwrap()
+    };
+    let told = title(&["plan"], "small");
+    assert!(told.contains("scaled to 1280x720, denoised"), "{told}");
+    assert!(!title(&["plan"], "large").contains("scaled"));
+
+    let _daemon = f.daemon();
+    title(&["job", "add"], "small");
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let mut made = std::fs::read_dir(root.join("made")).unwrap();
+    let made = std::fs::read(made.next().unwrap().unwrap().path()).unwrap();
+    let made: Value = serde_json::from_slice(&made).unwrap();
+    assert_eq!(made["streams"][0]["height"], 720);
+}
+
+/// G15.5: a machine has its own number of encoder threads.
+#[test]
+fn a_machine_has_its_own_encoder_threads() {
+    let f = FleetFixture::new();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    // The first is `north`.
+    std::fs::write(
+        &f.hosts,
+        hosts.replacen("slots = 1\n", "slots = 1\nlp = 6\n", 1),
+    )
+    .unwrap();
+    let _daemon = f.daemon();
+    let ran = f.command(&["job", "run", "1"]).output().unwrap();
+    let told = || format!("{}{}", err(&ran), f.diagnostics());
+    assert_eq!(ran.status.code(), Some(0), "{}", told());
+    let log = f.fixture.log();
+    let encodes = || log.iter().filter(|line| line.contains(": encode"));
+    assert!(encodes().any(|line| line.starts_with("north")), "{log:?}");
+    for line in encodes() {
+        assert_eq!(
+            line.ends_with(" lp=6"),
+            line.starts_with("north"),
+            "{log:?}"
+        );
+    }
+}
+
+/// G21.5: a profile's own script filters the encoder's frames, and one that changes their number is
+/// refused before the start.
+#[test]
+fn a_script_of_the_users_own_filters_the_picture() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let script = root.join("mine.vpy");
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[profile.mine]\nvideo = {{ chunk_seconds = 5, script = {script:?} }}\n"
+    ));
+    std::fs::write(config, text).unwrap();
+    let title = |command: &[&str]| {
+        let mut command = f.command(command);
+        command.args(["-p", "mine", "-o"]).arg(root.join("made"));
+        command.arg(root.join("library")).output().unwrap()
+    };
+    let told = |done: &Output| {
+        let out = String::from_utf8_lossy(&done.stdout);
+        format!("{out}{}", err(done))
+    };
+    for (text, why) in [
+        ("clip = clip[::2]\n", "375 frames of 1920x1080"),
+        ("clip = broken\n", "name 'broken' is not defined"),
+    ] {
+        std::fs::write(&script, text).unwrap();
+        let done = title(&["plan"]);
+        assert_eq!(done.status.code(), Some(1), "{}", told(&done));
+        assert!(told(&done).contains(why), "{}", told(&done));
+    }
+    std::fs::write(&script, "clip = clip.std.Invert()  # invert\n").unwrap();
+    let done = title(&["plan"]);
+    assert!(told(&done).contains("filtered by"), "{}", told(&done));
+
+    let _daemon = f.daemon();
+    let added = title(&["job", "add"]);
+    assert!(added.status.success(), "{}", err(&added));
+    // The job has its own copy of the text.
+    std::fs::remove_file(&script).unwrap();
+    let ran = f.command(&["job", "run", "2"]).output().unwrap();
+    assert_eq!(
+        ran.status.code(),
+        Some(0),
+        "{}{}",
+        err(&ran),
+        f.diagnostics()
+    );
+    let log = f.fixture.log();
+    let count = |word: &str| log.iter().filter(|line| line.contains(word)).count();
+    assert_eq!(count("inverted"), 3, "{log:?}");
+}
+
+/// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
+/// the copy that runs. At 64 KiB a second this one would need more than a minute.
+#[test]
+fn a_running_copy_follows_a_new_bandwidth() {
+    let f = FleetFixture::empty();
+    let source = f.fixture.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    // Text that does not shrink on the way.
+    let mut word = 1_u64;
+    let noise: Vec<String> = std::iter::repeat_with(|| {
+        word = word.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        format!("{word:016x}")
+    })
+    .take(5 << 16)
+    .collect();
+    media["noise"] = json!(noise.concat());
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.fixture.add();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    std::fs::write(
+        &f.hosts,
+        text.replace("slots = 1\n", "slots = 1\nbandwidth = \"64K\"\n"),
+    )
+    .unwrap();
+    let mut coordinator = f.daemon();
+    let mut client = f
+        .command(&["job", "run", "1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let copying = || {
+        let snapshot = fleet_json(&f, &["fleet", "--json"]);
+        !f.fixture.log().iter().any(|line| line.contains("index"))
+            && snapshot["jobs"][0]["state"] != "added"
+    };
+    await_child(coordinator.0.as_mut().unwrap(), copying, || f.diagnostics());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(copying(), "the limit was not kept: {}", f.diagnostics());
+    assert_eq!(fleet_host(&f, "north")["bandwidth"], "64K");
+    let refused = f
+        .command(&["fleet", "set", "here", "bandwidth=1M"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+
+    let lifted = Instant::now();
+    let changed = fleet_json(&f, &["fleet", "set", "all", "bandwidth=off", "--json"]);
+    let north = changed["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["host"] == "north")
+        .unwrap();
+    assert_eq!(north["before"]["bandwidth"], "64K");
+    assert!(north["after"].get("bandwidth").is_none(), "{north}");
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || f.fixture.output().is_file(),
+        || f.diagnostics(),
+    );
+    assert!(lifted.elapsed() < Duration::from_secs(50));
+    assert!(client.wait().unwrap().success());
+    let north = fleet_host(&f, "north");
+    assert_eq!(north["normal_bandwidth"], "64K");
+}
+
+/// G22.1: a file that changed or went away is found, and `--decode` finds one that does not play,
+/// also when a worker is away.
+#[test]
+fn verify_finds_changed_missing_and_damaged_files() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    assert_eq!(f.fixture.job_run(&[]).status.code(), Some(0));
+    let output = f.fixture.output();
+    let down = root.join("down");
+    std::fs::create_dir(&down).unwrap();
+    std::fs::write(down.join("south"), "").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.join("tools"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let verify = |args: &[&str]| {
+        let out = f
+            .command(&[&["verify"], args].concat())
+            .env("XDIS2_FAKE_DOWN", &down)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (code, text, _) = verify(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("1 of 1 files are as they were"), "{text}");
+    let (code, text, errors) = verify(&["1", "--decode", "--json"]);
+    assert_eq!(code, Some(0), "{text}{errors}");
+    assert!(errors.contains("south takes no part"), "{errors}");
+    assert!(text.contains("played on"), "{text}");
+    assert!(f.fixture.log().iter().any(|line| line.ends_with("decode")));
+    assert_ne!(verify(&["no such title"]).0, Some(0));
+
+    // The same bytes as were published, of which the last frames do not play.
+    let whole = std::fs::read_to_string(&output).unwrap();
+    let mut media: Value = serde_json::from_str(&whole).unwrap();
+    media["streams"][0]["test_lost"] = json!(2);
+    std::fs::write(&output, media.to_string()).unwrap();
+    let (code, text, _) = verify(&[]);
+    assert!(code != Some(0) && text.contains("changed: "), "{text}");
+    let (size, hash) = xdis_pipeline::files::hash_file(&output).unwrap();
+    xdis_store::Store::open(&root.join("fleet.db"))
+        .unwrap()
+        .conn()
+        .execute(
+            "UPDATE jobs SET published_size = ?1, published_xxh3 = ?2",
+            (size as i64, hash),
+        )
+        .unwrap();
+    assert_eq!(verify(&[]).0, Some(0));
+    let (code, text, _) = verify(&["--decode"]);
+    assert!(code != Some(0) && text.contains("frames play"), "{text}");
+
+    std::fs::remove_file(&output).unwrap();
+    let (code, text, _) = verify(&[]);
+    assert!(code != Some(0) && text.contains("missing: "), "{text}");
+}
+
+/// G23.1: the coordinator copies the ledger, and a restored copy learns of what was published
+/// after it was made.
+#[test]
+fn a_restored_ledger_finds_files_published_after_the_copy() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let backups = root.join("backups");
+    let copies = || {
+        std::fs::read_dir(&backups)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "db"))
+            .count()
+    };
+    let mut coordinator = f.daemon();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || copies() == 1,
+        || f.diagnostics(),
+    );
+    let out = f.command(&["ledger", "restore"]).output().unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("stop the coordinator first")
+    );
+    coordinator.crash();
+    assert_eq!(f.fixture.job_run(&[]).status.code(), Some(0));
+
+    let out = f.command(&["ledger", "restore"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("job 1 is published"), "{text}");
+    assert_eq!(f.fixture.show()["state"], "published");
+    let out = f.command(&["verify"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    // A file that is not the published one is not taken over.
+    std::fs::write(f.fixture.output(), "something else").unwrap();
+    let out = f.command(&["ledger", "restore"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("not the file that was published"), "{text}");
+    assert_eq!(f.fixture.show()["state"], "added");
 }
 
 /// G13.3: a machine goes from "ssh works" to its place in the fleet with one command, and
@@ -3248,6 +4342,447 @@ fn one_command_adds_a_machine() {
     assert!(!add().status.success());
 }
 
+/// G18.2: from nothing but ssh and the tools to a fleet of two, by a few answers.
+#[test]
+fn setup_asks_and_makes_a_fleet() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let runtime = root.join("fake-runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::write(runtime.join("pinned"), "fixture runtime").unwrap();
+    let config = root.join("xdis2.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let tools = format!("[tools]\nruntime = {:?}\n", runtime.to_str().unwrap());
+    std::fs::write(&config, text.replace("[tools]\n", &tools)).unwrap();
+    std::fs::remove_file(&f.hosts).unwrap();
+    let setup = |args: &[&str], answers: &str| {
+        let mut child = f
+            .command(&["setup"])
+            .args(args)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It may have ended before it read them all.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), answers.as_bytes());
+        let done = child.wait_with_output().unwrap();
+        let text = String::from_utf8(done.stdout.clone()).unwrap();
+        (done.status.code(), format!("{text}{}", err(&done)))
+    };
+    // No answers, and nothing is written.
+    let (code, said) = setup(&[], "");
+    assert!(code != Some(0) && said.contains("--yes"), "{said}");
+    assert!(!f.hosts.exists());
+
+    let scratch = root.join("work").display().to_string();
+    let answers = format!("all\nmain\n99\n2\n1G\n{scratch}\n3\nsouth\n");
+    let (code, said) = setup(&[], &answers);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("a number from 1 to 32") && said.contains("cannot be the name"));
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    assert!(
+        hosts.contains("name = \"main\"") && hosts.contains("ssh = \"south\""),
+        "{hosts}"
+    );
+    let made = xdis_core::Config::load(&config).unwrap();
+    assert_eq!(made.settings(Some("default"), None).unwrap().video.crf, 18);
+    assert_eq!(made.fleet.coordinator_scratch, Some(root.join("work")));
+    let coordinator = f.daemon();
+    assert_eq!(host_names(&f), ["main", "south"]);
+    drop(coordinator);
+
+    // Again: there is nothing left to do.
+    let before = std::fs::read_to_string(&config).unwrap();
+    let (code, said) = setup(&["--yes", "south"], "");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("in the fleet already"), "{said}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&f.hosts).unwrap(), hosts);
+}
+
+/// G22.3: a file is queued once it has stopped growing, and a refused one is told once.
+#[test]
+fn a_watched_folder_queues_its_new_files() {
+    use std::os::unix::net::UnixStream;
+
+    let f = Fixture::new();
+    let root = f.root();
+    let xq_dir = root.join("xq");
+    let mut xq = DaemonProcess(Some(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "isolated_xq_daemon"])
+            .env("XDIS2_TEST_XQ_DAEMON", "1")
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .env("XDG_CONFIG_HOME", root.join("xq-config"))
+            .env("XCAL_HOSTS", root.join("hosts.toml"))
+            .env_remove("LISTEN_FDS")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || UnixStream::connect(xq_dir.join("xq.sock")).is_ok(),
+        || "xq never listened".into(),
+    );
+    let call = |args: &[&str]| {
+        let out = f
+            .command(args)
+            .env("XCAL_XQ_DIR", &xq_dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), said)
+    };
+    let incoming = root.join("incoming");
+    let settings = root.join("xdis2.toml");
+    let before = std::fs::read_to_string(&settings).unwrap();
+    let watch = |output: &Path| {
+        let text = format!(
+            "{before}\n[[watch]]\nfolder = {incoming:?}\noutput = {output:?}\nprofile = \"test\"\nqueue = \"tv\"\n"
+        );
+        std::fs::write(&settings, text).unwrap();
+    };
+    let once = |settle: &str| call(&["watch", "--once", "--settle", settle]);
+
+    let (code, said) = once("0s");
+    assert!(code != Some(0) && said.contains("[[watch]]"), "{said}");
+    watch(&root.join("out"));
+    let (code, said) = once("0s");
+    assert!(code != Some(0) && said.contains("incoming"), "{said}");
+    std::fs::create_dir(&incoming).unwrap();
+    // The jobs stay in the queue.
+    assert_eq!(call(&["queue", "new", "tv"]).0, Some(0));
+    assert_eq!(call(&["queue", "pause", "tv"]).0, Some(0));
+    watch(&incoming.join("done"));
+    let (code, said) = once("0s");
+    assert!(code != Some(0) && said.contains("encoded again"), "{said}");
+    watch(&root.join("out"));
+
+    let jobs = || {
+        let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+        store.jobs(None).unwrap()
+    };
+    let episode = incoming.join(EPISODE);
+    let media = std::fs::read(root.join("library").join(EPISODE)).unwrap();
+    std::fs::write(&episode, &media[..20]).unwrap();
+    assert_eq!(once("1h").0, Some(0));
+    // It has grown, so the time starts again.
+    std::fs::write(&episode, &media).unwrap();
+    std::fs::write(incoming.join("Broken.S01E09.mkv"), "no video").unwrap();
+    assert_eq!(once("1s").0, Some(0));
+    assert_eq!(jobs().len(), 0);
+    std::thread::sleep(Duration::from_millis(1100));
+    let (code, said) = once("1s");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Broken.S01E09.mkv was not queued"), "{said}");
+    assert_eq!(jobs().len(), 1);
+    assert_eq!(jobs()[0].queue, "tv");
+    assert_eq!(jobs()[0].title, "The Test Show");
+
+    let (code, said) = once("0s");
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    std::fs::write(incoming.join("Broken.S01E09.mkv"), "still no video").unwrap();
+    assert!(once("0s").1.contains("Broken.S01E09.mkv was not queued"));
+    assert_eq!(jobs().len(), 1);
+}
+
+/// G17.1: the schedule counts in the machine's own time zone, under a change by hand.
+#[test]
+fn a_machine_follows_its_schedule() {
+    use x_time::jiff::{ToSpan, tz::TimeZone};
+
+    let f = FleetFixture::new();
+    // Far from every machine that runs this, or not: the times are the zone's.
+    let zone = TimeZone::get("Pacific/Auckland").unwrap();
+    let now = x_time::now().with_time_zone(zone);
+    let clock = |at: x_time::jiff::Zoned| format!("{:02}:{:02}", at.hour(), at.minute());
+    let from = clock(now.checked_sub(2.hours()).unwrap());
+    // At least a minute, for a slow machine to see the first state.
+    let to = clock(now.checked_add(2.minutes()).unwrap());
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    let at = text.find("slots = 1\n").unwrap() + "slots = 1\n".len();
+    let schedule = format!(
+        "time_zone = \"Pacific/Auckland\"\nyield = true\n[[host.xdis.schedule]]\nfrom = \"{from}\"\nto = \"{to}\"\nslots = 2\n"
+    );
+    let name = text[..at].rsplit("name = \"").next().unwrap();
+    let name = name.split('"').next().unwrap().to_owned();
+    // The schedule is a table of its own, so it goes after the machine's other settings.
+    let end = text[at..].find("[[host]]").map_or(text.len(), |n| at + n);
+    let edited = format!("{}{schedule}{}", &text[..end], &text[end..]);
+    std::fs::write(&f.hosts, edited).unwrap();
+
+    let _coordinator = f.daemon();
+    let deadline = Instant::now() + PATIENCE;
+    while fleet_host(&f, &name)["online"] != true {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let host = fleet_host(&f, &name);
+    assert_eq!(host["slots"], 2, "{host}");
+    assert_eq!(host["rules"], json!({"slots": "schedule"}));
+    assert_eq!(host["next"]["text"], format!("from {to}: slots 1"));
+    let out = f.command(&["fleet"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(shown.contains("slots by schedule"), "{shown}");
+    assert!(shown.contains(&format!("from {to}: slots 1")), "{shown}");
+
+    fleet_json(&f, &["fleet", "set", &name, "slots=3", "--json"]);
+    let host = fleet_host(&f, &name);
+    assert_eq!(
+        (&host["slots"], &host["normal_slots"]),
+        (&json!(3), &json!(2))
+    );
+    assert!(
+        host.get("rules").is_none() && host.get("next").is_none(),
+        "{host}"
+    );
+    fleet_json(&f, &["fleet", "reset", &name, "--json"]);
+    assert_eq!(fleet_host(&f, &name)["rules"]["slots"], "schedule");
+
+    let deadline = Instant::now() + Duration::from_secs(120) + PATIENCE;
+    while fleet_host(&f, &name)["slots"] != 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    assert!(store.events(0, 1000).unwrap().iter().any(|event| {
+        event.kind == "setting"
+            && event.body["host"] == name.as_str()
+            && event.body["source"] == "schedule"
+            && event.body["new"] == 1
+    }));
+}
+
+/// G17.2: a machine steps back while somebody uses it, says why, and obeys `resume`.
+#[test]
+fn a_machine_steps_back_for_other_programs() {
+    let f = FleetFixture::empty();
+    let text = std::fs::read_to_string(&f.hosts).unwrap();
+    // `south` is the last one in the file.
+    let rule = "[host.xdis.busy]\nprograms = [\"blender\"]\nquiet = \"1s\"\npause = true\n";
+    std::fs::write(&f.hosts, format!("{text}{rule}")).unwrap();
+    let proc = f.fixture.root().join("proc");
+    let _coordinator = f.daemon_with(|daemon| {
+        daemon.env("XCAL_XDIS2_PROC", &proc);
+    });
+    let wait = |what: &str, met: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let fleet = fleet_json(&f, &["fleet", "--json"]);
+            if met(&fleet) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {fleet}\n{}",
+                f.diagnostics()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let south = |fleet: &Value| {
+        let hosts = fleet["hosts"].as_array().unwrap();
+        hosts.iter().find(|h| h["name"] == "south").unwrap().clone()
+    };
+    wait("a machine without /proc", &|fleet| {
+        fleet["notes"].to_string().contains("south does not say")
+    });
+    let blender = proc.join("77");
+    let start = || {
+        std::fs::create_dir_all(&blender).unwrap();
+        let stat = "77 (blender) S 1 77 77 0 -1 0 0 0 0 0 5 0 0 0 20 0 1 0";
+        std::fs::write(blender.join("stat"), stat).unwrap();
+        std::fs::write(blender.join("cmdline"), "/usr/bin/blender\0scene").unwrap();
+    };
+    start();
+    std::fs::write(proc.join("stat"), "cpu  9 0 9 9 0 0 0 0 0 0\n").unwrap();
+    wait("blender", &|fleet| south(fleet)["paused"].is_object());
+    let host = fleet_host(&f, "south");
+    assert_eq!(host["busy"], "blender is running");
+    assert!(fleet_host(&f, "north").get("paused").is_none());
+    let out = f.command(&["fleet"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        shown.contains("stepped back: blender is running"),
+        "{shown}"
+    );
+
+    fleet_json(&f, &["fleet", "resume", "south", "--json"]);
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(fleet_host(&f, "south").get("paused").is_none());
+    // After a quiet time the rule counts again.
+    std::fs::remove_dir_all(&blender).unwrap();
+    std::thread::sleep(Duration::from_secs(8));
+    start();
+    wait("blender again", &|fleet| south(fleet)["paused"].is_object());
+    std::fs::remove_dir_all(&blender).unwrap();
+    wait("quiet", &|fleet| south(fleet).get("paused").is_none());
+    let store = xdis_store::Store::open(&f.fixture.root().join("fleet.db")).unwrap();
+    let log = format!("{:?}", store.events(0, 1000).unwrap());
+    assert!(log.contains("south steps back: blender is running") && log.contains("south goes on"));
+}
+
+/// G15.4, with stand-ins for systemd and the kernel's files: running and later tasks go into the
+/// control group, and a machine whose user has none says what it does instead.
+#[test]
+fn a_machine_is_held_to_a_share_of_its_processor() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let (bin, proc, groups) = (root.join("systemd"), root.join("proc"), root.join("groups"));
+    for folder in [&bin, &proc, &groups] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(root.join("lingers"), "yes").unwrap();
+    let script = r#"#!/bin/sh
+root=$(dirname "$(dirname "$0")")
+case "$(basename "$0") $*" in
+  loginctl*) cat "$root/lingers" ;;
+  *ControlGroup*) echo /user.slice/xdis2.slice ;;
+  *CPUQuota=*%*)
+    mkdir -p "$root/groups/user.slice/xdis2.slice"
+    all="$*"
+    quota=${all##*CPUQuota=}
+    echo "${quota%\%}000 100000" > "$root/groups/user.slice/xdis2.slice/cpu.max" ;;
+  *CPUQuota=*) echo "max 100000" > "$root/groups/user.slice/xdis2.slice/cpu.max" ;;
+  busctl*StartTransientUnit*)
+    while [ "$1" != au ]; do shift; done
+    shift 2
+    while [ $# -gt 1 ]; do
+      mkdir -p "$root/proc/$1"
+      echo "0::/user.slice/xdis2.slice/one.scope" > "$root/proc/$1/cgroup"
+      shift
+    done ;;
+esac
+"#;
+    for name in ["systemctl", "busctl", "loginctl"] {
+        let program = bin.join(name);
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        await_executable(&program);
+    }
+    // G17.3: `south` says how hot it is, and `north` does not.
+    let heat = root.join("heat");
+    std::fs::write(&heat, r#"{"label":"air","value":70,"unit":"°C"}"#).unwrap();
+    let config = root.join("xdis2.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "\n[[sensor]]\nhost = \"south\"\ncommand = [\"cat\", {heat:?}]\n"
+    ));
+    std::fs::write(&config, text).unwrap();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let hosts = hosts.replace("slots = 1\n", "slots = 1\nmax_temp = 80\n");
+    std::fs::write(&f.hosts, hosts).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let _coordinator = f.daemon_with(|daemon| {
+        daemon
+            .env("XCAL_XDIS2_PROC", &proc)
+            .env("XCAL_XDIS2_CGROUP", &groups)
+            .env("XDIS2_FAKE_DELAY", "3")
+            .env("PATH", format!("{}:{path}", bin.display()));
+    });
+    let wait = |met: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let north = fleet_host(&f, "north");
+            if met(&north) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{north}\n{}", f.diagnostics());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let held = || std::fs::read_dir(&proc).unwrap().count();
+    wait(&|north| north["online"] == true);
+    // It takes the three chunks one after the other.
+    fleet_json(&f, &["fleet", "drain", "south", "here", "--json"]);
+    let added = f
+        .command(&["job", "add", "-p", "test", "-o"])
+        .arg(root.join("out"))
+        .arg(root.join("library"))
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{}", err(&added));
+    let mut client = f.command(&["job", "run", "1"]);
+    let mut client = client
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait(&|north| north["running"].as_u64() > Some(0));
+    assert_eq!(held(), 0);
+
+    fleet_json(&f, &["fleet", "set", "north", "cpu=50%", "--json"]);
+    wait(&|north| north["share"]["by"] == "control group");
+    // The one that tries it, and the tasks that ran already.
+    let before = held();
+    assert!(before >= 2, "{before}");
+    let threads = std::thread::available_parallelism().unwrap().get();
+    let limit = std::fs::read_to_string(groups.join("user.slice/xdis2.slice/cpu.max")).unwrap();
+    assert_eq!(limit, format!("{}000 100000\n", threads * 50));
+    let out = f.command(&["fleet"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        shown.contains("cpu 50% by control group (normally 100%)"),
+        "{shown}"
+    );
+    wait(&|_| held() > before);
+
+    // A slow machine may miss a reading, so south's can come late.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let notes = fleet_json(&f, &["fleet", "--json"])["notes"].to_string();
+        if notes.contains("north reports no temperature") && !notes.contains("south reports") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{notes}\n{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::fs::write(&heat, r#"{"label":"air","value":99,"unit":"°C"}"#).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    let south = loop {
+        let south = fleet_host(&f, "south");
+        if south["cpu"].is_number() {
+            break south;
+        }
+        assert!(Instant::now() < deadline, "{south}\n{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(south["cpu"].as_u64() < Some(100), "{south}");
+    assert_eq!(south["rules"]["cpu"], "heat and power");
+    let held = south["held"].as_str().unwrap();
+    assert!(held.contains("80 °C is the most"), "{held}");
+    // Nobody measures it any more.
+    std::fs::remove_file(&heat).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while fleet_host(&f, "south")["cpu"].is_number() {
+        assert!(Instant::now() < deadline, "{}", f.diagnostics());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    fleet_json(&f, &["fleet", "reset", "north", "--json"]);
+    wait(&|north| north.get("share").is_none() && north.get("cpu").is_none());
+    let limit = std::fs::read_to_string(groups.join("user.slice/xdis2.slice/cpu.max")).unwrap();
+    assert_eq!(limit, "max 100000\n");
+
+    std::fs::write(root.join("lingers"), "no").unwrap();
+    fleet_json(&f, &["fleet", "set", "north", "cpu=50%", "--json"]);
+    if cfg!(target_os = "linux") {
+        wait(&|north| {
+            north["share"]["why"]
+                .as_str()
+                .is_some_and(|why| why.contains("enable-linger"))
+        });
+    } else {
+        // Nothing holds tasks to some of the cores here.
+        wait(&|north| north.get("cpu").is_none());
+    }
+    client.kill().unwrap();
+    client.wait().unwrap();
+}
+
 /// The same program as another build: with another hash, and it still runs.
 fn other_build(to: &Path) {
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -3295,10 +4830,11 @@ fn an_upgrade_replaces_the_program_under_a_running_chunk() {
     );
     let task = running_on(&f, "north").unwrap();
     let notes = || fleet_json(&f, &["fleet", "--json"])["notes"].to_string();
-    assert!(
-        notes().contains("runs on north; `xdis2 fleet upgrade`"),
-        "{}",
-        notes()
+    // It needs what both machines say of themselves, and one of them may still be connecting.
+    await_child(
+        daemon,
+        || notes().contains("runs on north; `xdis2 fleet upgrade`"),
+        || format!("{}\n{}", notes(), f.diagnostics()),
     );
 
     let upgrade = |args: &[&str]| {
@@ -3339,8 +4875,11 @@ fn an_upgrade_replaces_the_program_under_a_running_chunk() {
 fn one_host_indexes_and_the_other_copies_it() {
     let f = FleetFixture::new();
     let root = f.fixture.root();
+    let hold = root.join("release");
     let mut coordinator = f.daemon_with(|daemon| {
-        daemon.env("XDIS2_FAKE_INDEX_DELAY", "1");
+        daemon
+            .env("XDIS2_FAKE_INDEX_DELAY", "1")
+            .env("XDIS2_FAKE_HOLD", &hold);
     });
     let client = f
         .command(&["job", "run", "1"])
@@ -3348,6 +4887,7 @@ fn one_host_indexes_and_the_other_copies_it() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    release_when_both_encode(&f, &hold, coordinator.0.as_mut().unwrap());
     await_child(
         coordinator.0.as_mut().unwrap(),
         || f.fixture.output().is_file(),
@@ -3364,7 +4904,12 @@ fn one_host_indexes_and_the_other_copies_it() {
         .filter(|task| task.kind == xdis_core::TaskKind::Encode)
         .filter_map(|task| task.host.clone())
         .collect();
-    assert_eq!(hosts.len(), 2, "both hosts encoded from one index");
+    assert_eq!(
+        hosts.len(),
+        2,
+        "both hosts encoded from one index: {}",
+        f.diagnostics()
+    );
     let copies: Vec<_> = store
         .events(0, 500)
         .unwrap()
@@ -4242,18 +5787,30 @@ fn a_checked_piece_outlives_a_coordinator_restart() {
             (task.state == xdis_core::TaskState::Planned).then_some(piece.task)
         })
     };
-    let mut first = f.daemon();
+    // While both machines are held in an encode, the piece of the third chunk has to wait.
+    let hold = root.join("release");
+    let start = || {
+        f.daemon_with(|daemon| {
+            daemon.env("XDIS2_FAKE_HOLD", &hold);
+        })
+    };
+    let mut first = start();
     let mut client = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    await_child(&mut client, || waiting().is_some(), || f.diagnostics());
+    let both = || {
+        let encodes = f.fixture.log();
+        encodes.iter().filter(|l| l.contains(": encode ")).count() == 2 && waiting().is_some()
+    };
+    await_child(&mut client, both, || f.diagnostics());
     let kept = waiting().unwrap();
     first.crash();
     let _ = client.wait();
 
-    let mut restarted = f.daemon();
+    let mut restarted = start();
+    std::fs::write(&hold, "").unwrap();
     run_fleet_job(&f, &mut restarted);
     let store = xdis_store::Store::open(&db).unwrap();
     let chunk = store.task(kept).unwrap().ordinal;
@@ -4513,4 +6070,371 @@ fn piece_from(f: &Fixture, piece: &Path, fp: &Path) -> Output {
         ],
         &[],
     )
+}
+
+/// Its own xq for one stand-in machine.
+fn xq_at(root: &Path, dir: &Path) -> DaemonProcess {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "isolated_xq_daemon"])
+        .env("XDIS2_TEST_XQ_DAEMON", "1")
+        .env("XCAL_XQ_DIR", dir)
+        .env("XDG_CONFIG_HOME", root.join("xq-config"))
+        .env("XCAL_HOSTS", root.join("hosts.toml"))
+        .env_remove("LISTEN_FDS")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut xq = DaemonProcess(Some(child));
+    await_child(
+        xq.0.as_mut().unwrap(),
+        || std::os::unix::net::UnixStream::connect(dir.join("xq.sock")).is_ok(),
+        || "xq never listened".into(),
+    );
+    xq
+}
+
+/// A coordinator that no child process of the test stands for ends with this.
+struct StopCoordinator(PathBuf);
+impl Drop for StopCoordinator {
+    fn drop(&mut self) {
+        use std::io::{BufRead, Write};
+        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&self.0) {
+            use xdis_wire::FleetRequest;
+            let version = xdis_wire::VERSION;
+            for request in [FleetRequest::Hello { version }, FleetRequest::HandOver] {
+                let request = serde_json::to_string(&request).unwrap();
+                let _ = writeln!(stream, "{request}");
+            }
+            let _ = std::io::BufReader::new(stream).lines().nth(1);
+        }
+    }
+}
+
+/// G23.2: north takes the ledger, the checked chunks and the queue from "here", while the last
+/// chunk is encoded; no chunk is encoded twice, and "here" does nothing more.
+#[test]
+fn the_coordinator_moves_to_another_machine_while_a_chunk_runs() {
+    let f = FleetFixture::empty();
+    let root = f.fixture.root();
+    let program = env!("CARGO_BIN_EXE_xdis2");
+    let north = root.join("north-home");
+    std::fs::create_dir_all(&north).unwrap();
+    let settings = std::fs::read_to_string(root.join("xdis2.toml")).unwrap();
+    let with = |scratch: &Path| format!("{settings}\n[fleet]\ncoordinator_scratch = {scratch:?}\n");
+    std::fs::write(root.join("xdis2.toml"), with(&root.join("fleet-scratch"))).unwrap();
+    std::fs::write(north.join("xdis2.toml"), with(&north.join("elsewhere"))).unwrap();
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let local = "[[host]]\nname = \"here\"\nroles = [\"xdis\"]\n";
+    let there = hosts
+        .replace(
+            local,
+            &format!(
+                "[[host]]\nname = \"here\"\nssh = \"here\"\nroles = [\"xdis\"]\n[host.xdis]\n\
+                 scratch = {:?}\nslots = 1\nagent = {program:?}\nxs = {program:?}\n",
+                root.join("fleet-scratch")
+            ),
+        )
+        .replace("ssh = \"north\"\n", "");
+    assert_ne!(there, hosts);
+    std::fs::write(north.join("hosts.toml"), there).unwrap();
+    // North's own xdis2 has its own files; as an agent it gets everything from the coordinator.
+    let own = north.join("xdis2");
+    let quoted = |name: &str| format!("'{}'", north.join(name).display());
+    std::fs::write(
+        &own,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = agent ] || [ \"$1\" = serve ]; then exec '{program}' \"$@\"; fi\n\
+             export XCAL_HOSTS={} XCAL_XQ_DIR={}\n\
+             set -- --config {} --db {} --socket {} \"$@\"\n\
+             case \"$*\" in *'coordinator take') ;; *) exec '{program}' \"$@\";; esac\n\
+             if [ -e {} ]; then exit 255; fi\n\
+             '{program}' \"$@\" > {}\n\
+             exit 255\n",
+            quoted("hosts.toml"),
+            quoted("xq"),
+            quoted("xdis2.toml"),
+            quoted("fleet.db"),
+            quoted("sock/xdis2.sock"),
+            quoted("away"),
+            quoted("answer"),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+    await_executable(&own);
+    let (before, after) = hosts.split_once("name = \"north\"").unwrap();
+    let after = after.replacen(
+        &format!("agent = {program:?}"),
+        &format!("agent = {own:?}"),
+        1,
+    );
+    std::fs::write(&f.hosts, format!("{before}name = \"north\"{after}")).unwrap();
+
+    let _coordinators = [
+        StopCoordinator(root.join("sock/xdis2.sock")),
+        StopCoordinator(north.join("sock/xdis2.sock")),
+    ];
+    let _here_xq = xq_at(root, &root.join("xq"));
+    let _north_xq = xq_at(root, &north.join("xq"));
+    let hold = root.join("release");
+    let set = |command: &mut Command| {
+        command
+            .env("XCAL_XQ_DIR", root.join("xq"))
+            .env("XDIS2_FAKE_HOLD", &hold)
+            .env("XDIS2_FAKE_HOLD_ONLY", "00002")
+            .env("XDIS2_FAKE_DELAY", "0.1");
+    };
+    let call = |args: &[&str]| {
+        let mut command = f.command(args);
+        set(&mut command);
+        let out = command.output().unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        eprintln!("$ xdis2 {}\n{said}", args.join(" "));
+        (out.status.success(), said)
+    };
+    let mut daemon = f.daemon_with(set);
+    let library = root.join("library");
+    let out = root.join("out");
+    let (library, out) = (library.to_str().unwrap(), out.to_str().unwrap());
+    let (added, said) = call(&["add", library, "-o", out, "-p", "test", "-q", "tv"]);
+    assert!(added, "{said}");
+    let chunks = |state: xdis_core::TaskState| {
+        let store = xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
+        let tasks = store.tasks(1).unwrap();
+        tasks
+            .iter()
+            .filter(|t| t.kind == xdis_core::TaskKind::Encode && t.state == state)
+            .count()
+    };
+    let encodes = || {
+        let log = f.fixture.log();
+        let mut encodes: Vec<_> = log
+            .iter()
+            .filter_map(|line| line.split_once("encode "))
+            .map(|(_, rest)| rest.to_owned())
+            .collect();
+        encodes.sort();
+        encodes
+    };
+    await_child(
+        daemon.0.as_mut().unwrap(),
+        || chunks(xdis_core::TaskState::Verified) == 2 && encodes().len() == 3,
+        || f.diagnostics(),
+    );
+
+    let (could, said) = call(&["coordinator", "move", "north"]);
+    assert!(!could && said.contains("coordinator_scratch"), "{said}");
+    std::fs::write(north.join("xdis2.toml"), with(&root.join("north"))).unwrap();
+    let (could, said) = call(&["coordinator", "move", "north", "--check"]);
+    assert!(could && said.contains("1 unfinished jobs"), "{said}");
+    assert!(daemon.0.as_mut().unwrap().try_wait().unwrap().is_none());
+    // The connection breaks before north has taken anything: all stays as it was.
+    std::fs::write(north.join("away"), "").unwrap();
+    let (moved, said) = call(&["coordinator", "move", "north"]);
+    assert!(
+        !moved && said.contains("stays here, and runs again"),
+        "{said}"
+    );
+    assert!(daemon.0.as_mut().unwrap().wait().unwrap().success());
+    assert!(call(&["job", "list"]).0);
+    assert!(!north.join("fleet.db").exists());
+    std::fs::remove_file(north.join("away")).unwrap();
+    // This time it breaks after that, so the answer is lost and is asked for again.
+    let (moved, said) = call(&["coordinator", "move", "north"]);
+    assert!(moved, "{said}\n{}", f.diagnostics());
+    assert!(said.contains("north is the coordinator now"), "{said}");
+    let answer = std::fs::read_to_string(north.join("answer")).unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["taken"], true);
+    assert_eq!(answer["notes"], json!([]));
+
+    // Neither a job nor a coordinator starts here again.
+    let (opened, said) = call(&["job", "list"]);
+    assert!(!opened && said.contains("north"), "{said}");
+    let (opened, said) = call(&["ledger", "restore"]);
+    assert!(!opened && said.contains("north"), "{said}");
+    let (kept, said) = call(&["coordinator", "keep", "--force"]);
+    assert!(!kept && said.contains("north has the ledger"), "{said}");
+    // Saying it again only says that it is done.
+    let (moved, said) = call(&["coordinator", "move", "north"]);
+    assert!(
+        moved && said.contains("north is the coordinator now"),
+        "{said}"
+    );
+
+    std::fs::write(&hold, "").unwrap();
+    let ledger = || xdis_store::Store::open_read_only(&north.join("fleet.db")).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while ledger().job(1).unwrap().state != xdis_core::JobState::Published {
+        assert!(
+            Instant::now() < deadline,
+            "{:?}\n{:?}\n{:?}",
+            ledger().job(1).unwrap(),
+            ledger().tasks(1).unwrap(),
+            f.fixture.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(f.fixture.output().is_file());
+    assert_eq!(encodes().len(), 3, "{:?}", f.fixture.log());
+    assert!(ledger().job(1).unwrap().xq_id.is_some());
+}
+
+/// G25.3: the coordinator sends a source to north only, and south copies it from there. When
+/// south cannot reach north, it comes from the coordinator after all.
+#[test]
+fn a_worker_copies_the_source_from_another_worker() {
+    for (address, reached) in [("north", true), ("gone", false)] {
+        let f = FleetFixture::new();
+        let root = f.fixture.root();
+        let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+        let north = "ssh = \"north\"\nroles = [\"xdis\"]\n[host.xdis]\n";
+        assert!(hosts.contains(north));
+        let named = format!("{north}peer = {address:?}\n");
+        std::fs::write(&f.hosts, hosts.replace(north, &named)).unwrap();
+        let down = root.join("down");
+        std::fs::create_dir(&down).unwrap();
+        std::fs::write(down.join("gone"), "").unwrap();
+        // South comes when north has the source; else it may be the first to get it.
+        std::fs::write(down.join("south"), "").unwrap();
+        let hold = root.join("release");
+        let mut coordinator = f.daemon_with(|daemon| {
+            daemon
+                .env("XDIS2_FAKE_HOLD", &hold)
+                .env("XDIS2_FAKE_DOWN", &down);
+        });
+        let mut client = f
+            .command(&["job", "run", "1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let db = root.join("fleet.db");
+        let north_has_it = || {
+            xdis_store::Store::open_read_only(&db)
+                .and_then(|store| store.sources())
+                .is_ok_and(|rows| rows.iter().any(|row| row.host == "north"))
+        };
+        await_child(&mut client, north_has_it, || f.diagnostics());
+        std::fs::remove_file(down.join("south")).unwrap();
+        release_when_both_encode(&f, &hold, &mut client);
+        let published = || f.fixture.output().is_file();
+        await_child(coordinator.0.as_mut().unwrap(), published, || {
+            f.diagnostics()
+        });
+        assert!(client.wait().unwrap().success());
+        let store = xdis_store::Store::open_read_only(&db).unwrap();
+        let mut pushes: Vec<_> = store
+            .events(0, 1_000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == "transfer" && event.body["direction"] == "push")
+            .map(|event| {
+                let text = |name: &str| event.body[name].as_str().map(str::to_owned);
+                (text("host").unwrap(), text("from"), text("error"))
+            })
+            .collect();
+        pushes.sort();
+        let push = |host: &str, from: Option<&str>| (host.to_owned(), from.map(Into::into), None);
+        if reached {
+            assert_eq!(pushes, [push("north", None), push("south", Some("north"))]);
+        } else {
+            assert_eq!(pushes.len(), 3, "{pushes:?}");
+            assert!(pushes.contains(&push("north", None)) && pushes.contains(&push("south", None)));
+            let failed = pushes.iter().find_map(|(host, _, error)| {
+                let error = error.as_ref()?;
+                (host == "south").then_some(error)
+            });
+            assert!(failed.unwrap().contains("from north"), "{pushes:?}");
+        }
+    }
+}
+
+/// G22.4: two discs' `title_tNN.mkv` files get their episodes from the database's list.
+#[test]
+fn files_of_a_disc_are_named_from_a_list_of_episodes() {
+    use std::io::{BufRead, Write};
+
+    let f = Fixture::new();
+    let root = f.root();
+    let media: Value =
+        serde_json::from_slice(&std::fs::read(root.join("library").join(EPISODE)).unwrap())
+            .unwrap();
+    for (disc, file, minutes) in [
+        ("d1", "title_t00.mkv", 95.5),
+        ("d1", "title_t01.mkv", 47.0),
+        ("d1", "title_t02.mkv", 48.5),
+        ("d2", "title_t00.mkv", 6.0),
+        ("d2", "title_t01.mkv", 47.5),
+    ] {
+        let mut media = media.clone();
+        media["duration"] = json!(minutes * 60.0);
+        std::fs::create_dir_all(root.join(disc)).unwrap();
+        std::fs::write(root.join(disc).join(file), media.to_string()).unwrap();
+    }
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let asked = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+        let request = lines.next().unwrap().unwrap();
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        let episode = |season: u32, number: Value, name: &str| json!({"season": season, "number": number, "name": name, "runtime": 60});
+        let body =
+            json!({"name": "The Other Show", "premiered": "2008-01-20", "_embedded": {"episodes": [
+                episode(1, json!(1), "Not This One"), episode(2, json!(4), "Down"),
+                episode(2, json!(5), "What's Next?"), episode(2, Value::Null, "A Special"),
+                episode(2, json!(6), "Peekaboo"), episode(2, json!(7), "Later"),
+            ]}})
+            .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        request
+    });
+    let recipe = root.join("other.toml");
+    let names = |extra: &[&str]| {
+        let mut command = f.command(&["names", "--show", "the other show", "--season", "2"]);
+        command.args(["--from", "4", "-p", "test", "--database", &address, "-o"]);
+        command.arg(root.join("out")).arg("--recipe").arg(&recipe);
+        command.arg(root.join("d1")).arg(root.join("d2"));
+        command.args(extra).stdin(Stdio::null()).output().unwrap()
+    };
+    let out = names(&["--yes"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = asked.join().unwrap();
+    assert!(
+        request.starts_with("GET /singlesearch/shows?q=the+other+show&embed=episodes "),
+        "{request}"
+    );
+    for line in [
+        "d1/title_t01.mkv  0:47  S02E04 Down",
+        "title_t02.mkv  0:49  S02E05 What's Next?",
+        "d2/title_t01.mkv  0:48  S02E06 Peekaboo",
+        "d2/title_t00.mkv  0:06  left out",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+
+    let text = std::fs::read_to_string(&recipe).unwrap();
+    let template = "output_name = \"{title}.S{season:02}E{episode:02}.{episode_name}.mkv\"\n";
+    std::fs::write(&recipe, format!("{template}{text}")).unwrap();
+    let plan = f.run(&["plan", "--json", recipe.to_str().unwrap()], &[]);
+    let plan = String::from_utf8_lossy(&plan.stdout).into_owned();
+    for name in ["E04.Down", "E05.Whats.Next", "E06.Peekaboo"] {
+        let name = format!("The.Other.Show.S02{name}.mkv");
+        assert!(plan.contains(&name), "{name}\n{plan}");
+    }
 }

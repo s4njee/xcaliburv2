@@ -23,7 +23,7 @@ impl LeaveLock {
         self.active = None;
         self.deadline = lock.then(|| match reason {
             SessionEnd::Stopped | SessionEnd::Shutdown => now,
-            SessionEnd::Disconnected | SessionEnd::Replaced => now + GRACE,
+            SessionEnd::Disconnected | SessionEnd::Lost | SessionEnd::Replaced => now + GRACE,
         });
     }
 
@@ -126,5 +126,8 @@ mod tests {
         lock.ended(4, SessionEnd::Disconnected, now);
         assert!(lock.take_due(now + GRACE));
         assert_eq!(lock.deadline(), None);
+        lock.started(5, true);
+        lock.ended(5, SessionEnd::Lost, now);
+        assert_eq!(lock.deadline(), Some(now + GRACE));
     }
 }

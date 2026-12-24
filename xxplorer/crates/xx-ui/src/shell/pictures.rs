@@ -153,7 +153,7 @@ impl Shell {
     /// The pages follow the order on screen, which the selection comes in.
     fn make_pdf(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let here = self.location.clone();
-        let folder = here.clone();
+        let folder = self.folder_of(paths.iter().map(PathBuf::as_path));
         self.status_notice("Creating a PDF…".into(), cx);
         let task = cx.background_spawn(async move {
             let output = tempfile::Builder::new().suffix(".pdf").tempfile()?;

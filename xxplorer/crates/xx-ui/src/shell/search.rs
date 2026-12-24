@@ -60,6 +60,7 @@ pub(super) enum SearchScope {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Picks {
     contents: Option<bool>,
+    archives: Option<bool>,
     hidden: Option<SearchHidden>,
     /// Pass over the names in Settings.
     exclude: Option<bool>,
@@ -93,6 +94,8 @@ pub(super) struct Smart {
 enum Found {
     Source(Source),
     Batch(Vec<Entry>),
+    /// Archives in the next batch, and what matched in them.
+    Inside(Vec<(std::path::PathBuf, xx_search::Inside)>),
 }
 
 /// A running or finished search of the current folder, or a Recent view.
@@ -105,6 +108,8 @@ pub(super) struct SearchRun {
     /// Set when the walk ends: what it saw and how long it took.
     pub finished: Option<(xx_search::Stats, Duration)>,
     pub source: Source,
+    /// What was found in the archives among the results (S35).
+    pub inside: std::collections::HashMap<std::path::PathBuf, xx_search::Inside>,
     /// The Smart Folder being shown, if it is one.
     pub smart: Option<Smart>,
 }
@@ -121,6 +126,20 @@ impl Shell {
 
     fn searches_contents(&self, cx: &gpui::App) -> bool {
         (self.search_picks.contents).unwrap_or(crate::settings::general(cx).search_contents)
+    }
+
+    /// Names inside archives too (S35). Spotlight, which looks on This Mac, doesn't know them.
+    fn searches_archives(&self, cx: &gpui::App) -> bool {
+        (self.search_picks.archives).unwrap_or(crate::settings::general(cx).search_archives)
+    }
+
+    fn can_search_archives(&self, cx: &gpui::App) -> bool {
+        !crate::words::MAC || self.scope(cx) == SearchScope::Folder
+    }
+
+    /// What was found in the archive at `path`, if that is why it is a result.
+    pub(super) fn found_inside(&self, path: &std::path::Path) -> Option<&xx_search::Inside> {
+        self.searching.as_ref()?.inside.get(path)
     }
 
     fn hidden_choice(&self, cx: &gpui::App) -> SearchHidden {
@@ -144,6 +163,13 @@ impl Shell {
 
     /// The folder a search is saved with: `/` for This Mac.
     pub(super) fn saved_search_folder(&self, cx: &gpui::App) -> std::path::PathBuf {
+        // V12: where `in:` looks, or the saved search would look somewhere else.
+        if let Some(folder) = (self.searching.as_ref())
+            .and_then(|run| xx_search::Query::parse(&run.text, &xx_search::now()).ok())
+            .and_then(|query| query.below().map(std::path::Path::to_path_buf))
+        {
+            return folder;
+        }
         match self.scope(cx) {
             SearchScope::Folder => self.location.clone(),
             SearchScope::Mac if crate::words::MAC => std::path::PathBuf::from("/"),
@@ -168,6 +194,9 @@ impl Shell {
             "Look inside files too",
             self.searches_contents(cx),
         ));
+        let archives = self.can_search_archives(cx);
+        let on = archives && self.searches_archives(cx);
+        items.push(item("archives", "Look inside archives too", on).disabled(!archives));
         items.push(MenuItem::separator());
         let hidden = self.hidden_choice(cx);
         for (choice, label) in [
@@ -198,10 +227,12 @@ impl Shell {
     /// A pick from the options menu: it holds for this pane, and the search runs again.
     pub(super) fn pick_search_option(&mut self, pick: &str, cx: &mut Context<Self>) {
         let contents = !self.searches_contents(cx);
+        let archives = !self.searches_archives(cx);
         match pick {
             "here" => return self.set_search_scope(SearchScope::Folder, cx),
             "everywhere" => return self.set_search_scope(SearchScope::Mac, cx),
             "contents" => self.search_picks.contents = Some(contents),
+            "archives" => self.search_picks.archives = Some(archives),
             "exclude" => {
                 let on = self.search_picks.exclude != Some(false);
                 self.search_picks.exclude = Some(!on);
@@ -319,7 +350,10 @@ impl Shell {
         } else if wide {
             xx_desktop::xdg::home()
         } else {
-            self.location.clone()
+            // `in:` with a path looks there, wherever this folder is.
+            query
+                .below()
+                .map_or_else(|| self.location.clone(), std::path::Path::to_path_buf)
         };
         self.run_search(
             text,
@@ -360,6 +394,12 @@ impl Shell {
             // Spotlight doesn't know every hidden file, so This Mac is searched without them.
             hidden: self.searches_hidden(cx) && !matches!(job, Job::Typed { mac_wide: true, .. }),
             exclude: xx_core::hidden::NameGlobs::new(&self.search_excludes(cx)),
+            archives: (self.searches_archives(cx)
+                && !matches!(job, Job::Typed { mac_wide: true, .. }))
+            .then(|| xx_search::Archives {
+                zip_charset: crate::settings::archives(cx).zip_encoding,
+                ..xx_search::Archives::new(xx_ops::archive::is_extractable_name)
+            }),
             ..xx_search::Options::default()
         };
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
@@ -456,6 +496,13 @@ impl Shell {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .extend(hits.iter().map(|hit| hit.path.clone()));
+                let inside: Vec<_> = hits
+                    .iter()
+                    .filter_map(|hit| Some((hit.path.clone(), hit.inside.clone()?)))
+                    .collect();
+                if !inside.is_empty() {
+                    let _ = tx.send_blocking(Found::Inside(inside));
+                }
                 let batch: Vec<Entry> = hits
                     .iter()
                     .filter_map(|hit| xx_core::fs::stat_entry(&hit.path))
@@ -504,6 +551,11 @@ impl Shell {
                             Found::Source(source) => {
                                 if let Some(run) = &mut this.searching {
                                     run.source = source;
+                                }
+                            }
+                            Found::Inside(inside) => {
+                                if let Some(run) = &mut this.searching {
+                                    run.inside.extend(inside);
                                 }
                             }
                             Found::Batch(batch) => {
@@ -674,6 +726,7 @@ impl Shell {
             started: Instant::now(),
             finished: None,
             source: Source::Pending,
+            inside: Default::default(),
             smart: None,
         });
         (self.generation, cancel)

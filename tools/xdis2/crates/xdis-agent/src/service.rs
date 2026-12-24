@@ -1,6 +1,7 @@
 //! One agent session over stdio, with detached workers and a durable lease inventory in scratch.
 //! The same service runs over SSH and under a local coordinator with ordinary pipes.
 
+mod others;
 mod registry;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::quota;
 use nix::sys::signal::Signal as UnixSignal;
 use nix::sys::statvfs::statvfs;
 use nix::unistd::setsid;
@@ -19,13 +21,15 @@ use xdis_pipeline::{files, probe};
 use xdis_sched::{Memory, RESERVATION_WINDOW};
 use xdis_wire::{
     AgentFacts, AgentReply, AgentRequest, AgentStats, Assignment, Lease, LeaseReport, LeaseState,
-    Limits, Manifest, MuxInput, Progress, Signal, VERSION,
+    Limits, Manifest, MuxInput, PeerCopy, Progress, Share, Signal, VERSION,
 };
 
 use crate::{Agent, CancelToken, Task, TaskError, check_failed, mem_available_mib, system};
 use registry::{Process, Record, Registry, now_ms, read_json, write_json};
 
 pub mod sensors;
+
+use xs_engine::api::{Cancel, Transfer};
 
 const POLL: Duration = Duration::from_millis(500);
 
@@ -82,11 +86,29 @@ pub fn serve(
     let (verified, checks) = mpsc::channel();
     let mut checking = 0;
     let (collected, collections) = mpsc::channel();
+    // One copy from another worker at a time; they may take long.
+    let (fetch, fetches) = mpsc::channel::<(String, Manifest, PeerCopy)>();
+    let (fetched, arrivals) = mpsc::channel();
+    let layout = agent.layout.clone();
+    std::thread::spawn(move || {
+        for (key, manifest, peer) in fetches {
+            let error = fetch_source(&layout, &key, &manifest, &peer)
+                .err()
+                .map(|error| error.to_string());
+            if fetched
+                .send(AgentReply::SourceChecked { key, error })
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
     let mut importing = BTreeSet::<Lease>::new();
     let mut last_stats = None;
     let mut sampler = HostSampler::new("/");
     let mut limited = Limited::default();
     let mut sensors = sensors::Sampler::default();
+    let mut others = others::Sampler::default();
     let mut next_poll = Instant::now();
     let mut progress = BTreeMap::new();
     loop {
@@ -144,6 +166,13 @@ pub fn serve(
                     let _ = output.send(AgentReply::PieceChecked { key, chunk, error });
                 });
             }
+            Ok(Ok(Some(AgentRequest::FetchSource {
+                key,
+                manifest,
+                peer,
+            }))) => {
+                let _ = fetch.send((key, manifest, peer));
+            }
             Ok(Ok(Some(
                 request @ (AgentRequest::VerifySource { .. } | AgentRequest::ImportSource { .. }),
             ))) if checking < 2 => {
@@ -195,6 +224,9 @@ pub fn serve(
             checking -= 1;
             xdis_wire::write(&mut output, &result)?;
         }
+        while let Ok(result) = arrivals.try_recv() {
+            xdis_wire::write(&mut output, &result)?;
+        }
         while let Ok((lease, error)) = collections.try_recv() {
             importing.remove(&lease);
             xdis_wire::write(&mut output, &AgentReply::Collected { lease, error })?;
@@ -236,11 +268,25 @@ pub fn serve(
                     .map(|stats| Box::new(limited.show(&registry, stats))),
                 gpus: sampler.gpus(),
                 sensors: sensors.sample(),
+                others: registry.limits()?.others.and_then(|names| {
+                    let sessions = sessions(&registry).ok()?;
+                    others.sample(&sessions, &names)
+                }),
             };
             xdis_wire::write(&mut output, &AgentReply::Stats { stats })?;
             last_stats = Some(Instant::now());
         }
     }
+}
+
+/// The sessions of the running tasks.
+fn sessions(registry: &Registry) -> io::Result<BTreeSet<i32>> {
+    registry.update(|records| {
+        let running = records
+            .iter()
+            .filter(|record| record.state == LeaseState::Running);
+        Ok(running.map(|record| record.process.pid).collect())
+    })
 }
 
 /// The CPUs that tasks are limited to, for the host's stats.
@@ -331,7 +377,7 @@ fn handle(
             Ok(reply(lease, record.state.clone()))
         }),
         AgentRequest::SetLimits { limits } => Ok(match apply_limits(registry, limits) {
-            Ok((cpus, lagging)) => AgentReply::LimitsSet { cpus, lagging },
+            Ok(applied) => applied,
             Err(error) => AgentReply::LimitsRejected {
                 message: error.to_string(),
             },
@@ -374,12 +420,12 @@ fn handle(
                 .map(|error| error.to_string());
             Ok(AgentReply::PieceDropped { key, chunk, error })
         }
-        AgentRequest::VerifySource { key, .. } | AgentRequest::ImportSource { key, .. } => {
-            Ok(AgentReply::SourceChecked {
-                key,
-                error: Some("two source checks are already running".into()),
-            })
-        }
+        AgentRequest::FetchSource { key, .. }
+        | AgentRequest::VerifySource { key, .. }
+        | AgentRequest::ImportSource { key, .. } => Ok(AgentReply::SourceChecked {
+            key,
+            error: Some("two source checks are already running".into()),
+        }),
         AgentRequest::EvictSource { key, staged } => {
             let error = registry
                 .update(|records| {
@@ -554,6 +600,40 @@ fn collect(
         files::remove_durably(&upload)?;
     }
     Ok(())
+}
+
+fn fetch_source(
+    layout: &xdis_pipeline::Layout,
+    key: &str,
+    manifest: &Manifest,
+    peer: &PeerCopy,
+) -> io::Result<()> {
+    if manifest.path != source_path(layout, key)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid staged source path",
+        ));
+    }
+    let mut from = std::ffi::OsString::from(format!("{}:", peer.address));
+    from.push(&peer.path);
+    // Nobody can answer a question here, and a peer that is gone must not hold the source up.
+    let mut shell = x_hosts::ssh::sh_quote_os(x_hosts::ssh::program().as_os_str());
+    shell.push(" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15");
+    let mut transfer = Transfer::new(from, &manifest.path)
+        .arg("--no-fallback")
+        .arg("--partial")
+        .arg("--checksum")
+        .arg("-t")
+        .rsh(shell)
+        .rsync_path(&peer.program);
+    if peer.limit > 0 {
+        transfer = transfer.arg(format!("--bwlimit={}b", peer.limit));
+    }
+    let report = transfer.run(&Cancel::new(), |_| {});
+    if !report.success() {
+        return Err(io::Error::other(report.describe()));
+    }
+    check_staged(layout, key, manifest, None)
 }
 
 fn check_staged(
@@ -780,9 +860,9 @@ fn assign(
     })
 }
 
-/// Keeps the limits for tasks to come and applies them to the running ones. Returns the CPUs that
-/// were chosen, and whether running tasks keep a low priority that cannot be raised.
-fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<Vec<u16>>, bool)> {
+/// Keeps the limits for tasks to come and applies them to the running ones. The answer has the CPUs
+/// that were chosen, and whether running tasks keep a low priority that cannot be raised.
+fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<AgentReply> {
     let choice = match (&limits.choice, limits.cores) {
         (Some(choice), _) => Some(choice.parse::<cpus::Choice>().map_err(io::Error::other)?),
         (None, Some(count)) => Some(cpus::Choice::Cores(count)),
@@ -810,6 +890,7 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<V
     if limits.cpus.as_ref().is_some_and(Vec::is_empty) {
         return Err(io::Error::other("CPU list must not be empty"));
     }
+    let share = hold_share(registry, &mut limits)?;
     let lagging = registry.update(|records| {
         let before = registry.limits()?;
         registry.write_limits(&limits)?;
@@ -833,10 +914,69 @@ fn apply_limits(registry: &Registry, mut limits: Limits) -> io::Result<(Option<V
                 system::set_yields(session, limits.yields)?;
             }
             lagging |= !limits.yields && system::yields(session);
+            if limits.cpu.is_some() {
+                quota::hold(session).map_err(|error| io::Error::other(format!("{error:#}")))?;
+            }
         }
         Ok(lagging)
     })?;
-    Ok((limits.cpus, lagging))
+    Ok(AgentReply::LimitsSet {
+        cpus: limits.cpus,
+        lagging,
+        share,
+    })
+}
+
+/// Makes the control group for `limits.cpu`. Where the system has none for us, it becomes fewer
+/// cores, and `cpu` is left empty: then no task has to go into a group.
+fn hold_share(registry: &Registry, limits: &mut Limits) -> io::Result<Option<Share>> {
+    let Some(percent) = limits.cpu else {
+        // The group stays with the tasks in it, and lets them go on as they like.
+        if registry.limits()?.cpu.is_some() {
+            quota::set(None, 0).map_err(|error| io::Error::other(format!("{error:#}")))?;
+        }
+        return Ok(None);
+    };
+    let threads = std::thread::available_parallelism()?.get();
+    let Err(why) = quota::set(Some(percent), threads) else {
+        return Ok(Some(Share {
+            by: "control group".into(),
+            why: None,
+        }));
+    };
+    limits.cpu = None;
+    if registry.limits()?.cpu.is_some() {
+        // Both together would be less than was asked for.
+        let _ = quota::set(None, 0);
+    }
+    let chosen = fewer_cores(percent, limits.cpus.as_deref()).map_err(|error| {
+        io::Error::other(format!(
+            "no control group ({why:#}), and no choice of cores: {error:#}"
+        ))
+    })?;
+    limits.cpus = Some(chosen);
+    Ok(Some(Share {
+        by: "fewer cores".into(),
+        why: Some(format!("{why:#}")),
+    }))
+}
+
+/// CPUs that make up `percent` of the machine's cores, out of `within`.
+fn fewer_cores(percent: u8, within: Option<&[u16]>) -> anyhow::Result<Vec<u16>> {
+    let allowed = cpus::allowed()?;
+    let all = cpus::cores(&allowed)?.len();
+    let within = match within {
+        Some(cpus) => cpus.iter().map(|&cpu| cpu.into()).collect(),
+        None => allowed,
+    };
+    let within = cpus::cores(&within)?;
+    let count = quota::cores(percent, all).min(within.len());
+    let chosen =
+        cpus::pick(&within, cpus::Choice::Cores(count as u32), None).map_err(anyhow::Error::msg)?;
+    Ok(chosen
+        .into_iter()
+        .map(u16::try_from)
+        .collect::<Result<_, _>>()?)
 }
 
 /// The limits of a worker that is about to start its tools, for its own session.
@@ -854,12 +994,20 @@ fn limit_self(limits: &Limits) -> Result<(), TaskError> {
     if limits.yields {
         system::set_yields(me, true).map_err(crate::process::io_failed)?;
     }
+    if limits.cpu.is_some() {
+        quota::hold(me).map_err(|error| {
+            crate::failed(
+                FailureClass::Capability,
+                format!("limit the processor: {error:#}"),
+            )
+        })?;
+    }
     Ok(())
 }
 
 /// Runs in a child with no stdio connection to the fleet. The registry lock ensures the lease
 /// was committed before any tool starts. A new session can adopt it by its recorded identity.
-pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
+pub fn worker(mut agent: Agent, lease: Lease) -> io::Result<()> {
     let cancel = CancelToken::new();
     cancel.register_signals()?;
     setsid()?;
@@ -877,7 +1025,9 @@ pub fn worker(agent: &Agent, lease: Lease) -> io::Result<()> {
         }
         cancel.set_paused(record.paused);
         record.ready = true;
-        Ok(limit_self(&registry.limits()?))
+        let limits = registry.limits()?;
+        agent.lp = limits.lp;
+        Ok(limit_self(&limits))
     })?;
     let folder = registry.task_folder(lease);
     let result = (|| {

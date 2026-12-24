@@ -455,10 +455,10 @@ impl Shell {
                     if let Some(entity) = browser.upgrade() {
                         let pane = entity.read(cx);
                         if pane.listing.is_selected(&path) {
-                            return pane
-                                .listing
-                                .selected_entries()
-                                .into_iter()
+                            let outer: std::collections::HashSet<PathBuf> =
+                                pane.outermost_selected().into_iter().collect();
+                            return (pane.listing.selected_entries().into_iter())
+                                .filter(|e| outer.contains(&e.path))
                                 .map(|e| (e.path.clone(), e.is_dir))
                                 .collect();
                         }

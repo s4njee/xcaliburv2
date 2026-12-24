@@ -22,6 +22,9 @@ pub(crate) const CRASH_AFTER_DISPLACE: u32 = 1 << 8;
 /// One-shot: fail right after a copy of a read-only folder got its name, before it is made
 /// read-only again.
 pub(crate) const CRASH_BEFORE_TIGHTEN: u32 = 1 << 22;
+/// One-shot: fail before an edited copy takes the place of its file, or right after.
+pub(crate) const CRASH_BEFORE_SWAP: u32 = 1 << 23;
+pub(crate) const CRASH_AFTER_SWAP: u32 = 1 << 24;
 /// No access lists, flags, settable creation dates or extended attributes (macOS writing to
 /// FAT, NFS and some SMB servers).
 #[cfg(target_os = "macos")]

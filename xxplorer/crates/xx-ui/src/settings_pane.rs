@@ -321,6 +321,7 @@ impl ArchiveControls {
                 &[
                     ("smart", "One item: as is; several: a folder"),
                     ("folder", "Always into a folder"),
+                    ("flat", "Never into a folder"),
                 ],
                 prefs.extract_here.token(),
                 cx,
@@ -498,6 +499,7 @@ struct GeneralControls {
     record_recent: Entity<Switch>,
     search_in: Entity<Select>,
     search_contents: Entity<Switch>,
+    search_archives: Entity<Switch>,
     search_hidden: Entity<Select>,
     search_exclude: Entity<mkit::text_field::TextField>,
     /// The pending save of `search_exclude`, replaced on each keystroke.
@@ -519,6 +521,7 @@ struct GeneralControls {
     system_quick_look: Entity<Switch>,
     keep_pairs: Entity<Switch>,
     git_status: Entity<Switch>,
+    expandable_folders: Entity<Switch>,
     external_open: Entity<Select>,
     tab_bar: Entity<Select>,
     status_bar: Entity<Select>,
@@ -832,6 +835,8 @@ impl GeneralControls {
             ),
             search_contents: cx
                 .new(|_| Switch::controlled("Look inside files too", prefs.search_contents)),
+            search_archives: cx
+                .new(|_| Switch::controlled("Look inside archives too", prefs.search_archives)),
             search_hidden: select(
                 "Hidden items",
                 &[
@@ -863,6 +868,8 @@ impl GeneralControls {
                 .new(|_| Switch::controlled("Use Apple’s Quick Look", prefs.system_quick_look)),
             keep_pairs: cx.new(|_| Switch::controlled("Keep pairs together", prefs.keep_pairs)),
             git_status: cx.new(|_| Switch::controlled("Show Git status", prefs.git_status)),
+            expandable_folders: cx
+                .new(|_| Switch::controlled("Open folders in place", prefs.expandable_folders)),
             external_open: select(
                 "From other apps",
                 &[
@@ -1026,6 +1033,7 @@ impl GeneralControls {
             switch(&self.zfs_datasets, cx, |p, on| p.zfs_datasets = on),
             switch(&self.record_recent, cx, |p, on| p.record_recent = on),
             switch(&self.search_contents, cx, |p, on| p.search_contents = on),
+            switch(&self.search_archives, cx, |p, on| p.search_archives = on),
             select(&self.search_in, cx, |p, v| {
                 word(&mut p.search_in, xx_core::config::SearchIn::from_token(v))
             }),
@@ -1076,6 +1084,9 @@ impl GeneralControls {
             }),
             switch(&self.keep_pairs, cx, |p, on| p.keep_pairs = on),
             switch(&self.git_status, cx, |p, on| p.git_status = on),
+            switch(&self.expandable_folders, cx, |p, on| {
+                p.expandable_folders = on
+            }),
             switch(&self.confirm_trash, cx, |p, on| p.confirm_trash = on),
             switch(&self.confirm_cloud_trash, cx, |p, on| {
                 p.confirm_cloud_trash = on
@@ -1337,6 +1348,7 @@ impl GeneralControls {
             (&self.usage_bars, prefs.usage_bars),
             (&self.record_recent, prefs.record_recent),
             (&self.search_contents, prefs.search_contents),
+            (&self.search_archives, prefs.search_archives),
             (&self.title_full_path, prefs.title_full_path),
             (&self.location_editable, prefs.location_editable),
             (&self.system_mounts, prefs.system_mounts),
@@ -1346,6 +1358,7 @@ impl GeneralControls {
             (&self.play_media, prefs.play_media),
             (&self.keep_pairs, prefs.keep_pairs),
             (&self.git_status, prefs.git_status),
+            (&self.expandable_folders, prefs.expandable_folders),
             (&self.status_zoom, prefs.status_zoom),
             (&self.status_free_space, prefs.status_free_space),
             (&self.confirm_trash, prefs.confirm_trash),
@@ -1386,6 +1399,7 @@ struct PreviewControls {
     folders: Entity<Switch>,
     local_limit: Entity<Select>,
     remote: Entity<Switch>,
+    kind_badge: Entity<Switch>,
     remote_limit: Entity<Select>,
     kinds: Vec<(PreviewType, Entity<mkit::checkbox::Checkbox>)>,
 }
@@ -1424,6 +1438,7 @@ impl PreviewControls {
             folders: cx.new(|_| Switch::controlled("Folder previews", prefs.folders)),
             local_limit: limit("Largest file", prefs.local_limit_mb, cx),
             remote: cx.new(|_| Switch::controlled("Thumbnails on shares", prefs.remote)),
+            kind_badge: cx.new(|_| Switch::controlled("Kind on thumbnails", prefs.kind_badge)),
             remote_limit: limit("Largest file on a share", prefs.remote_limit_mb, cx),
             kinds: PreviewType::ALL
                 .iter()
@@ -1468,6 +1483,7 @@ impl PreviewControls {
             switch(&self.enabled, cx, |p, on| p.enabled = on),
             switch(&self.folders, cx, |p, on| p.folders = on),
             switch(&self.remote, cx, |p, on| p.remote = on),
+            switch(&self.kind_badge, cx, |p, on| p.kind_badge = on),
             limit(&self.local_limit, cx, |p, mb| p.local_limit_mb = mb),
             limit(&self.remote_limit, cx, |p, mb| p.remote_limit_mb = mb),
         ];
@@ -1491,6 +1507,7 @@ impl PreviewControls {
             (&self.enabled, prefs.enabled),
             (&self.folders, prefs.folders),
             (&self.remote, prefs.remote),
+            (&self.kind_badge, prefs.kind_badge),
         ] {
             switch.update(cx, |switch, cx| {
                 if switch.is_checked() != on {
@@ -3607,14 +3624,16 @@ impl SettingsPane {
                         .debug_selector(|| "settings-search-defaults".into())
                         .child(self.general.search_in.clone())
                         .child(self.general.search_contents.clone())
+                        .child(self.general.search_archives.clone())
                         .child(self.general.search_hidden.clone())
                         .child(self.general.search_exclude.clone()),
                 )
                 .description(
                     "How a new search starts; its Options menu changes them for the pane. \
+                     Archives are looked through for names, which takes longer. \
                      Names to pass over are comma-separated, like node_modules or *.o.",
                 )
-                .also("search scope content hidden exclude skip ignore"),
+                .also("search scope content archives zip hidden exclude skip ignore"),
             )
             .row(
                 Row::new(
@@ -3956,6 +3975,10 @@ impl SettingsPane {
                     .child(row(
                         "settings-previews-folders",
                         c.folders.clone().into_any_element(),
+                    ))
+                    .child(row(
+                        "settings-previews-kind-badge",
+                        c.kind_badge.clone().into_any_element(),
                     )),
             ))
             .when(cfg!(target_os = "macos"), |form| {
@@ -4388,6 +4411,18 @@ impl SettingsPane {
                         .child(self.general.icon_lines.clone()),
                 )
                 .description("In the icon view. The selected item shows its whole name."),
+            )
+            .row(
+                Row::new(
+                    "Folders in the list",
+                    div()
+                        .debug_selector(|| "settings-expandable-folders".into())
+                        .child(self.general.expandable_folders.clone()),
+                )
+                .description(
+                    "An arrow beside each folder lists what is in it below. The Right and Left \
+                     keys open and close it.",
+                ),
             )
             .row(
                 Row::new(

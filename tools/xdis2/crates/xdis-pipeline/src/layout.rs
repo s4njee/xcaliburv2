@@ -39,15 +39,21 @@ impl Layout {
         self.runtime().join("ocr.py")
     }
 
-    /// Writes this build's scripts, if what is there differs.
+    pub fn font(&self, name: &str) -> PathBuf {
+        self.runtime().join(name)
+    }
+
+    /// Writes this build's scripts and fonts, if what is there differs.
     pub fn install_scripts(&self) -> io::Result<()> {
         std::fs::create_dir_all(self.runtime())?;
         for (path, text) in [
-            (self.frames_vpy(), crate::FRAMES_VPY),
-            (self.ocr_py(), crate::OCR_PY),
+            (self.frames_vpy(), crate::FRAMES_VPY.as_bytes()),
+            (self.ocr_py(), crate::OCR_PY.as_bytes()),
+            (self.font(crate::ass::FONTS[0].0), crate::ass::FONTS[0].1),
+            (self.font(crate::ass::FONTS[1].0), crate::ass::FONTS[1].1),
         ] {
-            if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
-                crate::files::write_atomic(&path, text.as_bytes())?;
+            if std::fs::read(&path).ok().as_deref() != Some(text) {
+                crate::files::write_atomic(&path, text)?;
             }
         }
         Ok(())
@@ -114,6 +120,16 @@ impl Layout {
 
     pub fn sub(&self, job: i64, track: u32) -> PathBuf {
         self.subs_dir(job).join(format!("{track}.srt"))
+    }
+
+    /// What the readers said about each line of the track.
+    pub fn reading(&self, job: i64, track: u32) -> PathBuf {
+        self.subs_dir(job).join(format!("{track}.json"))
+    }
+
+    /// The track as the joined file gets it, when it has a look of its own.
+    pub fn styled(&self, job: i64, track: u32) -> PathBuf {
+        self.subs_dir(job).join(format!("{track}.ass"))
     }
 
     pub fn mux(&self, job: i64) -> PathBuf {

@@ -785,7 +785,13 @@ impl Trash {
             files.stamp(name)?.is_some_and(|found| entry.is(found)),
             "Trash entry changed"
         );
-        crate::mutations::erase(&files, name, entry.path.clone(), self.unlock)?;
+        crate::mutations::erase(
+            &files,
+            name,
+            entry.path.clone(),
+            self.unlock,
+            &mut || Ok(()),
+        )?;
         files.sync()?;
         if let Some((info, marker)) = marker {
             info.unlink(marker)?;

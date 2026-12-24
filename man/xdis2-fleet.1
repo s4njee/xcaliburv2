@@ -63,6 +63,9 @@ Copy this xdis2, and the runtime if it changed, to the machines, one after anoth
 xdis2\-fleet\-remove(1)
 Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and then what xdis2 made there is deleted
 .TP
+xdis2\-fleet\-tune(1)
+Try several numbers of slots during a real encode, and say which is fastest. Nothing is changed for good without \-\-apply
+.TP
 xdis2\-fleet\-reset(1)
 Drop the live changes made with `set` and `slots`: the values in hosts.toml count again
 .TP

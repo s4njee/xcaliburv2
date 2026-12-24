@@ -35,6 +35,7 @@ members = [
     "xs/benchmarks/crypto-primitives",
     "xs/proto/xsv5-noop",
     "xs/rs",
+    "xs/rs/xs-access",
     "xs/rs/xs-blast",
     "xs/rs/xs-browse",
     "xs/rs/xs-download",
@@ -312,10 +313,10 @@ signal-hook = { version = "0.4.5", default-features = false }
 slh-dsa = { version = "=0.2.0" }
 socket2 = { version = "=0.6.5" }
 ssh2-config = { version = "0.9" }
-streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
-streetlight-host = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a" }
-streetlight-host-core = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a", features = ["desktop"] }
-streetlight-proto = { git = "https://github.com/s4njee/streetlight.git", rev = "92b4f3558f3efef875a379efe3b171695874780a", features = ["net"] }
+streetlight-client-core = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940" }
+streetlight-host = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940" }
+streetlight-host-core = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940", features = ["desktop"] }
+streetlight-proto = { git = "https://github.com/s4njee/streetlight.git", rev = "957b4a4453eee5b4a6316e4d45473dc3bb546940", features = ["net"] }
 strsim = { version = "0.11" }
 syntect = { version = "5", default-features = false }
 sysinfo = { version = "0.37.2", default-features = false }

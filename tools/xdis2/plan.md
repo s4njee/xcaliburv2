@@ -342,9 +342,23 @@ min_free_mib = 4500
 # staging = "whole"         # whole sources, not each chunk's piece (G27); pieces unless library is set
 # cores = 8                 # physical cores to use for tasks, or "-2" (all but two), "leave-threads=4",
                             # "fast" or "slow"; or set cpus to logical CPU IDs
+# peer = "me@192.168.1.5"   # other workers may copy whole sources from it, by this ssh address
+# bandwidth = "50M"          # the most that copies to it take a second, and those from it
+# cpu = "50%"               # the most that all tasks together use of the processor (G15.4)
+# lp = 5                    # the encoder's threads here, 1 to 6, instead of video.lp (G15.5)
+# max_temp = 85             # °C; the share of the processor goes down where it gets hotter (G17.3)
+# max_watts = 300           # the same for what it draws
 # yield = true              # tasks run at the lowest priority, so other programs go first
+# time_zone = "Europe/Berlin"   # for the schedule, when the machine does not name its own
 # runtime = "~/.local/share/xdis-runtime"   # override the runtime path on this host
 # keepalive = ["ssh", "windows-native", "wsl.exe", "-d", "archlinux", "…"]   for the WSL guest
+# [[host.xdis.schedule]]    # other settings at some hours (G17.1); below the other keys
+# days = "mon-fri"
+# from = "09:00"
+# to = "18:00"
+# slots = 2
+# [host.xdis.busy]          # other settings while other programs need the machine (G17.2); also below
+# cores = 4
 ```
 
 The coordinator reads both files again when they change, or on `xdis2 fleet reload`. A mistake changes
@@ -365,7 +379,9 @@ The argument list must match the host name and scratch path in `hosts.toml`. Whe
 sets a runtime override, append `"--runtime-dir"` and the configured path to that list. The
 coordinator uses the same pinned peer for the agent stream, staged sources and returned chunks.
 `transport = "auto"` and `transport = "ssh"` keep the existing SSH fleet path.
-`runtime push` uses the SSH destination. `doctor` probes local and SSH fleet targets.
+`fleet add` sets up an SSH host: it checks and copies everything, and writes the file last. `fleet upgrade`
+replaces the program at `agent` over plain SSH, checked, with the one before kept as `NAME.previous`.
+`optional = true` marks a machine that comes and goes. `runtime push` uses the SSH destination. `doctor` probes local and SSH fleet targets.
 
 ```toml
 # ~/.config/xcalibur/xdis.toml

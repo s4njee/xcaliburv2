@@ -354,6 +354,9 @@ because staging is already a separate folder.
 - **When extracting into an existing folder** (Extract To… with "into this folder" or
   "merge"), conflicts go through M4's conflict dialog: overwrite, skip, rename or merge
   folders, with "apply to all". Each choice is logged in the console as `skip` or `warn`.
+  Done 2026-12-23 (EXT-MERGE): the archive is extracted to "‹name› (extracted)" there, whose
+  contents a journaled move then puts in place. The emptied folder goes. If the move is
+  interrupted or a question isn't answered, what is left is in that folder.
 - **Publishing stays no-replace:** a member's final rename never replaces a file it didn't
   ask to. An overwrite moves the old file to the Trash first, so it's undoable, as M4's
   overwrite already does.
@@ -840,8 +843,8 @@ descriptor; the M6 Rust readers are gone (writing stays Rust).
     AGENTS.md allows. Encrypted and multi-volume RAR are covered by the generated archives
     above; **compressed and solid RAR are not**, because generating them would mean writing a
     RAR compressor.
-  - `extract_here = "flat"` (contents straight into the folder) needs merge publishing (§5.3)
-    and isn't offered; a config with it reports the allowed values.
+  - `extract_here = "flat"` (contents straight into the folder): done later, with EXT-MERGE
+    (2026-12-23).
 
 - §3.3's external tools wired in, with the "install X" messages.
 - The §9 settings and their pane section.
