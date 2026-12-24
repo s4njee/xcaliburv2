@@ -426,6 +426,14 @@ impl Decoder {
         Ok(entry)
     }
 
+    /// The name on disk of a member that is stored as `name`, without a notice about it. None if
+    /// nothing is left of it.
+    pub(super) fn restored(name: &Path, options: &super::Options) -> Result<Option<PathBuf>> {
+        let name = Self::default().decode(name, MEMBER, options, false, &mut io::sink())?;
+        let name = super::with_top_level(&name, options.top_level.as_deref());
+        Ok((!name.as_os_str().is_empty()).then_some(name))
+    }
+
     fn decode(
         &mut self,
         original: &Path,

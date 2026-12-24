@@ -2010,17 +2010,9 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
                 !top.as_os_str().is_empty(),
                 "--one-top-level requires a nonempty relative directory"
             );
-            ensure!(
-                action != Action::Extract || options.incremental.is_none(),
-                "--one-top-level with incremental extraction is not implemented"
-            );
             options.top_level = Some(top);
         }
     }
-    ensure!(
-        !options.transforms.active() || options.incremental.is_none(),
-        "name transformations with incremental archives are not implemented"
-    );
     if let Some(method) = &options.backup_option {
         let policy = backup::Policy::parse(method.as_deref(), options.backup_suffix.take())?;
         if !(action == Action::Extract && (options.to_stdout || options.to_command.is_some())) {
@@ -2300,10 +2292,19 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     } else {
         std::collections::HashSet::new()
     };
-    let plan = backup
+    let mut plan = backup
         .as_ref()
         .map(|run| run.plan(candidates))
         .transpose()?;
+    if options.transforms.active()
+        && let Some(plan) = &mut plan
+    {
+        let map = |path: &Path| write_name(options, path, ArchiveName::Member).map(Some);
+        let mut renamed = incremental::Renamed::default();
+        for (folder, data) in &mut plan.dumpdirs {
+            *data = renamed.records(folder, data, &map)?;
+        }
+    }
     let sources = plan
         .as_ref()
         .map_or(sources.as_slice(), |plan| plan.sources.as_slice());
@@ -3702,6 +3703,8 @@ fn read_archive(
     let mut restore_errors = false;
     let mut warned_contiguous = false;
     let mut decoder = transform::Decoder::default();
+    let renames = options.transforms.active() || options.strip != 0 || options.top_level.is_some();
+    let mut renamed = HashMap::<PathBuf, incremental::Renamed>::new();
     let mut pending_pax_label = None;
     let tracking = options
         .volumes
@@ -3864,10 +3867,46 @@ fn read_archive(
             stop.set(selector.occurrence_complete_at(occurrence_entry, trailing_slash));
             return Ok(());
         }
+        let to_disk = !options.to_stdout && options.to_command.is_none();
+        let dumpdir = if matches!(entry.kind, Kind::Directory)
+            && (action == Action::Compare
+                || action == Action::Extract && options.incremental.is_some() && to_disk)
+        {
+            pax.get(b"GNU.dumpdir")
+        } else {
+            None
+        };
+        let dumpdir = match dumpdir {
+            Some(data) if renames => {
+                let map = |path: &Path| {
+                    let name = transform::Decoder::restored(path, options)?;
+                    Ok(name.map(|name| match &options.top_level {
+                        // The extractor works in that directory.
+                        Some(top) if action == Action::Extract => {
+                            name.strip_prefix(top).unwrap_or(&name).to_owned()
+                        }
+                        _ => name,
+                    }))
+                };
+                let stored = without_trailing_slash(&original.path);
+                let renamed = renamed.entry(directory.to_owned()).or_default();
+                Some(Cow::Owned(renamed.records(stored, data, &map)?))
+            }
+            data => data.map(Cow::Borrowed),
+        };
         if action == Action::Extract
             && entry.path.as_os_str().is_empty()
             && options.top_level.is_none()
         {
+            if let Some(data) = &dumpdir {
+                let extractor = match extractors.entry(directory.to_owned()) {
+                    std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(Extractor::with_policy(directory, options.extract_policy())?)
+                    }
+                };
+                incremental::restore(extractor.destination().0, None, data)?;
+            }
             stop.set(selector.occurrence_complete_at(occurrence_entry, trailing_slash));
             return Ok(());
         }
@@ -4008,12 +4047,13 @@ fn read_archive(
                         options.preserve_owner,
                         options.metadata.numeric_owner,
                     )?;
-                    if options.incremental.is_some()
-                        && matches!(entry.kind, Kind::Directory)
-                        && let Some(data) = pax.get(b"GNU.dumpdir")
-                    {
-                        let (root, strip) = extractor.destination();
-                        incremental::restore(root, &entry.path, strip, data)?;
+                    if let Some(data) = &dumpdir {
+                        let top = options.top_level.as_deref();
+                        let name = with_top_level(&entry.path, top);
+                        let name = top
+                            .and_then(|top| name.strip_prefix(top).ok())
+                            .unwrap_or(&name);
+                        incremental::restore(extractor.destination().0, Some(name), data)?;
                     }
                     match extractor.restore_entry(entry, data, restore) {
                         Ok(outcome) => {
@@ -4064,7 +4104,10 @@ fn read_archive(
                     &display_with_top(entry, options),
                     directory,
                     None,
-                    CompareMetadata::new(entry, header, pax, options)?,
+                    CompareMetadata {
+                        dumpdir: dumpdir.as_deref(),
+                        ..CompareMetadata::new(entry, header, pax, options)?
+                    },
                     data,
                     &mut out,
                 )?;
