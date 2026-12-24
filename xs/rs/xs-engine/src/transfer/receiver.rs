@@ -735,7 +735,11 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
                 (result, charge)
             }
         };
-        // Before the job counts as done, so the end pass never runs beside it.
+        // Both before the job counts as done: the reader takes idle workers without a failure
+        // for a transfer that is complete, and the end pass never runs beside this one.
+        if let Err(error) = result {
+            r.fail(&error);
+        }
         settle_finals(r);
         {
             let mut lanes = r.lanes.lock().unwrap();
@@ -744,9 +748,6 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
             lanes.listed = lanes.listed.saturating_sub(listed);
         }
         r.wake_settled();
-        if let Err(error) = result {
-            r.fail(&error);
-        }
     }
 }
 
