@@ -1190,6 +1190,7 @@ impl Drop for DaemonProcess {
     }
 }
 
+#[track_caller]
 fn await_child(
     child: &mut std::process::Child,
     condition: impl Fn() -> bool,
@@ -3292,19 +3293,27 @@ fn a_host_removed_now_gives_its_chunk_back_at_once() {
         || running_on(&f, "north").is_some() && running_on(&f, "south").is_some(),
         || f.diagnostics(),
     );
-    let started = Instant::now();
+    // Its chunk is held, so this ends only when it does not wait for it.
     let out = f
         .command(&["fleet", "remove", "north", "--now"])
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
+    // On a slow machine the clean-up can outlast the command, which then says so.
     assert!(
-        out.status.success() && text.contains("freed"),
+        out.status.success() && (text.contains("freed") || text.contains("its files are")),
         "{text}\n{}",
         f.diagnostics()
     );
-    assert!(started.elapsed() < Duration::from_secs(15));
     assert_eq!(host_names(&f), ["here", "south"]);
+    await_child(
+        daemon,
+        || {
+            f.diagnostics()
+                .contains("what xdis2 made on north is deleted: ")
+        },
+        || f.diagnostics(),
+    );
     assert!(!root.join("north/xdis2/sources").exists());
     assert!(
         encodes(&f)
@@ -5848,7 +5857,15 @@ fn jobs_with_the_same_source_do_not_wait_for_each_others_pieces() {
     let store = || xdis_store::Store::open_read_only(&root.join("fleet.db")).unwrap();
     let key = |job| store().job(job).unwrap().spec.source_key();
     assert_eq!(key(1), key(2));
-    let mut coordinator = f.daemon();
+    // One worker: with two, the second job's piece would go to the other one.
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let (one, _) = hosts.split_at(hosts.rfind("\n[[host]]").unwrap());
+    std::fs::write(&f.hosts, one).unwrap();
+    // Its chunk is held, so that the next piece has to wait for as long as it takes.
+    let hold = root.join("go-on");
+    let mut coordinator = f.daemon_with(|command| {
+        command.env("XDIS2_FAKE_HOLD", &hold);
+    });
     let run = |job: &str| {
         let client = f
             .command(&["job", "run", job])
@@ -5869,6 +5886,7 @@ fn jobs_with_the_same_source_do_not_wait_for_each_others_pieces() {
     await_child(daemon, waiting, || f.diagnostics());
     first.crash();
     let _second = run("2");
+    std::fs::write(&hold, "").unwrap();
     await_child(
         daemon,
         || store().job(2).unwrap().state == xdis_core::JobState::Published,
