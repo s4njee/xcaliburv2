@@ -108,6 +108,9 @@ struct DirectoryIdentity {
     volume_serial: u64,
     file_id: [u8; 16],
     created: i64,
+    /// On FAT or exFAT: see [`Reliability::InPlace`]. The top folder there has no dates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_place: bool,
 }
 
 impl DirectoryIdentity {
@@ -118,15 +121,16 @@ impl DirectoryIdentity {
                 "Cannot pin this directory object",
             ));
         }
-        if let (Reliability::Strong, FileId::Full { serial, id }, Some(volume_guid)) =
-            (stamp.reliability, stamp.file_id, stamp.volume_guid)
-            && stamp.created > 0
+        let in_place = stamp.reliability == Reliability::InPlace;
+        if let (FileId::Full { serial, id }, Some(volume_guid)) = (stamp.file_id, stamp.volume_guid)
+            && (in_place || stamp.reliability == Reliability::Strong && stamp.created > 0)
         {
             return Ok(Self {
                 volume_guid: volume_guid.as_bytes(),
                 volume_serial: serial,
                 file_id: id,
                 created: stamp.created,
+                in_place,
             });
         }
         Err(io::Error::new(
@@ -164,8 +168,8 @@ impl PinnedDir {
 
     fn validate_locator(&self) -> io::Result<()> {
         if validate_volume_locator(&self.path)?.as_bytes() != self.identity.volume_guid
-            || self.identity.file_id == [0; 16]
-            || self.identity.created <= 0
+            || !self.identity.in_place
+                && (self.identity.file_id == [0; 16] || self.identity.created <= 0)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

@@ -154,9 +154,12 @@ impl Directory {
             Vec::new()
         };
         let has_zone = streams.iter().any(Stream::is_zone);
-        let (_, target_flags) = self.0.volume_info()?;
+        let (system, target_flags) = self.0.volume_info()?;
         let named_streams = target_flags & FILE_NAMED_STREAMS != 0;
-        if has_zone && !named_streams {
+        // A stick can't hold the mark, for Explorer either. It is reported with what else was
+        // left out. Any other place without streams is refused.
+        let fat = matches!(system, FileSystem::Fat | FileSystem::Exfat);
+        if has_zone && !named_streams && !fat {
             return Err(CopyError::CannotPreserveMarkOfTheWeb);
         }
 
@@ -236,7 +239,7 @@ impl Directory {
         }
         let source = basic.into();
         let staged = after.basic_info()?.into();
-        compare_metadata(source, staged, &mut differences);
+        compare_metadata(source, staged, self.date_grain()?, &mut differences);
         Ok(StagedCopy {
             file,
             differences,
@@ -254,10 +257,12 @@ impl Directory {
         source: &Directory,
     ) -> io::Result<Vec<MetadataDifference>> {
         let basic = source.0.basic_info()?;
-        let mut differences: Vec<_> = stream_info(&source.0)?
-            .iter()
-            .map(|stream| MetadataDifference::NamedStream(stream.name()))
-            .collect();
+        let mut differences = Vec::new();
+        if source.0.volume_info()?.1 & FILE_NAMED_STREAMS != 0 {
+            for stream in stream_info(&source.0)? {
+                differences.push(MetadataDifference::NamedStream(stream.name()));
+            }
+        }
         let target = MetadataHandle(self.relative(
             name,
             DIRECTORY_ACCESS | FILE_WRITE_ATTRIBUTES,
@@ -268,8 +273,18 @@ impl Directory {
         )?);
         refuse_reparse(target.attributes()?)?;
         put_basic(&target, basic)?;
-        compare_metadata(basic.into(), target.basic_info()?.into(), &mut differences);
+        compare_metadata(
+            basic.into(),
+            target.basic_info()?.into(),
+            self.date_grain()?,
+            &mut differences,
+        );
         Ok(differences)
+    }
+
+    /// How far off a kept date can be here, in 100 ns steps. FAT rounds to two seconds.
+    fn date_grain(&self) -> io::Result<u64> {
+        Ok(if self.is_fat()? { 20_000_000 } else { 0 })
     }
 
     /// Publish a finished copy without replacement and repair timestamps through the checked
@@ -316,7 +331,12 @@ impl Directory {
                     MetadataDifference::NamedStream(_) | MetadataDifference::SparseAllocation
                 )
             });
-            compare_metadata(copy.source, final_metadata, &mut differences);
+            compare_metadata(
+                copy.source,
+                final_metadata,
+                self.date_grain()?,
+                &mut differences,
+            );
             Ok(())
         })();
         Ok(CopyPublication {
@@ -408,6 +428,7 @@ fn unsupported_metadata(error: &io::Error) -> bool {
 fn compare_metadata(
     source: FileMetadata,
     target: FileMetadata,
+    grain: u64,
     differences: &mut Vec<MetadataDifference>,
 ) {
     let ignored = FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_SPARSE_FILE;
@@ -416,10 +437,10 @@ fn compare_metadata(
     if missing != 0 || added != 0 {
         differences.push(MetadataDifference::Attributes { missing, added });
     }
-    if source.created != target.created {
+    if source.created.abs_diff(target.created) > grain {
         differences.push(MetadataDifference::CreationTime);
     }
-    if source.modified != target.modified {
+    if source.modified.abs_diff(target.modified) > grain {
         differences.push(MetadataDifference::ModifiedTime);
     }
     if source.accessed != target.accessed {

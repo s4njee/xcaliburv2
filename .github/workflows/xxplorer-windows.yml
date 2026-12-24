@@ -6,7 +6,7 @@ name: xxplorer (Windows)
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/xxplorer-windows-5]
     paths:
       - 'xxplorer/crates/**'
       - 'xs/rs/xs-download/**'
@@ -67,7 +67,29 @@ jobs:
         # The runner's temporary folder is on another drive than the account's.
         run: |
           export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+      - name: Sticks
+        # FAT32 and exFAT, as on most sticks, on two small disk images made here.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $n = 0
+          $env:XXPLORER_TEST_FAT = (@(@('fat32', 'S'), @('exfat', 'T')) | ForEach-Object {
+            $n += 1
+            $image = Join-Path $env:RUNNER_TEMP "stick$n.vhdx"
+            @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+              'create partition primary', "format fs=$($_[0]) label=XXTEST quick",
+              "assign letter=$($_[1])") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            "$($_[1]):\"
+          }) -join ';'
+          $env:XXPLORER_TEST_COPY_FAT = 'S:\'
+          $env:XXPLORER_TEST_DUR_FAT = 'T:\'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick fat32
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
+          $failed += $LASTEXITCODE
+          exit $failed
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()

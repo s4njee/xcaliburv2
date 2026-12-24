@@ -9,7 +9,7 @@ use xx_ops::windows::{
 
 fn offer(dir: &Dir, name: &OsStr, reason: NoRecycle) -> io::Result<PermanentOffer> {
     match dir.route_delete(name)? {
-        DeleteRoute::Ask(offer) if offer.reason == reason => Ok(offer),
+        DeleteRoute::Ask(offer) if offer.reason == reason => Ok(*offer),
         DeleteRoute::Recycled(_) => Err(io::Error::other(
             "Expected a permanent offer, but Windows recycled the item",
         )),

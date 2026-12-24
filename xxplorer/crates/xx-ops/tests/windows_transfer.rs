@@ -1,5 +1,6 @@
 //! Copy and move jobs on Windows: conflicts, a stop at every step, and undo. Those between two
-//! drives need `XXPLORER_TEST_MOVE_VOLUME`, a folder on a second NTFS drive.
+//! drives need `XXPLORER_TEST_MOVE_VOLUME`, a folder on a second NTFS drive. Those for sticks need
+//! `XXPLORER_TEST_FAT`, empty FAT32 and exFAT disks made for the test, with `;` between them.
 #![cfg(windows)]
 
 use std::ffi::OsStr;
@@ -10,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use xx_ops::windows::Dir;
+use xx_ops::windows::delete::ReadOnlyPolicy;
 use xx_ops::{Job, JobOutcome, JobProgress, Transfer, Trash, pending_jobs};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -97,9 +100,14 @@ fn ads(path: &Path) -> PathBuf {
 }
 
 fn whole(album: &Path) -> Result {
+    assert_eq!(fs::read(ads(&album.join("a.txt")))?, ZONE);
+    whole_without_mark(album)
+}
+
+/// `whole`, on a disk that can't hold the mark of a downloaded file.
+fn whole_without_mark(album: &Path) -> Result {
     let text = album.join("a.txt");
     assert_eq!(fs::read(&text)?, b"first");
-    assert_eq!(fs::read(ads(&text))?, ZONE);
     let meta = fs::metadata(&text)?;
     assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
     let inner = album.join("Été 雪");
@@ -447,48 +455,56 @@ fn replacing(fixture: &Fixture, job: &mut Job) -> Result {
 fn a_replacement_stopped_anywhere_loses_neither() -> Result {
     for operation in [Transfer::Copy, Transfer::Move] {
         for give_up in [false, true] {
-            for at in 0..40 {
-                let fixture = Fixture::new(None)?;
-                let one = fixture.from.join("one");
-                let there = fixture.to.join("one");
-                fs::write(&one, b"new")?;
-                fs::write(&there, b"old")?;
-                let sources = [one.clone()];
-                let mut job =
-                    Job::create(&fixture.jobs, &sources, &fixture.to, operation, |_| Ok(()))?;
-                replacing(&fixture, &mut job)?;
-                let mut left = at;
-                let ended = job
-                    .run(|_| {
-                        left -= 1;
-                        if left < 0 {
-                            return Err(io::ErrorKind::Interrupted.into());
-                        }
-                        Ok(())
-                    })
-                    .is_ok();
-                let path = job.path().to_owned();
-                drop(job);
-                let mut job = Job::open(&path)?;
-                if give_up {
-                    job.discard()?;
-                    let now = fs::read(&there)?;
-                    assert!(now == b"old" || now == b"new", "stopped at {at}");
-                    if now == b"old" {
-                        assert_eq!(fs::read(&one)?, b"new", "stopped at {at}");
-                    }
-                } else {
-                    done(&mut job)?;
-                    assert_eq!(fs::read(&there)?, b"new", "stopped at {at}");
-                }
-                fixture.tidy()?;
-                if ended {
-                    break;
-                }
-            }
+            replace_stopped_everywhere(None, operation, give_up)?;
         }
     }
     Ok(())
+}
+
+fn replace_stopped_everywhere(
+    second: Option<PathBuf>,
+    operation: Transfer,
+    give_up: bool,
+) -> Result {
+    for at in 0..40 {
+        let fixture = Fixture::new(second.clone())?;
+        let one = fixture.from.join("one");
+        let there = fixture.to.join("one");
+        fs::write(&one, b"new")?;
+        fs::write(&there, b"old")?;
+        let sources = [one.clone()];
+        let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, operation, |_| Ok(()))?;
+        replacing(&fixture, &mut job)?;
+        let mut left = at;
+        let ended = job
+            .run(|_| {
+                left -= 1;
+                if left < 0 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            })
+            .is_ok();
+        let path = job.path().to_owned();
+        drop(job);
+        let mut job = Job::open(&path)?;
+        if give_up {
+            job.discard()?;
+            let now = fs::read(&there)?;
+            assert!(now == b"old" || now == b"new", "stopped at {at}");
+            if now == b"old" {
+                assert_eq!(fs::read(&one)?, b"new", "stopped at {at}");
+            }
+        } else {
+            done(&mut job)?;
+            assert_eq!(fs::read(&there)?, b"new", "stopped at {at}");
+        }
+        fixture.tidy()?;
+        if ended {
+            return Ok(());
+        }
+    }
+    unreachable!()
 }
 
 #[test]
@@ -561,4 +577,222 @@ fn a_move_between_drives_comes_back() -> Result {
     whole(&fixture.album())?;
     assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
     fixture.tidy()
+}
+
+/// The marks of downloaded files are all that a stick may leave out.
+fn done_on_a_stick(job: &mut Job) -> Result {
+    let outcome = run(job)?;
+    if let Some(error) = outcome.errors.first() {
+        return Err(format!("{:#}", error.error).into());
+    }
+    let lost = &outcome.metadata_dropped;
+    assert!(
+        lost.iter()
+            .all(|&what| what == "the marks of downloaded files"),
+        "{lost:?}"
+    );
+    Ok(())
+}
+
+fn on_sticks(test: impl Fn(PathBuf) -> Result) -> Result {
+    let sticks = std::env::var("XXPLORER_TEST_FAT").expect("disks made for this test");
+    for stick in sticks.split(';') {
+        test(stick.into()).map_err(|error| format!("on {stick}: {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn a_folder_goes_onto_a_stick_and_back() -> Result {
+    on_sticks(|stick| {
+        for operation in [Transfer::Copy, Transfer::Move] {
+            // Into the top folder, which has neither dates nor an ID.
+            let fixture = Fixture::new(None)?;
+            let sources = [fixture.album()];
+            let mut job = Job::create(&fixture.jobs, &sources, &stick, operation, |_| Ok(()))?;
+            done_on_a_stick(&mut job)?;
+            let there = stick.join("Album");
+            whole_without_mark(&there)?;
+            assert_eq!(fixture.album().try_exists()?, operation == Transfer::Copy);
+
+            // Again: the name is taken, and nothing is replaced unasked.
+            if operation == Transfer::Copy {
+                let mut again =
+                    Job::create(&fixture.jobs, &sources, &stick, operation, |_| Ok(()))?;
+                assert!(run(&mut again)?.errors[0].conflict);
+                again.discard()?;
+            }
+
+            let mut back = Job::create(
+                &fixture.jobs,
+                std::slice::from_ref(&there),
+                &fixture.to,
+                Transfer::Move,
+                |_| Ok(()),
+            )?;
+            done(&mut back)?;
+            whole_without_mark(&fixture.to.join("Album"))?;
+            assert!(!there.try_exists()?);
+            fixture.tidy()?;
+            for entry in fs::read_dir(&stick)? {
+                let name = entry?.file_name();
+                assert!(!name.to_string_lossy().starts_with(".xxpart"), "{name:?}");
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn undo_of_a_move_takes_it_off_a_stick_and_a_copy_stays() -> Result {
+    on_sticks(|stick| {
+        let fixture = Fixture::new(Some(stick))?;
+        let mut job = fixture.job(Transfer::Copy)?;
+        done_on_a_stick(&mut job)?;
+        // Taking it back would need a Recycle Bin.
+        assert_eq!(job.undo(&Trash)?, 0);
+        fs::remove_file(fixture.to.join("Album").join("hidden.ini"))?;
+        fs::rename(fixture.to.join("Album"), fixture.to.join("first"))?;
+        let mut job = fixture.job(Transfer::Move)?;
+        done_on_a_stick(&mut job)?;
+        assert!(!fixture.album().try_exists()?);
+        assert_eq!(job.undo(&Trash)?, 1);
+        whole_without_mark(&fixture.album())?;
+        fixture.tidy()
+    })
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn a_move_within_a_stick_stopped_anywhere_goes_on_and_comes_back() -> Result {
+    on_sticks(|stick| {
+        for at in 0..20 {
+            let fixture = Fixture::new(Some(stick.clone()))?;
+            done_on_a_stick(&mut fixture.job(Transfer::Copy)?)?;
+            let (here, there) = (fixture.to.join("Album"), fixture.to.join("inner"));
+            fs::create_dir(&there)?;
+            let mut job = Job::create(
+                &fixture.jobs,
+                std::slice::from_ref(&here),
+                &there,
+                Transfer::Move,
+                |_| Ok(()),
+            )?;
+            let mut left = at;
+            let ended = job
+                .run(|_| {
+                    left -= 1;
+                    if left < 0 {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                })
+                .is_ok();
+            let path = job.path().to_owned();
+            drop(job);
+            let mut job = Job::open(&path)?;
+            done_on_a_stick(&mut job).map_err(|error| format!("stopped at {at}: {error}"))?;
+            whole_without_mark(&there.join("Album"))?;
+            assert!(!here.try_exists()?);
+            assert_eq!(job.undo(&Trash)?, 1);
+            whole_without_mark(&here)?;
+            assert_eq!(fs::read_dir(&there)?.count(), 0);
+            if ended {
+                return Ok(());
+            }
+        }
+        unreachable!()
+    })
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn a_move_to_a_stick_stopped_anywhere_goes_on_or_is_given_up_whole() -> Result {
+    on_sticks(|stick| {
+        for give_up in [false, true] {
+            stop_everywhere(
+                Some(stick.clone()),
+                Transfer::Move,
+                |_, _| Ok(()),
+                |fixture, mut job, ended| {
+                    let gave_up = give_up && job.discard().is_ok();
+                    if gave_up && !ended && fixture.album().try_exists()? {
+                        whole(&fixture.album())?;
+                    } else {
+                        done_on_a_stick(&mut job)?;
+                        whole_without_mark(&fixture.to.join("Album"))?;
+                        assert!(!fixture.album().try_exists()?);
+                    }
+                    fixture.tidy()
+                },
+            )?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn a_replacement_on_a_stick_stopped_anywhere_loses_neither() -> Result {
+    on_sticks(|stick| {
+        for give_up in [false, true] {
+            replace_stopped_everywhere(Some(stick.clone()), Transfer::Copy, give_up)?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn a_file_too_long_for_fat32_is_refused_before_anything_is_written() -> Result {
+    on_sticks(|stick| {
+        let fixture = Fixture::new(Some(stick))?;
+        let long = fixture.from.join("long.bin");
+        let file = File::create(&long)?;
+        // Sparse, so that it takes no room here.
+        let made = Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&long)
+            .status()?;
+        assert!(made.success());
+        file.set_len(u64::from(u32::MAX) + 1)?;
+        drop(file);
+        let sources = [long];
+        let made = Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Copy, |_| {
+            Ok(())
+        });
+        // exFAT takes it, and this disk has no room for it, which `run` finds first.
+        let error = match made {
+            Ok(mut job) => {
+                let error = job.run(|_| Ok(())).expect_err("no room");
+                job.discard()?;
+                error
+            }
+            Err(error) => error,
+        };
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("FAT32") || error.contains("space"),
+            "{error}"
+        );
+        assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn deleting_on_a_stick_is_for_good_and_takes_read_only_files_when_asked() -> Result {
+    on_sticks(|stick| {
+        let fixture = Fixture::new(Some(stick))?;
+        done_on_a_stick(&mut fixture.job(Transfer::Copy)?)?;
+        let dir = Dir::open_absolute(&fixture.to)?;
+        assert!(dir.prepare_trash(OsStr::new("Album")).is_err());
+        dir.prepare_permanent_delete(OsStr::new("Album"))?
+            .confirm(ReadOnlyPolicy::DeleteConfirmed, |_, _| Ok(()))?;
+        assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+        Ok(())
+    })
 }

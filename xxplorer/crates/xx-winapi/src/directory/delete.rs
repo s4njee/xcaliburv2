@@ -4,6 +4,7 @@ use super::*;
 use super::{
     disk_usage::DiskUsageProtection,
     enumeration::{DirectoryIds, ListedEntry, OPAQUE_ATTRIBUTES, SHAPE_ATTRIBUTES},
+    transfer::unlink_plain,
 };
 use std::fmt;
 use windows_sys::Wdk::Storage::FileSystem::FILE_OPEN_NO_RECALL;
@@ -11,8 +12,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_READONLY, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_LIST_DIRECTORY, FileDispositionInfo,
-    FileDispositionInfoEx,
+    FILE_DISPOSITION_INFO_EX, FILE_LIST_DIRECTORY, FileDispositionInfoEx,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +90,7 @@ impl HeldRemoteDelete {
             readonly: ReadOnlyPolicy::Keep,
             checkpoint: &mut progress,
             remote: true,
+            fat: false,
             protection: None,
         };
         let scope = IdentityScope::Remote(self.expected.file_id);
@@ -108,14 +109,15 @@ impl HeldRemoteDelete {
 }
 
 enum IdentityScope {
-    Local((VolumeGuid, u64)),
+    Local((VolumeGuid, u64), Reliability),
     Remote(FileId),
 }
 
 impl IdentityScope {
     fn directory_ids(&self) -> DirectoryIds {
         match self {
-            Self::Remote(FileId::Legacy { .. }) => DirectoryIds::LegacySmb,
+            Self::Remote(FileId::Legacy { .. }) => DirectoryIds::Short,
+            Self::Local(_, reliability) => DirectoryIds::of(*reliability),
             _ => DirectoryIds::Extended,
         }
     }
@@ -125,9 +127,13 @@ impl IdentityScope {
             return Ok(false);
         }
         let expected = match self {
-            Self::Local(volume) => {
-                if local_identity(stamp)? != *volume {
+            Self::Local(volume, reliability) => {
+                if local_identity(stamp)? != *volume || stamp.reliability != *reliability {
                     return Ok(false);
+                }
+                // Some exFAT listings leave the ID out.
+                if *reliability == Reliability::InPlace && item.id == [0; 16] {
+                    return Ok(item.created == stamp.created);
                 }
                 FileId::Full {
                     serial: volume.1,
@@ -258,6 +264,7 @@ impl Directory {
             readonly,
             checkpoint: &mut checkpoint,
             remote: false,
+            fat: expected.reliability == Reliability::InPlace,
             protection,
         };
         match walk.run(self, name, expected) {
@@ -279,6 +286,10 @@ impl Directory {
         let mut access = ENTRY_ACCESS;
         if for_delete {
             access |= DELETE;
+            if self.is_fat()? {
+                // To delete a read-only file.
+                access |= FILE_WRITE_ATTRIBUTES;
+            }
         }
         if list {
             access |= FILE_LIST_DIRECTORY | FILE_TRAVERSE;
@@ -310,6 +321,8 @@ struct Walk<'a, F> {
     readonly: ReadOnlyPolicy,
     checkpoint: &'a mut F,
     remote: bool,
+    /// FAT or exFAT, which know only the plain deletion and no read-only override.
+    fat: bool,
     protection: Option<DiskUsageProtection>,
 }
 
@@ -322,7 +335,11 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
         self.poll()?;
         let volume = local_identity(expected)?;
         let root = parent.open_delete_entry(name, true, can_list(expected.attributes))?;
-        self.run_held(root, expected, IdentityScope::Local(volume))
+        self.run_held(
+            root,
+            expected,
+            IdentityScope::Local(volume, expected.reliability),
+        )
     }
 
     fn run_held(
@@ -438,22 +455,33 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
                 ReadOnlyNeedsConfirmation,
             ));
         }
-        if self.remote {
-            // SMB's baseline disposition acts on this exact handle and takes effect
-            // when it closes. It does not require the optional POSIX disposition.
-            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-            // SAFETY: synchronous call on the held DELETE handle and exact layout.
-            let accepted = unsafe {
+        if self.fat && attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            // There are no hard links there, so this changes only the file being deleted.
+            let basic = FILE_BASIC_INFO {
+                FileAttributes: match attributes & !FILE_ATTRIBUTE_READONLY {
+                    0 => FILE_ATTRIBUTE_NORMAL,
+                    rest => rest,
+                },
+                ..Default::default()
+            };
+            // SAFETY: the held handle was opened with FILE_WRITE_ATTRIBUTES on these volumes,
+            // and `basic` is the exact input layout of FileBasicInfo.
+            let ok = unsafe {
                 SetFileInformationByHandle(
                     file.0.as_raw_handle(),
-                    FileDispositionInfo,
-                    ptr::from_ref(&disposition).cast(),
-                    size_of::<FILE_DISPOSITION_INFO>() as u32,
+                    FileBasicInfo,
+                    ptr::from_ref(&basic).cast(),
+                    size_of::<FILE_BASIC_INFO>() as u32,
                 )
             };
-            if accepted == 0 {
+            if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
+        }
+        if self.remote || self.fat {
+            // SMB's baseline disposition acts on this exact handle and takes effect
+            // when it closes. It does not require the optional POSIX disposition.
+            unlink_plain(&file)?;
             drop(file);
             self.progress.removed += 1;
             return Ok(());
@@ -479,8 +507,8 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
 }
 
 fn local_identity(stamp: Stamp) -> io::Result<(VolumeGuid, u64)> {
-    if let (Some(guid), FileId::Full { serial, .. }, Reliability::Strong) =
-        (stamp.volume_guid, stamp.file_id, stamp.reliability)
+    if let (Some(guid), FileId::Full { serial, .. }) = (stamp.volume_guid, stamp.file_id)
+        && stamp.reliability.is_tracked()
         && !stamp.delete_pending
     {
         Ok((guid, serial))

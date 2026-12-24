@@ -4,7 +4,9 @@
 //! The plan is on disk before anything is changed. A copy is made in a hidden folder beside where
 //! it goes and gets its name by a rename that never replaces anything. A move to another drive
 //! removes the original only while that is still exactly what was copied. After a crash, items
-//! are recognised by file ID, never by name alone.
+//! are recognised by file ID, never by name alone. FAT and exFAT have no such ID, so there it is
+//! everything else that is known of the item: size, dates, attributes and kind, in the place where
+//! the job put it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
@@ -125,6 +127,9 @@ impl Item {
 #[serde(deny_unknown_fields)]
 struct Lost {
     streams: bool,
+    /// Only the mark that a file came from the internet, on a disk that can't hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mark: bool,
     attributes: bool,
     created: bool,
     modified: bool,
@@ -138,6 +143,11 @@ impl Lost {
         const STORAGE: u32 = 0x800 | 0x4000;
         for difference in differences {
             match difference {
+                MetadataDifference::NamedStream(name)
+                    if name.eq_ignore_ascii_case("Zone.Identifier") =>
+                {
+                    self.mark = true;
+                }
                 MetadataDifference::NamedStream(_) => self.streams = true,
                 MetadataDifference::Attributes { missing, added } => {
                     self.attributes |= (missing | added) & !STORAGE != 0;
@@ -151,6 +161,7 @@ impl Lost {
 
     fn merge(&mut self, other: Self) {
         self.streams |= other.streams;
+        self.mark |= other.mark;
         self.attributes |= other.attributes;
         self.created |= other.created;
         self.modified |= other.modified;
@@ -321,7 +332,10 @@ impl Job {
         let folder = encode(target.as_os_str())?;
         let target = to.pin()?;
         let case = to.name_case()?;
-        let unit = to.0.volume_space()?.allocation_unit.max(1);
+        let limits = Limits {
+            unit: to.0.volume_space()?.allocation_unit.max(1),
+            longest: to.0.longest_file()?,
+        };
         let above = folders_above(&target)?;
         let mut items: Vec<Item> = Vec::with_capacity(sources.len());
         let mut names: Vec<OsString> = Vec::with_capacity(sources.len());
@@ -364,7 +378,7 @@ impl Job {
             if operation == Transfer::Copy
                 || source.identity.volume_guid != target.identity.volume_guid
             {
-                scan(&dir, name, original, unit, 0, &mut tally, &mut report)
+                scan(&dir, name, original, limits, 0, &mut tally, &mut report)
                     .with_context(|| format!("Planning {}", path.display()))?;
             } else {
                 tally.entries += 1;
@@ -698,6 +712,7 @@ impl Job {
             (lost.modified, "modification dates"),
             (lost.attributes, "attributes"),
             (lost.streams, "extra data streams"),
+            (lost.mark, "the marks of downloaded files"),
         ]
         .into_iter()
         .filter_map(|(missing, name)| missing.then_some(name))
@@ -1074,7 +1089,7 @@ impl Job {
         }
         if let Some(live) = look(&stage, inside)? {
             ensure!(
-                live_id(live) == Some((item.original.serial, item.original.id)),
+                Proof::capture(live).is_ok_and(|live| item.original.same_after_move(live)),
                 "The original's temporary folder has something else in it"
             );
             stage
@@ -1393,18 +1408,23 @@ impl Job {
         self.finish()
     }
 
-    fn can_undo(state: &State) -> bool {
-        state.done && !state.undone && state.overwrite.is_none() && state.published.is_some()
+    /// A copy is taken back through the Recycle Bin, which sticks don't have.
+    fn can_undo(&self, state: &State) -> bool {
+        state.done
+            && !state.undone
+            && state.overwrite.is_none()
+            && (state.published)
+                .is_some_and(|at| !at.in_place || self.plan.operation == Transfer::Move)
     }
 
     /// When it finished, if something in it can still be undone.
     pub(super) fn undo_candidate(&self) -> Option<SystemTime> {
-        let some = !self.plan.internal && self.states.iter().any(Self::can_undo);
+        let some = !self.plan.internal && self.states.iter().any(|state| self.can_undo(state));
         self.finished.filter(|_| some)
     }
 
     pub(super) fn last_operation(&self) -> Option<LastOperation> {
-        let mut left = (0..self.states.len()).filter(|&at| Self::can_undo(&self.states[at]));
+        let mut left = (0..self.states.len()).filter(|&at| self.can_undo(&self.states[at]));
         let first = left.next()?;
         Some(LastOperation {
             kind: match self.plan.operation {
@@ -1433,7 +1453,7 @@ impl Job {
         let mut undone = 0;
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
-            let Some(published) = state.published.filter(|_| Self::can_undo(state)) else {
+            let Some(published) = state.published.filter(|_| self.can_undo(state)) else {
                 continue;
             };
             let item = self.plan.items[index].clone();
@@ -1521,12 +1541,6 @@ pub(super) fn look(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {
     }
 }
 
-fn live_id(live: RenameStamp) -> Option<(u64, [u8; 16])> {
-    Proof::capture(live)
-        .ok()
-        .map(|proof| (proof.serial, proof.id))
-}
-
 fn proof_of(stamp: Stamp) -> io::Result<Proof> {
     Proof::capture(RenameStamp {
         stamp,
@@ -1538,14 +1552,7 @@ fn proof_of(stamp: Stamp) -> io::Result<Proof> {
 fn listing(parent: &Dir, name: &OsStr, expected: Proof) -> io::Result<Dir> {
     let dir = parent.0.open_attribute_directory(name, |live| {
         let live = proof_of(live)?;
-        if (live.volume, live.serial, live.id, live.created)
-            == (
-                expected.volume,
-                expected.serial,
-                expected.id,
-                expected.created,
-            )
-        {
+        if expected.same_after_move(live) {
             Ok(())
         } else {
             Err(io::Error::other("A folder was replaced meanwhile"))
@@ -1581,12 +1588,20 @@ fn refuse_links(path: &Path) -> anyhow::Error {
     )
 }
 
+/// What the target's format allows.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Files take whole clusters of this size.
+    unit: u64,
+    longest: Option<u64>,
+}
+
 /// Count what a copy will hold, and refuse what can't be copied before anything is written.
 fn scan(
     parent: &Dir,
     name: &OsStr,
     proof: Proof,
-    unit: u64,
+    limits: Limits,
     depth: usize,
     tally: &mut Tally,
     report: &mut dyn FnMut(JobProgress) -> io::Result<()>,
@@ -1597,8 +1612,17 @@ fn scan(
     ensure!(depth < MAX_DEPTH, "The folders in it go too deep");
     tally.entries += 1;
     tally.bytes = tally.bytes.saturating_add(proof.len_of_file());
-    let clusters = proof.len_of_file().div_ceil(unit).max(1);
-    tally.space = tally.space.saturating_add(clusters.saturating_mul(unit));
+    if let Some(longest) = limits.longest {
+        ensure!(
+            proof.len_of_file() <= longest,
+            "{} is larger than 4 GB, which this disk's format (FAT32) can't hold. exFAT can",
+            Path::new(name).display()
+        );
+    }
+    let clusters = proof.len_of_file().div_ceil(limits.unit).max(1);
+    tally.space = tally
+        .space
+        .saturating_add(clusters.saturating_mul(limits.unit));
     report(JobProgress::Planning {
         entries: tally.entries,
         bytes: tally.bytes,
@@ -1610,7 +1634,7 @@ fn scan(
                 return Err(refuse_links(&Path::new(name).join(child.name)));
             }
             let stamp = proof_of(dir.0.observe_attributes(&child.name)?)?;
-            scan(&dir, &child.name, stamp, unit, depth + 1, tally, report)?;
+            scan(&dir, &child.name, stamp, limits, depth + 1, tally, report)?;
         }
     }
     Ok(())
@@ -1705,7 +1729,14 @@ fn verify(
             verify(&list, &path, copied, seen, depth + 1)?;
         } else {
             let live = proof_of(dir.0.observe_attributes(&child.name)?)?;
-            ensure!(live == *known, "{} changed", path.display());
+            let same = if known.in_place {
+                known.same_after_move(live)
+                    && (known.len, known.modified, known.attributes)
+                        == (live.len, live.modified, live.attributes)
+            } else {
+                live == *known
+            };
+            ensure!(same, "{} changed", path.display());
         }
     }
     Ok(())
@@ -1795,6 +1826,7 @@ mod tests {
             attributes: 0x20,
             directory: false,
             reparse_tag: None,
+            in_place: false,
         };
         let details = EntryDetails::from(proof);
         assert_eq!(details.size, Some(5));

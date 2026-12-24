@@ -310,7 +310,7 @@ fn cancelled_copy_has_no_publishable_result() -> Result<(), Box<dyn std::error::
 
 #[test]
 #[ignore = "requires an explicitly provided disposable FAT or exFAT directory"]
-fn stream_incapable_destination_reports_ordinary_ads_and_refuses_mark_of_the_web()
+fn stream_incapable_destination_reports_what_it_leaves_out()
 -> Result<(), Box<dyn std::error::Error>> {
     let fat = PathBuf::from(
         std::env::var_os("XXPLORER_TEST_COPY_FAT").expect("disposable destination root"),
@@ -338,11 +338,15 @@ fn stream_incapable_destination_reports_ordinary_ads_and_refuses_mark_of_the_web
         report.differences
     );
     fs::write(path_and_stream(&input, OsStr::new("Zone.Identifier")), ZONE)?;
-    assert!(matches!(
-        copy(&source, source_name, &target, OsStr::new("marked")),
-        Err(CopyError::CannotPreserveMarkOfTheWeb)
-    ));
-    assert!(!output.path().join("marked").exists());
+    let report = copy(&source, source_name, &target, OsStr::new("marked"))?;
+    assert!(
+        report
+            .differences
+            .contains(&MetadataDifference::NamedStream("Zone.Identifier".into())),
+        "{:?}",
+        report.differences
+    );
+    assert_eq!(fs::read(output.path().join("marked"))?, DATA);
     assert_eq!(
         fs::read(path_and_stream(&input, OsStr::new("Zone.Identifier")))?,
         ZONE

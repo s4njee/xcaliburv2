@@ -60,6 +60,9 @@ pub enum WeakIdentity {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Reliability {
     Strong,
+    /// On FAT and exFAT the ID tells where the entry is in its folder, so a rename changes it.
+    /// It tells two entries apart while both stay where they are.
+    InPlace,
     Weak(WeakIdentity),
 }
 
@@ -86,6 +89,14 @@ pub struct Stamp {
     pub changed: i64,
 }
 
+impl Reliability {
+    /// The entry is on a local volume that can be told from all others, and can be compared
+    /// with a later look at the same place.
+    pub fn is_tracked(self) -> bool {
+        matches!(self, Self::Strong | Self::InPlace)
+    }
+}
+
 impl Stamp {
     pub fn is_reparse_point(self) -> bool {
         self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -96,7 +107,7 @@ impl Stamp {
     }
 
     /// Compare a fresh observation with a previously recorded stamp for an unchanged object.
-    /// A self-match on FAT, a redirector, or any other weak identity is not authorization.
+    /// A self-match on a redirector, or with any other weak identity, is not authorization.
     pub fn require_unchanged(self, live: Self) -> Result<(), RecheckError> {
         if self.is_reparse_point() || live.is_reparse_point() {
             return Err(RecheckError::ReparsePoint);
@@ -104,7 +115,7 @@ impl Stamp {
         if self.delete_pending || live.delete_pending {
             return Err(RecheckError::DeletePending);
         }
-        if self.reliability != Reliability::Strong || live.reliability != Reliability::Strong {
+        if !self.reliability.is_tracked() || !live.reliability.is_tracked() {
             return Err(RecheckError::WeakIdentity);
         }
         if self != live {
@@ -198,17 +209,19 @@ impl MetadataHandle {
         // info uses our byte-based representation for the Win32 BOOLEAN fields.
         let basic = self.basic_info()?;
         let standard: StandardInfo = unsafe { self.query(FileStandardInfo)? };
-        let file_id = self.file_id()?;
         let volume_guid = self
             .volume_path()
             .ok()
             .and_then(|path| guid_from_path(&path));
-        let reliability = reliability(
-            file_id,
-            volume_guid,
-            matches!(self.file_system(), Ok(FileSystem::Ntfs | FileSystem::Refs)),
-            basic.ChangeTime,
-        );
+        let system = self.file_system();
+        let (file_id, reliability) =
+            if volume_guid.is_some() && matches!(system, Ok(FileSystem::Fat | FileSystem::Exfat)) {
+                (self.place_id()?, Reliability::InPlace)
+            } else {
+                let id = self.file_id()?;
+                let known = matches!(system, Ok(FileSystem::Ntfs | FileSystem::Refs));
+                (id, reliability(id, volume_guid, known, basic.ChangeTime))
+            };
         Ok(Stamp {
             file_id,
             volume_guid,
@@ -351,15 +364,31 @@ impl MetadataHandle {
             Err(error) if id_not_supported(&error) => (),
             Err(error) => return Err(error),
         }
+        let (serial, id) = self.legacy_id()?;
+        Ok(FileId::Legacy { serial, id })
+    }
+
+    /// The ID of an entry on FAT or exFAT, always from the one call that both answer.
+    fn place_id(&self) -> io::Result<FileId> {
+        let (serial, place) = self.legacy_id()?;
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&place.to_ne_bytes());
+        Ok(FileId::Full {
+            serial: u64::from(serial),
+            id,
+        })
+    }
+
+    fn legacy_id(&self) -> io::Result<(u32, u64)> {
         let mut legacy = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: the Rust file keeps the handle live, and legacy is writable with the exact layout.
         if unsafe { GetFileInformationByHandle(self.0.as_raw_handle(), &mut legacy) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(FileId::Legacy {
-            serial: legacy.dwVolumeSerialNumber,
-            id: (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow),
-        })
+        Ok((
+            legacy.dwVolumeSerialNumber,
+            (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow),
+        ))
     }
 
     pub(crate) fn file_system(&self) -> io::Result<FileSystem> {
@@ -452,7 +481,7 @@ const _: () = {
     );
 };
 
-fn id_not_supported(error: &io::Error) -> bool {
+pub(crate) fn id_not_supported(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error().map(|code| code as u32),
         Some(

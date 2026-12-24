@@ -292,12 +292,6 @@ fn refused_fixture(root_var: &str, reason: &str) -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires an explicit disposable FAT/exFAT filesystem"]
-fn fat_is_detected_without_creating_a_destination() -> io::Result<()> {
-    refused_fixture("XXPLORER_TEST_FAT_ROOT", "FAT and exFAT")
-}
-
-#[test]
 #[ignore = "requires an explicit disposable SMB share"]
 fn smb_is_detected_without_creating_a_destination() -> io::Result<()> {
     refused_fixture("XXPLORER_TEST_SMB_ROOT", "remote filesystems")
