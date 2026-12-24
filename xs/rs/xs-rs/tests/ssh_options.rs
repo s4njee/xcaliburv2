@@ -64,7 +64,10 @@ fn a_smaller_block_finds_more_of_a_changed_file() {
                 old[at] ^= 1;
             }
             fs::write(lab.path("src/file"), &old).unwrap();
-            let output = lab.run(&["--stats", "--ignore-times", "--no-whole-file", "--no-compress", "--checksum-choice=xxh3,xxh128", size], push);
+            let output = lab.run(
+                &["--stats", "--ignore-times", "--no-whole-file", "--no-compress", "--checksum-choice=xxh3,xxh128", size],
+                push,
+            );
             assert!(output.status.success(), "{output:?}");
             assert!(fs::read(lab.path("dst/file")).unwrap() == old);
             let said = String::from_utf8(output.stdout).unwrap();
@@ -155,7 +158,9 @@ fn super_tries_what_only_root_may() {
 
 #[test]
 fn a_moved_folder_is_not_sent_again() {
-    let content = |seed: u32| -> Vec<u8> { (0..400_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761).wrapping_add(seed) ^ n >> 7).to_le_bytes()).collect() };
+    let content = |seed: u32| -> Vec<u8> {
+        (0..400_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761).wrapping_add(seed) ^ n >> 7).to_le_bytes()).collect()
+    };
     for push in [true, false] {
         for (option, most) in [("--detect-renames", 100_000), ("--no-detect-renames", u64::MAX)] {
             let lab = Lab::new();
@@ -224,7 +229,9 @@ fn a_moved_file_shares_its_storage_and_a_changed_one_is_right() {
             assert_eq!(names, 3, "nothing is left over");
             #[cfg(target_os = "macos")]
             {
-                let shared = |name: &str, offset| on_disk(&lab.path("dst/film"), offset) == on_disk(&lab.path(&format!("dst/{name}")), offset);
+                let shared = |name: &str, offset| {
+                    on_disk(&lab.path("dst/film"), offset) == on_disk(&lab.path(&format!("dst/{name}")), offset)
+                };
                 let clones = !options.contains(&"--sparse");
                 assert_eq!((shared("same", 0), shared("other", 0)), (clones, clones), "push {push} {options:?}");
                 assert!(!shared("other", 1_540_096));

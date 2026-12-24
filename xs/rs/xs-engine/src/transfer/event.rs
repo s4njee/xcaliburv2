@@ -46,7 +46,10 @@ pub(super) fn progress_ack<W: Write + Send + 'static>(
     let changed = bytes != last.0 || files != last.1;
     let now = Instant::now();
     if !force
-        && (!changed || (now.duration_since(last.2) < Duration::from_millis(100) && bytes >= last.0 && bytes - last.0 < protocol::BLOCK_TARGET as u64))
+        && (!changed
+            || (now.duration_since(last.2) < Duration::from_millis(100)
+                && bytes >= last.0
+                && bytes - last.0 < protocol::BLOCK_TARGET as u64))
     {
         return Ok(());
     }

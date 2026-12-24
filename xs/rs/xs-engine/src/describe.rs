@@ -43,7 +43,8 @@ fn sentence(cli: &Cli) -> Result<String, Failure> {
     }
     let remote = |path: &OsString| cli::parse_remote(path).remote;
     if sources.iter().any(remote) != remote(dest) {
-        let host = sources.iter().chain([dest]).find(|path| remote(path)).map(|path| cli::parse_remote(path).host).unwrap_or_default();
+        let host =
+            sources.iter().chain([dest]).find(|path| remote(path)).map(|path| cli::parse_remote(path).host).unwrap_or_default();
         text += &format!(" {} is another computer.", String::from_utf8_lossy(&host));
     }
     if !cli.options.recursive && !cli.options.dir_requested {
@@ -85,7 +86,10 @@ fn options(args: &[OsString], cli: &Cli) -> Vec<(String, String)> {
         for (index, letter) in letters.iter().enumerate() {
             let rest: String = letters[index + 1..].iter().collect();
             if "efjBMT".contains(*letter) {
-                found.push((format!("-{letter} {}", if rest.is_empty() { value.trim_start() } else { &rest }), format!("-{letter}")));
+                found.push((
+                    format!("-{letter} {}", if rest.is_empty() { value.trim_start() } else { &rest }),
+                    format!("-{letter}"),
+                ));
                 break;
             }
             found.push((format!("-{letter}"), format!("-{letter}")));
@@ -97,7 +101,11 @@ fn options(args: &[OsString], cli: &Cli) -> Vec<(String, String)> {
 fn explain(args: &[OsString]) -> Result<i32, Failure> {
     let mirror = args.first().is_some_and(|arg| arg == "mirror");
     // The parser counts `mirror` as the options it stands for: they are explained as such.
-    let args: Vec<OsString> = if mirror { cli::MIRROR_PRESET.iter().map(OsString::from).chain(args[1..].iter().cloned()).collect() } else { args.to_vec() };
+    let args: Vec<OsString> = if mirror {
+        cli::MIRROR_PRESET.iter().map(OsString::from).chain(args[1..].iter().cloned()).collect()
+    } else {
+        args.to_vec()
+    };
     let cli = cli::parse(args.clone()).map_err(|text| (1, crate::with_suggestion(text)))?;
     let mut text = sentence(&cli)?;
     if mirror {

@@ -23,11 +23,8 @@ fn fakessh() -> PathBuf {
 
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    let unique = format!(
-        "xs-workers-{tag}-{}-{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-    );
+    let unique =
+        format!("xs-workers-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -44,8 +41,7 @@ fn make_tree(root: &Path) {
     }
     fs::write(root.join("d/large.bin"), &large).unwrap();
     for index in 0..24 {
-        fs::write(root.join("d").join(format!("small-{index:02}")), format!("small {index}\n").repeat(index + 1))
-            .unwrap();
+        fs::write(root.join("d").join(format!("small-{index:02}")), format!("small {index}\n").repeat(index + 1)).unwrap();
     }
     fs::set_permissions(root.join("d/large.bin"), fs::Permissions::from_mode(0o640)).unwrap();
 }
@@ -74,7 +70,12 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>, u32, i64)>)
             collect(root, &path, out);
         }
         let rel = path.strip_prefix(root).unwrap().to_path_buf();
-        out.push((rel, if metadata.is_file() { fs::read(&path).unwrap() } else { Vec::new() }, metadata.mode() & 0o7777, metadata.mtime()));
+        out.push((
+            rel,
+            if metadata.is_file() { fs::read(&path).unwrap() } else { Vec::new() },
+            metadata.mode() & 0o7777,
+            metadata.mtime(),
+        ));
     }
 }
 

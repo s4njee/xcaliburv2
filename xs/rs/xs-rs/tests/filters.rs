@@ -20,11 +20,8 @@ fn fakessh() -> PathBuf {
 
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    let unique = format!(
-        "xs-filter-{tag}-{}-{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-    );
+    let unique =
+        format!("xs-filter-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path

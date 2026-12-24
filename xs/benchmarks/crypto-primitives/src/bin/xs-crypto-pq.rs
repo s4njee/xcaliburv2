@@ -45,9 +45,16 @@ fn tls_exchange(name: &str, group: &dyn SupportedKxGroup, private: usize, window
     let client = group.start().unwrap();
     let public = client.pub_key().to_vec();
     let response = group.start_and_complete(&public).unwrap();
-    let sizes = Sizes { public: public.len(), private, result: response.pub_key.len() };
+    let sizes = Sizes {
+        public: public.len(),
+        private,
+        result: response.pub_key.len(),
+    };
     let client_secret = client.complete(&response.pub_key).unwrap();
-    assert!(client_secret.secret_bytes() == response.secret.secret_bytes(), "{name} secret mismatch");
+    assert!(
+        client_secret.secret_bytes() == response.secret.secret_bytes(),
+        "{name} secret mismatch"
+    );
 
     time(name, "keygen", window, &sizes, || {
         black_box(group.start().unwrap());
@@ -88,8 +95,15 @@ fn mlkem(window: Duration) -> usize {
         private: secret.key_bytes().unwrap().as_ref().len(),
         result: ciphertext.as_ref().len(),
     };
-    let decap = || secret.decapsulate(Ciphertext::from(ciphertext.as_ref())).unwrap();
-    assert!(decap().as_ref() == sender_secret.as_ref(), "{name} secret mismatch");
+    let decap = || {
+        secret
+            .decapsulate(Ciphertext::from(ciphertext.as_ref()))
+            .unwrap()
+    };
+    assert!(
+        decap().as_ref() == sender_secret.as_ref(),
+        "{name} secret mismatch"
+    );
 
     time(name, "keygen", window, &sizes, || {
         black_box(DecapsulationKey::generate(&ML_KEM_768).unwrap());
@@ -107,7 +121,9 @@ fn ed25519(window: Duration) {
     let name = "Ed25519";
     let key = Ed25519KeyPair::generate().unwrap();
     let public = key.public_key().as_ref();
-    let verifier = UnparsedPublicKey::new(&signature::ED25519, public).parse().unwrap();
+    let verifier = UnparsedPublicKey::new(&signature::ED25519, public)
+        .parse()
+        .unwrap();
     let signature = key.sign(&MESSAGE);
     let sizes = Sizes {
         public: public.len(),
@@ -133,7 +149,11 @@ fn mldsa(
     let verifier = UnparsedPublicKey::new(verifying, public).parse().unwrap();
     let mut signature = vec![0u8; signing.signature_len()];
     let len = key.sign(&MESSAGE, &mut signature).unwrap();
-    let sizes = Sizes { public: public.len(), private: key.private_key().as_raw_bytes().unwrap().as_ref().len(), result: len };
+    let sizes = Sizes {
+        public: public.len(),
+        private: key.private_key().as_raw_bytes().unwrap().as_ref().len(),
+        result: len,
+    };
 
     time(name, "sign", window, &sizes, || {
         key.sign(black_box(&MESSAGE), &mut signature).unwrap();
@@ -146,17 +166,43 @@ fn mldsa(
 
 fn main() -> Result<(), io::Error> {
     let mut args = std::env::args().skip(1);
-    let milliseconds = args.next().as_deref().unwrap_or("1000").parse::<u64>().ok().filter(|&n| n > 0);
+    let milliseconds = args
+        .next()
+        .as_deref()
+        .unwrap_or("1000")
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n > 0);
     let Some(milliseconds) = milliseconds.filter(|_| args.next().is_none()) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "usage: xs-crypto-pq [positive milliseconds per operation]"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: xs-crypto-pq [positive milliseconds per operation]",
+        ));
     };
     let window = Duration::from_millis(milliseconds);
-    println!("algorithm,operation,count,seconds,ops_per_second,public_bytes,private_bytes,result_bytes");
+    println!(
+        "algorithm,operation,count,seconds,ops_per_second,public_bytes,private_bytes,result_bytes"
+    );
     let mlkem_private = mlkem(window);
     tls_exchange("X25519", kx_group::X25519, X25519_PRIVATE_BYTES, window);
-    tls_exchange("X25519MLKEM768", kx_group::X25519MLKEM768, X25519_PRIVATE_BYTES + mlkem_private, window);
+    tls_exchange(
+        "X25519MLKEM768",
+        kx_group::X25519MLKEM768,
+        X25519_PRIVATE_BYTES + mlkem_private,
+        window,
+    );
     ed25519(window);
-    mldsa("ML-DSA-44", &signature::ML_DSA_44_SIGNING, &signature::ML_DSA_44, window);
-    mldsa("ML-DSA-65", &signature::ML_DSA_65_SIGNING, &signature::ML_DSA_65, window);
+    mldsa(
+        "ML-DSA-44",
+        &signature::ML_DSA_44_SIGNING,
+        &signature::ML_DSA_44,
+        window,
+    );
+    mldsa(
+        "ML-DSA-65",
+        &signature::ML_DSA_65_SIGNING,
+        &signature::ML_DSA_65,
+        window,
+    );
     Ok(())
 }

@@ -14,7 +14,7 @@
 //! prompts (which use the terminal), reach the user as before. A FIFO, not an inherited
 //! pipe, because ssh closes every descriptor above stderr when it starts.
 
-use std::ffi::{OsStr, OsString, c_int};
+use std::ffi::{c_int, OsStr, OsString};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
@@ -24,8 +24,8 @@ use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -281,7 +281,8 @@ impl Watch {
         let seen = Arc::new(Mutex::new(Seen::default()));
         state(|state| *state.seen.lock().unwrap() = Some(seen.clone()));
         let path = self.path.clone();
-        let thread = std::thread::Builder::new().name("ssh-log".into())
+        let thread = std::thread::Builder::new()
+            .name("ssh-log".into())
             .spawn(crate::context::wrap(move || relay(reader, keeper, level, seen, path)));
         if let Ok(thread) = thread {
             state(|state| *state.relay.lock().unwrap() = Some(thread));
@@ -389,19 +390,23 @@ pub fn helper_report_socket(command: &mut Command) -> std::io::Result<(UnixDatag
 pub fn read_endpoint_report(socket: UnixDatagram, kind: TransportKind) {
     let info = receive_endpoint_report(&socket, kind);
     state(|state| {
-        *state.endpoint.lock().unwrap() = EndpointReports {
-            info, socket: (kind == TransportKind::Xsh).then_some(socket),
-        };
+        *state.endpoint.lock().unwrap() = EndpointReports { info, socket: (kind == TransportKind::Xsh).then_some(socket) };
     });
 }
 
 fn receive_endpoint_report(socket: &UnixDatagram, kind: TransportKind) -> Option<TransportInfo> {
     let mut bytes = [0; 512];
     let length = socket.recv(&mut bytes).ok()?;
-    (kind == TransportKind::Xsh).then(|| parse_xsh_report(&bytes[..length])).flatten()
-        .or_else(|| parse_helper_report(&bytes[..length]).map(|(group, pq)| TransportInfo {
-            kind, kex: Some(group), cipher: None, post_quantum: Some(pq), shared: false, xsh: None,
-        }))
+    (kind == TransportKind::Xsh).then(|| parse_xsh_report(&bytes[..length])).flatten().or_else(|| {
+        parse_helper_report(&bytes[..length]).map(|(group, pq)| TransportInfo {
+            kind,
+            kex: Some(group),
+            cipher: None,
+            post_quantum: Some(pq),
+            shared: false,
+            xsh: None,
+        })
+    })
 }
 
 fn endpoint_info() -> Option<TransportInfo> {
@@ -446,7 +451,9 @@ fn parse_xsh_report(bytes: &[u8]) -> Option<TransportInfo> {
         Some("adaptive") if key.is_some() => true,
         _ => return None,
     };
-    if fields.next().is_some() || group != "X25519MLKEM768" { return None; }
+    if fields.next().is_some() || group != "X25519MLKEM768" {
+        return None;
+    }
     let path = match path {
         "direct" => "direct",
         "punched" => "punched",
@@ -467,10 +474,22 @@ fn parse_xsh_report(bytes: &[u8]) -> Option<TransportInfo> {
     }
     let rtt_micros = if rtt == "-" { None } else { Some(rtt.parse().ok()?) };
     Some(TransportInfo {
-        kind: TransportKind::Xsh, kex: Some(group.into()), cipher, post_quantum: Some(true), shared: false,
+        kind: TransportKind::Xsh,
+        kex: Some(group.into()),
+        cipher,
+        post_quantum: Some(true),
+        shared: false,
         xsh: Some(XshInfo {
-            peer: peer.into(), fingerprint: fingerprint.into(), key, path, rtt_micros,
-            data_transport, lanes, requested_lanes, adaptive, ktls: false,
+            peer: peer.into(),
+            fingerprint: fingerprint.into(),
+            key,
+            path,
+            rtt_micros,
+            data_transport,
+            lanes,
+            requested_lanes,
+            adaptive,
+            ktls: false,
         }),
     })
 }
@@ -489,8 +508,7 @@ pub fn describe() -> Option<String> {
         let class = if info.post_quantum == Some(true) { "post-quantum" } else { "classical" };
         return Some(format!("{} {} ({class})", info.kind.name(), info.kex.as_deref()?));
     }
-    seen().as_ref().and_then(describe_seen)
-        .or_else(|| state(|state| state.ssh_selected.load(Relaxed)).then(|| "ssh".into()))
+    seen().as_ref().and_then(describe_seen).or_else(|| state(|state| state.ssh_selected.load(Relaxed)).then(|| "ssh".into()))
 }
 
 pub(crate) fn describe_relay_hop(info: &TransportInfo) -> String {
@@ -614,12 +632,17 @@ pub(crate) fn load_pq_defaults(cli: &mut crate::cli::Cli) -> std::io::Result<()>
 pub fn require_pq(cli: &crate::cli::Cli, host: &[u8]) -> bool {
     cli.require_pq.unwrap_or_else(|| {
         let bare = host.rsplit(|&byte| byte == b'@').next().unwrap_or(host);
-        cli.pq_defaults.iter().rev().find(|rule| {
-            rule.hosts.is_empty() || rule.hosts.iter().any(|name| {
-                let name = name.as_bytes();
-                name.eq_ignore_ascii_case(host) || name.eq_ignore_ascii_case(bare)
+        cli.pq_defaults
+            .iter()
+            .rev()
+            .find(|rule| {
+                rule.hosts.is_empty()
+                    || rule.hosts.iter().any(|name| {
+                        let name = name.as_bytes();
+                        name.eq_ignore_ascii_case(host) || name.eq_ignore_ascii_case(bare)
+                    })
             })
-        }).is_some_and(|rule| rule.required)
+            .is_some_and(|rule| rule.required)
     })
 }
 
@@ -641,11 +664,8 @@ pub fn refuse_kex_in_e(words: &[OsString]) -> std::io::Result<()> {
 
 /// Old helpers ignore XS_HELPER_REQUIRE_PQ, so check the local executable before sending anything.
 pub fn require_pq_of_helper(command: &mut Command) -> std::io::Result<()> {
-    let capability = Command::new(command.get_program())
-        .arg("supports-require-pq")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
+    let capability =
+        Command::new(command.get_program()).arg("supports-require-pq").stdin(Stdio::null()).stderr(Stdio::null()).output();
     if !capability.is_ok_and(|output| output.status.success() && output.stdout == b"X25519MLKEM768\n") {
         return Err(refuse("--require-pq needs xs-helper with X25519MLKEM768 enforcement; update the local helper".into()));
     }

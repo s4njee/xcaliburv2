@@ -17,12 +17,10 @@ pub fn run(args: &[OsString]) -> Option<Result<Vec<OsString>, i32>> {
     let mut at = 0..args.len();
     let args: Vec<OsString> =
         args.iter().filter(|arg| at.next().is_some_and(|at| at >= end) || *arg != "--confirm").cloned().collect();
-    Some(ask(&args).and_then(|yes| if yes { Ok(args) } else { Err((0, "nothing was copied".into())) }).map_err(
-        |(code, text)| {
-            crate::progress::eprint(&format!("xs: {text}"));
-            code
-        },
-    ))
+    Some(ask(&args).and_then(|yes| if yes { Ok(args) } else { Err((0, "nothing was copied".into())) }).map_err(|(code, text)| {
+        crate::progress::eprint(&format!("xs: {text}"));
+        code
+    }))
 }
 
 fn ask(args: &[OsString]) -> Result<bool, Failure> {

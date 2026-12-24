@@ -36,10 +36,20 @@ pub struct Opts {
 
 impl Opts {
     pub fn encode(&self) -> [u8; 4] {
-        [self.checksum as u8, self.owner as u8, self.group as u8, self.mtime_res]
+        [
+            self.checksum as u8,
+            self.owner as u8,
+            self.group as u8,
+            self.mtime_res,
+        ]
     }
     pub fn decode(b: &[u8]) -> Opts {
-        Opts { checksum: b[0] != 0, owner: b[1] != 0, group: b[2] != 0, mtime_res: b[3] }
+        Opts {
+            checksum: b[0] != 0,
+            owner: b[1] != 0,
+            group: b[2] != 0,
+            mtime_res: b[3],
+        }
     }
     pub fn mtime(&self, t: (i64, u32)) -> (i64, u32) {
         match self.mtime_res {
@@ -78,7 +88,10 @@ pub struct DirNode {
 
 impl DirNode {
     pub fn get(&self, name: &[u8]) -> Option<&Entry> {
-        self.entries.binary_search_by(|e| e.name.as_slice().cmp(name)).ok().map(|i| &self.entries[i])
+        self.entries
+            .binary_search_by(|e| e.name.as_slice().cmp(name))
+            .ok()
+            .map(|i| &self.entries[i])
     }
 }
 
@@ -172,7 +185,10 @@ fn cstr(b: &[u8]) -> CString {
 }
 
 pub fn now_s() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[allow(clippy::unnecessary_cast)]
@@ -193,7 +209,11 @@ pub fn entry_from_stat(name: &[u8], st: &libc::stat) -> Entry {
         mode: st.st_mode as u32,
         uid: st.st_uid as u32,
         gid: st.st_gid as u32,
-        size: if kind == KIND_FILE { st.st_size as u64 } else { 0 },
+        size: if kind == KIND_FILE {
+            st.st_size as u64
+        } else {
+            0
+        },
         mtime: (st.st_mtime as i64, st.st_mtime_nsec as u32),
         ctime: (st.st_ctime as i64, st.st_ctime_nsec as u32),
         ino: st.st_ino as u64,
@@ -221,7 +241,13 @@ unsafe fn errno_ptr() -> *mut libc::c_int {
 }
 
 fn hash_file_at(dirfd: libc::c_int, name: &CString, buf: &mut [u8]) -> io::Result<Hash> {
-    let fd = unsafe { libc::openat(dirfd, name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -283,9 +309,19 @@ struct Queue {
 }
 
 impl<'a> Walker<'a> {
-    fn scan_dir(&self, rel: &[u8], stats: &mut WalkStats, buf: &mut Vec<u8>) -> io::Result<(DirNode, Vec<Vec<u8>>)> {
+    fn scan_dir(
+        &self,
+        rel: &[u8],
+        stats: &mut WalkStats,
+        buf: &mut Vec<u8>,
+    ) -> io::Result<(DirNode, Vec<Vec<u8>>)> {
         let path = cstr(abs(self.root, rel).as_os_str().as_bytes());
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -316,7 +352,8 @@ impl<'a> Walker<'a> {
                 continue;
             }
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0
+            {
                 let e = io::Error::last_os_error();
                 if e.raw_os_error() == Some(libc::ENOENT) {
                     continue; // removed while listing; the journal or the next walk sees it
@@ -328,7 +365,14 @@ impl<'a> Walker<'a> {
             match e.kind {
                 KIND_LINK => {
                     let mut t = vec![0u8; 4096];
-                    let n = unsafe { libc::readlinkat(fd, name.as_ptr(), t.as_mut_ptr() as *mut libc::c_char, t.len()) };
+                    let n = unsafe {
+                        libc::readlinkat(
+                            fd,
+                            name.as_ptr(),
+                            t.as_mut_ptr() as *mut libc::c_char,
+                            t.len(),
+                        )
+                    };
                     if n >= 0 {
                         t.truncate(n as usize);
                         e.target = t;
@@ -368,12 +412,25 @@ impl<'a> Walker<'a> {
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         stats.dirs += 1;
         stats.entries += entries.len() as u64;
-        Ok((DirNode { entries, contents: [0; 32] }, subdirs))
+        Ok((
+            DirNode {
+                entries,
+                contents: [0; 32],
+            },
+            subdirs,
+        ))
     }
 
     /// Scans the given starting directories in parallel. Returns every scanned node.
-    pub fn walk(&self, starts: Vec<(Vec<u8>, ScanMode)>) -> io::Result<(Vec<(Vec<u8>, DirNode)>, WalkStats)> {
-        let q = Mutex::new(Queue { items: starts.into(), active: 0, error: None });
+    pub fn walk(
+        &self,
+        starts: Vec<(Vec<u8>, ScanMode)>,
+    ) -> io::Result<(Vec<(Vec<u8>, DirNode)>, WalkStats)> {
+        let q = Mutex::new(Queue {
+            items: starts.into(),
+            active: 0,
+            error: None,
+        });
         let cv = Condvar::new();
         let results: Mutex<Vec<(Vec<u8>, DirNode)>> = Mutex::new(Vec::new());
         let total = Mutex::new(WalkStats::default());
@@ -408,7 +465,9 @@ impl<'a> Walker<'a> {
                                     let child = join(&rel, &sd);
                                     let descend = match mode {
                                         ScanMode::Full => true,
-                                        ScanMode::Shallow => self.old.map_or(true, |o| !o.contains_key(&child)),
+                                        ScanMode::Shallow => {
+                                            self.old.map_or(true, |o| !o.contains_key(&child))
+                                        }
                                     };
                                     if descend {
                                         g.items.push_back((child, ScanMode::Full));
@@ -431,7 +490,10 @@ impl<'a> Walker<'a> {
                                 let mut g = q.lock().unwrap();
                                 g.active -= 1;
                                 let p = String::from_utf8_lossy(&rel).into_owned();
-                                g.error.get_or_insert(io::Error::new(e.kind(), format!("{}: {}", p, e)));
+                                g.error.get_or_insert(io::Error::new(
+                                    e.kind(),
+                                    format!("{}: {}", p, e),
+                                ));
                                 drop(g);
                                 cv.notify_all();
                             }
@@ -455,7 +517,9 @@ pub fn recompute(opts: &Opts, dirs: &mut HashMap<Vec<u8>, DirNode>, affected: &H
     let mut order: Vec<&Vec<u8>> = affected.iter().collect();
     order.sort_unstable_by_key(|r| std::cmp::Reverse(depth(r)));
     for rel in order {
-        let Some(mut node) = dirs.remove(rel) else { continue };
+        let Some(mut node) = dirs.remove(rel) else {
+            continue;
+        };
         for e in node.entries.iter_mut() {
             if e.kind == KIND_DIR {
                 let child = join(rel, &e.name);
@@ -517,7 +581,10 @@ impl Store {
         h.update(&opts.encode());
         let key = h.finalize().to_hex();
         let key = &key.as_str()[..20];
-        Store { head_path: cache.join(format!("{key}.head")), body_path: cache.join(format!("{key}.body")) }
+        Store {
+            head_path: cache.join(format!("{key}.head")),
+            body_path: cache.join(format!("{key}.body")),
+        }
     }
 }
 
@@ -578,7 +645,10 @@ impl<'a> R<'a> {
     }
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
         if self.p + n > self.b.len() {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated index"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated index",
+            ));
         }
         let s = &self.b[self.p..self.p + n];
         self.p += n;
@@ -615,10 +685,29 @@ impl<'a> R<'a> {
         let ino = self.u64()?;
         let nlink = self.u64()?;
         let target = self.bytes()?;
-        let content = if self.u8()? == 1 { Some(self.hash()?) } else { None };
+        let content = if self.u8()? == 1 {
+            Some(self.hash()?)
+        } else {
+            None
+        };
         let racy = self.u8()? != 0;
         let hash = self.hash()?;
-        Ok(Entry { name, kind, mode, uid, gid, size, mtime, ctime, ino, nlink, target, content, racy, hash })
+        Ok(Entry {
+            name,
+            kind,
+            mode,
+            uid,
+            gid,
+            size,
+            mtime,
+            ctime,
+            ino,
+            nlink,
+            target,
+            content,
+            racy,
+            hash,
+        })
     }
 }
 
@@ -678,7 +767,10 @@ pub fn load_head(store: &Store) -> io::Result<Head> {
     let hash = r.hash()?;
     let journal = if r.u8()? == 1 {
         let uuid: [u8; 16] = r.take(16)?.try_into().unwrap();
-        Some(Journal { uuid, last_id: r.u64()? })
+        Some(Journal {
+            uuid,
+            last_id: r.u64()?,
+        })
     } else {
         None
     };
@@ -696,10 +788,26 @@ pub fn load_head(store: &Store) -> io::Result<Head> {
     let generation = r.u64()?;
     let files = r.u64()?;
     let dirs = r.u64()?;
-    Ok(Head { opts, root, root_dev, root_ino, root_entry, hash, journal, hardlinks, generation, files, dirs })
+    Ok(Head {
+        opts,
+        root,
+        root_dev,
+        root_ino,
+        root_entry,
+        hash,
+        journal,
+        hardlinks,
+        generation,
+        files,
+        dirs,
+    })
 }
 
-pub fn save_body(store: &Store, generation: u64, dirs: &HashMap<Vec<u8>, DirNode>) -> io::Result<()> {
+pub fn save_body(
+    store: &Store,
+    generation: u64,
+    dirs: &HashMap<Vec<u8>, DirNode>,
+) -> io::Result<()> {
     let n: usize = dirs.values().map(|d| d.entries.len()).sum();
     let mut w = W(Vec::with_capacity(64 + dirs.len() * 48 + n * 120));
     w.raw(BODY_MAGIC);
@@ -722,7 +830,10 @@ pub fn load_body(store: &Store, generation: u64) -> io::Result<HashMap<Vec<u8>, 
     f.read_to_end(&mut data)?;
     let mut r = R::new(&data);
     if r.take(8)? != BODY_MAGIC || r.u64()? != generation {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "body does not match head"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "body does not match head",
+        ));
     }
     let n = r.u64()? as usize;
     let mut dirs = HashMap::with_capacity(n);
@@ -812,7 +923,13 @@ fn hardlinks_of(dirs: &HashMap<Vec<u8>, DirNode>) -> Vec<Hardlink> {
     for (rel, node) in dirs {
         for e in &node.entries {
             if e.kind == KIND_FILE && e.nlink > 1 {
-                v.push(Hardlink { rel: join(rel, &e.name), ino: e.ino, size: e.size, mtime: e.mtime, ctime: e.ctime });
+                v.push(Hardlink {
+                    rel: join(rel, &e.name),
+                    ino: e.ino,
+                    size: e.size,
+                    mtime: e.mtime,
+                    ctime: e.ctime,
+                });
             }
         }
     }
@@ -835,7 +952,10 @@ impl Index {
         std::fs::create_dir_all(&cfg.cache)?;
         let cache = std::fs::canonicalize(&cfg.cache)?;
         if cache.starts_with(&root) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "index cache lies inside the tree"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "index cache lies inside the tree",
+            ));
         }
         let store = Store::for_root(&cache, &root, &opts);
         let rst = lstat(&root)?;
@@ -847,16 +967,32 @@ impl Index {
             None
         } else {
             load_head(&store).ok().filter(|h| {
-                h.opts == opts && h.root == root.as_os_str().as_bytes() && h.root_dev == root_dev && h.root_ino == root_ino
+                h.opts == opts
+                    && h.root == root.as_os_str().as_bytes()
+                    && h.root_dev == root_dev
+                    && h.root_ino == root_ino
             })
         };
         rep.t_head_ms = ms(th);
 
-        let uuid = if cfg.no_journal { None } else { crate::journal::volume_uuid(&root, rst.st_dev as i64) };
+        let uuid = if cfg.no_journal {
+            None
+        } else {
+            crate::journal::volume_uuid(&root, rst.st_dev as i64)
+        };
 
         if let (Some(uuid), Some(head)) = (uuid, prev.as_ref()) {
             if let Some(j) = head.journal.as_ref().filter(|j| j.uuid == uuid) {
-                match Self::journal_refresh(&root, &cache, &store, head.clone(), j.last_id, uuid, cfg, &mut rep)? {
+                match Self::journal_refresh(
+                    &root,
+                    &cache,
+                    &store,
+                    head.clone(),
+                    j.last_id,
+                    uuid,
+                    cfg,
+                    &mut rep,
+                )? {
                     Some(idx) => {
                         rep.t_total_ms = ms(t0);
                         return Ok((idx, rep));
@@ -891,7 +1027,12 @@ impl Index {
             _ => None,
         };
         let tw = Instant::now();
-        let walker = Walker { root: &root, opts, old: old_body.as_ref(), threads: cfg.threads };
+        let walker = Walker {
+            root: &root,
+            opts,
+            old: old_body.as_ref(),
+            threads: cfg.threads,
+        };
         let (nodes, ws) = walker.walk(vec![(Vec::new(), ScanMode::Full)])?;
         rep.t_walk_ms = ms(tw);
         rep.walk = ws;
@@ -903,7 +1044,10 @@ impl Index {
         let mut root_entry = entry_from_stat(b"", &rst);
         root_entry.hash = leaf_hash(&opts, &root_entry, Some(&dirs[&Vec::new()].contents));
         rep.t_merkle_ms = ms(tm);
-        let files = dirs.values().map(|d| d.entries.iter().filter(|e| e.kind != KIND_DIR).count() as u64).sum();
+        let files = dirs
+            .values()
+            .map(|d| d.entries.iter().filter(|e| e.kind != KIND_DIR).count() as u64)
+            .sum();
         let head = Head {
             opts,
             root: root.as_os_str().as_bytes().to_vec(),
@@ -912,7 +1056,10 @@ impl Index {
             hash: root_entry.hash,
             root_entry,
             journal: match (uuid, fence_id) {
-                (Some(u), Some(id)) => Some(Journal { uuid: u, last_id: id }),
+                (Some(u), Some(id)) => Some(Journal {
+                    uuid: u,
+                    last_id: id,
+                }),
                 _ => None,
             },
             hardlinks: hardlinks_of(&dirs),
@@ -920,8 +1067,16 @@ impl Index {
             files,
             dirs: dirs.len() as u64,
         };
-        rep.mode = if uuid.is_some() { "full-walk+journal-init" } else { "walk" };
-        let idx = Index { head, dirs: Some(dirs), store };
+        rep.mode = if uuid.is_some() {
+            "full-walk+journal-init"
+        } else {
+            "walk"
+        };
+        let idx = Index {
+            head,
+            dirs: Some(dirs),
+            store,
+        };
         // A plain walk with no content cache gains nothing from persisting.
         if uuid.is_some() || opts.checksum {
             let ts = Instant::now();
@@ -969,13 +1124,19 @@ impl Index {
         let rootb = root.as_os_str().as_bytes();
         if std::env::var_os("XSV5_DEBUG").is_some() {
             for ev in &replay.events {
-                eprintln!("event {} scan={}", String::from_utf8_lossy(&ev.path), ev.must_scan_subdirs);
+                eprintln!(
+                    "event {} scan={}",
+                    String::from_utf8_lossy(&ev.path),
+                    ev.must_scan_subdirs
+                );
             }
         }
         let mut dirty: HashSet<Vec<u8>> = HashSet::new();
         let mut subtree: HashSet<Vec<u8>> = HashSet::new();
         for ev in &replay.events {
-            let Some(rel) = crate::journal::relative(rootb, &ev.path) else { continue };
+            let Some(rel) = crate::journal::relative(rootb, &ev.path) else {
+                continue;
+            };
             if ev.must_scan_subdirs {
                 subtree.insert(rel);
                 continue;
@@ -1002,12 +1163,22 @@ impl Index {
             }
         }
         if dirty.is_empty() && subtree.is_empty() {
-            head.journal = Some(Journal { uuid, last_id: replay.fence_id });
+            head.journal = Some(Journal {
+                uuid,
+                last_id: replay.fence_id,
+            });
             let ts = Instant::now();
             save_head(store, &head)?;
             rep.t_save_ms = ms(ts);
             rep.mode = "journal-noop";
-            return Ok(Some(Index { head, dirs: None, store: Store { head_path: store.head_path.clone(), body_path: store.body_path.clone() } }));
+            return Ok(Some(Index {
+                head,
+                dirs: None,
+                store: Store {
+                    head_path: store.head_path.clone(),
+                    body_path: store.body_path.clone(),
+                },
+            }));
         }
 
         let tb = Instant::now();
@@ -1025,7 +1196,11 @@ impl Index {
         let normalize = |p: &[u8], dirs: &HashMap<Vec<u8>, DirNode>| -> Vec<u8> {
             let mut cur = p.to_vec();
             loop {
-                if dirs.contains_key(&cur) && lstat(&abs(root, &cur)).map(|st| (st.st_mode as u32 & libc::S_IFMT as u32) == libc::S_IFDIR as u32).unwrap_or(false) {
+                if dirs.contains_key(&cur)
+                    && lstat(&abs(root, &cur))
+                        .map(|st| (st.st_mode as u32 & libc::S_IFMT as u32) == libc::S_IFDIR as u32)
+                        .unwrap_or(false)
+                {
                     return cur;
                 }
                 match parent(&cur) {
@@ -1046,7 +1221,12 @@ impl Index {
         }
         let tw = Instant::now();
         let (nodes, ws) = {
-            let walker = Walker { root, opts: head.opts, old: Some(&dirs), threads: cfg.threads.min(starts.len().max(1)) };
+            let walker = Walker {
+                root,
+                opts: head.opts,
+                old: Some(&dirs),
+                threads: cfg.threads.min(starts.len().max(1)),
+            };
             walker.walk(starts.into_iter().collect())?
         };
         rep.t_walk_ms = ms(tw);
@@ -1059,7 +1239,8 @@ impl Index {
         for (rel, node) in &nodes {
             if let Some(old) = dirs.get(rel) {
                 for e in &old.entries {
-                    if e.kind == KIND_DIR && node.get(&e.name).map_or(true, |n| n.kind != KIND_DIR) {
+                    if e.kind == KIND_DIR && node.get(&e.name).map_or(true, |n| n.kind != KIND_DIR)
+                    {
                         gone.push(join(rel, &e.name));
                     }
                 }
@@ -1067,7 +1248,9 @@ impl Index {
         }
         if !gone.is_empty() {
             dirs.retain(|k, _| {
-                !gone.iter().any(|g| k == g || (k.len() > g.len() && k.starts_with(g) && k[g.len()] == b'/'))
+                !gone.iter().any(|g| {
+                    k == g || (k.len() > g.len() && k.starts_with(g) && k[g.len()] == b'/')
+                })
             });
         }
         // A rescanned directory's own mode and mtime live in its parent's listing; when that
@@ -1114,12 +1297,25 @@ impl Index {
 
         head.hash = root_entry.hash;
         head.root_entry = root_entry;
-        head.journal = Some(Journal { uuid, last_id: replay.fence_id });
+        head.journal = Some(Journal {
+            uuid,
+            last_id: replay.fence_id,
+        });
         head.hardlinks = hardlinks_of(&dirs);
         head.generation = rand_u64();
         head.dirs = dirs.len() as u64;
-        head.files = dirs.values().map(|d| d.entries.iter().filter(|e| e.kind != KIND_DIR).count() as u64).sum();
-        let idx = Index { head, dirs: Some(dirs), store: Store { head_path: store.head_path.clone(), body_path: store.body_path.clone() } };
+        head.files = dirs
+            .values()
+            .map(|d| d.entries.iter().filter(|e| e.kind != KIND_DIR).count() as u64)
+            .sum();
+        let idx = Index {
+            head,
+            dirs: Some(dirs),
+            store: Store {
+                head_path: store.head_path.clone(),
+                body_path: store.body_path.clone(),
+            },
+        };
         let ts = Instant::now();
         idx.save()?;
         rep.t_save_ms = ms(ts);
@@ -1131,6 +1327,12 @@ impl Index {
 pub fn rand_u64() -> u64 {
     let mut h = blake3::Hasher::new();
     h.update(&std::process::id().to_le_bytes());
-    h.update(&SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+    h.update(
+        &SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .to_le_bytes(),
+    );
     u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap())
 }

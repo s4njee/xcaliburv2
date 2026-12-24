@@ -91,7 +91,11 @@ impl Plain {
         #[cfg(target_os = "macos")]
         {
             let named = |name: &[u8]| info.f_fstypename.iter().zip(name).all(|(&have, &want)| have as u8 == want);
-            if named(b"msdos\0") { Some(Plain::Fat) } else { named(b"exfat\0").then_some(Plain::ExFat) }
+            if named(b"msdos\0") {
+                Some(Plain::Fat)
+            } else {
+                named(b"exfat\0").then_some(Plain::ExFat)
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {

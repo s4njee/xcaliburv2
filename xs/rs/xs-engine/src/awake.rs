@@ -25,7 +25,13 @@ fn helper(pid: u32) -> Command {
 /// From a minute into this run until it ends. A `--watch` run waits most of the time, so only
 /// its copies count, each a run of its own.
 pub fn keep(cli: &Cli) {
-    if cli.allow_sleep || cli.watch && !cli.watch_child || cli.reconnect_child || cli.options.dry_run || cli.options.list_only || cli::as_rsync() {
+    if cli.allow_sleep
+        || cli.watch && !cli.watch_child
+        || cli.reconnect_child
+        || cli.options.dry_run
+        || cli.options.list_only
+        || cli::as_rsync()
+    {
         return;
     }
     let wait = || {

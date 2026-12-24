@@ -80,7 +80,13 @@ fn local(program: &Path, source: &Path, dest: &Path, extra: &[&str]) -> Output {
 
 fn remote(program: &Path, server: &Path, source: &Path, dest: &Path, pull: bool, extra: &[&str]) -> Output {
     let mut command = Command::new(program);
-    command.arg("-a").args(extra).arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).env("XSYNC_CONFIG", "");
+    command
+        .arg("-a")
+        .args(extra)
+        .arg("-e")
+        .arg(fakessh())
+        .arg(format!("--rsync-path={}", server.display()))
+        .env("XSYNC_CONFIG", "");
     if pull {
         command.arg(format!("fake:{}/", source.display())).arg(format!("{}/", dest.display()));
     } else {
@@ -209,9 +215,9 @@ fn pushing_and_pulling_dry_runs_between_xs_rs_peers_write_nothing() {
     let source = root.join("source");
     make_tree(&source);
     let peer = std::env::var("XS_TEST_XSH_PEER").ok();
-    let ways = [false, true].into_iter().flat_map(|pull| {
-        std::iter::once((pull, None)).chain(peer.as_deref().map(|peer| (pull, Some(peer))))
-    });
+    let ways = [false, true]
+        .into_iter()
+        .flat_map(|pull| std::iter::once((pull, None)).chain(peer.as_deref().map(|peer| (pull, Some(peer)))));
     for (pull, xsh) in ways {
         let label = format!("pull={pull} xsh={xsh:?}");
         let dest = root.join(format!("dest-{}-{pull}", if xsh.is_some() { "xsh" } else { "ssh" }));

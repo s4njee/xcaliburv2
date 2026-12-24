@@ -82,7 +82,10 @@ impl Host {
 
     fn assert_copied(&self) {
         for name in ["large", "small"] {
-            assert!(fs::read(self.path("source").join(name)).unwrap() == fs::read(self.path("dest").join(name)).unwrap(), "{name}");
+            assert!(
+                fs::read(self.path("source").join(name)).unwrap() == fs::read(self.path("dest").join(name)).unwrap(),
+                "{name}"
+            );
         }
         assert_eq!(fs::read_dir(self.path("dest")).unwrap().count(), 2, "something is left behind");
     }
@@ -95,7 +98,11 @@ fn written(dir: &Path) -> u64 {
         .flatten()
         .map(|entry| {
             let path = entry.path();
-            if path.is_dir() { written(&path) } else { fs::metadata(path).map_or(0, |meta| meta.len()) }
+            if path.is_dir() {
+                written(&path)
+            } else {
+                fs::metadata(path).map_or(0, |meta| meta.len())
+            }
         })
         .max()
         .unwrap_or(0)

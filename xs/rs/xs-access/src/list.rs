@@ -38,7 +38,11 @@ struct Walk<'a> {
 }
 
 pub(crate) fn join(folder: &[u8], name: &[u8]) -> Vec<u8> {
-    if folder.is_empty() { name.to_vec() } else { [folder, b"/", name].concat() }
+    if folder.is_empty() {
+        name.to_vec()
+    } else {
+        [folder, b"/", name].concat()
+    }
 }
 
 /// List `top` in `root` to `to`, until its receiver is gone. An error is about `top` itself.

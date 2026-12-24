@@ -74,8 +74,7 @@ fn sent_data_bytes(log: &Path, direction: &str) -> u64 {
         .lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split_whitespace().collect();
-            (fields.len() == 4 && fields[0] == direction && fields[1] == "4")
-                .then(|| fields[2].parse::<u64>().unwrap())
+            (fields.len() == 4 && fields[0] == direction && fields[1] == "4").then(|| fields[2].parse::<u64>().unwrap())
         })
         .sum()
 }
@@ -85,7 +84,14 @@ fn check(root: &Path, log: &Path, direction: &str, dest: &Path, bytes: &[u8]) {
     let sent = sent_data_bytes(log, direction);
     assert!(sent > 0, "the suffix was sent");
     assert!(sent < (bytes.len() / 2) as u64, "only the suffix after the verified prefix is sent: {sent} of {}", bytes.len());
-    assert_eq!(fs::read_dir(dest).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with(".large.")).count(), 0);
+    assert_eq!(
+        fs::read_dir(dest)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".large."))
+            .count(),
+        0
+    );
     let _ = fs::remove_dir_all(root);
 }
 

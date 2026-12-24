@@ -58,8 +58,7 @@ impl Suffixes {
                     index += 1;
                     continue;
                 }
-                let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at)
-                else {
+                let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at) else {
                     return false;
                 };
                 if close == index + 1 || pattern[index + 1..close].contains(&b'[') {
@@ -111,8 +110,7 @@ fn suffix_match(pattern: &[u8], suffix: &[u8]) -> bool {
             return false;
         }
         if pattern[index] == b'[' {
-            let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at)
-            else {
+            let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at) else {
                 return false;
             };
             if !pattern[index + 1..close].contains(&suffix[position]) {

@@ -31,9 +31,9 @@
 
 use xs_wire::{DecodeError, Decoder, Encoder};
 
-pub mod client;
 #[cfg(feature = "server")]
 mod beneath;
+pub mod client;
 #[cfg(feature = "server")]
 mod list;
 #[cfg(feature = "server")]
@@ -229,8 +229,10 @@ impl std::str::FromStr for Cursor {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Cursor> {
-        let read = text.split_once('-').and_then(|(journal, count)| Some((u64::from_str_radix(journal, 16).ok()?, count.parse().ok()?)));
-        read.map(|(journal, count)| Cursor { journal, count }).ok_or_else(|| Error::new(Code::BadRequest, format!("{text:?} is not a cursor")))
+        let read =
+            text.split_once('-').and_then(|(journal, count)| Some((u64::from_str_radix(journal, 16).ok()?, count.parse().ok()?)));
+        read.map(|(journal, count)| Cursor { journal, count })
+            .ok_or_else(|| Error::new(Code::BadRequest, format!("{text:?} is not a cursor")))
     }
 }
 
@@ -446,7 +448,15 @@ mod tests {
         assert!(Request::read(99, &[]).is_err());
 
         for (kind, linked) in [(Kind::File, false), (Kind::Folder, true), (Kind::Link, true), (Kind::Other, false)] {
-            let entry = Entry { path: path.clone(), kind, linked, size: 1 << 40, mtime: -5, mtime_nanos: 999_999_999, identity: (1, u64::MAX, -7) };
+            let entry = Entry {
+                path: path.clone(),
+                kind,
+                linked,
+                size: 1 << 40,
+                mtime: -5,
+                mtime_nanos: 999_999_999,
+                identity: (1, u64::MAX, -7),
+            };
             let mut e = Encoder::new();
             entry.put(&mut e);
             assert_eq!(Entry::get(&mut Decoder::new(&e.into_bytes())).unwrap(), entry);

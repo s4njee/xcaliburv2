@@ -39,7 +39,11 @@ fn a_copy_that_will_not_fit_is_warned_about() {
         let output = run(root, way, &["-an", "--no-clone"]);
         assert_eq!(output.status.code(), Some(0), "{way}: {}", text(&output.stderr));
         let warnings = text(&output.stderr);
-        assert_eq!(warnings.matches("xs: warning: this may not fit: it needs 16.5T or more, and the destination has ").count(), 1, "{way}: {warnings}");
+        assert_eq!(
+            warnings.matches("xs: warning: this may not fit: it needs 16.5T or more, and the destination has ").count(),
+            1,
+            "{way}: {warnings}"
+        );
         assert!(text(&output.stdout).contains("the destination needs 16.5T more, and "), "{way}: {}", text(&output.stdout));
         assert!(text(&output.stdout).trim_end().ends_with(" is free: too little"), "{way}: {}", text(&output.stdout));
 
@@ -103,11 +107,16 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 fn confirm_asks_before_it_copies() {
     let trees = trees();
     let root = trees.path();
-    let ask = |way: &str, answer: &str, args: &[&str]| on_a_terminal(&command(root, way, &[&["--confirm", "-a"], args].concat()), answer);
+    let ask = |way: &str, answer: &str, args: &[&str]| {
+        on_a_terminal(&command(root, way, &[&["--confirm", "-a"], args].concat()), answer)
+    };
     for way in ["push", "pull", "local"] {
         let (code, said) = ask(way, "n", &["--exclude=vast"]);
         assert_eq!(code, 0, "{way}: {said}");
-        assert!(said.contains("This would transfer 1 files (5B), delete 0.") && said.contains("nothing was copied"), "{way}: {said}");
+        assert!(
+            said.contains("This would transfer 1 files (5B), delete 0.") && said.contains("nothing was copied"),
+            "{way}: {said}"
+        );
         assert!(!root.join("dst").exists(), "{way}");
 
         let (code, said) = ask(way, "y", &["--no-clone"]);

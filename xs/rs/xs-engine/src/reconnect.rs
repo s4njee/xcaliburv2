@@ -29,7 +29,10 @@ fn usage(cli: &Cli) -> Result<(), String> {
         (!remote, "needs a remote source or destination"),
         (cli.watch, "does not work with --watch, which tries again by itself"),
         (cli.options.list_only, "does not work with --list-only"),
-        (cli.progress_mode == crate::progress::Mode::Json, "does not work with --progress=json, whose stream ends with the first run"),
+        (
+            cli.progress_mode == crate::progress::Mode::Json,
+            "does not work with --progress=json, whose stream ends with the first run",
+        ),
         (cli.files_from.as_ref().is_some_and(|file| file == "-"), "cannot read --files-from=- again: save the list in a file"),
     ];
     match refused.iter().find(|(refused, _)| *refused) {
@@ -91,13 +94,18 @@ pub fn run(cli: &Cli, attempts: u32) -> io::Result<i32> {
             failures = 0;
         }
         if failures == attempts {
-            crate::progress::eprint(&format!("xs: giving up after trying to reconnect {attempts} times in a row; run the same command to go on"));
+            crate::progress::eprint(&format!(
+                "xs: giving up after trying to reconnect {attempts} times in a row; run the same command to go on"
+            ));
             return Ok(code);
         }
         failures += 1;
         let wait = wait_before(failures);
         if cli.verbose >= 0 {
-            crate::progress::eprint(&format!("xs: connection lost; trying again in {} s ({failures} of {attempts})", wait.as_secs()));
+            crate::progress::eprint(&format!(
+                "xs: connection lost; trying again in {} s ({failures} of {attempts})",
+                wait.as_secs()
+            ));
         }
         std::thread::sleep(wait);
     }
