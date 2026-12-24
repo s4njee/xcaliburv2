@@ -126,6 +126,15 @@ pub fn open(path: &Path, passwords: &mut Passwords<'_>) -> Result<Repository> {
     ))
 }
 
+/// End leases as [`crate::lock::unlock`] does. The password is not needed.
+pub fn unlock(path: &Path, all: bool) -> Result<Vec<crate::lock::Holder>> {
+    let missing = |_| Error::invalid_request(format!("{}: there is no repository", path.display()));
+    let store: Arc<dyn Backend> = Arc::new(LocalStore::open(path).map_err(missing)?);
+    let config = Config::read(&store).map_err(missing)?;
+    let host = crate::engine::host_name();
+    crate::lock::unlock(&*store, &config.repo_id, &host, all)
+}
+
 /// The local files that make work on one repository faster. Everything in
 /// them can be made again.
 #[derive(Clone, Debug)]

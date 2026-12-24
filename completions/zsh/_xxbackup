@@ -15,10 +15,12 @@ _xxbackup() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -36,57 +38,14 @@ _xxbackup() {
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:xxbackup-command-$line[1]:"
         case $line[1] in
-            (init)
+            (key)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(key)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(backup)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(snapshots)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -98,10 +57,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (ls)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -113,10 +74,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (find)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -128,25 +91,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (diff)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(restore)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -158,10 +108,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (dump)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -173,10 +125,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (mount)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -188,10 +142,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (stats)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -203,10 +159,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (forget)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -218,25 +176,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (prune)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(check)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -248,10 +193,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (repair)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -263,10 +210,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (copy)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -278,10 +227,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (replicate)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -293,25 +244,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (rewrite)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(unlock)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -323,10 +261,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (serve)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -338,10 +278,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (import-tar)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -353,10 +295,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (export)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -368,10 +312,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (drill)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -383,10 +329,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (daemon)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -398,10 +346,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (plan)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -413,10 +363,12 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (role)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -426,13 +378,178 @@ _arguments "${_arguments_options[@]}" : \
 '*::OPERAND -- Reserved command arguments:_default' \
 && ret=0
 ;;
+(init)
+_arguments "${_arguments_options[@]}" : \
+'--encryption=[How the repository is encrypted]:HOW:((age\:"Encrypt with age and open with a password"
+off\:"Anyone who can read the repository can read the backups"))' \
+'--compression=[How parts are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
+zstd\:"Always compress"
+off\:""))' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(backup)
+_arguments "${_arguments_options[@]}" : \
+'*--files-from=[Also back up the paths in FILE, one per line (- for standard input)]:FILE:_files' \
+'*--files-from-raw=[The same with a NUL byte after each path]:FILE:_files' \
+'*-e+[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
+'*--exclude=[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
+'*--iexclude=[The same without regard to case]:PATTERN:_default' \
+'*--exclude-file=[Read patterns from FILE, one per line]:FILE:_files' \
+'*--exclude-if-present=[Leave out what is in directories with a file NAME that starts with HEADER]:NAME[:HEADER]:_default' \
+'--exclude-larger-than=[Leave out files larger than SIZE (500M, 2G)]:SIZE:_default' \
+'*--exclude-preset=[Leave out well-known names\: caches, trash or node_modules]:NAME:_default' \
+'--host=[The host in the snapshot, if not this computer'\''s name]:NAME:_default' \
+'*--tag=[Add tags]:TAG:_default' \
+'--description=[Add a description]:TEXT:_default' \
+'--parent=[The snapshot that this one follows, if not the newest of its group]:SNAPSHOT:_default' \
+'--group-by=[What snapshots share to follow each other\: host, paths, tags]:FIELDS:_default' \
+'--time=[The time in the snapshot, if not now]:TIME:_default' \
+'--files-cache=[How to see that a file did not change\: ctime,size,inode, mtime,size,inode, size, or off to read all]:MODE:_default' \
+'--threads=[Threads that read files \[default\: one per processor\]]:N:_default' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--exclude-caches[Leave out what is in directories with a valid CACHEDIR.TAG]' \
+'-x[Do not enter other file systems]' \
+'--one-file-system[Do not enter other file systems]' \
+'--numeric-ids[Store the numbers of owners and not their names]' \
+'--read-special[Store the content of named pipes and block devices]' \
+'-n[Show what a backup would do and store nothing]' \
+'--dry-run[Show what a backup would do and store nothing]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::paths -- Files and directories to back up:_files' \
+&& ret=0
+;;
+(snapshots)
+_arguments "${_arguments_options[@]}" : \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--latest=[Only the N newest of each group]:N:_default' \
+'--group-by=[Show groups that share host, paths or tags]:FIELDS:_default' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'-c[Show one short line per snapshot]' \
+'--compact[Show one short line per snapshot]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::snapshots -- Only these snapshots\: IDs, how they start, or latest:_default' \
+&& ret=0
+;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+'-t+[Restore below DIR, which is made if needed]:DIR:_files -/' \
+'--target=[Restore below DIR, which is made if needed]:DIR:_files -/' \
+'*-i+[Restore only what matches PATTERN]:PATTERN:_default' \
+'*--include=[Restore only what matches PATTERN]:PATTERN:_default' \
+'*-e+[Leave out what matches PATTERN]:PATTERN:_default' \
+'*--exclude=[Leave out what matches PATTERN]:PATTERN:_default' \
+'--overwrite=[What to do with files that are there]:WHEN:((never\:"Files that are there stay"
+if-changed\:"Replace files whose size or time differs, also to complete a restore"
+if-newer\:"Replace files that are older than in the snapshot"
+always\:""))' \
+'--threads=[Threads that write files \[default\: one per processor\]]:N:_default' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--delete[Remove what the snapshot does not have from the restored directories]' \
+'--verify[Read each restored file again and compare its digest]' \
+'--numeric-ids[As root, use the numbers of owners and not their names]' \
+'-n[Show what a restore would do and write nothing]' \
+'--dry-run[Show what a restore would do and write nothing]' \
+'--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':snapshot -- A snapshot ID or latest, with the path in it to restore:_default' \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+'(--read-data)--read-data-subset=[Read only some parts\: share N of M (1/7), or a random percentage (5%)]:N/M|P%:_default' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--read-data[Also read and verify the content of all parts]' \
+'--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(unlock)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--all[Remove every lock. Safe only when nothing else uses the repository]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (fake-job)
 _arguments "${_arguments_options[@]}" : \
 '--outcome=[Simulated job outcome]:STATUS:(success partial failed cancelled)' \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Local repository path \[environment\: XXB_REPO\]]:REPO:_files -/' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -450,25 +567,19 @@ esac
 (( $+functions[_xxbackup_commands] )) ||
 _xxbackup_commands() {
     local commands; commands=(
-'init:Create a repository (not yet implemented)' \
 'key:List, add, remove, export or rotate keys and change passwords (not yet implemented)' \
-'backup:Back up files, standard input or command output (not yet implemented)' \
-'snapshots:List and filter snapshots (not yet implemented)' \
 'ls:List paths in a snapshot (not yet implemented)' \
 'find:Search snapshots by name or hash (not yet implemented)' \
 'diff:Compare two snapshots (not yet implemented)' \
-'restore:Restore a snapshot or selected paths (not yet implemented)' \
 'dump:Stream a file or directory from a snapshot (not yet implemented)' \
 'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
 'stats:Show repository size and deduplication statistics (not yet implemented)' \
 'forget:Select snapshots for removal under a retention policy (not yet implemented)' \
 'prune:Remove unreferenced data and repack parts (not yet implemented)' \
-'check:Verify repository structure and stored data (not yet implemented)' \
 'repair:Rebuild an index or repair damaged snapshots (not yet implemented)' \
 'copy:Copy snapshots between repositories (not yet implemented)' \
 'replicate:Continuously replicate a repository (not yet implemented)' \
 'rewrite:Create a revised snapshot with selected paths removed (not yet implemented)' \
-'unlock:Remove stale repository locks (not yet implemented)' \
 'serve:Serve a repository to remote clients (not yet implemented)' \
 'import-tar:Import a tar stream as a snapshot (not yet implemented)' \
 'export:Export a standalone snapshot to disk or tape (not yet implemented)' \
@@ -476,6 +587,12 @@ _xxbackup_commands() {
 'daemon:Control the backup daemon (not yet implemented)' \
 'plan:Validate, import, export or compare backup plans (not yet implemented)' \
 'role:Print a repository access policy (not yet implemented)' \
+'init:Create a repository' \
+'backup:Back up files and directories' \
+'snapshots:List and filter snapshots' \
+'restore:Restore a snapshot or selected paths' \
+'check:Verify repository structure and stored data' \
+'unlock:Remove stale repository locks' \
 'fake-job:Simulate a backup to test progress and exit codes without accessing files' \
     )
     _describe -t commands 'xxbackup commands' commands "$@"

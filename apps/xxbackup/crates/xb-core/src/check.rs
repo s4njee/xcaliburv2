@@ -182,6 +182,19 @@ pub fn check(
         .filter(|key| !known.contains(*key) && key.contains(".tar"))
         .count() as u64;
 
+    for (count, what) in [
+        (checker.report.incomplete, "snapshots are not complete"),
+        (checker.report.unused_parts, "parts belong to no snapshot"),
+    ] {
+        if count > 0 {
+            checker.reporter.report(Event::Warning(job::Warning {
+                path: None,
+                message: format!(
+                    "{count} {what}. A backup that runs or was interrupted leaves them, and they do no harm"
+                ),
+            }))?;
+        }
+    }
     let total = snapshots.len() as u64 + parts.len() as u64;
     checker.reporter.report(Event::Totals {
         entries: Some(total),

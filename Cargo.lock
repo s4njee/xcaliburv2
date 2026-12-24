@@ -16042,11 +16042,17 @@ dependencies = [
 name = "xxbackup"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
  "x-docs",
  "xb-core",
+ "xb-format",
  "xb-fuse",
 ]
 
