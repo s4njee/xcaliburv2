@@ -15915,6 +15915,7 @@ dependencies = [
  "alacritty_terminal",
  "libc",
  "tempfile",
+ "xx-winapi",
 ]
 
 [[package]]

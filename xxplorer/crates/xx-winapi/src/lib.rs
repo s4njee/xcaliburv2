@@ -12,6 +12,7 @@ pub mod known_folders;
 pub mod limits;
 pub mod names;
 mod private_directory;
+pub mod processes;
 mod restart_manager;
 pub mod shell_item;
 pub mod shell_new;

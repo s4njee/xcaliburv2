@@ -3,12 +3,14 @@
 //! known: a line editor would act on a control character, and in some locales on an accent.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shell(String);
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quoting {
     /// `'…'`, and `$'…'` with escapes.
@@ -24,6 +26,7 @@ impl Shell {
     }
 
     /// `$SHELL`, or `/bin/sh`.
+    #[cfg(unix)]
     pub fn of_user() -> Self {
         let shell = std::env::var("SHELL").ok();
         Self(
@@ -37,16 +40,19 @@ impl Shell {
         &self.0
     }
 
+    #[cfg(unix)]
     pub fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
     }
 
     /// Terminals on a Mac start login shells, which is where people's PATH is set.
+    #[cfg(unix)]
     pub(crate) fn arguments(&self) -> Vec<String> {
         let login = cfg!(target_os = "macos") && self.quoting().is_some() && self.name() != "sh";
         if login { vec!["-l".into()] } else { Vec::new() }
     }
 
+    #[cfg(unix)]
     fn quoting(&self) -> Option<Quoting> {
         match self.name() {
             "bash" | "zsh" | "ksh" => Some(Quoting::Ansi),
@@ -58,11 +64,13 @@ impl Shell {
 
     /// The line that takes the shell to `folder`. The space keeps it out of the history of
     /// shells set to leave such lines out.
+    #[cfg(unix)]
     pub(crate) fn change_folder(&self, folder: &Path) -> Option<String> {
         Some(format!(" cd {}\r", self.quoted(folder)?))
     }
 
     /// `path` as one word of a command.
+    #[cfg(unix)]
     pub(crate) fn quoted(&self, path: &Path) -> Option<String> {
         let bytes = path.as_os_str().as_bytes();
         if !path.is_absolute() || bytes.contains(&0) {
@@ -87,7 +95,93 @@ impl Shell {
     }
 }
 
+#[cfg(windows)]
+impl Shell {
+    /// PowerShell 7 if it is installed, else the PowerShell every Windows has.
+    pub fn of_user() -> Self {
+        use xx_winapi::known_folders::KnownFolder;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let aliases = KnownFolder::LocalAppData.path().ok();
+        let aliases = aliases.map(|path| path.join(r"Microsoft\WindowsApps"));
+        // What the Store installs there can't be followed, only seen.
+        let newer = std::env::split_paths(&path)
+            .chain(aliases)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("pwsh.exe"))
+            .find(|path| path.symlink_metadata().is_ok_and(|meta| !meta.is_dir()));
+        let windows = || KnownFolder::Windows.path().unwrap_or(r"C:\Windows".into());
+        let program = newer
+            .unwrap_or_else(|| windows().join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+        Self(program.to_string_lossy().into_owned())
+    }
+
+    /// Without `.exe`.
+    pub fn name(&self) -> &str {
+        let name = self.0.rsplit(['\\', '/']).next().unwrap_or_default();
+        match name
+            .len()
+            .checked_sub(4)
+            .and_then(|at| name.split_at_checked(at))
+        {
+            Some((stem, end)) if end.eq_ignore_ascii_case(".exe") => stem,
+            _ => name,
+        }
+    }
+
+    fn is(&self, names: &[&str]) -> bool {
+        (names.iter()).any(|name| self.name().eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn arguments(&self) -> Vec<String> {
+        if self.is(&["pwsh", "powershell"]) {
+            vec!["-NoLogo".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The line that takes the shell to `folder`.
+    pub(crate) fn change_folder(&self, folder: &Path) -> Option<String> {
+        use std::path::{Component, Prefix};
+        let quoted = self.quoted(folder)?;
+        if !self.is(&["cmd"]) {
+            return Some(format!(" Set-Location -LiteralPath {quoted}\r"));
+        }
+        // It can't be in a folder that has no drive letter.
+        let Some(Component::Prefix(prefix)) = folder.components().next() else {
+            return None;
+        };
+        matches!(prefix.kind(), Prefix::Disk(_)).then(|| format!("cd /d {quoted}\r"))
+    }
+
+    /// `path` as one word of a command.
+    pub(crate) fn quoted(&self, path: &Path) -> Option<String> {
+        let text = path.to_str()?;
+        // Windows has no such names, so this is something else. `\\?\` paths aren't for shells.
+        if !path.is_absolute()
+            || text.contains(|c: char| c.is_control() || c == '"')
+            || text.starts_with(r"\\?\")
+        {
+            return None;
+        }
+        if self.is(&["pwsh", "powershell"]) {
+            // It takes typographic quotes for plain ones.
+            let mut quoted = String::from("'");
+            for c in text.chars() {
+                if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                    quoted.push(c);
+                }
+                quoted.push(c);
+            }
+            return Some(quoted + "'");
+        }
+        // Nothing keeps a prompt from replacing `%NAME%`.
+        (self.is(&["cmd"]) && !text.contains('%')).then(|| format!("\"{text}\""))
+    }
+}
+
 /// Letters, digits and what paths have most as they are, other bytes as `\ooo`.
+#[cfg(unix)]
 fn octal(bytes: &[u8]) -> String {
     (bytes.iter())
         .map(|&b| match b {
@@ -107,6 +201,10 @@ pub(crate) fn environment() -> HashMap<String, String> {
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .into();
+    if cfg!(windows) {
+        // Programs there ask the console, not this.
+        env.remove("TERM");
+    }
     // An app opened from the Finder has no locale, and shells then take accents for bytes.
     let unset = |name: &&str| std::env::var_os(name).is_none_or(|value| value.is_empty());
     if cfg!(target_os = "macos") && ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(unset) {
@@ -119,6 +217,12 @@ pub(crate) fn environment() -> HashMap<String, String> {
 #[cfg(target_os = "linux")]
 pub fn of_process(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// Windows doesn't say.
+#[cfg(windows)]
+pub fn of_process(_pid: i32) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -137,7 +241,7 @@ pub fn of_process(pid: i32) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(path.to_bytes()))).filter(|path| path.is_absolute())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
@@ -201,5 +305,34 @@ mod tests {
             go("/usr/bin/fish", "/a'b\\"),
             Some(" cd '/a\\'b\\\\'\r".into())
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE";
+    const CMD: &str = r"C:\Windows\System32\cmd.exe";
+
+    #[test]
+    fn names_are_one_word() {
+        let quoted = |shell: &str, path: &str| Shell::new(shell.into()).quoted(Path::new(path));
+        assert_eq!(
+            quoted(POWERSHELL, "C:\\it's \u{2019}$(x)").unwrap(),
+            "'C:\\it''s \u{2019}\u{2019}$(x)'"
+        );
+        assert_eq!(quoted(CMD, r"C:\a & b").unwrap(), r#""C:\a & b""#);
+        assert_eq!(quoted(CMD, r"C:\%PATH%"), None);
+        for shell in [POWERSHELL, CMD] {
+            assert_eq!(quoted(shell, "relative"), None);
+            assert_eq!(quoted(shell, "C:\\two\r\nlines"), None);
+            assert_eq!(quoted(shell, r"\\?\C:\a"), None);
+        }
+        assert_eq!(quoted(r"C:\nu.exe", r"C:\a"), None);
+        let go =
+            |shell: &str| Shell::new(shell.into()).change_folder(Path::new(r"\\server\share\a"));
+        assert_eq!(go(CMD), None);
+        assert!(go(POWERSHELL).is_some());
     }
 }
