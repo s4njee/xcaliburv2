@@ -8,7 +8,7 @@ mod restore_kit;
 pub use manifest::{
     Acl, ByteName, Device, Entry, EntryType, Extent, Location, Stats, VerificationAlias, Xattr,
 };
-pub use publication::{Object, Repository, SnapshotWriter, Store};
+pub use publication::{Object, Repository, SnapshotWriter, Store, validate_references};
 pub use restore_kit::build_restore_kit;
 
 use crate::{Record, invalid};
@@ -205,6 +205,13 @@ impl Config {
         config.compression = compression;
         config.encryption = Encryption::Age;
         config.id_hash = IdHash::Blake3Keyed;
+        Ok(config)
+    }
+
+    /// Read the config of a repository, which says how to open the rest.
+    pub fn read(store: &impl Store) -> io::Result<Self> {
+        let config: Self = publication::read_json(store.open("config.json")?)?;
+        config.validate()?;
         Ok(config)
     }
 

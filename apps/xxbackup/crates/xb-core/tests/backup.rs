@@ -11,19 +11,6 @@ use xb_format::RepositoryIdentity;
 use xb_format::snapshot::{Config, Repository};
 use xb_store::LocalStore;
 
-fn tree(source: &Path) {
-    fs::create_dir_all(source.join("docs/deep")).unwrap();
-    fs::create_dir_all(source.join("media")).unwrap();
-    fs::write(source.join("docs/a.txt"), b"alpha").unwrap();
-    fs::write(source.join("docs/copy-of-a.txt"), b"alpha").unwrap();
-    fs::write(source.join("docs/deep/b.txt"), b"beta").unwrap();
-    fs::write(source.join("empty"), b"").unwrap();
-    fs::write(source.join("media/big.bin"), noise(1, 6 << 20)).unwrap();
-    fs::write(source.join("media/mid.bin"), noise(2, 900 << 10)).unwrap();
-    symlink("docs/a.txt", source.join("link")).unwrap();
-    symlink("docs/a.txt", source.join("docs/link2")).unwrap();
-}
-
 #[test]
 fn backup_stores_a_tree_that_reads_back_exactly() {
     let dir = tempfile::tempdir().unwrap();

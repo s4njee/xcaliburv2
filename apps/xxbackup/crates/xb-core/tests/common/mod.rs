@@ -3,13 +3,14 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use xb_core::backup::{BackupSpec, Counters, Source, Warning, backup};
 use xb_core::dedup::DedupIndex;
 use xb_core::files_cache::FilesCache;
 use xb_core::job::Silent;
 use xb_core::scan::{InterimScanner, ScanOptions};
-use xb_format::snapshot::{Config, Entry, EntryType, Location, Repository, Snapshot};
+use xb_format::snapshot::{Config, Entry, EntryType, Location, Repository, Snapshot, Store};
 use xb_store::LocalStore;
 
 pub const TIME: &str = "2026-12-24T00:00:00Z";
@@ -71,8 +72,8 @@ pub struct Ran {
     pub warnings: Vec<Warning>,
 }
 
-pub fn run_spec(
-    repo: &Repository<LocalStore>,
+pub fn run_spec<S: Store + Sync>(
+    repo: &Repository<S>,
     spec: &BackupSpec,
     index: &mut dyn DedupIndex,
     cache: Option<&FilesCache>,
@@ -94,8 +95,8 @@ pub fn run_spec(
     }
 }
 
-pub fn run(
-    repo: &Repository<LocalStore>,
+pub fn run<S: Store + Sync>(
+    repo: &Repository<S>,
     source: &Path,
     index: &mut dyn DedupIndex,
     cache: Option<&FilesCache>,
@@ -171,4 +172,17 @@ pub fn assert_matches_tree(repo: &Repository<LocalStore>, snapshot: &Snapshot, s
         }
     }
     assert_eq!(seen, on_disk);
+}
+
+pub fn tree(source: &Path) {
+    fs::create_dir_all(source.join("docs/deep")).unwrap();
+    fs::create_dir_all(source.join("media")).unwrap();
+    fs::write(source.join("docs/a.txt"), b"alpha").unwrap();
+    fs::write(source.join("docs/copy-of-a.txt"), b"alpha").unwrap();
+    fs::write(source.join("docs/deep/b.txt"), b"beta").unwrap();
+    fs::write(source.join("empty"), b"").unwrap();
+    fs::write(source.join("media/big.bin"), noise(1, 6 << 20)).unwrap();
+    fs::write(source.join("media/mid.bin"), noise(2, 900 << 10)).unwrap();
+    symlink("docs/a.txt", source.join("link")).unwrap();
+    symlink("docs/a.txt", source.join("docs/link2")).unwrap();
 }

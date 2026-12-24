@@ -10,23 +10,28 @@ publish = false
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
+cap-std.workspace = true
 fastcdc.workspace = true
+gethostname.workspace = true
 glob.workspace = true
 hex.workspace = true
 ignore.workspace = true
+jiff.workspace = true
 nix = { workspace = true, features = ["user", "fs"] }
 regex.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+zeroize.workspace = true
 xc-core.workspace = true
 xb-format.workspace = true
 xb-store.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+proptest.workspace = true
 tar.workspace = true
 insta.workspace = true
 tempfile.workspace = true

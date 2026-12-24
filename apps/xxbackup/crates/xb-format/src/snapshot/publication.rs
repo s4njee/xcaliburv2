@@ -650,7 +650,9 @@ impl<S: Store> SnapshotWriter<'_, S> {
     }
 }
 
-fn validate_references(
+/// Check that every entry finds its content in the indexes of the parts that
+/// the snapshot lists, and that every part is needed.
+pub fn validate_references(
     entries: &[Entry],
     indexes: &[IndexedPart<'_>],
     standalone: bool,
@@ -708,7 +710,7 @@ fn validate_references(
         }
     }
     if used.len() != indexes.len() {
-        return Err(invalid("snapshot lists an unused part"));
+        return Err(invalid("the snapshot lists a part that it does not use"));
     }
     Ok(())
 }
@@ -758,7 +760,7 @@ fn json(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_json<T: DeserializeOwned>(input: impl Read) -> io::Result<T> {
+pub(super) fn read_json<T: DeserializeOwned>(input: impl Read) -> io::Result<T> {
     serde_json::from_reader(BufReader::new(input))
         .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
 }

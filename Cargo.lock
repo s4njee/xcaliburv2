@@ -14499,13 +14499,17 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "cap-std",
  "fastcdc",
+ "gethostname",
  "glob",
  "hex",
  "ignore",
  "insta",
+ "jiff 0.2.46",
  "libc",
  "nix 0.32.0",
+ "proptest",
  "regex",
  "rusqlite",
  "rustix 1.1.6",
@@ -14516,6 +14520,7 @@ dependencies = [
  "xb-format",
  "xb-store",
  "xc-core",
+ "zeroize",
 ]
 
 [[package]]
