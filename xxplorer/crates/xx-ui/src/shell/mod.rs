@@ -6870,6 +6870,8 @@ impl Render for Shell {
                         this.update_drag_cursor(window, cx);
                     } else {
                         this.leave_drag(window, cx);
+                        #[cfg(windows)]
+                        this.drag_out(e, window, cx);
                     }
                 }),
             )

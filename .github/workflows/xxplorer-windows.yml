@@ -116,7 +116,7 @@ jobs:
         if: success() || failure()
         env:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4

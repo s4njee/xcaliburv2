@@ -7,6 +7,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible,
+    SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
+};
+use windows_sys::core::BOOL;
 use xx_sys::windows_app::{Instance, Service};
 
 struct App(Child);
@@ -125,6 +134,115 @@ fn a_second_start_shows_its_folder_in_the_first() {
     let refused = start().arg(r"\\.\PhysicalDrive0").status().unwrap();
     assert_eq!(refused.code(), Some(2));
     assert_eq!(pipe.locations().unwrap().len(), 2);
+}
+
+/// The process's visible windows and their titles, the front one first.
+fn windows_of(process: u32) -> Vec<(HWND, String)> {
+    unsafe extern "system" fn add(window: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the list below, which outlives EnumWindows.
+        unsafe { (*(found as *mut Vec<HWND>)).push(window) };
+        1
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: `add` gets the list while it is alive, and the buffers are as long as said.
+    unsafe {
+        EnumWindows(Some(add), &raw mut all as LPARAM);
+        (all.into_iter())
+            .filter_map(|window| {
+                let mut owner = 0;
+                GetWindowThreadProcessId(window, &mut owner);
+                let mut title = [0; 200];
+                let length = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+                (owner == process && IsWindowVisible(window) != 0 && length > 0)
+                    .then(|| (window, String::from_utf16_lossy(&title[..length as usize])))
+            })
+            .collect()
+    }
+}
+
+fn button(flags: u32) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one input of the size given.
+    assert_eq!(
+        unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) },
+        1
+    );
+}
+
+/// Dragged out of one window, dropped on another: through Windows, as to any program.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn a_file_is_dragged_to_another_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&to).unwrap();
+    fs::write(from.join("d\u{e9}j\u{e0} vu.txt"), "text").unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let start = || {
+        let mut app = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        app.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+            .stdout(Stdio::null());
+        app
+    };
+    let app = App(start().arg(&from).spawn().unwrap());
+    let process = app.0.id();
+    let window = |name: &str| {
+        (windows_of(process).into_iter())
+            .find(|(_, title)| title.starts_with(name))
+            .map(|(window, _)| window)
+    };
+    let source = until("The first window", 40, || window("from"));
+    assert!(
+        start()
+            .arg("--new-window")
+            .arg(&to)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let target = until("The second window", 15, || window("to"));
+    // SAFETY: plain calls with this app's windows.
+    unsafe {
+        SetWindowPos(target, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+        SetWindowPos(source, HWND_TOPMOST, 0, 0, 680, 600, 0);
+        SetForegroundWindow(source);
+    }
+    thread::sleep(Duration::from_secs(3));
+    picture("before the drag");
+    let point = |x, y| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    point(260, 133);
+    button(MOUSEEVENTF_LEFTDOWN);
+    for step in 0..=32 {
+        point(260 + step * 20, 133 + step * 10);
+    }
+    picture("during the drag");
+    point(902, 454);
+    button(MOUSEEVENTF_LEFTUP);
+    let name = "d\u{e9}j\u{e0} vu.txt";
+    let start = Instant::now();
+    while fs::read(to.join(name)).is_err() && start.elapsed() < Duration::from_secs(15) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("after the drag");
+    assert_eq!(fs::read(to.join(name)).unwrap(), b"text");
+    assert_eq!(fs::read(from.join(name)).unwrap(), b"text");
 }
 
 #[test]

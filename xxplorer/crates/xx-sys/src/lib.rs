@@ -124,6 +124,8 @@ pub mod udisks;
 pub mod user_notifications;
 pub mod wake;
 #[cfg(windows)]
+pub use xx_winapi::drag_out;
+#[cfg(windows)]
 pub mod windows_app;
 #[cfg(windows)]
 pub mod windows_cli;

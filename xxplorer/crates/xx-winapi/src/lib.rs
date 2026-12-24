@@ -7,6 +7,7 @@ pub mod awake;
 pub mod clipboard;
 pub mod console;
 pub mod directory;
+pub mod drag_out;
 pub mod errors;
 pub mod file_identity;
 pub mod folder_watch;
