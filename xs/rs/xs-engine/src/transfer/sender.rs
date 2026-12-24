@@ -1005,10 +1005,7 @@ fn send_large(
             },
         )?;
         if !complete {
-            crate::errors::report(
-                crate::errors::PARTIAL,
-                &format!("read errors mapping \"{}\": the file shrank or could not be read", entry.path.display()),
-            );
+            crate::errors::read_short(&entry.path, Some(rel), planned);
         }
         flush_data(s, block, compress)?;
         let mut e = Encoder::new();
@@ -1065,7 +1062,9 @@ fn send_large(
         let got = block.len() - body;
         if got < want {
             // The file shrank or could not be read: say again how much there is.
-            failed = true;
+            if !std::mem::replace(&mut failed, true) {
+                crate::errors::read_short(&entry.path, Some(rel), planned);
+            }
             let bytes = block.split_off(body);
             block.truncate(start);
             if got == 0 {
@@ -1138,7 +1137,10 @@ fn send_delta(
     }
     let (processed, status, sum) = match matched {
         Ok(result) if result.ok => (result.processed, 0u8, result.sum),
-        Ok(result) => (result.processed, 2u8, result.sum),
+        Ok(result) => {
+            crate::errors::read_short(&entry.path, Some(rel), planned);
+            (result.processed, 2u8, result.sum)
+        }
         Err(error) => {
             crate::errors::open_failed(&entry.path, Some(rel), &error);
             (0, 2u8, [0u64; 2])

@@ -504,6 +504,7 @@ pub(super) fn process_data(
                     return bad("protocol error: unverified resume prefix");
                 }
                 let key = (id, idx, attempt);
+                let end = offset + length;
                 let infile = match infiles.entry(key) {
                     Entry::Occupied(occupied) => occupied.into_mut(),
                     Entry::Vacant(vacant) => {
@@ -514,15 +515,15 @@ pub(super) fn process_data(
                         vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, moved, attempt, r)?)
                     }
                 };
-                if infile.total != Some(total) {
+                // The file's end may be read first, by another worker. One that could not be read
+                // whole ends with the size it came to, which is less than its chunks say.
+                let current = infile.total.unwrap_or(total);
+                let strict = match infile.status {
+                    None => true,
+                    Some(status) => if is_delta { status == 0 } else { status != 2 },
+                };
+                if end > current || (strict && total != current) {
                     return bad("protocol error: inconsistent file size");
-                }
-                let end = offset + length;
-                if let Some(status) = infile.status {
-                    let strict = if is_delta { status == 0 } else { status != 2 };
-                    if end > total || (strict && total != infile.total.unwrap_or(total)) {
-                        return bad("protocol error: inconsistent file size");
-                    }
                 }
                 if infile.prefix != prefix.size || infile.delta != is_delta {
                     return bad("protocol error: inconsistent transfer method");
