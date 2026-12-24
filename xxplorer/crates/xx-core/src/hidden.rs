@@ -513,8 +513,8 @@ mod tests {
         let file = d.path().join("state/hidden");
         let prefs = HiddenPrefs::default();
         let mut store = HiddenStore::load(file.clone());
-        store.set(Path::new("/srv"), true, &prefs);
+        store.set(d.path(), true, &prefs);
         store.save().unwrap();
-        assert!(HiddenStore::load(file).shown(Path::new("/srv"), &prefs));
+        assert!(HiddenStore::load(file).shown(d.path(), &prefs));
     }
 }

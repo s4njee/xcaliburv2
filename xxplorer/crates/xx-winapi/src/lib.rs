@@ -9,6 +9,7 @@ pub mod file_identity;
 pub mod instance_pipe;
 mod journal_lock;
 pub mod known_folders;
+pub mod names;
 mod private_directory;
 mod restart_manager;
 pub mod shell_item;

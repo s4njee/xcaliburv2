@@ -197,25 +197,30 @@ fn render(list: &[Library]) -> io::Result<String> {
 mod tests {
     use super::*;
 
+    /// An absolute path: Windows wants a drive.
+    fn at(path: &str) -> PathBuf {
+        match cfg!(windows) {
+            true => format!("C:{path}").into(),
+            false => path.into(),
+        }
+    }
+
     #[test]
     fn round_trips_through_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x/libraries.toml");
         let mut libraries = Libraries::load(file.clone());
-        assert_eq!(
-            libraries.add(" Music ", Path::new("/home/u/Music")),
-            "Music"
-        );
-        assert_eq!(libraries.add("music", Path::new("/data/Music")), "Music");
-        libraries.add("music", Path::new("/data/Music"));
-        libraries.save_to("Music", Path::new("/data/Music"));
-        libraries.save_to("Music", Path::new("/elsewhere"));
+        assert_eq!(libraries.add(" Music ", &at("/home/u/Music")), "Music");
+        assert_eq!(libraries.add("music", &at("/data/Music")), "Music");
+        libraries.add("music", &at("/data/Music"));
+        libraries.save_to("Music", &at("/data/Music"));
+        libraries.save_to("Music", &at("/elsewhere"));
         libraries.save().unwrap();
         let again = Libraries::load(file);
         assert_eq!(again.list, libraries.list);
         let music = again.get("Music").unwrap();
         assert_eq!(music.folders.len(), 2);
-        assert_eq!(music.save_to, Path::new("/data/Music"));
+        assert_eq!(music.save_to, at("/data/Music"));
     }
 
     #[test]
@@ -241,13 +246,12 @@ mod tests {
 
     #[test]
     fn bad_entries_are_skipped() {
-        let doc: DocumentMut =
-            "[[library]]\nname = \"ok\"\nfolders = [\"/x\", \"y\", \"/x\"]\nsave_to = \"/z\"\n\
+        let text = "[[library]]\nname = \"ok\"\nfolders = [\"/x\", \"y\", \"/x\"]\nsave_to = \"/z\"\n\
             [[library]]\nname = \"OK\"\nfolders = [\"/y\"]\n\
-            [[library]]\nname = \"none\"\nfolders = [\"rel\"]\n"
-                .parse()
-                .unwrap();
-        assert_eq!(parse(&doc), [Library::new("ok", "/x".into())]);
+            [[library]]\nname = \"none\"\nfolders = [\"rel\"]\n";
+        let root = at("/").display().to_string();
+        let doc: DocumentMut = text.replace("\"/", &format!("\"{root}")).parse().unwrap();
+        assert_eq!(parse(&doc), [Library::new("ok", at("/x"))]);
     }
 
     #[cfg(unix)]

@@ -10,20 +10,20 @@
 //! the scan skips that device's other folders and finishes without waiting.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(unix)]
 use xx_core::hidden::HiddenRules;
 
 use crate::classes::Class;
 use crate::fs::{Fs, RealFs};
 use crate::mounts::MountTable;
-use crate::tree::{Kind, NodeData, NodeId, ROOT, Tree, flags};
+use crate::native_name;
+use crate::tree::{DeviceId, FileId, Kind, NodeData, NodeId, ROOT, Tree, flags};
 
 /// How to scan.
 #[derive(Clone, Debug)]
@@ -31,6 +31,7 @@ pub struct ScanOptions {
     /// Don't cross into other filesystems (datasets of one ZFS pool count as one).
     pub one_filesystem: bool,
     /// What counts as hidden (S1). Hidden items are flagged; skipped if `skip_hidden`.
+    #[cfg(unix)]
     pub hidden: Arc<HiddenRules>,
     pub skip_hidden: bool,
     /// Globs: a name (or, for a pattern with `/`, a full path) that matches isn't entered.
@@ -63,6 +64,7 @@ impl Default for ScanOptions {
     fn default() -> Self {
         Self {
             one_filesystem: true,
+            #[cfg(unix)]
             hidden: Arc::default(),
             skip_hidden: false,
             exclude: Vec::new(),
@@ -105,7 +107,7 @@ struct Job {
     path: PathBuf,
     node: NodeId,
     /// The (device, inode) the folder had when listed.
-    expect: (u64, u64),
+    expect: (DeviceId, FileId),
     /// The class everything below inherits (build output, VM storage).
     context: Option<Class>,
 }
@@ -113,8 +115,8 @@ struct Job {
 struct Entry {
     name: Vec<u8>,
     data: NodeData,
-    dev: u64,
-    ino: u64,
+    dev: DeviceId,
+    ino: FileId,
     nlink: u64,
     /// A folder on another device than its parent (recorded for export).
     dev_changed: bool,
@@ -126,7 +128,7 @@ enum Msg {
         base: NodeId,
         path: PathBuf,
         entries: Vec<Entry>,
-        /// Listing stopped early (cancelled).
+        /// Listing stopped early or could not observe an entry.
         partial: bool,
     },
     DirFailed {
@@ -143,7 +145,7 @@ enum Msg {
 
 struct InFlight {
     node: NodeId,
-    dev: u64,
+    dev: DeviceId,
     path: PathBuf,
     since: Instant,
     abandoned: bool,
@@ -162,24 +164,28 @@ struct Shared<F: Fs> {
     cancel: Arc<AtomicBool>,
     next: AtomicU32,
     inflight: Mutex<Vec<Option<InFlight>>>,
-    unresponsive: Mutex<HashSet<u64>>,
-    root_dev: u64,
+    unresponsive: Mutex<HashSet<DeviceId>>,
+    root_dev: DeviceId,
     mounts: MountTable,
     opts: ScanOptions,
     exclude: Vec<(glob::Pattern, bool)>,
     /// APFS clone ids already counted, by device: whole copies count once.
-    clones: Mutex<HashSet<(u64, u64)>>,
+    clones: Mutex<HashSet<(DeviceId, u64)>>,
 }
 
-/// Scan `root` on the real filesystem. The root itself is resolved first (a symlink given as
-/// the root is followed; nothing below it is).
+/// Scan `root` on the real filesystem. Unix resolves the explicit root first.
+/// Windows keeps verbatim spelling and does not follow root or descendant reparses.
 pub fn scan_path(
     root: &Path,
     opts: &ScanOptions,
     cancel: &Arc<AtomicBool>,
     progress: impl FnMut(&Tree, &Progress),
 ) -> Tree {
+    #[cfg(unix)]
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    #[cfg(windows)]
+    let root =
+        xx_core::windows_path::resolve_folder_argument(root).unwrap_or_else(|_| root.to_path_buf());
     let mut opts = opts.clone();
     // From `/` a Mac's data volume is reached through its firmlinks and again at
     // /System/Volumes/Data: count it once, where it is shown (MAC-D8).
@@ -208,18 +214,18 @@ pub fn scan<F: Fs>(
     mut progress: impl FnMut(&Tree, &Progress),
 ) -> Tree {
     let started = Instant::now();
-    let root_bytes = root.as_os_str().as_bytes();
+    let root_bytes = native_name::encode(root.as_os_str());
     let st = match fs.stat_path(root) {
         Ok(st) => st,
         Err(e) => {
             let mut t = Tree::new(
-                root_bytes,
+                &root_bytes,
                 NodeData {
                     kind: Kind::Dir,
                     flags: flags::READ_ERROR,
                     ..NodeData::default()
                 },
-                0,
+                DeviceId::default(),
             );
             t.push_error(root.to_path_buf(), e.to_string());
             t.info.started = Some(SystemTime::now());
@@ -227,23 +233,27 @@ pub fn scan<F: Fs>(
         }
     };
     let mut tree = Tree::new(
-        root_bytes,
+        &root_bytes,
         NodeData {
             kind: st.kind,
             apparent: st.apparent,
             allocated: st.allocated,
             mtime: st.mtime,
-            flags: 0,
+            flags: root_flags(st),
             class: if st.kind == Kind::Dir {
                 Class::Other
             } else {
-                Class::of(root_bytes, st.apparent, None)
+                entry_class(st, &root_bytes, None)
             },
         },
         st.dev,
     );
+    #[cfg(windows)]
+    {
+        tree.root_id = Some(st.ino);
+    }
     tree.info.started = Some(SystemTime::now());
-    if st.kind != Kind::Dir {
+    if st.kind != Kind::Dir || tree.flags(ROOT) & flags::SYSTEM_AREA != 0 {
         tree.info.complete = true;
         tree.info.duration = started.elapsed();
         return tree;
@@ -262,7 +272,7 @@ pub fn scan<F: Fs>(
             expect: (st.dev, st.ino),
             context: root
                 .file_name()
-                .and_then(|n| Class::of_folder(n.as_bytes())),
+                .and_then(|n| class_folder(&native_name::encode(n))),
         }]),
         ready: Condvar::new(),
         pending: AtomicUsize::new(1),
@@ -294,15 +304,16 @@ pub fn scan<F: Fs>(
     let mut reported = false;
     let mut cancel_seen: Option<Instant> = None;
     let mut stalled_nodes: HashMap<NodeId, ()> = HashMap::new();
+    let mut links = LinkTally::default();
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(msg) => apply(&mut tree, &mut p, msg, &stalled_nodes),
+            Ok(msg) => apply(&mut tree, &mut p, msg, &stalled_nodes, &mut links),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         // Drain whatever else is waiting before checking for the end.
         while let Ok(msg) = rx.try_recv() {
-            apply(&mut tree, &mut p, msg, &stalled_nodes);
+            apply(&mut tree, &mut p, msg, &stalled_nodes, &mut links);
         }
         watchdog(&shared, &mut tree, &mut p, &mut stalled_nodes);
         let running = shared.pending.load(Ordering::Acquire);
@@ -310,7 +321,7 @@ pub fn scan<F: Fs>(
         if running <= given_up {
             // Everything left is stuck on unresponsive devices.
             while let Ok(msg) = rx.try_recv() {
-                apply(&mut tree, &mut p, msg, &stalled_nodes);
+                apply(&mut tree, &mut p, msg, &stalled_nodes, &mut links);
             }
             break;
         }
@@ -320,7 +331,7 @@ pub fn scan<F: Fs>(
             let queued = shared.jobs.lock().unwrap().len();
             if running - queued <= given_up || since.elapsed() > Duration::from_millis(300) {
                 while let Ok(msg) = rx.try_recv() {
-                    apply(&mut tree, &mut p, msg, &stalled_nodes);
+                    apply(&mut tree, &mut p, msg, &stalled_nodes, &mut links);
                 }
                 break;
             }
@@ -347,7 +358,8 @@ pub fn scan<F: Fs>(
         }
     }
     tree.info.cancelled = cancelled;
-    tree.info.complete = !cancelled && stalled_nodes.is_empty();
+    tree.info.complete =
+        !cancelled && stalled_nodes.is_empty() && (cfg!(unix) || tree.info.errors == 0);
     tree.info.duration = started.elapsed();
     report(&tree, &shared, &mut p, started);
     p.done = true;
@@ -364,7 +376,13 @@ fn report<F: Fs>(tree: &Tree, shared: &Shared<F>, p: &mut Progress, started: Ins
     p.elapsed = started.elapsed();
 }
 
-fn apply(tree: &mut Tree, p: &mut Progress, msg: Msg, stalled: &HashMap<NodeId, ()>) {
+fn apply(
+    tree: &mut Tree,
+    p: &mut Progress,
+    msg: Msg,
+    stalled: &HashMap<NodeId, ()>,
+    links: &mut LinkTally,
+) {
     match msg {
         Msg::Batch {
             parent,
@@ -389,6 +407,7 @@ fn apply(tree: &mut Tree, p: &mut Progress, msg: Msg, stalled: &HashMap<NodeId, 
                     let nlink = e.nlink.min(u64::from(u32::MAX)) as u32;
                     tree.add_link(id, e.dev, e.ino, nlink);
                 }
+                links.note(id, &e);
                 if e.dev_changed {
                     tree.set_dev(id, e.dev);
                 }
@@ -402,6 +421,7 @@ fn apply(tree: &mut Tree, p: &mut Progress, msg: Msg, stalled: &HashMap<NodeId, 
             }
             tree.set_children(parent, base..base + n);
             tree.add_totals(parent, apparent, allocated, i64::from(n), newest);
+            links.reconcile(tree);
             if partial {
                 tree.set_flags(parent, flags::INCOMPLETE);
             }
@@ -417,6 +437,51 @@ fn apply(tree: &mut Tree, p: &mut Progress, msg: Msg, stalled: &HashMap<NodeId, 
             tree.push_error(path, message);
         }
         Msg::EntryFailed { path, message } => tree.push_error(path, message),
+    }
+}
+
+#[derive(Default)]
+struct LinkTally {
+    #[cfg(windows)]
+    seen: HashMap<(DeviceId, FileId), NodeId>,
+    #[cfg(windows)]
+    pending: Vec<((DeviceId, FileId), NodeId)>,
+}
+
+impl LinkTally {
+    fn note(&mut self, id: NodeId, entry: &Entry) {
+        #[cfg(unix)]
+        let _ = (id, entry);
+        #[cfg(windows)]
+        if entry.data.kind == Kind::File
+            && entry.ino.id != [0; 16]
+            && entry.ino.created != 0
+            && entry.data.flags & (flags::EXCLUDED | flags::SYSTEM_AREA | flags::ONLINE_ONLY) == 0
+            && entry.nlink == 0
+        {
+            self.pending.push(((entry.dev, entry.ino), id));
+        }
+    }
+
+    fn reconcile(&mut self, tree: &mut Tree) {
+        #[cfg(unix)]
+        let _ = tree;
+        #[cfg(windows)]
+        for (key, id) in self.pending.drain(..) {
+            use std::collections::hash_map::Entry;
+            match self.seen.entry(key) {
+                Entry::Vacant(entry) => {
+                    entry.insert(id);
+                }
+                Entry::Occupied(entry) => {
+                    let first = *entry.get();
+                    if tree.flags(first) & flags::HARDLINK == 0 {
+                        tree.promote_observed_link(first, key);
+                    }
+                    tree.promote_observed_link(id, key);
+                }
+            }
+        }
     }
 }
 
@@ -517,7 +582,47 @@ enum Step {
 
 /// A subfolder to queue once its parent's batch is sent: (entry index, path, (dev, ino),
 /// inherited class).
-type Subfolder = (usize, PathBuf, (u64, u64), Option<Class>);
+type Subfolder = (usize, PathBuf, (DeviceId, FileId), Option<Class>);
+
+fn class_folder(name: &[u8]) -> Option<Class> {
+    Class::of_folder(&native_name::class_bytes(name))
+}
+
+fn entry_class(st: crate::fs::Stat, name: &[u8], context: Option<Class>) -> Class {
+    #[cfg(windows)]
+    if st.online_only {
+        return Class::OnlineOnly;
+    }
+    Class::of(&native_name::class_bytes(name), st.apparent, context)
+}
+
+fn root_flags(st: crate::fs::Stat) -> u16 {
+    #[cfg(unix)]
+    {
+        let _ = st;
+        0
+    }
+    #[cfg(windows)]
+    {
+        let mut f = 0;
+        if st.hidden {
+            f |= flags::HIDDEN;
+        }
+        if st.online_only {
+            f |= flags::ONLINE_ONLY;
+        }
+        if st.volume_mount {
+            f |= flags::OTHER_FS;
+        }
+        if st.system_area {
+            f |= flags::SYSTEM_AREA;
+        }
+        if st.windows_installation {
+            f |= flags::WINDOWS_INSTALLATION;
+        }
+        f
+    }
+}
 
 /// List and stat one folder. The batch comes first in the result, then its subfolders' jobs.
 fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
@@ -544,11 +649,14 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
         }
         Err(e) => return failed(flags::READ_ERROR, &e),
     }
+    #[cfg(unix)]
     let names = match fs.read_names(&mut dir) {
         Ok(n) => n,
         Err(e) => return failed(flags::READ_ERROR, &e),
     };
+    #[cfg(unix)]
     let rules = &shared.opts.hidden;
+    #[cfg(unix)]
     let listed: HashSet<String> =
         if rules.reads_hidden_file() && names.iter().any(|n| n == b".hidden") {
             fs.read_at(&dir, b".hidden", 64 * 1024)
@@ -564,30 +672,45 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
         } else {
             HashSet::new()
         };
-    let mut entries = Vec::with_capacity(names.len());
+    #[cfg(unix)]
+    let input = names.into_iter().map(|name| (name, ()));
+    #[cfg(windows)]
+    let input = match fs.read_entries(&mut dir, &shared.cancel) {
+        Ok(entries) => entries.into_iter(),
+        Err(e) => return failed(flags::READ_ERROR, &e),
+    };
+    let mut entries = Vec::with_capacity(input.len());
     let mut steps = Vec::new();
     let mut partial = false;
     // (entry index, path, (dev, ino), inherited class)
     let mut subfolders: Vec<Subfolder> = Vec::new();
-    for name in names {
+    for (name, observed) in input {
         if shared.cancel.load(Ordering::Relaxed) {
             partial = true;
             break;
         }
-        let st = match fs.stat_at(&dir, &name) {
+        #[cfg(unix)]
+        let () = observed;
+        #[cfg(unix)]
+        let observed = fs.stat_at(&dir, &name);
+        let st = match observed {
             Ok(st) => st,
             // Gone between listing and stat: a temporary file. Not an error.
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => {
+                partial |= cfg!(windows);
                 steps.push(Step::Send(Msg::EntryFailed {
-                    path: job.path.join(OsStr::from_bytes(&name)),
+                    path: job.path.join(&*native_name::decode(&name)),
                     message: e.to_string(),
                 }));
                 continue;
             }
         };
-        let lossy = String::from_utf8_lossy(&name);
+        let lossy = native_name::textual(&name);
+        #[cfg(unix)]
         let hidden = rules.is_hidden(&lossy, &listed);
+        #[cfg(windows)]
+        let hidden = st.hidden;
         if hidden && shared.opts.skip_hidden {
             continue;
         }
@@ -596,10 +719,14 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
             apparent: st.apparent,
             allocated: st.allocated,
             mtime: st.mtime,
-            flags: if hidden { flags::HIDDEN } else { 0 },
+            flags: root_flags(st) | if hidden { flags::HIDDEN } else { 0 },
             class: Class::Other,
         };
-        let full = || job.path.join(OsStr::from_bytes(&name));
+        #[cfg(windows)]
+        if st.kind == Kind::Dir && shared.mounts.is_windows_installation(st.dev, st.ino) {
+            data.flags |= flags::WINDOWS_INSTALLATION;
+        }
+        let full = || job.path.join(&*native_name::decode(&name));
         let excluded = shared.exclude.iter().any(|(g, whole)| {
             if *whole {
                 g.matches_path(&full())
@@ -617,6 +744,8 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
             && shared.opts.firmlinked.iter().any(|f| *f == full())
         {
             data.flags |= flags::FIRMLINKED;
+        } else if data.flags & (flags::SYSTEM_AREA | flags::OTHER_FS) != 0 {
+            // A mounted folder is opaque even when one-filesystem mode is off.
             data.apparent = 0;
             data.allocated = 0;
         } else if st.kind == Kind::Dir {
@@ -633,10 +762,12 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
                 descend = true;
             }
         } else if st.kind == Kind::File {
-            data.class = Class::of(&name, st.apparent, job.context);
+            data.class = entry_class(st, &name, job.context);
             if st.bsd_flags & crate::fs::SF_DATALESS != 0 {
                 data.flags |= flags::DATALESS;
-            } else if st.apparent > 0 && st.allocated + 4096 < st.apparent {
+            } else if data.flags & flags::ONLINE_ONLY == 0
+                && st.allocated.saturating_add(4096) < st.apparent
+            {
                 data.flags |= flags::SPARSE;
             }
             // APFS clones (MAC-D8): whole copies count once; a changed copy counts only
@@ -652,12 +783,16 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
                 }
             }
         }
+        #[cfg(windows)]
+        if st.online_only {
+            data.class = Class::OnlineOnly;
+        }
         if descend {
             subfolders.push((
                 entries.len(),
                 full(),
                 (st.dev, st.ino),
-                Class::of_folder(&name).or(job.context),
+                class_folder(&name).or(job.context),
             ));
         }
         entries.push(Entry {

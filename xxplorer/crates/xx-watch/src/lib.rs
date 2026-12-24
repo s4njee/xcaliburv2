@@ -308,9 +308,10 @@ mod tests {
                 // FSEvents may combine the create, rename and delete of one inode.
                 break;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             if all.contains(&Change::Path(a.clone())) && all.contains(&Change::Path(b.clone())) {
                 // Everything happened within one coalescing window: one batch, deduplicated.
+                #[cfg(target_os = "linux")]
                 assert_eq!(got.lock().unwrap().len(), 1);
                 break;
             }

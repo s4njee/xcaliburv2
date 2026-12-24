@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn free_space_of_tmp() {
-        let (avail, total) = free_space(Path::new("/tmp")).unwrap();
+        let (avail, total) = free_space(&std::env::temp_dir()).unwrap();
         assert!(total > 0 && avail <= total);
     }
 

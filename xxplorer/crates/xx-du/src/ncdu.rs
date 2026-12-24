@@ -4,23 +4,31 @@
 //! - A folder is `[{info}, child, child, …]`; anything else is `{info}`.
 //! - `asize` and `dsize` are a node's *own* sizes (a folder's entry, not its contents) and are
 //!   left out when zero; totals are rebuilt on import.
-//! - Names are bytes: ncdu writes a name's bytes as they are, even when they aren't UTF-8, and
+//! - On Unix, names are bytes: ncdu writes a name's bytes as they are, even when they aren't UTF-8, and
 //!   escapes only `"`, `\` and control characters. No standard JSON library round-trips that,
 //!   so both directions are byte-level here, and stream with an explicit stack (no recursion
 //!   limit on deep trees).
+//! - On Windows, reports use Unicode JSON and a marked, printable spelling for isolated UTF-16
+//!   surrogates. That spelling is reversible in xxdu and readable by unmodified ncdu.
 //! - Every link of a hard-linked file carries its full `dsize` with `ino`, `nlink` and `hlnkc`.
 //!   As in ncdu, a folder counts an inode once however many of its links it holds, and folders
 //!   that each hold one link each count it ([`crate::flags::HARDLINK`]).
 
-use std::collections::HashSet;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::time::SystemTime;
 
+#[cfg(unix)]
+use std::collections::HashSet;
+#[cfg(unix)]
 use xx_core::hidden::HiddenRules;
 
 use crate::classes::Class;
+use crate::native_name;
 use crate::tree::{Kind, NodeData, NodeId, ROOT, Tree, flags};
+
+#[cfg(windows)]
+#[path = "ncdu_windows.rs"]
+mod windows;
 
 /// Write `tree` in ncdu's format. Removed nodes are left out.
 pub fn export(tree: &Tree, out: &mut impl Write) -> io::Result<()> {
@@ -34,22 +42,30 @@ pub fn export_as(
     program: &str,
     version: &str,
 ) -> io::Result<()> {
+    #[cfg(unix)]
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    #[cfg(unix)]
     writeln!(
         out,
         "[1,2,{{\"progname\":\"{program}\",\"progver\":\"{version}\",\"timestamp\":{now}}},"
     )?;
+    #[cfg(windows)]
+    windows::header(tree, out, program, version)?;
+    #[cfg(unix)]
+    let mut ids = WireIds;
+    #[cfg(windows)]
+    let mut ids = WireIds::default();
     // (folder, its children, next child) — depth-first without recursion.
     let mut stack: Vec<(NodeId, Vec<NodeId>, usize)> = Vec::new();
-    enter(tree, ROOT, out, &mut stack)?;
+    enter(tree, ROOT, out, &mut stack, &mut ids)?;
     while let Some(top) = stack.last_mut() {
         if top.2 < top.1.len() {
             let child = top.1[top.2];
             top.2 += 1;
             out.write_all(b",\n")?;
-            enter(tree, child, out, &mut stack)?;
+            enter(tree, child, out, &mut stack, &mut ids)?;
         } else {
             out.write_all(b"]")?;
             stack.pop();
@@ -63,21 +79,30 @@ fn enter(
     id: NodeId,
     out: &mut impl Write,
     stack: &mut Vec<(NodeId, Vec<NodeId>, usize)>,
+    ids: &mut WireIds,
 ) -> io::Result<()> {
     let dir = tree.is_dir(id);
     if dir {
         out.write_all(b"[")?;
     }
-    write_info(tree, id, out)?;
+    write_info(tree, id, out, ids)?;
     if dir {
         stack.push((id, tree.children(id).collect(), 0));
     }
     Ok(())
 }
 
-fn write_info(tree: &Tree, id: NodeId, out: &mut impl Write) -> io::Result<()> {
+#[cfg(windows)]
+use windows::WireIds;
+#[cfg(unix)]
+struct WireIds;
+
+fn write_info(tree: &Tree, id: NodeId, out: &mut impl Write, ids: &mut WireIds) -> io::Result<()> {
     out.write_all(b"{\"name\":")?;
+    #[cfg(unix)]
     write_str(tree.name(id), out)?;
+    #[cfg(windows)]
+    windows::write_name(tree.name(id), out)?;
     let (a, d) = (
         tree.own_size(id, crate::SizeMode::Apparent),
         tree.own_size(id, crate::SizeMode::Allocated),
@@ -88,13 +113,19 @@ fn write_info(tree: &Tree, id: NodeId, out: &mut impl Write) -> io::Result<()> {
     if d > 0 {
         write!(out, ",\"dsize\":{d}")?;
     }
-    if let Some(dev) = tree.dev(id) {
-        write!(out, ",\"dev\":{dev}")?;
+    #[cfg(unix)]
+    {
+        let _ = ids;
+        if let Some(dev) = tree.dev(id) {
+            write!(out, ",\"dev\":{dev}")?;
+        }
+        if let Some((ino, nlink)) = tree.hardlink(id) {
+            write!(out, ",\"ino\":{ino},\"hlnkc\":true,\"nlink\":{nlink}")?;
+        }
     }
-    if let Some((ino, nlink)) = tree.hardlink(id) {
-        write!(out, ",\"ino\":{ino},\"hlnkc\":true,\"nlink\":{nlink}")?;
-    }
-    let f = tree.flags(id);
+    #[cfg(windows)]
+    ids.write(tree, id, out)?;
+    let f = interchange_flags(tree.flags(id));
     if f & (flags::READ_ERROR | flags::STALLED | flags::INCOMPLETE) != 0 {
         out.write_all(b",\"read_error\":true")?;
     }
@@ -107,7 +138,7 @@ fn write_info(tree: &Tree, id: NodeId, out: &mut impl Write) -> io::Result<()> {
     } else if f & flags::FIRMLINKED != 0 {
         out.write_all(b",\"excluded\":\"firmlink\"")?;
     }
-    if matches!(tree.kind(id), Kind::Symlink | Kind::Other) {
+    if matches!(tree.kind(id), Kind::Symlink | Kind::Other) || f & flags::ONLINE_ONLY != 0 {
         out.write_all(b",\"notreg\":true")?;
     }
     if let Some(t) = tree.mtime(id)
@@ -183,11 +214,15 @@ struct Frame {
     apparent: i128,
     allocated: i128,
     newest: u32,
+    #[cfg(windows)]
+    names: std::collections::HashSet<Vec<u8>>,
 }
 
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
+    #[cfg(windows)]
+    escaped_windows_names: bool,
 }
 
 impl Parser<'_> {
@@ -218,6 +253,12 @@ impl Parser<'_> {
         }
     }
 
+    #[cfg(windows)]
+    fn number(&mut self) -> Result<i64, ParseError> {
+        self.json()
+    }
+
+    #[cfg(unix)]
     fn number(&mut self) -> Result<i64, ParseError> {
         self.ws();
         let start = self.i;
@@ -243,6 +284,12 @@ impl Parser<'_> {
     }
 
     /// A string as raw bytes, escapes decoded (`\uXXXX` as UTF-8).
+    #[cfg(windows)]
+    fn string(&mut self) -> Result<Vec<u8>, ParseError> {
+        self.json::<String>().map(String::into_bytes)
+    }
+
+    #[cfg(unix)]
     fn string(&mut self) -> Result<Vec<u8>, ParseError> {
         self.expect(b'"')?;
         let mut out = Vec::new();
@@ -291,6 +338,12 @@ impl Parser<'_> {
     }
 
     /// Skip any JSON value.
+    #[cfg(windows)]
+    fn skip(&mut self) -> Result<(), ParseError> {
+        self.json::<serde_json::Value>().map(drop)
+    }
+
+    #[cfg(unix)]
     fn skip(&mut self) -> Result<(), ParseError> {
         match self.peek() {
             Some(b'"') => self.string().map(|_| ()),
@@ -374,12 +427,12 @@ impl Parser<'_> {
             let key = self.string()?;
             self.expect(b':')?;
             match key.as_slice() {
-                b"name" => info.name = self.string()?,
-                b"asize" => info.asize = self.number()?.max(0) as u64,
-                b"dsize" => info.dsize = self.number()?.max(0) as u64,
-                b"dev" => info.dev = Some(self.number()?.max(0) as u64),
-                b"ino" => info.ino = self.number()?.max(0) as u64,
-                b"nlink" => info.nlink = self.number()?.max(0) as u64,
+                b"name" => info.name = self.name()?,
+                b"asize" => info.asize = self.size()?,
+                b"dsize" => info.dsize = self.size()?,
+                b"dev" => info.dev = Some(self.unsigned()?),
+                b"ino" => info.ino = self.unsigned()?,
+                b"nlink" => info.nlink = self.unsigned()?,
                 b"mtime" => info.mtime = self.number()?,
                 b"hlnkc" => info.hlnkc = self.boolean()?,
                 b"read_error" => info.read_error = self.boolean()?,
@@ -407,7 +460,20 @@ impl Parser<'_> {
     }
 }
 
-fn node_data(info: &Info, is_dir: bool, rules: &HiddenRules) -> NodeData {
+#[cfg(unix)]
+impl Parser<'_> {
+    fn name(&mut self) -> Result<Vec<u8>, ParseError> {
+        self.string()
+    }
+    fn size(&mut self) -> Result<u64, ParseError> {
+        self.unsigned()
+    }
+    fn unsigned(&mut self) -> Result<u64, ParseError> {
+        Ok(self.number()?.max(0) as u64)
+    }
+}
+
+fn node_data(info: &Info, is_dir: bool, #[cfg(unix)] rules: &HiddenRules) -> NodeData {
     let mut f = 0;
     if info.read_error {
         f |= flags::READ_ERROR;
@@ -418,6 +484,7 @@ fn node_data(info: &Info, is_dir: bool, rules: &HiddenRules) -> NodeData {
         Some(_) => f |= flags::EXCLUDED,
         None => {}
     }
+    #[cfg(unix)]
     if rules.is_hidden(&String::from_utf8_lossy(&info.name), &HashSet::new()) {
         f |= flags::HIDDEN;
     }
@@ -439,7 +506,7 @@ fn node_data(info: &Info, is_dir: bool, rules: &HiddenRules) -> NodeData {
         mtime: info.mtime,
         flags: f,
         class: if kind == Kind::File {
-            Class::of(&info.name, info.asize, None)
+            Class::of(&native_name::class_bytes(&info.name), info.asize, None)
         } else {
             Class::Other
         },
@@ -449,8 +516,14 @@ fn node_data(info: &Info, is_dir: bool, rules: &HiddenRules) -> NodeData {
 /// Read an ncdu export into a tree. File classes come from names alone (a folder's context,
 /// such as `node_modules`, is applied too).
 pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
+    #[cfg(unix)]
     let rules = HiddenRules::default();
-    let mut p = Parser { s: data, i: 0 };
+    let mut p = Parser {
+        s: data,
+        i: 0,
+        #[cfg(windows)]
+        escaped_windows_names: false,
+    };
     p.expect(b'[')?;
     let major = p.number()?;
     if major != 1 {
@@ -459,7 +532,10 @@ pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
     p.expect(b',')?;
     p.number()?;
     p.expect(b',')?;
+    #[cfg(unix)]
     p.skip()?; // metadata
+    #[cfg(windows)]
+    let started = p.read_header()?;
     p.expect(b',')?;
 
     // The root.
@@ -469,14 +545,21 @@ pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
     }
     let info = p.info()?;
     let root_dev = info.dev.unwrap_or(0);
-    let mut tree = Tree::new(&info.name, node_data(&info, root_is_dir, &rules), root_dev);
+    #[cfg(windows)]
+    if info.name.is_empty() {
+        return p.err("missing root name");
+    }
+    let root_data = node_data(
+        &info,
+        root_is_dir,
+        #[cfg(unix)]
+        &rules,
+    );
+    let mut tree = Tree::new(&info.name, root_data, device(root_dev));
     tree.info.imported = true;
     tree.info.complete = true;
-    tree.info.root = PathBuf::from(std::ffi::OsStr::new(&*String::from_utf8_lossy(&info.name)));
-    {
-        use std::os::unix::ffi::OsStrExt;
-        tree.info.root = PathBuf::from(std::ffi::OsStr::from_bytes(&info.name));
-    }
+    #[cfg(windows)]
+    let mut totals = windows::Totals::root(&info, &mut tree, started);
     let mut contexts: Vec<Option<Class>> = vec![None];
     let mut stack: Vec<Frame> = Vec::new();
     if root_is_dir {
@@ -487,6 +570,8 @@ pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
             apparent: 0,
             allocated: 0,
             newest: 0,
+            #[cfg(windows)]
+            names: Default::default(),
         });
     }
     while let Some(top) = stack.last() {
@@ -501,36 +586,60 @@ pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
                 tree.add_totals(f.node, f.apparent, f.allocated, n, f.newest);
                 continue;
             }
+            #[cfg(unix)]
             Some(b',') => {
                 p.i += 1;
                 continue;
             }
             _ => {}
         }
+        #[cfg(windows)]
+        p.expect(b',')?;
         let is_dir = p.peek() == Some(b'[');
         if is_dir {
             p.i += 1;
         }
         let info = p.info()?;
-        let mut data = node_data(&info, is_dir, &rules);
+        #[cfg(windows)]
+        if !windows::is_component(&info.name)
+            || !stack
+                .last_mut()
+                .expect("a frame")
+                .names
+                .insert(info.name.clone())
+        {
+            return p.err("invalid or duplicate Windows component name");
+        }
+        let mut data = node_data(
+            &info,
+            is_dir,
+            #[cfg(unix)]
+            &rules,
+        );
         let context = contexts.last().copied().flatten();
         if data.kind == Kind::File && context.is_some() {
-            data.class = Class::of(&info.name, info.asize, context);
+            data.class = Class::of(&native_name::class_bytes(&info.name), info.asize, context);
         }
         let child_dev = info.dev.unwrap_or(dev);
-        if info.hlnkc && !is_dir {
+        let linked = (info.hlnkc || cfg!(windows) && info.nlink > 1) && !is_dir;
+        #[cfg(windows)]
+        {
+            totals.add(&p, &info, child_dev, linked)?;
+            tree.info.errors += u64::from(info.read_error);
+        }
+        if linked {
             data.flags |= flags::HARDLINK;
         }
         let id = tree.alloc();
         tree.write(id, parent, &info.name, data);
-        if info.hlnkc && !is_dir {
+        if linked {
             let nlink = info.nlink.min(u64::from(u32::MAX)) as u32;
-            tree.add_link(id, child_dev, info.ino, nlink);
+            tree.add_link(id, device(child_dev), inode(info.ino), nlink);
         }
         if let Some(d) = info.dev
             && d != dev
         {
-            tree.set_dev(id, d);
+            tree.set_dev(id, device(d));
         }
         let (a, b) = tree.counted_own(id);
         let top = stack.last_mut().expect("a frame");
@@ -539,7 +648,7 @@ pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
         top.allocated += i128::from(b);
         top.newest = top.newest.max(crate::tree::mtime_u32(info.mtime));
         if is_dir {
-            contexts.push(Class::of_folder(&info.name).or(context));
+            contexts.push(Class::of_folder(&native_name::class_bytes(&info.name)).or(context));
             stack.push(Frame {
                 node: id,
                 dev: child_dev,
@@ -547,11 +656,39 @@ pub fn import(data: &[u8]) -> Result<Tree, ParseError> {
                 apparent: 0,
                 allocated: 0,
                 newest: 0,
+                #[cfg(windows)]
+                names: Default::default(),
             });
         }
     }
     p.expect(b']')?;
+    #[cfg(windows)]
+    if p.peek().is_some() {
+        return p.err("trailing data");
+    }
     Ok(tree)
+}
+
+#[cfg(unix)]
+fn device(raw: u64) -> u64 {
+    raw
+}
+#[cfg(unix)]
+fn inode(raw: u64) -> u64 {
+    raw
+}
+#[cfg(windows)]
+use windows::{device, inode};
+
+fn interchange_flags(f: u16) -> u16 {
+    #[cfg(unix)]
+    {
+        f
+    }
+    #[cfg(windows)]
+    {
+        windows::projected_flags(f)
+    }
 }
 
 /// Differences between two trees of the same folder, matched by name: kind, own sizes, read
@@ -587,12 +724,13 @@ pub fn compare(a: &Tree, b: &Tree, limit: usize) -> Vec<String> {
                 ));
             }
         }
-        if a.flags(x) & skipped != b.flags(y) & skipped {
+        let (flags_a, flags_b) = (interchange_flags(a.flags(x)), interchange_flags(b.flags(y)));
+        if flags_a & skipped != flags_b & skipped {
             diffs.push(format!(
                 "{}: flags {:#x} vs {:#x}",
                 path(),
-                a.flags(x) & skipped,
-                b.flags(y) & skipped
+                flags_a & skipped,
+                flags_b & skipped
             ));
         }
         if !a.is_dir(x) {
@@ -622,10 +760,11 @@ pub fn compare(a: &Tree, b: &Tree, limit: usize) -> Vec<String> {
     diffs
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::SizeMode;
+    use std::path::PathBuf;
 
     /// The export ncdu 2.9.2 wrote for an edge-case folder (bytes, as it wrote them).
     const NCDU: &[u8] =

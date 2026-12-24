@@ -76,6 +76,9 @@ fn native_bin_columns_distinguish_identical_names_and_restore_exact_extensions()
 #[test]
 fn an_app_recycled_item_uses_its_session_origin_and_survives_a_conflict() -> io::Result<()> {
     let root = tempfile::tempdir()?;
+    // The Recycle Bin has the folder's long name, and %TEMP% may be a short one.
+    let folder = fs::canonicalize(root.path())?;
+    let folder = Path::new(folder.to_str().unwrap().trim_start_matches(r"\\?\"));
     let dir = Dir::open_absolute(root.path())?;
     let name = OsStr::new("Original.txt");
     fs::write(root.path().join(name), b"app fixture")?;
@@ -85,7 +88,7 @@ fn an_app_recycled_item_uses_its_session_origin_and_survives_a_conflict() -> io:
     let rows = Trash.list_bin(std::slice::from_ref(&undo))?;
     let row = rows.iter().find(|row| row.matches_undo(&undo)).unwrap();
     assert_eq!(row.name, name);
-    assert_eq!(row.original_folder.as_deref(), Some(root.path()));
+    assert_eq!(row.original_folder.as_deref(), Some(folder));
     let mut record = row.prepare_restore()?;
     fs::write(root.path().join("ORIGINAL.TXT"), b"other data")?;
     assert_eq!(

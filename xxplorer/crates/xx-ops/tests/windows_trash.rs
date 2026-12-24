@@ -23,6 +23,14 @@ fn recycle_and_undo_recovers_the_original_name_identity_data_and_creation_time()
     let temp = tempfile::tempdir()?;
     let path = &temp.path().join("files");
     fs::create_dir(path)?;
+    // Permissions of the folder's own, which its files inherit.
+    let result = Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{}:(OI)(CI)F", std::env::var("USERNAME").unwrap()))
+        .arg("*S-1-5-32-545:(OI)(CI)RX")
+        .output()?;
+    assert!(result.status.success(), "{result:?}");
     let dir = Dir::open_absolute(path)?;
     let name = OsStr::new("Example.Txt");
     item(path, "Example.Txt")?;

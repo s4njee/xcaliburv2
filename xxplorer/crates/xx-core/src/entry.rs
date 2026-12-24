@@ -448,6 +448,7 @@ mod readable_tests {
         );
     }
 
+    #[cfg(unix)]
     fn with(mode: u32, owner: u32, group: u32, dir: bool) -> Entry {
         let mut e = Entry::new(PathBuf::from("/x"), dir, 0, None);
         e.mode = mode;
@@ -456,6 +457,7 @@ mod readable_tests {
         e
     }
 
+    #[cfg(unix)]
     #[test]
     fn owner_group_and_other_bits_decide() {
         let me = Identity {

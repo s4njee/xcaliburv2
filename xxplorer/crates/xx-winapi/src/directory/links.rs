@@ -180,6 +180,10 @@ impl Directory {
             )
             .into());
         }
+        // The path is no longer needed, and its guards would refuse the new name: Windows opens this
+        // folder for writing to rename into it. The rest goes through the link's own handle, which
+        // nobody else can change or replace, and the marker still keeps the stage in place.
+        drop(path);
         let outcome = match self.rename_checked_handle(&link, rename) {
             Ok(()) => Ok(link.stamp()),
             Err(error) => {
@@ -187,8 +191,6 @@ impl Directory {
                 Err(SymbolicFailure::Other(error))
             }
         };
-        // Keep the name fixed throughout the Win32 create, check and handle-only publication.
-        drop(path);
         drop(marker);
         outcome
     }

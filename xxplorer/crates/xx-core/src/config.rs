@@ -3182,7 +3182,10 @@ fn edit(
     }
     temp.as_file().sync_all()?;
     temp.persist(file).map_err(|e| e.error)?;
-    std::fs::File::open(dir)?.sync_all()
+    // Windows writes the folder itself.
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]

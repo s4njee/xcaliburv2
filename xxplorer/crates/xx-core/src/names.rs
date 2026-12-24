@@ -179,7 +179,15 @@ pub fn respelled(path: &Path) -> Option<PathBuf> {
     (name != given && FOLDED.same(&name, given)).then(|| path.with_file_name(name))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The last part of `path` as its folder has it, if that isn't how `path` spells it: in another
+/// case, or by its short name.
+#[cfg(windows)]
+pub fn respelled(path: &Path) -> Option<PathBuf> {
+    let name = xx_winapi::names::on_disk(path).ok()?;
+    (name != path.file_name()?).then(|| path.with_file_name(name))
+}
+
+#[cfg(target_os = "linux")]
 pub fn respelled(_: &Path) -> Option<PathBuf> {
     None
 }
