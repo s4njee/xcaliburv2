@@ -43,7 +43,8 @@ machine's name.
 ## Two kinds of JSON
 
 **`--json` gives the answer** as one document on stdout. These have it: `xc list`, `xc info`, `xc verify`,
-`xq list`, `xq show`, `xq hosts`, `xq stats`, `xs diff`, `xdis plan`, `xdis report`, `xnet`.
+`xc create`, `xc extract`, `xc test`, `xc convert`, `xq list`, `xq show`, `xq hosts`, `xq stats`, `xs diff`,
+`xdis plan`, `xdis report`, `xnet`.
 `xdu -o -` prints a scan in ncdu's JSON.
 
 **`--progress=json` reports how a job went**, as one JSON object per line on stderr. These have it: `xs`,
