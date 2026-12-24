@@ -126,6 +126,12 @@ fn one(
 ) -> Result<()> {
     let path = xc_core::canonical_output(archive)?
         .ok_or_else(|| Error::invalid_request("rekey needs a named archive"))?;
+    if xc_core::browse::volumes::Volumes::find(&path)?.is_some() {
+        return Err(Error::unsupported_format(
+            "a split archive cannot be changed; join its volumes first",
+        )
+        .into());
+    }
     let Some(header) = age_args::header(&path)? else {
         fs::metadata(&path)?;
         return Err(Error::invalid_request("the archive is not encrypted with age").into());

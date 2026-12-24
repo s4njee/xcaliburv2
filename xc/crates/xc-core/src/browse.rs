@@ -37,6 +37,7 @@ pub(crate) mod source;
 mod store;
 mod temp;
 mod tree;
+pub mod volumes;
 mod zip;
 
 pub use cache::{IndexCache, Testing};
@@ -114,8 +115,11 @@ pub struct ArchiveInfo {
     pub encrypted_headers: bool,
     /// The archive's comment, as text.
     pub comment: Option<String>,
-    /// Whether the archive says it is one volume of several.
+    /// Whether the archive says it is one volume of several, and the others were not read.
     pub multi_volume: bool,
+    /// How many files it was read from: more than 1 for a split archive, see [`volumes`].
+    #[serde(default = "one")]
+    pub volumes: u64,
     /// Bytes before the archive proper, such as a self-extractor's
     /// program; zero for most archives.
     pub prefix: u64,
@@ -150,6 +154,10 @@ pub struct ArchiveInfo {
     /// [`IndexCache::testing`] notes it. None for one volume of several.
     #[serde(default)]
     pub tested: Option<i64>,
+}
+
+fn one() -> u64 {
+    1
 }
 
 /// The encoding of a ZIP file's names that are not marked UTF-8, guessed
@@ -558,6 +566,8 @@ pub struct ArchiveIndex {
     guessed: NameEncoding,
     /// The caller's choice, which wins over the guess.
     chosen: Option<Encoding>,
+    /// How many files it was read from.
+    volumes: u64,
     /// How deep inside other archives this one is, and the limits.
     nesting: nested::Nesting,
     /// The temporary copy this index reads, for an archive that was a
@@ -580,6 +590,25 @@ impl ArchiveIndex {
                 "browsing needs an archive file, not standard input",
             )
             .in_archive(path));
+        }
+        let volumes = volumes::Volumes::find(path).map_err(|error| error.in_archive(path))?;
+        if let Some(volumes) = volumes {
+            let source = volumes.source().and_then(|source| {
+                let mut start = [0; 8];
+                let n = source::read_at_most(&*source, &mut start, 0)?;
+                if crate::envelope::is_age(&start[..n]) {
+                    let inside = crate::envelope::AgeSource::open(source)?;
+                    return Ok(Arc::new(inside) as Arc<dyn Source>);
+                }
+                Ok(source)
+            });
+            let source = source.map_err(|error| error.in_archive(path))?;
+            let mut index = Self::open_source(path, source, None, options)
+                .map_err(|error| error.in_archive(path))?;
+            index.volumes = volumes.paths().len() as u64;
+            // The whole set is here.
+            index.facts.multi_volume = false;
+            return Ok(index);
         }
         let file = File::open(path)
             .with_context(|| format!("opening {}", path.display()))
@@ -832,6 +861,7 @@ impl ArchiveIndex {
             before: OnceLock::new(),
             guessed,
             chosen: encoding::chosen(),
+            volumes: 1,
             nesting: nested::Nesting::outermost(&OpenOptions::default()),
             _spool: None,
         }
@@ -990,6 +1020,7 @@ impl ArchiveIndex {
                 .as_deref()
                 .map(|comment| self.text(comment, None)),
             multi_volume: self.facts.multi_volume,
+            volumes: self.volumes,
             prefix: self.facts.prefix,
             entries: self.len() as u64,
             files: 0,
@@ -1760,6 +1791,7 @@ mod tests {
                 before: OnceLock::new(),
                 guessed,
                 chosen: None,
+                volumes: 1,
                 nesting: nested::Nesting::outermost(&OpenOptions::default()),
                 _spool: None,
             };

@@ -686,9 +686,7 @@ impl Input {
             file => {
                 let file = match file {
                     Some(file) => file,
-                    None => {
-                        File::open(path).with_context(|| format!("opening {}", path.display()))?
-                    }
+                    None => crate::browse::volumes::open(path)?,
                 };
                 if file.metadata()?.is_file() {
                     return Ok(Self::File(file));

@@ -97,6 +97,10 @@ impl Plan {
             return Vec::new();
         };
         let mut files = vec![file.to_owned()];
+        // What is wrong with a split archive is reported when it is read.
+        if let Ok(Some(volumes)) = crate::browse::volumes::Volumes::find(file) {
+            files.extend_from_slice(volumes.paths());
+        }
         for suffix in [".manifest", ".manifest.sig", ".manifest.minisig", ".sha256"] {
             let mut name = file.as_os_str().to_owned();
             name.push(suffix);

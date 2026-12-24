@@ -148,7 +148,7 @@ pub fn run(
         }
         request.limits.ask = true;
     }
-    let open = || File::open(&archive).with_context(|| format!("opening {}", show(&archive)));
+    let open = || xc_core::browse::volumes::open(&archive);
     if !automatic {
         let target = show(&request.destination);
         crate::report::output(&request.destination);
@@ -753,6 +753,7 @@ fn archive_stem(archive: &Path) -> OsString {
     let remote = archive.to_str().filter(|_| crate::remote::is_url(archive));
     let remote = remote.map(|url| PathBuf::from(crate::remote::file_name(url)));
     let archive = remote.as_deref().unwrap_or(archive);
+    let archive = xc_core::browse::volumes::whole_name(archive).map_or(archive, Path::new);
     let Some(name) = archive.file_name() else {
         return "archive".into();
     };

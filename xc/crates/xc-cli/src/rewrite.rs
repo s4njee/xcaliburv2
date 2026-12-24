@@ -6,7 +6,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format, MemberSink};
-use xc_core::browse::{ArchiveIndex, EntryId};
+use xc_core::browse::{ArchiveIndex, EntryId, volumes};
 use xc_core::entry::{self, Entry};
 use xc_core::error::Context;
 use xc_core::job::{emit_member, kept_comment};
@@ -29,7 +29,13 @@ pub(crate) fn output_name(input: &Path, old: Format, new: Format) -> PathBuf {
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("archive"));
     let mut basename = crate::extract::without_suffix(leaf, old.suffixes().iter().copied())
-        .unwrap_or(leaf)
+        .unwrap_or_else(|| {
+            // `a.7z.001` is `a.7z`, but the name that `.z01` leaves has no suffix.
+            volumes::whole_name(input).map_or(leaf, |whole| {
+                crate::extract::without_suffix(whole, old.suffixes().iter().copied())
+                    .unwrap_or(whole)
+            })
+        })
         .to_owned();
     if old == new {
         basename.push(".recompressed");
@@ -138,7 +144,7 @@ pub(crate) fn run(
         |writer| {
             let progress = display.progress();
             if let Some((source, destination)) = tar_recode {
-                let mut decoded = source.reader(File::open(&input)?)?;
+                let mut decoded = source.reader(volumes::open(&input)?)?;
                 return destination.encode_archive_with_index(
                     &mut progress.writer(writer),
                     level,
@@ -310,7 +316,7 @@ fn original_manifest(path: &Path, format: Format) -> CoreResult<Option<SourceMan
     }
     let path_to_manifest = crate::backup::manifest_path(path);
     let sidecar = publication::open_sidecar(&path_to_manifest)?;
-    let mut source = File::open(path)?;
+    let mut source = volumes::open(path)?;
     let mut embedded = if format == Format::Tar(xc_core::codec::Filter::Zstd) {
         manifest::embedded_tar_zstd(&mut source)?
     } else {

@@ -104,6 +104,9 @@ pub fn open(path: &Path, options: &OpenOptions) -> Result<ArchiveIndex> {
     if let Some(file) = &input
         && file.metadata()?.is_file()
     {
+        if xc_core::browse::volumes::Volumes::find(path)?.is_some() {
+            return ArchiveIndex::open_with(path, options);
+        }
         return ArchiveIndex::open_file(path, file.try_clone()?, options);
     }
     let mut spool = tempfile::tempfile()?;

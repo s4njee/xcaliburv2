@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-error\-format\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-error\-format\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-volume\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -248,6 +248,9 @@ Archive tracked working\-tree files, ignoring untracked files
 .TP
 \fB\-\-split\-size\fR \fI<SIZE>\fR
 Write independent tar shards of at most this size (for example 1G)
+.TP
+\fB\-\-volume\-size\fR \fI<SIZE>\fR
+Cut the archive into files of this size, named .001, .002 and on, which 7\-Zip opens too. All of them are needed to read it. The last can be smaller
 .TP
 \fB\-\-encrypt\fR \fI<ENCRYPT>\fR
 Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does

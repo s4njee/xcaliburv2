@@ -223,6 +223,9 @@ impl ExtractPlan {
             .custom_flags(libc::O_NONBLOCK)
             .open(&extract.archive)
             .map_err(|error| Error::io(error, "opening", &extract.archive))?;
+        if crate::browse::volumes::Volumes::find(&extract.archive)?.is_some() {
+            archive = crate::browse::volumes::open(&extract.archive)?;
+        }
         let original = archive.metadata()?;
         if !original.is_file() {
             return Err(Error::invalid_request(

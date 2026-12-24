@@ -101,6 +101,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l volume-size -d 'Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
 zipcrypto\t''
 age\t'The whole archive inside an age file, as a name ending in .age chooses'"
@@ -186,6 +187,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this rela
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l volume-size -d 'Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
 zipcrypto\t''
 age\t'The whole archive inside an age file, as a name ending in .age chooses'"

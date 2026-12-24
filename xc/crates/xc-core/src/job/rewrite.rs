@@ -539,6 +539,9 @@ impl Edit {
         // Through a link, the file that it names is changed.
         let path = fs::canonicalize(&self.archive)
             .map_err(|error| Error::io(error, "opening", &self.archive))?;
+        if crate::browse::volumes::Volumes::find(&path)?.is_some() {
+            return Err(split());
+        }
         let file = File::open(&path).map_err(|error| Error::io(error, "opening", &path))?;
         let before = file.metadata()?;
         if !before.is_file() {
@@ -619,12 +622,22 @@ pub fn check_editable(index: &ArchiveIndex) -> Result<()> {
     if info.encrypted_headers || info.encrypted_entries > 0 {
         return Err(encrypted());
     }
+    if info.volumes > 1 {
+        return Err(split());
+    }
     if info.multi_volume || info.prefix > 0 {
         return Err(Error::unsupported_format(
             "an archive of several volumes, or inside another file, cannot be changed",
         ));
     }
     Ok(())
+}
+
+/// Writing the changed archive in place of one volume would lose the others.
+fn split() -> Error {
+    Error::unsupported_format(
+        "a split archive cannot be changed; make one file of it with convert first",
+    )
 }
 
 fn encrypted() -> Error {

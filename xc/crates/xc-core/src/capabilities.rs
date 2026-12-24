@@ -235,7 +235,7 @@ pub struct Support {
     pub read_encrypted: Availability,
     /// Creating encrypted archives.
     pub write_encrypted: Availability,
-    /// Archives split into volumes.
+    /// Reading an archive that is split into volumes, from any of them.
     pub volumes: Availability,
     /// Levels for create and convert; none when the format takes no level.
     pub levels: Option<Levels>,
@@ -505,25 +505,17 @@ impl Format {
             _ => (read.clone(), None),
         };
         let (read_encrypted, write_encrypted, volumes) = match self {
-            Self::ReadOnly | Self::Tar(_) => (
-                Unsupported,
-                Unsupported,
-                Availability::not_implemented("FMT-1"),
-            ),
-            Self::Zip => (
-                read.clone(),
-                read.clone(),
-                Availability::not_implemented("FMT-1"),
-            ),
+            Self::ReadOnly | Self::Tar(_) => (Unsupported, Unsupported, read.clone()),
+            Self::Zip => (read.clone(), read.clone(), read.clone()),
             Self::SevenZip => (
                 read.clone(),
                 Availability::not_implemented("ENC-2"),
-                Availability::not_implemented("FMT-1"),
+                read.clone(),
             ),
             Self::Rar => (
                 Unsupported,
                 Availability::not_implemented("ENC-2"),
-                Availability::not_implemented("FMT-1"),
+                read.clone(),
             ),
         };
         let edit = match self {

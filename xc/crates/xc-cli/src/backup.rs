@@ -7,6 +7,7 @@ use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
+use xc_core::browse::volumes;
 use xc_core::codec;
 use xc_core::entry::{self, Source, WalkDecision, WalkSettings};
 use xc_core::error::Context;
@@ -68,6 +69,11 @@ pub(crate) struct Options {
     /// Write independent tar shards of at most this size (for example 1G).
     #[arg(long, value_parser = crate::shards::parse, value_name = "SIZE")]
     pub split_size: Option<u64>,
+    /// Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too.
+    /// All of them are needed to read it. The last can be smaller.
+    #[arg(long, value_parser = crate::shards::parse, value_name = "SIZE",
+          conflicts_with_all = ["split_size", "manifest", "checksum", "sign"])]
+    pub volume_size: Option<u64>,
     /// Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an
     /// age file (age, a preview), as a name ending in .age does.
     #[arg(long, value_enum)]
@@ -630,11 +636,20 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
             ));
         }
         progress.finish_named(&message);
-    } else if creation.verified.is_some() || creation.checksummed || creation.signed {
+    } else if creation.verified.is_some()
+        || creation.checksummed
+        || creation.signed
+        || creation.volume_count.is_some()
+    {
         let mut message = format!(
             "Created {}",
             crate::listing::safe(&request.archive.to_string_lossy())
         );
+        match creation.volume_count {
+            Some(1) => message.push_str(" in 1 volume"),
+            Some(count) => message.push_str(&format!(" in {count} volumes")),
+            None => {}
+        }
         if let Some(count) = creation.verified {
             message.push_str(&format!(", verified {count} entries"));
         }
@@ -662,6 +677,7 @@ struct Creation {
     signed: bool,
     release_sums: bool,
     shard_counts: Option<(usize, usize)>,
+    volume_count: Option<u64>,
 }
 
 /// The end of a dry run (SEL-4): what the archive would hold.
@@ -753,6 +769,11 @@ fn run_create(
             "--split-size needs a named tar archive",
         ));
     }
+    if options.volume_size.is_some() && !named {
+        return Err(Error::invalid_request(
+            "--volume-size needs a named archive",
+        ));
+    }
     if options.manifest && !named {
         return Err(Error::invalid_request("--manifest needs a named archive"));
     }
@@ -829,7 +850,13 @@ fn run_create(
         )?)
     } else {
         if let Some(output) = output.as_ref().filter(|_| options.split_size.is_none()) {
-            check_output(output, request.overwrite)?;
+            if options.volume_size.is_some() {
+                for path in volumes::pieces(output)?.values() {
+                    check_output(path, request.overwrite)?;
+                }
+            } else {
+                check_output(output, request.overwrite)?;
+            }
         }
         let signatures = signature_paths
             .iter()
@@ -879,7 +906,13 @@ fn run_create(
                 // A list says exactly what goes in.
                 && (member.depth > 0 || options.names.files_from.is_none())
                 && member.path.file_name() == Some(OsStr::new(".DS_Store"));
-            let why = if own_shard {
+            let own_volume = options.volume_size.is_some()
+                && output
+                    .as_ref()
+                    .is_some_and(|output| crate::shards::own_volume(member.disk, output));
+            let why = if own_volume {
+                Some("excluded as a volume of the output".to_owned())
+            } else if own_shard {
                 Some("excluded as an output shard".to_owned())
             } else if finder_metadata {
                 Some("excluded as Finder metadata".to_owned())
@@ -1179,6 +1212,7 @@ fn run_create(
     } else {
         None
     };
+    let mut volume_count = None;
     if let Some(bundle) = signed_bundle {
         let key = options.sign.as_deref().expect("signed output has a key");
         let paths = signature_paths.as_ref().expect("signature output paths");
@@ -1214,6 +1248,8 @@ fn run_create(
         sides.extend(checksum);
         sides.extend(sums);
         bundle.publish(stage, sides, || Ok(()))?;
+    } else if let Some(size) = options.volume_size {
+        volume_count = Some(crate::shards::cut(stage, output, size, request.overwrite)?);
     } else {
         publish(stage, output, request.overwrite)?;
         if let (Some(checksum), Some(path)) = (checksum, sidecar) {
@@ -1232,6 +1268,7 @@ fn run_create(
         checksummed: options.checksum,
         signed: options.sign.is_some(),
         release_sums: sums_path.is_some(),
+        volume_count,
         ..Creation::default()
     })
 }

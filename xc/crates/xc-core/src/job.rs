@@ -1515,7 +1515,14 @@ fn archive_size(archive: &Path, file: Option<&File>) -> Option<u64> {
     match file {
         Some(file) => file.metadata().ok().map(|m| m.len()),
         None if archive == Path::new("-") => None,
-        None => fs::metadata(archive).ok().map(|m| m.len()),
+        None => match crate::browse::volumes::Volumes::find(archive) {
+            Ok(Some(volumes)) => volumes
+                .paths()
+                .iter()
+                .map(|path| fs::metadata(path).ok().map(|m| m.len()))
+                .sum(),
+            _ => fs::metadata(archive).ok().map(|m| m.len()),
+        },
     }
 }
 

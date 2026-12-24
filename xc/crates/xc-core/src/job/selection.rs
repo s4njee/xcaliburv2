@@ -519,7 +519,7 @@ pub(super) fn source(path: &Path) -> Result<File> {
     if path == Path::new("-") {
         return spool(crate::cancel::stdin()?);
     }
-    let file = File::open(path).map_err(|error| Error::io(error, "opening", path))?;
+    let file = crate::browse::volumes::open(path)?;
     if file.metadata()?.is_file() {
         Ok(file)
     } else {

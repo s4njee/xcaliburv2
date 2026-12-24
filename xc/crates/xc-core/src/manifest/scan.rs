@@ -69,6 +69,12 @@ pub fn generate_inside(
     progress: &Progress,
     options: Option<MemberOptions<'_>>,
 ) -> Result<()> {
+    if crate::browse::volumes::Volumes::find(path)?.is_some() {
+        return Err(Error::unsupported_format(
+            "a manifest describes an archive in one file; make one of this split archive with \
+             convert first",
+        ));
+    }
     let (header, mut records) = stage_records(path, progress, options)?;
     super::write_header(&mut *output, &header)?;
     crate::copy(&mut records, output)?;
@@ -89,7 +95,7 @@ pub(super) fn stage_records(
         let format = detect(&prefix)?;
         scan_stream(format, input, progress, options, &mut records)?
     } else {
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let file = crate::browse::volumes::open(path)?;
         scan_file(file, progress, options, &mut records)?
     };
     let mut records = records.into_inner().map_err(|error| error.into_error())?;

@@ -21,6 +21,12 @@ pub(crate) fn append(
     if !before.is_file() {
         return Err(Error::invalid_request("append needs a regular archive file").into());
     }
+    if xc_core::browse::volumes::Volumes::find(&output)?.is_some() {
+        return Err(Error::unsupported_format(
+            "a split archive cannot be changed; make one file of it with convert first",
+        )
+        .into());
+    }
     let input = File::open(&output)?;
     if !xc_core::entry::unchanged_file(&before, &input.metadata()?) {
         return Err(Error::source_changed("archive changed before append").into());

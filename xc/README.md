@@ -148,8 +148,8 @@ verifying and installing it, and the runtime libraries it needs.
 | `.tar.bz3`, raw `.bz3` | 🧪 experimental build | 🧪 experimental build | both |
 
 ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or put a whole tar inside
-[age](docs/encryption.md). Encrypted RAR and split archives are not supported yet; see the
-[roadmap](#roadmap).
+[age](docs/encryption.md). [Split archives](docs/formats.md#split-archives) open from any of their volumes, and
+`--volume-size` writes them. Encrypted RAR is not supported yet; see the [roadmap](#roadmap).
 Formats differ in what metadata they can hold. The [format matrix](docs/formats.md) and
 [container notes](docs/container-backends.md) have the details.
 

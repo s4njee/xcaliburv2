@@ -387,7 +387,9 @@ pub fn render(info: &ArchiveInfo) -> String {
         ),
     };
     lines.push(("Encrypted", encrypted));
-    if info.multi_volume {
+    if info.volumes > 1 {
+        lines.push(("Volumes", info.volumes.to_string()));
+    } else if info.multi_volume {
         lines.push(("Volumes", "one volume of several".to_owned()));
     }
     if info.prefix > 0 {
