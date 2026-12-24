@@ -16052,25 +16052,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "xxplorer-windows"
-version = "0.0.1"
-dependencies = [
- "async-channel",
- "blackbird",
- "gpui-pre",
- "gpui-pre-platform",
- "mkit",
- "raw-window-handle",
- "tempfile",
- "url",
- "xx-core",
- "xx-desktop",
- "xx-ops",
- "xx-sys",
- "xx-winapi",
-]
-
-[[package]]
 name = "xxtract"
 version = "0.0.1"
 dependencies = [

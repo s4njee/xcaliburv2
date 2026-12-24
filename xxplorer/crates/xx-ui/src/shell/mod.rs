@@ -4453,6 +4453,8 @@ impl Shell {
         let controls = if mac {
             // Share is there instead (MAC-S6).
             header_fit::WINDOW_CONTROLS - 32.
+        } else if crate::SYSTEM_TITLE_BAR {
+            header_fit::WINDOW_CONTROLS
         } else {
             0.
         };
@@ -4762,7 +4764,7 @@ impl Shell {
                     header.children(downloads).children(share).child(more)
                 }
             })
-            .when(!mac, |header| {
+            .when(!mac && !crate::SYSTEM_TITLE_BAR, |header| {
                 header.child(
                     div()
                         .flex()

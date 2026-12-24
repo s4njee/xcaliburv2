@@ -1,65 +1,11 @@
-//! WIN-S02: parse native launcher arguments in the calling process.
-//! The pipe receives only resolved paths and the requested window/tab intent.
+//! WIN-S02: a launcher argument as a full native path, in the calling process.
 
-use crate::windows_instance::{OpenRequest, OpenTarget};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     io,
     path::{Path, PathBuf},
 };
-use xx_core::{windows_listing::start_folder, windows_path::resolve_folder_argument};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Command {
-    Locations,
-    Open(OpenRequest),
-}
-
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
-    let mut args = args.into_iter().peekable();
-    if args.peek().is_some_and(|a| a == "--locations") {
-        args.next();
-        if args.next().is_some() {
-            return Err(invalid("--locations accepts no paths or options"));
-        }
-        return Ok(Command::Locations);
-    }
-    let mut paths = Vec::new();
-    let mut select = false;
-    let mut target = OpenTarget::Current;
-    let mut flags = true;
-    for arg in args {
-        match arg.as_encoded_bytes() {
-            b"--select" if flags => select = true,
-            b"--new-window" if flags => target = OpenTarget::Window,
-            b"--new-tab" if flags => target = OpenTarget::Tab,
-            b"--" if flags => flags = false,
-            other if flags && other.starts_with(b"-") => {
-                return Err(invalid(
-                    "Unknown Windows launcher option (use -- before a dashed filename)",
-                ));
-            }
-            _ => paths.push(resolve_open_argument(&arg)?),
-        }
-    }
-    if paths.is_empty() {
-        if select {
-            return Err(invalid("--select requires an item path"));
-        }
-        paths.push(start_folder()?);
-    }
-    if select && paths.iter().any(|path| path.file_name().is_none()) {
-        return Err(invalid(
-            "A filesystem root cannot be selected as a child item",
-        ));
-    }
-    Ok(Command::Open(OpenRequest {
-        target,
-        paths,
-        select,
-        disk_usage: None,
-    }))
-}
+use xx_core::windows_path::resolve_folder_argument;
 
 /// Resolve a shell argument as a native path or an absolute file URI.
 pub fn resolve_open_argument(arg: &OsStr) -> io::Result<PathBuf> {

@@ -580,6 +580,10 @@ fn connect_request(address: String, cx: &mut App) {
     });
 }
 
+/// The system draws the title bar and its buttons. On Windows that stays so until the owner has
+/// chosen between it and our header (WIN-DEC2).
+pub(crate) const SYSTEM_TITLE_BAR: bool = cfg!(any(target_os = "macos", windows));
+
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(centered(
@@ -597,7 +601,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
                 .then(|| mac_frame::lights(theme::panels())),
         }),
         // KWin otherwise draws its own title bar above our header bar (plan §2.2).
-        window_decorations: Some(if cfg!(target_os = "macos") {
+        window_decorations: Some(if SYSTEM_TITLE_BAR {
             WindowDecorations::Server
         } else {
             WindowDecorations::Client

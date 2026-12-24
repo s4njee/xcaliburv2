@@ -1,7 +1,7 @@
 name: xxplorer (Windows)
 
-# The Windows port of xxplorer (WIN-B02): the headless crates that work on Windows, and its first
-# window (`xxplorer-windows`). Add each crate to PACKAGES when its tests pass there. ci.yml checks
+# The Windows port of xxplorer (WIN-B02): the crates that work on Windows, and
+# the app itself on a real desktop. Add each crate to PACKAGES when its tests pass there. ci.yml checks
 # Linux and the Mac.
 
 on:

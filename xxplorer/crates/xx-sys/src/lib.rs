@@ -128,8 +128,6 @@ pub mod windows_app;
 #[cfg(windows)]
 pub mod windows_cli;
 #[cfg(windows)]
-pub mod windows_instance;
-#[cfg(windows)]
 pub mod windows_terminal;
 pub mod zfs;
 
