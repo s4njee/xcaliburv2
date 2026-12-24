@@ -531,7 +531,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
-'--all[Remove every lock. Safe only when nothing else uses the repository]' \
+'--remove-all[Remove every lock. Safe only when nothing else uses the repository]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \

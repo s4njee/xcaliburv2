@@ -192,3 +192,34 @@ fn the_catalog_follows_the_repository() {
     fs::write(caches.directory().join("snapshots.db"), vec![7; 9000]).unwrap();
     assert_eq!(ids(&list(&repo, Some(&caches)).unwrap()), expected[1..]);
 }
+
+#[test]
+#[ignore = "slow; times the listing of 10,000 snapshots"]
+fn ten_thousand_snapshots_list_in_a_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    tree(&source);
+    fs::create_dir(dir.path().join("repo")).unwrap();
+    let store: Arc<dyn Backend> = Arc::new(LocalStore::open(dir.path().join("repo")).unwrap());
+    let repo: Repository =
+        xb_format::snapshot::Repository::init(store, Config::plain(TIME).unwrap()).unwrap();
+    let mut index = xb_core::dedup::MemoryIndex::default();
+    let id = run(&repo, &source, &mut index, None).snapshot.snapshot_id;
+    let snapshots = dir.path().join("repo/snapshots");
+    let commit = fs::read_to_string(snapshots.join(id.as_str()).join("snapshot.json")).unwrap();
+    let random = id.as_str().split_once('-').unwrap().1;
+    for n in 1..10_000 {
+        let other = format!("{n:0width$x}", width = random.len());
+        let place = snapshots.join(id.as_str().replace(random, &other));
+        fs::create_dir(&place).unwrap();
+        fs::write(place.join("snapshot.json"), commit.replace(random, &other)).unwrap();
+    }
+    let caches = Caches::new(Some(&dir.path().join("cache")), &repo.config().repo_id).unwrap();
+    for limit in [60_000, 1000] {
+        let started = std::time::Instant::now();
+        assert_eq!(list(&repo, Some(&caches)).unwrap().len(), 10_000);
+        let took = started.elapsed().as_millis();
+        println!("{took} ms");
+        assert!(took < limit);
+    }
+}

@@ -229,3 +229,49 @@ fn five_million_chunks_stay_within_the_memory_budget() {
     eprintln!("1.2M lookups: {:?}, {} MiB RSS", start.elapsed(), rss());
     assert!(rss() < 512);
 }
+
+/// Two backups of one computer into one repository. The second to write
+/// works in memory, and the next one finds what both added.
+#[test]
+fn a_second_writer_does_not_wait_for_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(&dir.path().join("repo"));
+    let path = dir.path().join("index.db");
+    let sources = ["a", "b", "c"].map(|name| {
+        let source = dir.path().join(name);
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("large"), noise(name.len() as u64 + 40, 3 << 20)).unwrap();
+        fs::write(source.join(name), name).unwrap();
+        source
+    });
+    let mut index = DiskIndex::open(&path).unwrap();
+    index.sync(&repo).unwrap();
+    let base = run(&repo, &sources[0], &mut index, "one");
+
+    // This one stays in the middle of its writes.
+    let mut first = DiskIndex::open(&path).unwrap();
+    first.sync(&repo).unwrap();
+    let part = PartRef {
+        id: "ab".repeat(32),
+        ..base.snapshot.parts[0].clone()
+    };
+    first.insert_part(&part).unwrap();
+
+    let started = std::time::Instant::now();
+    let mut second = DiskIndex::open(&path).unwrap();
+    second.sync(&repo).unwrap();
+    assert!(second.part(&part.id).unwrap().is_none());
+    let ran = run(&repo, &sources[1], &mut second, "one");
+    assert!(started.elapsed().as_secs() < 20);
+    assert_eq!(ran.counters.new_chunks, 0, "the base is known");
+    // Its own additions are known to it within the run and later.
+    let again = run(&repo, &sources[1], &mut second, "one");
+    assert_eq!(again.counters.new_parts, 0);
+
+    drop(first);
+    let mut next = DiskIndex::open(&path).unwrap();
+    next.sync(&repo).unwrap();
+    let last = run(&repo, &sources[1], &mut next, "one");
+    assert_eq!(last.counters.new_parts, 0);
+    assert!(next.part(&part.id).unwrap().is_none());
+}

@@ -733,6 +733,7 @@ pub fn backup<S: Store>(
     let mut tasks: Vec<Task> = Vec::new();
     let mut linked: HashMap<(u64, u64), usize> = HashMap::new();
     let mut known = HashMap::new();
+    let reading = cache.map(FilesCache::reading).transpose()?;
     for (i, node) in nodes.iter().enumerate() {
         let scan = &node.scan;
         let mut content = None;
@@ -799,6 +800,7 @@ pub fn backup<S: Store>(
         });
         plans.push(Plan::Read(tasks.len() - 1));
     }
+    drop(reading);
 
     let sealed = Rc::new(RefCell::new(Vec::new()));
     let queue = Rc::clone(&sealed);
@@ -920,10 +922,11 @@ pub fn backup<S: Store>(
     reporter.cancelled()?;
     let snapshot = snap.commit_with_restore_kit(entries)?;
     // Only now may the index keep what this run added: the snapshot lists it.
-    index.committed(&snapshot)?;
-    index.commit()?;
+    // The backup is done, and a cache that cannot be written does not undo it.
+    // The next backup reads what is missing from the repository.
+    let _ = index.committed(&snapshot).and_then(|()| index.commit());
     if let Some(cache) = cache {
-        remember(cache, spec, &nodes, payloads, started)?;
+        let _ = remember(cache, spec, &nodes, payloads, started);
     }
     reporter.report(Event::SnapshotCommitted {
         snapshot: snapshot.snapshot_id.as_str().to_owned(),

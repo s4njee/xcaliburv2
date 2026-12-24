@@ -346,7 +346,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-fi
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l all -d 'Remove every lock. Safe only when nothing else uses the repository'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l remove-all -d 'Remove every lock. Safe only when nothing else uses the repository'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'

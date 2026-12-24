@@ -201,7 +201,7 @@ fn unreadable_files_make_a_partial_backup() {
     let place = Place::new();
     let secret = place.path("src/docs/a.txt");
     fs::remove_file(place.path("src/hard")).unwrap();
-    fs::set_permissions(&secret, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&secret).is_ok() {
         return; // root reads everything
     }
@@ -250,7 +250,8 @@ fn the_password_shows_up_nowhere() {
     fs::remove_file(place.path("password")).unwrap();
     // What the command can see of the processes around it.
     let command = format!(
-        "(ps -ww -o command= -p $PPID -p $$; env) >> {}/seen; cat ./hidden",
+        "(cat /proc/$PPID/cmdline /proc/$PPID/environ || ps -ww -o command= -p $PPID; env) \
+         >> {}/seen 2>/dev/null; cat ./hidden",
         place.root.display()
     );
     fs::write(place.path("hidden"), format!("{CANARY}\n")).unwrap();
@@ -305,4 +306,40 @@ fn the_password_shows_up_nowhere() {
         let own = path == Path::new("hidden") || path == Path::new("wrong");
         assert!(own || !has(&content), "{}", path.display());
     }
+}
+
+#[test]
+fn backups_can_run_at_the_same_time() {
+    let place = Place::new();
+    place.run(&["init", "--encryption", "off"], 0);
+    let children: Vec<_> = (0..4)
+        .map(|n| {
+            let path = place.path(&format!("many{n}"));
+            fs::create_dir(&path).unwrap();
+            for i in 0..300 {
+                fs::write(path.join(i.to_string()), format!("{n} {}", i % 200)).unwrap();
+            }
+            let mut command = place.cli();
+            command.args(["backup", "src"]).arg(&path).arg("--json");
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            command.spawn().unwrap()
+        })
+        .collect();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    place.run(&["check", "--read-data"], 0);
 }

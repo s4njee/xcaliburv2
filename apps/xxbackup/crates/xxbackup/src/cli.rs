@@ -239,7 +239,7 @@ pub struct Check {
 pub struct Unlock {
     /// Remove every lock. Safe only when nothing else uses the repository
     #[arg(long)]
-    pub all: bool,
+    pub remove_all: bool,
 }
 
 fn duration(text: &str) -> Result<Duration, String> {

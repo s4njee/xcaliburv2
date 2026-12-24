@@ -8,7 +8,7 @@ xxbackup\-unlock \- Remove stale repository locks
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup unlock\fR [\fB\-\-all\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxxbackup unlock\fR [\fB\-\-remove\-all\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -17,7 +17,7 @@ Remove stale repository locks
 .el .ds Aq '
 .SH OPTIONS
 .TP
-\fB\-\-all\fR
+\fB\-\-remove\-all\fR
 Remove every lock. Safe only when nothing else uses the repository
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR

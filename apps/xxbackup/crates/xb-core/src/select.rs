@@ -308,7 +308,7 @@ pub fn files_from(mut list: impl Read, raw: bool) -> Result<Vec<PathBuf>> {
         let found = glob::glob(pattern).map_err(|error| bad(pattern, error))?;
         let before = paths.len();
         for path in found {
-            paths.push(path.map_err(|error| io::Error::from(error))?);
+            paths.push(path.map_err(io::Error::from)?);
         }
         if paths.len() == before {
             return Err(bad(pattern, "nothing matches"));

@@ -333,7 +333,7 @@ fn check(args: &cli::Check, options: &Options) -> Result<ExitCode> {
 fn unlock(args: &cli::Unlock, options: &Options) -> Result<ExitCode> {
     // Locks are not secret, so this works without the password.
     let path = repo(options)?;
-    let ended = repository::unlock(&path, args.all)?;
+    let ended = repository::unlock(&path, args.remove_all)?;
     if options.json {
         let ended: Vec<_> = ended
             .iter()

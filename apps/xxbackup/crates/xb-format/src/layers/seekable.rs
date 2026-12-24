@@ -81,12 +81,15 @@ fn fill(input: &mut dyn Read, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(len)
 }
 
+/// The stored and the plain size of each frame.
+type FrameSizes = Vec<(u32, u32)>;
+
 /// Compress a run of frames. Returns the bytes and each (stored, decoded) size.
 fn compress(
     run: &[u8],
     compressor: &mut zstd::bulk::Compressor<'_>,
     auto: bool,
-) -> io::Result<(Vec<u8>, Vec<(u32, u32)>)> {
+) -> io::Result<(Vec<u8>, FrameSizes)> {
     let mut bytes = Vec::with_capacity(run.len());
     let mut sizes = Vec::with_capacity(RUN);
     for frame in run.chunks(FRAME) {

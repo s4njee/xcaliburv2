@@ -3,7 +3,8 @@
 
 use crate::job::{Error, ErrorKind, JobPath, Result};
 use crate::repository::{Caches, Repository};
-use rusqlite::{Connection, params};
+use crate::sqlite;
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -280,11 +281,8 @@ pub fn list(repo: &Repository, caches: Option<&Caches>) -> Result<Vec<Summary>> 
 }
 
 fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {
-    let failed = |error: rusqlite::Error| Error::from(io::Error::other(error));
-    let open = || -> rusqlite::Result<Connection> {
-        let db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_secs(30))?;
-        db.execute_batch("PRAGMA synchronous = OFF")?;
+    let failed = |error| Error::from(sqlite::failed(error));
+    let mut db = sqlite::open(path, |db| {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != SCHEMA_VERSION {
             db.execute_batch(&format!(
@@ -294,14 +292,7 @@ fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {
             ))?;
         }
         Ok(db)
-    };
-    let mut db = match open() {
-        Ok(db) => db,
-        Err(_) => {
-            std::fs::remove_file(path)?;
-            open().map_err(failed)?
-        }
-    };
+    })?;
     let present: HashSet<String> = repo.store().snapshot_names()?.into_iter().collect();
     let transaction = db.transaction().map_err(failed)?;
     let mut snapshots = Vec::with_capacity(present.len());

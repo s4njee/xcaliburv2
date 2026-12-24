@@ -50,6 +50,8 @@ pub struct Repository<S> {
     content_key: Option<ContentKey>,
 }
 
+type StoredPart = PartReader<Box<dyn Object>>;
+
 impl<S: Store> Repository<S> {
     pub fn init(store: S, config: Config) -> io::Result<Self> {
         Self::init_inner(store, config, None)
@@ -231,10 +233,7 @@ impl<S: Store> Repository<S> {
         Ok(())
     }
 
-    fn verified_part(
-        &self,
-        part: &PartRef,
-    ) -> io::Result<(PartReader<Box<dyn Object>>, Vec<Record>)> {
+    fn verified_part(&self, part: &PartRef) -> io::Result<(StoredPart, Vec<Record>)> {
         part.validate()?;
         let stored = verified(
             self.store.open(&part.tar_key_for(&self.config)?)?,

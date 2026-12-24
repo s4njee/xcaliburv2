@@ -1684,7 +1684,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__unlock)
-            opts="-q -v -h --all --repo --password-file --password-command --cache-dir --retry-lock --json --quiet --verbose --help"
+            opts="-q -v -h --remove-all --repo --password-file --password-command --cache-dir --retry-lock --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

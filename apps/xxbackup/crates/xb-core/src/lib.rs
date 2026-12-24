@@ -17,5 +17,6 @@ pub mod restore;
 pub mod scan;
 pub mod select;
 pub mod snapshots;
+mod sqlite;
 
 pub use xc_core::resources::parse_size;

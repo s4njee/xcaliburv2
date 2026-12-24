@@ -6,6 +6,7 @@
 //! entry there and reuses it when the file is unchanged.
 
 use crate::scan::{Stamp, Time};
+use crate::sqlite::{self, failed as cache_err};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
@@ -57,41 +58,27 @@ pub struct FilesCache {
     mode: Mode,
 }
 
-fn cache_err(e: rusqlite::Error) -> io::Error {
-    io::Error::other(e)
+/// See [`FilesCache::reading`].
+pub struct Reading<'a>(&'a Connection);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        // Nothing was written, so there is nothing to lose.
+        let _ = self.0.execute_batch("COMMIT");
+    }
 }
 
 impl FilesCache {
     /// Open or create the cache at `path`, discarding it if it is unusable.
     pub fn open(path: &Path, mode: Mode) -> io::Result<Self> {
-        match Self::try_open(path, mode) {
-            Ok(cache) => Ok(cache),
-            Err(_) => {
-                for suffix in ["", "-wal", "-shm", "-journal"] {
-                    let mut name = path.as_os_str().to_owned();
-                    name.push(suffix);
-                    match std::fs::remove_file(&name) {
-                        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                        _ => {}
-                    }
-                }
-                Self::try_open(path, mode).map_err(cache_err)
-            }
-        }
+        sqlite::open(path, |db| Self::init(db, mode))
     }
 
     pub fn in_memory(mode: Mode) -> io::Result<Self> {
         Self::init(Connection::open_in_memory().map_err(cache_err)?, mode).map_err(cache_err)
     }
 
-    fn try_open(path: &Path, mode: Mode) -> rusqlite::Result<Self> {
-        Self::init(Connection::open(path)?, mode)
-    }
-
     fn init(db: Connection, mode: Mode) -> rusqlite::Result<Self> {
-        db.busy_timeout(std::time::Duration::from_secs(30))?;
-        // The cache can be rebuilt, so a crash may lose recent writes.
-        db.execute_batch("PRAGMA synchronous = OFF")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != SCHEMA_VERSION {
             db.execute_batch("DROP TABLE IF EXISTS files")?;
@@ -106,7 +93,10 @@ impl FilesCache {
                 PRIMARY KEY (source, path)
             ) WITHOUT ROWID",
         )?;
-        db.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        // Only then is it a write, for which others would have to wait.
+        if version != SCHEMA_VERSION {
+            db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         Ok(Self { db, mode })
     }
 
@@ -206,9 +196,18 @@ impl FilesCache {
         Ok(true)
     }
 
+    /// Keep one read transaction open until the guard goes. Without it each
+    /// `check` locks the database file, which takes longer than the lookup.
+    pub fn reading(&self) -> io::Result<Reading<'_>> {
+        self.db.execute_batch("BEGIN").map_err(cache_err)?;
+        Ok(Reading(&self.db))
+    }
+
     /// Run `work` as one transaction, which is much faster for many rows.
     pub fn batch<T>(&self, work: impl FnOnce(&Self) -> io::Result<T>) -> io::Result<T> {
-        self.db.execute_batch("BEGIN").map_err(cache_err)?;
+        self.db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(cache_err)?;
         let result = work(self);
         let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
         self.db.execute_batch(end).map_err(cache_err)?;
