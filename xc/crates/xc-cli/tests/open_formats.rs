@@ -203,6 +203,23 @@ fn reads_every_method_of_a_zip() {
         assert_eq!(fs::read(root.join("out").join(&name)).unwrap(), expected);
         assert_eq!(run(root, XC, &["cat", "a.zip", &name]).stdout, expected);
     }
+
+    // The LZMA data in there ends with a marker, which other writers leave out. Without its last
+    // bytes the marker is gone and the contents are all there.
+    let mut zip = include_bytes!("fixtures/methods.zip").to_vec();
+    let name = b"lzma.txt";
+    let places: Vec<usize> = (0..zip.len() - name.len())
+        .filter(|&at| zip[at..].starts_with(name))
+        .collect();
+    assert_eq!(places.len(), 2);
+    // Where the packed size is before the name, in the local header and in the central one.
+    for (at, back) in places.into_iter().zip([12, 26]) {
+        assert_eq!(zip[at - back], 41);
+        zip[at - back] -= 4;
+    }
+    fs::write(root.join("b.zip"), zip).unwrap();
+    let read = run(root, XC, &["cat", "b.zip", "lzma.txt"]).stdout;
+    assert_eq!(read, b"interchange data\n".repeat(20));
 }
 
 #[test]

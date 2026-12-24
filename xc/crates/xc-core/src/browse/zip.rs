@@ -629,7 +629,10 @@ pub(crate) fn decoder<'a>(
         LZMA => {
             // ZIP's LZMA header: version (2), properties length (2),
             // properties. liblzma's "alone" format wants the properties and
-            // the uncompressed size.
+            // the uncompressed size. Some writers end the data with a marker,
+            // which liblzma before 5.2.6 refuses when the size is given too. So
+            // the size is left open here, and the output ends at the recorded
+            // size, with or without a marker; `Checked` has the CRC.
             let mut raw = raw;
             let mut header = [0u8; 4];
             raw.read_exact(&mut header)
@@ -638,16 +641,14 @@ pub(crate) fn decoder<'a>(
             if properties_len != 5 {
                 return Err(Error::corrupt("ZIP LZMA properties have the wrong length"));
             }
-            let mut alone = vec![0u8; 13];
+            let mut alone = vec![0xffu8; 13];
             raw.read_exact(&mut alone[..5])
                 .map_err(|_| Error::truncated("ZIP LZMA header is cut short"))?;
-            alone[5..].copy_from_slice(&record.size.to_le_bytes());
             let stream = xz2::stream::Stream::new_lzma_decoder(crate::job::DECODER_MEMORY)
                 .map_err(|error| Error::corrupt(format!("LZMA: {error}")))?;
-            Box::new(xz2::read::XzDecoder::new_stream(
-                std::io::Cursor::new(alone).chain(raw),
-                stream,
-            ))
+            let whole =
+                xz2::read::XzDecoder::new_stream(std::io::Cursor::new(alone).chain(raw), stream);
+            Box::new(whole.take(record.size))
         }
         _ => return Ok(None),
     };

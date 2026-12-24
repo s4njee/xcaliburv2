@@ -22,6 +22,7 @@ These change what existing commands do.
   program. It is fast in both directions and makes the largest files.
 - **ZIPs from other tools.** Extraction reads members compressed with Deflate64 or Zstandard also where the
   system's libarchive can't, as on macOS.
+  LZMA members with an end marker no longer count as damaged in the Linux builds.
 - **Formats that xc only reads.** `.tar.lzma` and `.tar.Z` open too. A single `.lzma`, `.Z` or `.lz` file is
   refused as no archive; before, it could look like a damaged list of files. The complete list is in
   [Formats](docs/formats.md#what-each-format-can-do).
