@@ -182,14 +182,17 @@ mod tests {
 
     #[test]
     fn a_shortcut_says_where_it_leads_without_looking() -> io::Result<()> {
-        let folder = tempfile::tempdir()?;
-        let there = folder.path().join("Été 雪.txt");
+        let temp = tempfile::tempdir()?;
+        // The Shell spells names like `RUNNER~1` out, so start from the full ones.
+        let folder = fs::canonicalize(temp.path())?;
+        let folder = Path::new(folder.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let there = folder.join("Été 雪.txt");
         fs::write(&there, b"x")?;
         let gone = PathBuf::from(r"\\no-such-server.invalid\share\file.txt");
         let links = ["there", "folder", "gone", "broken", "missing"]
-            .map(|name| folder.path().join(name).with_extension("lnk"));
+            .map(|name| folder.join(name).with_extension("lnk"));
         fs::write(&links[0], encode(&there)?)?;
-        fs::write(&links[1], encode(folder.path())?)?;
+        fs::write(&links[1], encode(folder)?)?;
         fs::write(&links[2], encode(&gone)?)?;
         fs::write(&links[3], b"not a shortcut")?;
         let found = targets(&links)?;
@@ -200,7 +203,7 @@ mod tests {
             })
         };
         assert_eq!(found[0], file(&there));
-        assert_eq!(found[1].as_ref().unwrap().path, folder.path());
+        assert_eq!(found[1].as_ref().unwrap().path, folder);
         assert!(found[1].as_ref().unwrap().directory);
         assert_eq!(found[2], file(&gone));
         assert_eq!(found[3..], [None, None]);

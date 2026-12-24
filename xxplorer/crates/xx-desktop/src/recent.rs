@@ -516,7 +516,10 @@ mod windows_tests {
     #[test]
     fn shortcuts_newest_first_and_each_place_once() {
         let folder = tempfile::tempdir().unwrap();
-        let there = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        // The Shell spells names like `RUNNER~1` out, so start from the full ones.
+        let there = std::fs::canonicalize(temp.path()).unwrap();
+        let there = Path::new(there.to_str().unwrap().trim_start_matches(r"\\?\"));
         let at = |seconds| UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
         let link = |name: &str, target: &Path, used: u64| {
             let path = folder.path().join(name);
@@ -524,19 +527,19 @@ mod windows_tests {
             let file = std::fs::File::options().write(true).open(path).unwrap();
             file.set_modified(at(used)).unwrap();
         };
-        let (old, new) = (there.path().join("old.txt"), there.path().join("new.txt"));
+        let (old, new) = (there.join("old.txt"), there.join("new.txt"));
         std::fs::write(&old, b"").unwrap();
         std::fs::write(&new, b"").unwrap();
         link("old.lnk", &old, 10);
         link("new.LNK", &new, 20);
         link("old (2).lnk", &old, 5);
-        link("folder.lnk", there.path(), 1);
+        link("folder.lnk", there, 1);
         std::fs::write(folder.path().join("desktop.ini"), b"").unwrap();
         std::fs::write(folder.path().join("broken.lnk"), b"no").unwrap();
         let found: Vec<_> = (from_shortcuts(folder.path()).into_iter())
             .map(|recent| (recent.path, recent.used))
             .collect();
-        let folder = there.path().to_owned();
+        let folder = there.to_owned();
         assert_eq!(found, [(new, at(20)), (old, at(10)), (folder, at(1))]);
     }
 
