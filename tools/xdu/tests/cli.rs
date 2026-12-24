@@ -209,3 +209,12 @@ fn a_machine_without_xdu_or_without_an_answer_is_named() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let output = xdu(&["--help-llm".as_ref()]);
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xdu: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
+}

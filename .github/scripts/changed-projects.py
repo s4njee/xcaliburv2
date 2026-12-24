@@ -55,6 +55,9 @@ PROJECTS = {
 DOCS_FOLDERS = ("man/", "completions/")
 DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xnet", "tools/xon", "tools/xq",
                  "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop")
+# The pages for language models and their checker. Their examples run with the multicall binary, which has
+# every tool that they use.
+LLM_PAGES = ("docs/llm/", "llms.txt", "scripts/llm-docs.py")
 # Files whose change can affect every project.
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
@@ -117,6 +120,8 @@ def main():
                     everything = True
                 if f.startswith(DOCS_FOLDERS):
                     changed.update(DOCS_PROJECTS)
+                if f.startswith(LLM_PAGES):
+                    changed.add("crates/xcalibur")
                 top = project_for(f)
                 if top in PROJECTS:
                     changed.add(top)

@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xq_global_optspecs
-    string join \n queue-host= j/parallel= max-total= json a/all state= since= format= W/watch= q/quiet v/verbose color= h/help V/version
+    string join \n queue-host= j/parallel= max-total= json a/all state= since= format= W/watch= q/quiet v/verbose color= help-llm h/help V/version
 end
 
 function __fish_xq_needs_command
@@ -36,6 +36,7 @@ complete -c xq -n "__fish_xq_needs_command" -l json -d 'Print the queue as JSON'
 complete -c xq -n "__fish_xq_needs_command" -s a -l all -d 'Every job, however long ago it ended'
 complete -c xq -n "__fish_xq_needs_command" -s q -l quiet -d 'Print less: errors only'
 complete -c xq -n "__fish_xq_needs_command" -s v -l verbose -d 'Print more'
+complete -c xq -n "__fish_xq_needs_command" -l help-llm -d 'Print this tool\'s page for language models'
 complete -c xq -n "__fish_xq_needs_command" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xq -n "__fish_xq_needs_command" -s V -l version -d 'Print version'
 complete -c xq -n "__fish_xq_needs_command" -f -a "add" -d 'Queue a command'

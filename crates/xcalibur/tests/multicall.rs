@@ -61,6 +61,11 @@ fn every_tool_runs_by_its_link_and_by_name() {
         ("xt", &["--version"][..], "xt "),
         ("xtop", &["--version"][..], "xtop "),
         ("xd", &["--xd-help"][..], "xd:"),
+        ("xdu", &["--help-llm"][..], "# xdu: "),
+        ("xon", &["--help-llm"][..], "# xon: "),
+        ("xq", &["--help-llm"][..], "# xq: "),
+        ("xsum", &["--help-llm"][..], "# xsum: "),
+        ("xt", &["--help-llm"][..], "# xt: "),
     ] {
         let by_link = stdout(&run(&bin.join(tool), args, dir.path()));
         assert!(by_link.starts_with(expect), "{tool} by its link: {by_link}");

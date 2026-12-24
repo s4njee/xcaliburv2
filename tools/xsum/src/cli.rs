@@ -66,6 +66,10 @@ struct Cli {
     #[arg(long, global = true, default_value = "auto")]
     color: ColorChoice,
 
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
+
     /// Explicit regular files relative to the current directory
     #[arg(value_name = "FILE")]
     files: Vec<PathBuf>,
@@ -129,6 +133,9 @@ pub fn main() -> ExitCode {
             return ExitCode::from(error.exit_code() as u8);
         }
     };
+    if cli.help_llm {
+        return ExitCode::from(x_term::llm::print(include_str!("../../../docs/llm/xsum.md")) as u8);
+    }
     if cli.command.is_none()
         && cli.recursive.is_none()
         && cli.check.is_none()

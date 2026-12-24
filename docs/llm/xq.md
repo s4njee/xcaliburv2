@@ -63,8 +63,9 @@ xq --on alpha make                  # on a machine from hosts.toml, in the same 
 
 - **Options of `xq` go before the command.** `xq make -j8` passes `-j8` to make. If the program has the name of an
   `xq` subcommand, put `--` first: `xq -- log 3`.
-- **Check the spelling of `xq`'s own options.** A misspelled one is queued as if it were the program, with
-  exit 0, and your command never runs. `xq list` shows it.
+- A misspelled option exits 2 and queues nothing. An older `xq` queued it as if it were the program: then
+  `xq list` shows a job whose command starts with a dash. To run a program whose name does start with one,
+  write `xq -- -NAME`.
 - **Without `-s`, no shell is involved.** `xq 'a && b'` looks for a program with that name. Use
   `xq -s 'a && b'`.
 - A job gets the folder and the environment that you had when you queued it.

@@ -6,9 +6,10 @@
   llm-docs.py --run BIN_DIR   also run every example with the tools in BIN_DIR
 
 Examples are the ```console blocks. A line that starts with "$ " is a command, and the lines after it are
-its whole output, stdout and stderr together. "..." stands for any text in a line, or, alone on a line, for
-any lines. A command must exit with 0, or with N when it ends in "# exits N". Each page has an empty
-folder and home of its own, with FIXTURE's files, no terminal and no input, and an ssh that always fails.
+its whole output, stdout and stderr together. A line that starts with "> " continues the command. "..."
+stands for any text in a line, or, alone on a line, for any lines. A command must exit with 0, or with N
+when it ends in "# exits N". Each page has an empty folder and home of its own, with FIXTURE's files, no
+terminal and no input, and an ssh that always fails.
 Commands in ```sh blocks need other machines or a person: only their options are checked.
 """
 import argparse
@@ -50,6 +51,17 @@ FIXTURE = {
     "project/src/main.rs": "fn main() {}\n",
     "project/src/lib.rs": "pub fn one() -> u8 { 1 }\n",
 }
+
+# This machine, and one that the examples' ssh can't reach.
+HOSTS = """[[host]]
+name = "laptop"
+groups = ["lan"]
+
+[[host]]
+name = "alpha"
+ssh = "alpha"
+groups = ["lan"]
+"""
 
 problems = []
 
@@ -237,6 +249,9 @@ def run_page(path, bin_dir):
         for offset, line in enumerate(lines):
             if line.startswith("$ "):
                 commands.append((first + offset, line[2:], []))
+            elif line.startswith("> ") and commands and not commands[-1][2]:
+                number, command, output = commands.pop()
+                commands.append((number, f"{command}\n{line[2:]}", output))
             elif commands:
                 commands[-1][2].append(line)
     if not commands:
@@ -247,7 +262,7 @@ def run_page(path, bin_dir):
         for folder in (work, home, shims, base / "r"):
             folder.mkdir()
         (base / "r").chmod(0o700)
-        (base / "hosts.toml").write_text("")
+        (base / "hosts.toml").write_text(HOSTS)
         (shims / "ssh").write_text("#!/bin/sh\necho 'ssh: examples have no network' >&2\nexit 255\n")
         (shims / "ssh").chmod(0o755)
         for name, text in FIXTURE.items():
@@ -269,7 +284,9 @@ def run_page(path, bin_dir):
             except subprocess.TimeoutExpired:
                 problem(where, f"`{command}` did not end within 60 seconds")
                 continue
-            output = done.stdout.decode(errors="replace").replace(str(work), "/work")
+            output = done.stdout.decode(errors="replace")
+            # macOS's temporary folder is a link; a tool may print either name.
+            output = output.replace(str(work.resolve()), "/work").replace(str(work), "/work")
             if output and not output.endswith("\n"):
                 output += "\n"
             if done.returncode != wanted:

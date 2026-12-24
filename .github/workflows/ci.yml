@@ -331,6 +331,12 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: Pages for language models
+        if: matrix.project == 'crates/xcalibur'
+        # docs/llm: links, lengths, options and exit codes, and every example with the tools as built.
+        run: |
+          "${CARGO_TARGET_DIR:-target}/debug/xcalibur" --install-links "$RUNNER_TEMP/tools"
+          python3 scripts/llm-docs.py --run "$RUNNER_TEMP/tools"
       - name: Limits and accounting with cgroups
         if: matrix.project == 'tools/xq'
         # QC-3 needs a systemd of the user's own, which a runner has once the user lingers.
