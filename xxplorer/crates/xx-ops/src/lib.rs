@@ -94,8 +94,8 @@ pub use publish::{finish_publications, publish_complete, publish_noreplace};
 #[cfg(unix)]
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
 pub use report::{
-    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
-    OverwritePermit, PendingJob,
+    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, LastOperation, MergeRequest,
+    NoSpace, OperationKind, OverwritePermit, PendingJob,
 };
 #[cfg(unix)]
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
@@ -104,14 +104,13 @@ pub use trash_limits::{Expired, TrashLimits, WhenFull, expire_trash};
 #[cfg(unix)]
 pub use tree::without_companions;
 #[cfg(unix)]
-pub use undo::{
-    AclReport, ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,
-};
+pub use undo::{AclReport, ConversionUndo, EditBatch, TrashSnapshot, UndoHistory};
 
 #[cfg(windows)]
 pub use windows::{
     transfer::{Job, UnlockPermit, pending_jobs},
     trash::{Trash, TrashEntry},
+    undo::UndoHistory,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

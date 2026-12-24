@@ -11,7 +11,7 @@ use std::{
 use xx_core::{path_codec, windows_path::validate_new_name};
 use xx_winapi::{
     directory::validate_stage_name,
-    file_identity::{FileId, Reliability, valid_component},
+    file_identity::{FileId, Reliability, Stamp, VolumeGuid, valid_component},
 };
 
 pub use xx_winapi::directory::rename::{NameCase, RenameStamp};
@@ -497,6 +497,33 @@ impl Proof {
             });
         }
         Err(invalid("Windows rename identity is not stable"))
+    }
+
+    /// What [`capture`](Self::capture) was given.
+    pub(super) fn stamp(self) -> RenameStamp {
+        RenameStamp {
+            stamp: Stamp {
+                file_id: FileId::Full {
+                    serial: self.serial,
+                    id: self.id,
+                },
+                volume_guid: Some(VolumeGuid::from_bytes(self.volume)),
+                reliability: Reliability::Strong,
+                len: self.len,
+                directory: self.directory,
+                delete_pending: false,
+                attributes: self.attributes,
+                created: self.created,
+                modified: self.modified,
+                changed: self.changed,
+            },
+            reparse_tag: self.reparse_tag,
+        }
+    }
+
+    /// The same file or folder, whatever it holds now.
+    pub(super) fn same_item(self, other: Self) -> bool {
+        (self.volume, self.serial, self.id) == (other.volume, other.serial, other.id)
     }
 
     pub(super) fn valid(self, parent: &DirectoryIdentity) -> bool {

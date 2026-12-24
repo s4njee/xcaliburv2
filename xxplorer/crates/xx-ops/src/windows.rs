@@ -12,6 +12,7 @@ pub mod rename;
 pub mod templates;
 pub mod transfer;
 pub mod trash;
+pub mod undo;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 use std::{

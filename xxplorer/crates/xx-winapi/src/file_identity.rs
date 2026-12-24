@@ -42,6 +42,11 @@ impl VolumeGuid {
     pub fn as_bytes(self) -> [u8; 16] {
         self.0
     }
+
+    /// One that was saved earlier. It proves nothing until it is compared with a live one.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

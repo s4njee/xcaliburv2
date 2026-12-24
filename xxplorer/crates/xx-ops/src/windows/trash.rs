@@ -25,20 +25,20 @@ pub struct Trash;
 /// Observation from the selected row, made before committing the operation.
 #[derive(Clone, Debug)]
 pub struct PreparedTrash {
-    parent: PinnedDir,
-    display_folder: PathBuf,
-    name: OsString,
-    stamp: RenameStamp,
-    disk_usage: bool,
+    pub(super) parent: PinnedDir,
+    pub(super) display_folder: PathBuf,
+    pub(super) name: OsString,
+    pub(super) stamp: RenameStamp,
+    pub(super) disk_usage: bool,
 }
 
-/// Session undo record. Persistent undo belongs to WIN-T04.
+/// What Undo needs. `undo` keeps it on disk.
 #[derive(Clone, Debug)]
 pub struct TrashEntry {
-    original: PreparedTrash,
-    recycled: Recycled,
-    restored_stage: Option<PinnedDir>,
-    restored: bool,
+    pub(super) original: PreparedTrash,
+    pub(super) recycled: Recycled,
+    pub(super) restored_stage: Option<PinnedDir>,
+    pub(super) restored: bool,
 }
 
 impl TrashEntry {

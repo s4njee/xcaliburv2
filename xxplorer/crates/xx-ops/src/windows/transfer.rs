@@ -31,8 +31,8 @@ use super::{Dir, DirectoryIdentity, PinnedDir};
 use crate::Transfer;
 use crate::control::Reservation;
 use crate::report::{
-    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
-    OverwritePermit, PendingJob,
+    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, LastOperation, MergeRequest,
+    NoSpace, OperationKind, OverwritePermit, PendingJob,
 };
 
 const VERSION: u8 = 1;
@@ -198,7 +198,9 @@ enum Record {
     Skipped {
         index: usize,
     },
-    Finished,
+    Finished {
+        at: SystemTime,
+    },
     Undone {
         index: usize,
     },
@@ -260,7 +262,8 @@ pub struct Job {
     id: String,
     plan: Plan,
     states: Vec<State>,
-    finished: bool,
+    /// When everything was done or skipped.
+    finished: Option<SystemTime>,
     valid: u64,
     /// The last write failed, or a crash cut one short: cut back to `valid` first.
     torn: bool,
@@ -376,7 +379,7 @@ impl Job {
                 items,
                 internal,
             },
-            finished: false,
+            finished: None,
             valid: 0,
             torn: false,
         };
@@ -424,7 +427,7 @@ impl Job {
             id,
             states: plan.items.iter().map(|_| State::default()).collect(),
             plan,
-            finished: false,
+            finished: None,
             valid: valid as u64,
             torn: valid != bytes.len(),
         };
@@ -432,6 +435,11 @@ impl Job {
             job.apply(parse(line)?)?;
         }
         Ok(job)
+    }
+
+    pub(super) fn is_journal(name: &OsStr) -> bool {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("job-") && name.ends_with(SUFFIX))
     }
 
     pub fn path(&self) -> &Path {
@@ -496,8 +504,8 @@ impl Job {
 
     fn apply(&mut self, record: Record) -> anyhow::Result<()> {
         let at = match &record {
-            Record::Finished => {
-                self.finished = true;
+            Record::Finished { at } => {
+                self.finished = Some(*at);
                 return Ok(());
             }
             Record::Name { index, .. }
@@ -560,7 +568,7 @@ impl Job {
             }
             Record::Skipped { .. } => state.skipped = true,
             Record::Undone { .. } => state.undone = true,
-            Record::Finished => {}
+            Record::Finished { .. } => {}
         }
         Ok(())
     }
@@ -590,7 +598,7 @@ impl Job {
             skipped: self.states.iter().filter(|state| state.skipped).count(),
             ..JobOutcome::default()
         };
-        if self.finished {
+        if self.finished.is_some() {
             return Ok(outcome);
         }
         let volumes: HashSet<u64> = (self.plan.items.iter())
@@ -674,7 +682,8 @@ impl Job {
     }
 
     fn finish(&mut self) -> anyhow::Result<()> {
-        self.record(Record::Finished)
+        let at = SystemTime::now();
+        self.record(Record::Finished { at })
     }
 
     fn conflict(&self, index: usize, target: &Dir) -> anyhow::Result<Option<Conflict>> {
@@ -1183,7 +1192,7 @@ impl Job {
     fn can_change(&mut self, index: usize, target: &Dir) -> anyhow::Result<()> {
         let state = self.states.get(index).context("Invalid transfer item")?;
         ensure!(
-            !self.finished && !state.done && !state.skipped && !state.quarantined,
+            self.finished.is_none() && !state.done && !state.skipped && !state.quarantined,
             "Item is already committed or recovering"
         );
         ensure!(
@@ -1323,7 +1332,7 @@ impl Job {
 
     /// Give up on what isn't done and remove the unfinished copies.
     pub fn discard(&mut self) -> anyhow::Result<()> {
-        if self.finished {
+        if self.finished.is_some() {
             return Ok(());
         }
         let target = self.plan.target.open()?;
@@ -1352,21 +1361,47 @@ impl Job {
         self.finish()
     }
 
+    fn can_undo(state: &State) -> bool {
+        state.done && !state.undone && state.overwrite.is_none() && state.published.is_some()
+    }
+
+    /// When it finished, if something in it can still be undone.
+    pub(super) fn undo_candidate(&self) -> Option<SystemTime> {
+        let some = !self.plan.internal && self.states.iter().any(Self::can_undo);
+        self.finished.filter(|_| some)
+    }
+
+    pub(super) fn last_operation(&self) -> Option<LastOperation> {
+        let mut left = (0..self.states.len()).filter(|&at| Self::can_undo(&self.states[at]));
+        let first = left.next()?;
+        Some(LastOperation {
+            kind: match self.plan.operation {
+                Transfer::Copy => OperationKind::Copy,
+                Transfer::Move => OperationKind::Move,
+                Transfer::Link => OperationKind::Link,
+            },
+            count: 1 + left.count(),
+            name: decode(&self.plan.items[first].name).ok()?,
+        })
+    }
+
+    /// The folder a move put its items in.
+    pub(super) fn moved_into(&self) -> Option<&PinnedDir> {
+        (self.plan.operation == Transfer::Move).then_some(&self.plan.target)
+    }
+
     /// Take a finished job back, last item first: copies go to the Recycle Bin, and moved items
     /// go back. What replaced something, or changed since, is refused. Returns how many items
     /// were taken back; run it again to go on after an error.
     pub fn undo(&mut self, trash: &Trash) -> anyhow::Result<usize> {
         ensure!(
-            self.finished && !self.plan.internal,
+            self.finished.is_some() && !self.plan.internal,
             "Only a finished transfer can be undone"
         );
         let mut undone = 0;
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
-            let Some(published) = state
-                .published
-                .filter(|_| state.done && !state.undone && state.overwrite.is_none())
-            else {
+            let Some(published) = state.published.filter(|_| Self::can_undo(state)) else {
                 continue;
             };
             let item = self.plan.items[index].clone();
@@ -1434,7 +1469,7 @@ pub fn pending_jobs(job_dir: &Path) -> Vec<PendingJob> {
     let mut pending: Vec<_> = entries
         .flatten()
         .filter_map(|entry| Job::open(&entry.path()).ok())
-        .filter(|job| !job.finished)
+        .filter(|job| job.finished.is_none())
         .map(|job| job.summary())
         .collect();
     pending.sort_by(|a, b| a.journal.cmp(&b.journal));
@@ -1446,7 +1481,7 @@ fn journal_name(id: &str) -> String {
 }
 
 /// The item with exactly this name, not followed if it is a link.
-fn look(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {
+pub(super) fn look(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {
     match dir.0.inspect_rename(name) {
         Ok(stamp) => Ok(Some(stamp)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

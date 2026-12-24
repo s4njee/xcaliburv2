@@ -1,7 +1,10 @@
 //! What a transfer job tells its caller, the same on every system: progress, conflicts, errors and
 //! the outcome.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 
 use crate::Transfer;
 #[cfg(unix)]
@@ -162,4 +165,32 @@ pub struct PendingJob {
     pub destination: PathBuf,
     pub completed: usize,
     pub items: usize,
+}
+
+/// What kind of operation Undo would take back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OperationKind {
+    Copy,
+    Move,
+    Link,
+    Rename,
+    /// A new folder, file, link or alias.
+    Create,
+    Trash,
+    Convert,
+    /// Details changed inside files, such as a song's tags.
+    Edit,
+    /// Who may use something.
+    Permissions,
+    Compress,
+    Extract,
+}
+
+/// The operation Undo would take back now, for naming it ("Undo Move of “Notes”").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastOperation {
+    pub kind: OperationKind,
+    pub count: usize,
+    /// One of its items, by the name it had before.
+    pub name: OsString,
 }
