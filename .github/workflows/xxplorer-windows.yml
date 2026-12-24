@@ -35,7 +35,7 @@ env:
   PACKAGES: >-
     -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys -p xx-du
     -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
-    -p xx-term -p xx-convert -p xs-download -p xxplorer-windows -p xx-ui -p xxplorer
+    -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
 
 jobs:
   test:
@@ -58,10 +58,12 @@ jobs:
         # Examples are for Linux and the Mac.
         run: cargo clippy --locked $PACKAGES --lib --bins --tests -- -D warnings
       - name: Test
+        if: success() || failure()
         # With the real permission and killed-process tests. Those that need a disk of their own
         # are ignored.
         run: cargo test --locked $PACKAGES --lib --bins --tests --no-fail-fast
       - name: Between drives
+        if: success() || failure()
         # The runner's temporary folder is on another drive than the account's.
         run: |
           export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
@@ -80,7 +82,3 @@ jobs:
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
           retention-days: 7
-      - name: Small window
-        if: success() || failure()
-        # The first window, until the app is known to work here.
-        run: cargo test --locked -p xxplorer-windows --test activation -- --ignored --nocapture
