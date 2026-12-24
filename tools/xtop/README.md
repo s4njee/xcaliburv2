@@ -332,7 +332,7 @@ Checked means that the reading followed a load that was put on, or agreed with a
 | Container, 5 processes: CPU | 0.9% of one core | 0.5% |
 | Container: memory | 7 MiB | 6 MiB |
 
-In 30 minutes on that Mac xtop's memory did not grow: 32 MiB in the first ten minutes and 30 MiB in the last.
+In 30 minutes on that Mac xtop's memory did not grow: 32 MiB in the first ten minutes and 30 MiB in the last. In the Linux container it stayed at 8 MiB (7.9 and 8.1), and btop at 6 MiB (5.7 and 5.8).
 
 Key to redraw, p95: 25 to 45 ms on the Mac; 34 to 74 ms in the container, and 134 ms for switching the tree. Both ran on a Mac that was very busy with other work (a load of 245 on 10 cores), so a quiet machine should do better. On the Mac a sample's time goes to reading the processes, 12 ms at the median, and to the temperature sensors, which are read every three seconds because asking all of them takes 50 ms or more.
 
