@@ -29,6 +29,7 @@ pub mod logs;
 pub mod media;
 pub mod name_pattern;
 pub mod names;
+pub mod notes;
 pub mod pairs;
 pub mod paths;
 pub mod pinned;

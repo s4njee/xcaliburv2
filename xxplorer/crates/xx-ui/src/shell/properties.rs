@@ -33,6 +33,8 @@ mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
 mod look;
+#[cfg(any(target_os = "linux", test))]
+mod notes;
 
 use super::Shell;
 use crate::theme::{Palette, palette};
@@ -161,6 +163,8 @@ pub(crate) struct PropertiesView {
     /// What only a Mac has, once read.
     #[cfg(target_os = "macos")]
     get_info: Option<get_info::GetInfo>,
+    #[cfg(target_os = "linux")]
+    notes: Entity<notes::NotesPanel>,
     _subs: Vec<Subscription>,
 }
 
@@ -213,6 +217,8 @@ impl PropertiesView {
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
         subscribers.push(cx.observe(&recursive, |_, _, cx| cx.notify()));
+        #[cfg(target_os = "linux")]
+        let notes = cx.new(|cx| notes::NotesPanel::new(paths.clone(), cx));
         let mut view = Self {
             path,
             paths,
@@ -243,6 +249,8 @@ impl PropertiesView {
             preferred: None,
             #[cfg(target_os = "macos")]
             get_info: None,
+            #[cfg(target_os = "linux")]
+            notes,
             _subs: subscribers,
         };
         #[cfg(target_os = "macos")]
@@ -1543,8 +1551,8 @@ impl PropertiesView {
     }
 
     #[cfg(target_os = "linux")]
-    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::Div> {
-        None
+    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::AnyElement> {
+        Some(self.notes.clone().into_any_element())
     }
 
     /// Owner, group and everyone as one choice each, and whether to show every permission.

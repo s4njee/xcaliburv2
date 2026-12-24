@@ -1492,6 +1492,19 @@ pub(super) fn item_details(
     is_dir: bool,
     media: bool,
 ) -> Vec<(&'static str, String)> {
+    let mut details = own_details(path, is_dir, media);
+    let comment = xx_core::notes::comment(path);
+    if !comment.is_empty() {
+        details.push(("Comment", comment));
+    }
+    match xx_core::notes::rating(path) {
+        0 => {}
+        rating => details.push(("Rating", xx_core::notes::stars(rating))),
+    }
+    details
+}
+
+fn own_details(path: &std::path::Path, is_dir: bool, media: bool) -> Vec<(&'static str, String)> {
     let mut details = Vec::new();
     if !is_dir && let Some((w, h)) = thumbnail_dimensions(path) {
         details.push(("Dimensions", format!("{w} × {h}")));
