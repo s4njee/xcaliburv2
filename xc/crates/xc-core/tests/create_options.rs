@@ -168,6 +168,7 @@ fn a_zip_gets_a_comment_and_keeps_it() {
     // Changing members leaves it, and an edit can change it too.
     let edit = |remove: &[&str], comment: Option<&str>| {
         let request = Request::Edit(Edit {
+            verify: false,
             archive: archive.clone(),
             add: vec![],
             add_as: vec![],

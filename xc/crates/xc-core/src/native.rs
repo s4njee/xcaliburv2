@@ -746,11 +746,11 @@ pub(crate) fn visit(
         if stored_names {
             return path(raw).or_else(|| path(utf8));
         }
-        match zip {
-            Some(encoding) => (!raw.is_null()).then(|| {
+        match &zip {
+            Some(names) => (!raw.is_null()).then(|| {
                 PathBuf::from(crate::browse::zip_name(
                     CStr::from_ptr(raw).to_bytes(),
-                    encoding,
+                    names.as_ref(),
                 ))
             }),
             None => path(utf8).or_else(|| path(raw)),

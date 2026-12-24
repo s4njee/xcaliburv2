@@ -1052,7 +1052,7 @@ fn visit_tar_data(
         if matches!(header.entry_type().as_byte(), b'V' | b'g') {
             return Ok(());
         }
-        visitor(entry, data)
+        visitor(&crate::browse::tar_entry(entry), data)
     })
     .map_err(|error| tar_error(filter, error, &mut decoded))
 }

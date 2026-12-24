@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 pub(crate) struct ExtractionVerifier {
     expected: ExpectedTree,
     key: Option<DigestKey>,
+    tar: bool,
     #[cfg(feature = "libarchive")]
-    zip_names: Option<Option<crate::browse::Encoding>>,
+    zip_names: Option<Option<crate::browse::ZipNames>>,
 }
 
 fn detached(path: &Path) -> Result<Option<File>> {
@@ -116,6 +117,7 @@ impl ExtractionVerifier {
             .then_some(Self {
                 expected,
                 key: None,
+                tar: reader.header.format.starts_with("tar"),
                 #[cfg(feature = "libarchive")]
                 zip_names: None,
             })
@@ -143,6 +145,7 @@ impl ExtractionVerifier {
             return Ok(None);
         };
         Ok(Some(Self {
+            tar: reader.header.format.starts_with("tar"),
             expected: ExpectedTree::read_members(&mut reader)?,
             key: Some(sealed.key),
             #[cfg(feature = "libarchive")]
@@ -163,8 +166,12 @@ impl ExtractionVerifier {
 
     fn name(&self, path: PathBuf) -> PathBuf {
         #[cfg(feature = "libarchive")]
-        if let Some(encoding) = self.zip_names {
-            return crate::browse::zip_name(path.as_os_str().as_encoded_bytes(), encoding).into();
+        if let Some(names) = &self.zip_names {
+            return crate::browse::zip_name(path.as_os_str().as_encoded_bytes(), names.as_ref())
+                .into();
+        }
+        if self.tar {
+            return crate::browse::tar_path(&path).into_owned();
         }
         path
     }

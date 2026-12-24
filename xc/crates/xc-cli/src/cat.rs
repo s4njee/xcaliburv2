@@ -56,7 +56,7 @@ pub fn run(
     })
     .map_err(|error| diagnostics::archive_error(archive, error))?;
     progress.phase(Phase::Reading);
-    let zip = index.format() == Format::Zip;
+    let zip = index.names_are_decoded();
     let mut out = stdout::stdout();
     for member in members {
         let wanted = plain(member.as_os_str().as_bytes());

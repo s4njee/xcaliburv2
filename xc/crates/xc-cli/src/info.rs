@@ -6,7 +6,6 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::IsTerminal;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 use xc_core::Result;
 use xc_core::archive::Format;
@@ -177,11 +176,7 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
     };
     for entry in index.entries() {
         xc_core::check_interrupt()?;
-        let name = if index.format() == Format::Zip {
-            Path::new(&entry.name)
-        } else {
-            Path::new(OsStr::from_bytes(&entry.raw_name))
-        };
+        let name = &*index.path_on_disk(&entry);
         totals.deepest = totals.deepest.max(name.components().count());
         let absolute = name.is_absolute();
         let parent = name.components().any(|part| part == Component::ParentDir);

@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, IsTerminal, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use xc_core::Result;
 use xc_core::browse::{
     ArchiveIndex, ArchiveInfo, EntryId, EntryInfo, EntryKind, ListOptions, NodeId, OpenOptions,
@@ -287,15 +287,10 @@ impl<'a> Shown<'a> {
 
     /// The names alone, as bytes.
     pub fn write_names(&self, out: &mut dyn Write) -> Result<()> {
-        use std::os::unix::ffi::OsStringExt;
         for member in self.entries() {
             xc_core::check_interrupt()?;
             let directory = member.kind == EntryKind::Directory;
-            let path = if self.index.format() == xc_core::archive::Format::Zip {
-                PathBuf::from(member.name)
-            } else {
-                std::ffi::OsString::from_vec(member.raw_name).into()
-            };
+            let path = self.index.path_on_disk(&member);
             xc_core::entry::write_name(out, &path, directory)?;
         }
         Ok(())
@@ -478,11 +473,8 @@ impl View {
         };
         xc_core::check_interrupt()?;
         // As `write_names` gives them.
-        let name = if index.format() == xc_core::archive::Format::Zip {
-            entry.name.as_bytes()
-        } else {
-            &entry.raw_name
-        };
+        let name = index.path_on_disk(entry);
+        let name = name.as_os_str().as_encoded_bytes();
         Ok(template.write(out, entry, name, self.options.null)?)
     }
 

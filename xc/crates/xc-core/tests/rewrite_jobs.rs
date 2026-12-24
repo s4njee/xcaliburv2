@@ -60,6 +60,7 @@ fn convert(archive: &Path, output: &Path) -> JobResult {
 
 fn edit(archive: &Path) -> Edit {
     Edit {
+        verify: false,
         archive: archive.into(),
         add: vec![],
         add_as: vec![],

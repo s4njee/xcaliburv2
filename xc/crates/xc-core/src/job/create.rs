@@ -1,5 +1,6 @@
 //! Archive creation from explicit disk-to-member mappings.
 
+use super::check::Expected;
 use super::{Asker, Ledger, Outcome, Stdout, archive_format, sink};
 use crate::archive::Format;
 use crate::capabilities::{Build, Solid};
@@ -11,6 +12,7 @@ use crate::{Error, ErrorKind, Result};
 use filetime::FileTime;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,6 +78,10 @@ pub struct CreateEncoding {
     pub rar: Option<PathBuf>,
     /// A comment for a ZIP archive, which programs can show when they open it.
     pub comment: Option<String>,
+    /// Read the archive back before it gets its name: the bytes on the disk have to be those that were
+    /// written, and to hold every source with its size. Otherwise the job fails, and leaves what was
+    /// there. Not for a stream.
+    pub verify: bool,
 }
 
 /// Publication policy for an archive whose output name is already taken.
@@ -157,6 +163,11 @@ impl CreateMapped {
     ) -> Result<Outcome> {
         let request = self.prepare()?;
         let canonical = crate::canonical_output(&self.archive)?;
+        if self.encoding.verify && canonical.is_none() {
+            return Err(Error::invalid_request(
+                "only a named archive can be read back",
+            ));
+        }
         let destination = sink(stdout, canonical.as_deref().unwrap_or(&self.archive))?;
         let outputs = canonical.as_deref().into_iter().collect::<Vec<_>>();
         let mut approval = Approval {
@@ -201,28 +212,38 @@ impl CreateMapped {
             crate::reproducible::normalize(&mut sources, stamp);
         }
         progress.start(request.format.payload_total(&sources)?);
-        crate::write_output_checked(
+        let expected = RefCell::new(Expected::new(self.encoding.verify));
+        for source in &sources {
+            let entry = &source.entry;
+            expected
+                .borrow_mut()
+                .member(&entry.path, &entry.kind, entry.size);
+        }
+        crate::write_output_verified(
             destination,
             |path| approval.check(path),
             None,
             None,
             |output| {
-                crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
-                    let mut output = progress.writer(output);
-                    let comment = self.encoding.comment.as_deref();
-                    crate::zip_comment::write(&mut output, comment, |output| {
-                        request.format.encode_with(
-                            output,
-                            request.level,
-                            request.compression,
-                            stamp,
-                            &sources,
-                            progress,
-                        )
+                expected.borrow_mut().write(output, |_, output| {
+                    crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
+                        let mut output = progress.writer(output);
+                        let comment = self.encoding.comment.as_deref();
+                        crate::zip_comment::write(&mut output, comment, |output| {
+                            request.format.encode_with(
+                                output,
+                                request.level,
+                                request.compression,
+                                stamp,
+                                &sources,
+                                progress,
+                            )
+                        })
                     })
+                    .map(|_| ())
                 })
-                .map(|_| ())
             },
+            |file| expected.borrow_mut().check(&self.archive, file, progress),
         )?;
         progress.finish();
         ledger.wrote(&self.archive);

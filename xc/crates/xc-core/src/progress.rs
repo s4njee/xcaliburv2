@@ -169,6 +169,8 @@ pub enum Phase {
     CompressingWithRar,
     /// RARLAB's `rar` is testing the archive it wrote.
     VerifyingRar,
+    /// Reading a new archive back before it gets its name.
+    Verifying,
     /// Reading an archive's members, to list or test them.
     Reading,
     /// Extracting an archive's members.

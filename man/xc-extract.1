@@ -8,7 +8,7 @@ xc\-extract \- Extract an archive or unpack one compressed file
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc extract\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-here\fR] [\fB\-\-strict\fR] [\fB\-\-overwrite\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-sync\fR] [\fB\-\-keep\-partial\fR] [\fB\-\-salvage\fR] [\fB\-\-expect\fR] [\fB\-\-sums\fR] [\fB\-\-sig\fR] [\fB\-\-by\fR] [\fB\-\-keep\fR] [\fB\-\-no\-verify\fR] [\fB\-\-no\-sandbox\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-no\-xattrs\fR] [\fB\-\-acls\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc extract\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-here\fR] [\fB\-\-strict\fR] [\fB\-\-overwrite\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-sync\fR] [\fB\-\-keep\-partial\fR] [\fB\-\-salvage\fR] [\fB\-\-expect\fR] [\fB\-\-sums\fR] [\fB\-\-sig\fR] [\fB\-\-by\fR] [\fB\-\-keep\fR] [\fB\-\-no\-verify\fR] [\fB\-\-no\-sandbox\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-no\-xattrs\fR] [\fB\-\-acls\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-encoding\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -178,6 +178,27 @@ Ignore case when matching names and patterns
 .TP
 \fB\-\-allow\-empty\fR
 Do not fail when a name or glob matches nothing
+.TP
+\fB\-\-encoding\fR \fI<ENCODING>\fR
+Read names in this encoding instead of guessing.
+
+For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF\-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar\*(Aqs names.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+utf8
+.IP \(bu 2
+cp437
+.IP \(bu 2
+cp866
+.IP \(bu 2
+shift\-jis
+.IP \(bu 2
+gbk
+.RE
 .TP
 \fB\-\-re\-root\fR
 Drop the parent of each selected member or subtree

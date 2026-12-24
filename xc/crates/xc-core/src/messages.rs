@@ -152,6 +152,7 @@ messages! {
         StagingForRar => "phase.staging_for_rar" "Staging inputs for rar",
         CompressingWithRar => "phase.compressing_with_rar" "Compressing with rar",
         VerifyingRar => "phase.verifying_rar" "Verifying RAR archive",
+        Verifying => "phase.verifying" "Checking the new archive",
         Reading => "phase.reading" "Reading",
         Extracting => "phase.extracting" "Extracting",
         FinishingExtraction => "phase.finishing_extraction" "Finishing extraction",

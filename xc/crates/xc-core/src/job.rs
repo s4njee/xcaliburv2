@@ -58,6 +58,7 @@
 //! ```
 
 use crate::archive::{self, Format};
+use crate::browse::{Encoding, with_name_encoding};
 use crate::cancel::{self, CancelToken};
 use crate::capabilities::Attribute;
 use crate::capabilities::{self, Support};
@@ -80,6 +81,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+mod check;
 pub(crate) mod conflicts;
 mod create;
 mod integrity;
@@ -355,6 +357,9 @@ pub struct Edit {
     /// The new comment of a ZIP archive. An empty one takes it away, and by default it stays.
     #[serde(default)]
     pub comment: Option<String>,
+    /// Read the new archive back before it replaces the old one. See [`CreateEncoding::verify`].
+    #[serde(default)]
+    pub verify: bool,
 }
 
 /// Rewrite an archive in another format.
@@ -570,6 +575,15 @@ impl Request {
             }
             Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
+        }
+    }
+
+    /// The encoding that the caller chose for the archive's names.
+    fn name_encoding(&self) -> Option<Encoding> {
+        match self {
+            Self::ExtractSelected(request) | Self::Salvage(request) => request.matching.encoding,
+            Self::TestSelected(request) => request.matching.encoding,
+            _ => None,
         }
     }
 
@@ -1077,6 +1091,18 @@ impl Ledger {
 }
 
 fn run_recording(
+    request: &Request,
+    stdout: Option<&mut Stdout<'_>>,
+    progress: &Progress,
+    asker: Option<&Asker>,
+    ledger: &mut Ledger,
+) -> Result<Outcome> {
+    with_name_encoding(request.name_encoding(), || {
+        run_request(request, stdout, progress, asker, ledger)
+    })
+}
+
+fn run_request(
     request: &Request,
     mut stdout: Option<&mut Stdout<'_>>,
     progress: &Progress,
@@ -2597,7 +2623,11 @@ impl Engine {
                                 let password_asker = ask_password.then(|| Arc::clone(&asker));
                                 crate::archive_secret::with_questions(password_asker, || {
                                     crate::macos_metadata::scope(appledouble, || match plan {
-                                        Some(plan) => plan.execute(&progress, &asker, &mut ledger),
+                                        Some(plan) => {
+                                            with_name_encoding(request.name_encoding(), || {
+                                                plan.execute(&progress, &asker, &mut ledger)
+                                            })
+                                        }
                                         None => run_recording(
                                             &request,
                                             None,

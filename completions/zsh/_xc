@@ -813,6 +813,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (grep)
 _arguments "${_arguments_options[@]}" : \
 '*--member=[Search only members matching this glob (repeatable)]:GLOB:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -849,6 +850,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(-l --long -h --human-readable --bytes --tree)--format=[Print what a template says of each entry, such as '\''{path}\\t{size}'\'']:TEMPLATE:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -895,6 +897,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(-l --long -h --human-readable --bytes --tree)--format=[Print what a template says of each entry, such as '\''{path}\\t{size}'\'']:TEMPLATE:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -941,6 +944,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--sort=[Sort by name, size, or modification date]:SORT:(name size date)' \
 '(-l --long -h --human-readable --bytes --tree)--format=[Print what a template says of each entry, such as '\''{path}\\t{size}'\'']:TEMPLATE:_default' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
@@ -988,6 +992,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1015,6 +1020,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1044,6 +1050,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1073,6 +1080,7 @@ _arguments "${_arguments_options[@]}" : \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
 '--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1098,6 +1106,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 _arguments "${_arguments_options[@]}" : \
 '-C+[Extract marked members into this directory (default\: current directory)]:DIR:_files' \
 '--directory=[Extract marked members into this directory (default\: current directory)]:DIR:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--progress=[Control progress on stderr (default\: auto)]:MODE:((auto\:"Show a live display when stderr is a terminal"
 always\:"Also log progress when stderr is redirected"
 plain\:"Print periodic, screen-reader-friendly sentences without redraws"
@@ -1136,6 +1145,7 @@ backup\:""))' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
 '--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
@@ -1208,6 +1218,7 @@ backup\:""))' \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '--max-ratio=[Stop if the files would be more than N times the archive'\''s size, once past 1 GiB (default 1000; 0 turns it off)]:N:_default' \
 '--max-entries=[Stop past N members (default 1000000; 0 turns it off)]:N:_default' \
 '--max-size=[Stop if the files would pass SIZE, such as 500G (default\: the destination'\''s free space; 0 turns it off)]:SIZE:_default' \
@@ -1341,6 +1352,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
@@ -1375,6 +1387,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
 '*--exclude=[Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated]:PATTERN:_default' \
 '*--exclude-from=[Read exclusions from a file, one on each line]:FILE:_files' \
+'--encoding=[Read names in this encoding instead of guessing]:ENCODING:(utf8 cp437 cp866 shift-jis gbk)' \
 '(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
 '--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
 '*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \

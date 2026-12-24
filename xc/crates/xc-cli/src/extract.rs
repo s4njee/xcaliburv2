@@ -39,12 +39,7 @@ fn layout_with_metadata(index: &ArchiveIndex, strip: usize, keep: bool) -> xc_co
     let mut entries = 0;
     for entry in index.entries() {
         xc_core::check_interrupt()?;
-        // ZIP's extractor decodes legacy names before restoring them.
-        let name = if index.format() == Format::Zip {
-            Path::new(&entry.name)
-        } else {
-            Path::new(OsStr::from_bytes(&entry.raw_name))
-        };
+        let name = &*index.path_on_disk(&entry);
         if !keep && index.format() == Format::Zip && xc_core::entry::is_mac_metadata(name) {
             continue;
         }
@@ -248,11 +243,7 @@ pub fn run(
                 let mut n = 0;
                 for entry in index.entries() {
                     xc_core::check_interrupt()?;
-                    let path = if index.format() == Format::Zip {
-                        Path::new(&entry.name)
-                    } else {
-                        Path::new(OsStr::from_bytes(&entry.raw_name))
-                    };
+                    let path = &*index.path_on_disk(&entry);
                     if (!skip_mac || !xc_core::entry::is_mac_metadata(path))
                         && xc_core::entry::stripped(path, request.strip_components)?.is_some()
                     {

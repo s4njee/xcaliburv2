@@ -99,7 +99,9 @@ fn visit_format(
     match format {
         Format::Tar(filter) => {
             progress.begin(Some(source.len()), Phase::Extracting);
-            visit_tar(filter, source, progress, visitor)
+            visit_tar(filter, source, progress, &mut |entry, data| {
+                visitor(&super::tar_entry(entry), data)
+            })
         }
         Format::Zip => {
             progress.begin(None, Phase::Extracting);

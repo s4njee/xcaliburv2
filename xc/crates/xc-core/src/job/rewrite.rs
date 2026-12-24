@@ -1,5 +1,6 @@
 //! Writing an archive again from its members: conversion (CRT-5) and edits (CRT-4).
 
+use super::check::Expected;
 use super::{
     Convert, Edit, EntryReport, ErrorReport, Ledger, Limitation, Outcome, Selection, SourceMapping,
     Stdout, archive_format, authenticate_archive, limits, sink,
@@ -13,6 +14,7 @@ use crate::progress::{Phase, Progress};
 use crate::tarball::NewMember;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
@@ -567,29 +569,34 @@ impl Edit {
             unchanged(&before, &fs::metadata(dest)?)?;
             Ok(true)
         };
-        crate::write_output_checked(
+        let expected = RefCell::new(Expected::new(self.verify));
+        crate::write_output_verified(
             crate::Sink::File(&path),
             &mut approve,
             Some(&before),
             None,
             |output| {
-                crate::zip_comment::write(
-                    &mut progress.writer(output),
-                    comment.as_deref(),
-                    |output| {
-                        archive::encode_members(format, output, None, progress, |emit| {
-                            let emit: &mut MemberSink<'_> = &mut |entry, owner, data| {
-                                entries += 1;
-                                emit(entry, owner, data)
-                            };
-                            rewrite((&path, &file), &index, format, emit, |entry| {
-                                changes.apply(entry)
-                            })?;
-                            changes.append(emit)
-                        })
-                    },
-                )
+                expected.borrow_mut().write(output, |expected, output| {
+                    crate::zip_comment::write(
+                        &mut progress.writer(output),
+                        comment.as_deref(),
+                        |output| {
+                            archive::encode_members(format, output, None, progress, |emit| {
+                                let emit: &mut MemberSink<'_> = &mut |entry, owner, data| {
+                                    entries += 1;
+                                    expected.member(&entry.path, &entry.kind, entry.size);
+                                    emit(entry, owner, data)
+                                };
+                                rewrite((&path, &file), &index, format, emit, |entry| {
+                                    changes.apply(entry)
+                                })?;
+                                changes.append(emit)
+                            })
+                        },
+                    )
+                })
             },
+            |file| expected.borrow_mut().check(&path, file, progress),
         )
         .map_err(|error| error.in_archive(&self.archive))?;
         progress.finish();

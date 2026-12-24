@@ -269,7 +269,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__browse)
-            opts="-C -q -v -h --directory --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-C -q -v -h --directory --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -281,6 +281,10 @@ _xc() {
                     ;;
                 -C)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --progress)
@@ -307,7 +311,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__cat)
-            opts="-q -v -h --pager --force --tail --range --verify --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --pager --force --tail --range --verify --password-file --password-fd --identity --identity-fd --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -335,6 +339,10 @@ _xc() {
                     ;;
                 --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --progress)
@@ -719,7 +727,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__extract)
-            opts="-C -i -q -v -h --dry-run --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --sync --keep-partial --salvage --expect --sums --sig --by --keep --no-verify --no-sandbox --keep-mac-metadata --no-xattrs --acls --size-hint --no-input --strip-components --glob --exclude --exclude-from --ignore-case --allow-empty --re-root --max-ratio --max-entries --max-size --max-depth --no-limits --password-file --password-fd --identity --identity-fd --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-C -i -q -v -h --dry-run --directory --here --overwrite --skip-existing --keep-newer --rename --backup --on-conflict --skip-identical --sync --keep-partial --salvage --expect --sums --sig --by --keep --no-verify --no-sandbox --keep-mac-metadata --no-xattrs --acls --size-hint --no-input --strip-components --glob --exclude --exclude-from --ignore-case --allow-empty --encoding --re-root --max-ratio --max-entries --max-size --max-depth --no-limits --password-file --password-fd --identity --identity-fd --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -771,6 +779,10 @@ _xc() {
                     ;;
                 --exclude-from)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --max-ratio)
@@ -829,7 +841,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__grep)
-            opts="-i -l -c -n -a -q -v -h --ignore-case --files-with-matches --count --line-number --text --member --nested --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-i -l -c -n -a -q -v -h --ignore-case --files-with-matches --count --line-number --text --member --nested --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -837,6 +849,10 @@ _xc() {
             case "${prev}" in
                 --member)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --progress)
@@ -889,7 +905,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__info)
-            opts="-q -v -h --json --no-pager --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --json --no-pager --password-file --password-fd --identity --identity-fd --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -909,6 +925,10 @@ _xc() {
                     ;;
                 --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --progress)
@@ -1259,7 +1279,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__list)
-            opts="-i -l -h -r -0 -q -v --glob --exclude --exclude-from --ignore-case --allow-empty --json --jsonl --long --human-readable --bytes --tree --sort --reverse --format --null --no-pager --password-file --password-fd --identity --identity-fd --help --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format"
+            opts="-i -l -h -r -0 -q -v --glob --exclude --exclude-from --ignore-case --allow-empty --encoding --json --jsonl --long --human-readable --bytes --tree --sort --reverse --format --null --no-pager --password-file --password-fd --identity --identity-fd --help --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1275,6 +1295,10 @@ _xc() {
                     ;;
                 --exclude-from)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --sort)
@@ -1673,7 +1697,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__test)
-            opts="-i -q -v -h --glob --exclude --exclude-from --ignore-case --allow-empty --password-file --password-fd --identity --identity-fd --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-i -q -v -h --glob --exclude --exclude-from --ignore-case --allow-empty --encoding --password-file --password-fd --identity --identity-fd --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1689,6 +1713,10 @@ _xc() {
                     ;;
                 --exclude-from)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --password-file)
@@ -1785,7 +1813,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__view)
-            opts="-q -v -h --force --password-file --password-fd --identity --identity-fd --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --force --password-file --password-fd --identity --identity-fd --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1805,6 +1833,10 @@ _xc() {
                     ;;
                 --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --encoding)
+                    COMPREPLY=($(compgen -W "utf8 cp437 cp866 shift-jis gbk" -- "${cur}"))
                     return 0
                     ;;
                 --progress)

@@ -40,7 +40,8 @@ mod tree;
 mod zip;
 
 pub use cache::IndexCache;
-pub use encoding::{Encoding, NameEncoding};
+pub use encoding::{Encoding, NameEncoding, with_name_encoding};
+pub(crate) use encoding::{tar_entry, tar_path};
 pub(crate) use framed::VerificationReader;
 pub use probe::{FormatInfo, PROBE_BLOCK, ProbeKind, probe};
 pub use read::MemberReader;
@@ -61,6 +62,8 @@ use crate::progress::{self, Phase, Progress};
 use crate::questions::Timestamp;
 use serde::{Deserialize, Serialize};
 use source::{FileSource, Identity};
+#[cfg(feature = "libarchive")]
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -149,21 +152,46 @@ pub struct ArchiveInfo {
 /// libarchive. None when the directory
 /// cannot be read.
 #[cfg(feature = "libarchive")]
-pub(crate) fn zip_name_encoding(source: &Arc<dyn Source>) -> Option<Encoding> {
+pub(crate) fn zip_name_encoding(source: &Arc<dyn Source>) -> Option<ZipNames> {
     let mut builder = store::Builder::default();
     let mut input = source::Cursor::whole(source.clone());
     zip::scan(&mut input, source.len(), &mut builder, |_| {}).ok()?;
-    Some(guess_encoding(&builder.finish()).encoding)
+    let store = builder.finish();
+    let Some(chosen) = encoding::chosen() else {
+        return Some(ZipNames {
+            encoding: guess_encoding(&store).encoding,
+            decode: HashSet::new(),
+        });
+    };
+    let unmarked = (store.records.iter()).filter(|record| !record.has(flag::UTF8));
+    Some(ZipNames {
+        encoding: chosen,
+        decode: unmarked
+            .map(|record| store.name(record))
+            .filter(|name| !name.is_ascii() && std::str::from_utf8(name).is_ok())
+            .map(<[u8]>::to_vec)
+            .collect(),
+    })
+}
+
+/// How the names of a ZIP that are not marked UTF-8 read.
+#[cfg(feature = "libarchive")]
+pub(crate) struct ZipNames {
+    encoding: Encoding,
+    /// Names that are not marked and look like UTF-8, when the caller chose the encoding.
+    decode: HashSet<Vec<u8>>,
 }
 
 /// A ZIP name or link target from libarchive, which passes on the bytes of
 /// names that are not marked UTF-8: valid UTF-8 stays, anything else is
 /// decoded with `encoding`, or with a guess from the name alone.
 #[cfg(feature = "libarchive")]
-pub(crate) fn zip_name(bytes: &[u8], encoding: Option<Encoding>) -> String {
+pub(crate) fn zip_name(bytes: &[u8], names: Option<&ZipNames>) -> String {
     match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => encoding
+        Ok(text) if names.is_none_or(|names| !names.decode.contains(bytes)) => text.to_owned(),
+        _ => names
+            .map(|names| names.encoding)
+            .or_else(encoding::chosen)
             .unwrap_or_else(|| encoding::guess(std::iter::once(bytes)).encoding)
             .decode(bytes),
     }
@@ -778,7 +806,7 @@ impl ArchiveIndex {
             tree: OnceLock::new(),
             before: OnceLock::new(),
             guessed,
-            chosen: None,
+            chosen: encoding::chosen(),
             nesting: nested::Nesting::outermost(&OpenOptions::default()),
             _spool: None,
         }
@@ -870,13 +898,28 @@ impl ArchiveIndex {
     pub(crate) fn extraction_entry(&self, info: &EntryInfo) -> crate::entry::Entry {
         use crate::job::selection::{indexed_entry, raw_path};
         let record = &self.store.records[info.id.0 as usize];
-        let name = if self.format == Format::Zip {
+        let target = self.store.link(record).unwrap_or_default();
+        let target = if self.names_are_decoded() {
+            PathBuf::from(self.text(target, Some(record)))
+        } else {
+            raw_path(target)
+        };
+        indexed_entry(info, self.path_on_disk(info), target)
+    }
+
+    #[doc(hidden)]
+    pub fn names_are_decoded(&self) -> bool {
+        self.format == Format::Zip || self.chosen.is_some()
+    }
+
+    /// The path that extracting this entry gives it: its decoded name in a ZIP, or when the caller
+    /// chose an encoding, and otherwise the bytes that the archive has.
+    pub fn path_on_disk(&self, info: &EntryInfo) -> PathBuf {
+        if self.names_are_decoded() {
             PathBuf::from(&info.name)
         } else {
-            raw_path(&info.raw_name)
-        };
-        let target = raw_path(self.store.link(record).unwrap_or_default());
-        indexed_entry(info, name, target)
+            crate::job::selection::raw_path(&info.raw_name)
+        }
     }
 
     /// Every entry, in archive order.
@@ -1499,11 +1542,14 @@ impl Engine {
         let token = CancelToken::new();
         let (sender, events) = progress::channel();
         let job_token = token.clone();
+        let chosen = encoding::chosen();
         let thread = thread::Builder::new()
             .name("xc-open".into())
             .spawn(move || {
                 let options = options.progress(Progress::new(Arc::new(sender)));
-                cancel::scope(&job_token, || ArchiveIndex::open_with(&path, &options))
+                cancel::scope(&job_token, || {
+                    with_name_encoding(chosen, || ArchiveIndex::open_with(&path, &options))
+                })
             })
             .context("starting an index thread")?;
         Ok(Opening {

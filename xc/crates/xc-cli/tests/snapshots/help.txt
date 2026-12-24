@@ -1758,6 +1758,7 @@ Options:
       --no-config              Ignore the configuration file. XC_* variables still apply
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --nested                 Look inside nested archives with recognized archive suffixes
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
 
@@ -1821,6 +1822,13 @@ Options:
 
       --nested
           Look inside nested archives with recognized archive suffixes
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1888,8 +1896,12 @@ Options:
 
           [possible values: auto, always, never]
 
-      --json
-          Write a JSON array containing one index per archive
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
@@ -1898,6 +1910,9 @@ Options:
           Write the error that ends a command as text or as a line of JSON
 
           [possible values: text, json]
+
+      --json
+          Write a JSON array containing one index per archive
 
       --jsonl
           Write a JSON line for each entry
@@ -1985,6 +2000,7 @@ Options:
       --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --identity-fd <FD>       Read age identities from an already-open descriptor
       --no-config              Ignore the configuration file. XC_* variables still apply
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
@@ -2039,6 +2055,13 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
       --error-format <FORMAT>
           Write the error that ends a command as text or as a line of JSON
 
@@ -2089,6 +2112,7 @@ Options:
       --password-fd <FD>       Read the password from an already-open descriptor
       --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
 
@@ -2161,6 +2185,13 @@ Options:
       --identity-fd <FD>
           Read age identities from an already-open descriptor
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -2200,9 +2231,10 @@ Options:
       --warnings-file <FILE>   Write every warning to a new file
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
       --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --no-config              Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
@@ -2252,8 +2284,20 @@ Options:
       --identity-fd <FD>
           Read age identities from an already-open descriptor
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -2264,11 +2308,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --error-format <FORMAT>
-          Write the error that ends a command as text or as a line of JSON
-
-          [possible values: text, json]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2290,8 +2329,9 @@ Arguments:
 Options:
   -C, --directory <DIR>        Extract marked members into this directory (default: current directory) [default: .]
   -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
-      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
   -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --strict                 Fail if the operation encounters any warnings
       --warnings-file <FILE>   Write every warning to a new file
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
@@ -2319,6 +2359,16 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -2328,9 +2378,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-  -v, --verbose...
-          Print processed entries to stderr. Repeat to explain decisions
 
       --strict
           Fail if the operation encounters any warnings
@@ -2446,6 +2493,8 @@ Options:
           Ignore case when matching names and patterns
       --allow-empty
           Do not fail when a name or glob matches nothing
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --re-root
           Drop the parent of each selected member or subtree
       --max-ratio <N>
@@ -2625,6 +2674,13 @@ Options:
 
       --allow-empty
           Do not fail when a name or glob matches nothing
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --re-root
           Drop the parent of each selected member or subtree
@@ -2941,9 +2997,10 @@ Options:
       --warnings-file <FILE>   Write every warning to a new file
       --allow-empty            Do not fail when a name or glob matches nothing
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --no-config              Ignore the configuration file. XC_* variables still apply
-      --password-file <FILE>   Read one password from a file. A final newline is optional
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
       --password-fd <FD>       Read the password from an already-open descriptor
       --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --identity-fd <FD>       Read age identities from an already-open descriptor
@@ -2999,16 +3056,23 @@ Options:
 
           [possible values: auto, always, never]
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
       --no-config
           Ignore the configuration file. XC_* variables still apply
-
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
 
       --error-format <FORMAT>
           Write the error that ends a command as text or as a line of JSON
 
           [possible values: text, json]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --password-fd <FD>
           Read the password from an already-open descriptor

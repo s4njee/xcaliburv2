@@ -8,7 +8,7 @@ xc\-list \- List entries in an archive, detecting the format from its contents
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc list\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-json\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-jsonl\fR] [\fB\-l\fR|\fB\-\-long\fR] [\fB\-h\fR|\fB\-\-human\-readable\fR] [\fB\-\-bytes\fR] [\fB\-\-tree\fR] [\fB\-\-sort\fR] [\fB\-r\fR|\fB\-\-reverse\fR] [\fB\-\-format\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-pager\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-help\fR] [\fB\-\-progress\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc list\fR [\fB\-\-glob\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-exclude\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\-from\fR] [\fB\-\-strict\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-color\fR] [\fB\-\-encoding\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-l\fR|\fB\-\-long\fR] [\fB\-h\fR|\fB\-\-human\-readable\fR] [\fB\-\-bytes\fR] [\fB\-\-tree\fR] [\fB\-\-sort\fR] [\fB\-r\fR|\fB\-\-reverse\fR] [\fB\-\-format\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-pager\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-help\fR] [\fB\-\-progress\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -61,8 +61,26 @@ always
 never
 .RE
 .TP
-\fB\-\-json\fR
-Write a JSON array containing one index per archive
+\fB\-\-encoding\fR \fI<ENCODING>\fR
+Read names in this encoding instead of guessing.
+
+For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF\-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar\*(Aqs names.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+utf8
+.IP \(bu 2
+cp437
+.IP \(bu 2
+cp866
+.IP \(bu 2
+shift\-jis
+.IP \(bu 2
+gbk
+.RE
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
@@ -79,6 +97,9 @@ text
 .IP \(bu 2
 json
 .RE
+.TP
+\fB\-\-json\fR
+Write a JSON array containing one index per archive
 .TP
 \fB\-\-jsonl\fR
 Write a JSON line for each entry

@@ -548,6 +548,8 @@ enum Action {
         #[command(flatten)]
         options: logs::GrepOptions,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// List entries in an archive, detecting the format from its contents.
@@ -596,6 +598,8 @@ enum Action {
         #[command(flatten)]
         age: age_args::Open,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Write one or more archive members to stdout.
@@ -630,6 +634,8 @@ enum Action {
         #[command(flatten)]
         age: age_args::Open,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Read an archive member as text in a terminal pager.
@@ -647,6 +653,8 @@ enum Action {
         #[command(flatten)]
         age: age_args::Open,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Browse, preview and mark archive members in a terminal.
@@ -657,6 +665,8 @@ enum Action {
         /// Extract marked members into this directory (default: current directory).
         #[arg(short = 'C', long, value_name = "DIR", default_value = ".")]
         directory: PathBuf,
+        #[command(flatten)]
+        names: select::Names,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -845,6 +855,21 @@ impl Action {
         }
     }
 
+    /// The encoding of names that was asked for.
+    fn name_encoding(&self) -> Option<xc_core::browse::Encoding> {
+        match self {
+            Self::List { select, .. }
+            | Self::Extract { select, .. }
+            | Self::Test { select, .. } => select.names.encoding(),
+            Self::Grep { names, .. }
+            | Self::Info { names, .. }
+            | Self::Cat { names, .. }
+            | Self::View { names, .. }
+            | Self::Browse { names, .. } => names.encoding(),
+            _ => None,
+        }
+    }
+
     /// The report that was asked for: its form, the command, and what it is about.
     fn report(&self) -> (report::Options, &'static str, &Path, Option<&Path>) {
         match self {
@@ -1023,7 +1048,10 @@ pub fn main() {
         .and_then(|()| {
             xc_core::cancel::scope(&job, || {
                 let file = cli.warnings_file.clone();
-                warnings::run(file.as_deref(), cli.strict, || run(cli))
+                let names = cli.command.name_encoding();
+                warnings::run(file.as_deref(), cli.strict, || {
+                    xc_core::browse::with_name_encoding(names, || run(cli))
+                })
             })
         });
     if let Err(error) = result {
@@ -1392,6 +1420,7 @@ fn run(cli: Cli) -> Result<()> {
             archives,
             options,
             progress,
+            ..
         } => {
             let mode = progress.mode(root);
             let display = progress::terminal(
@@ -1513,6 +1542,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let sealed = age_args::header(&archive)?;
             if let Some(header) = sealed
@@ -1549,6 +1579,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let mode = if shares_terminal() {
                 progress::only_summary(progress.mode(root))
@@ -1586,6 +1617,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let mode = if io::stdout().is_terminal() {
                 progress::only_summary(progress.mode(root))
@@ -1620,6 +1652,7 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             directory,
             progress,
+            ..
         } => {
             return browser::run(&archive, directory, progress.mode(root));
         }

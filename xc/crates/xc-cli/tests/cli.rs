@@ -15847,6 +15847,66 @@ fn raw_zip(members: &[(&[u8], u16, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
+fn a_chosen_encoding_reads_names_the_same_everywhere() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let name = "Größe/Übersicht.txt";
+    let raw = b"Gr\x94\xe1e/\x9abersicht.txt";
+    // Also valid UTF-8, which xc would take it for.
+    let (tricky, tricky_raw) = ("├⌐.txt", "é.txt".as_bytes());
+    fs::write(
+        root.join("a.zip"),
+        raw_zip(&[
+            (raw, 0, b"one"),
+            (tricky_raw, 0, b"two"),
+            ("é marked".as_bytes(), 0x800, b"three"),
+        ]),
+    )
+    .unwrap();
+    let mut tar = tar::Builder::new(fs::File::create(root.join("a.tar")).unwrap());
+    for (path, contents) in [(&raw[..], "one"), (tricky_raw, "two")] {
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(contents.len() as u64);
+        header
+            .set_path(Path::new(std::ffi::OsStr::from_bytes(path)))
+            .unwrap();
+        header.set_cksum();
+        tar.append(&header, contents.as_bytes()).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let manifest = ok(root, XC, &["manifest", "a.tar"], None).stdout;
+    fs::write(root.join("a.tar.manifest"), manifest).unwrap();
+
+    for archive in ["a.zip", "a.tar"] {
+        let run = |args: &[&str]| {
+            let mut args = args.to_vec();
+            args.extend(["--encoding", "cp437"]);
+            ok(root, XC, &args, None).stdout
+        };
+        let listed = String::from_utf8(run(&["list", archive])).unwrap();
+        assert!(listed.lines().any(|line| line == name), "{listed}");
+        assert!(listed.lines().any(|line| line == tricky), "{listed}");
+        assert_eq!(listed.contains("é marked"), archive == "a.zip");
+        assert_eq!(run(&["cat", archive, name]), b"one");
+        run(&["test", archive, name]);
+        run(&["test", archive]);
+
+        let whole = format!("whole-{archive}");
+        run(&["extract", archive, "-C", &whole]);
+        assert_eq!(fs::read(root.join(&whole).join(name)).unwrap(), b"one");
+        assert_eq!(fs::read(root.join(&whole).join(tricky)).unwrap(), b"two");
+        let one = format!("one-{archive}");
+        run(&["extract", archive, tricky, "-C", &one]);
+        assert_eq!(fs::read(root.join(&one).join(tricky)).unwrap(), b"two");
+        assert!(!root.join(&one).join(name).exists());
+        let saved = format!("saved-{archive}");
+        run(&["extract", archive, "--salvage", "-C", &saved]);
+        assert_eq!(fs::read(root.join(&saved).join(name)).unwrap(), b"one");
+    }
+}
+
+#[test]
 fn legacy_zip_names_list_and_extract_correctly_in_the_c_locale() {
     let dir = tempdir().unwrap();
     let root = dir.path();

@@ -8,7 +8,7 @@ xc\-browse \- Browse, preview and mark archive members in a terminal
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc browse\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-progress\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc browse\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-encoding\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-progress\fR] [\fB\-\-strict\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -22,6 +22,30 @@ Extract marked members into this directory (default: current directory)
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-encoding\fR \fI<ENCODING>\fR
+Read names in this encoding instead of guessing.
+
+For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF\-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar\*(Aqs names.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+utf8
+.IP \(bu 2
+cp437
+.IP \(bu 2
+cp866
+.IP \(bu 2
+shift\-jis
+.IP \(bu 2
+gbk
+.RE
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
@@ -41,9 +65,6 @@ never: Do not show progress
 .IP \(bu 2
 json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 .RE
-.TP
-\fB\-v\fR, \fB\-\-verbose\fR
-Print processed entries to stderr. Repeat to explain decisions
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings

@@ -423,6 +423,7 @@ impl<S: FnMut(Value)> Client<S> {
 
     fn edit(&self) -> Result<Edit> {
         Ok(Edit {
+            verify: false,
             archive: self.archive()?.path().to_owned(),
             add: Vec::new(),
             add_as: Vec::new(),

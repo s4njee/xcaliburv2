@@ -233,6 +233,24 @@ pub(crate) fn write_output_checked(
     mark: Option<&downloaded::Mark>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
+    write_output_verified(sink, &mut approve, source, mark, write, |_| Ok(()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Called once with the next output, before it is checked.
+    static STAGED_FAULT: std::cell::Cell<Option<fn(&File)>> = const { std::cell::Cell::new(None) };
+}
+
+/// `check` gets a named output when all is written, and before it has its name.
+pub(crate) fn write_output_verified(
+    sink: Sink<'_>,
+    mut approve: impl FnMut(&Path) -> Result<bool>,
+    source: Option<&fs::Metadata>,
+    mark: Option<&downloaded::Mark>,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+    check: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
     let dest = match sink {
         Sink::Stream { writer, .. } => {
             write(&mut *writer)?;
@@ -253,6 +271,11 @@ pub(crate) fn write_output_checked(
     write(tmp.as_file_mut())?;
     tmp.as_file_mut().flush()?;
     check_interrupt()?;
+    #[cfg(test)]
+    if let Some(fault) = STAGED_FAULT.take() {
+        fault(tmp.as_file());
+    }
+    check(tmp.as_file())?;
     let replace = approve(dest)?;
     check_interrupt()?;
     let persisted = if replace {

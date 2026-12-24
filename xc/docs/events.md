@@ -63,6 +63,7 @@ data is tagged by `warning`, such as
 | `StagingForRar` | Staging inputs for rar | none (external) |
 | `CompressingWithRar` | Compressing with rar | none (external) |
 | `VerifyingRar` | Verifying RAR archive | none (external) |
+| `Verifying` | Checking the new archive | none |
 | `Reading` | Reading | entry counts and, for tar, archive input bytes (list and test) |
 | `Extracting` | Extracting | entry counts and, for tar, archive input bytes |
 | `FinishingExtraction` | Finishing extraction | final counts while deferred hard links and directory metadata are restored |

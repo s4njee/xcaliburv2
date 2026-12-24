@@ -68,6 +68,7 @@ compare this table with it: `XC_BLESS=1 cargo test -p xc-core --lib messages` wr
 | `phase.staging_for_rar` |  | Staging inputs for rar |
 | `phase.compressing_with_rar` |  | Compressing with rar |
 | `phase.verifying_rar` |  | Verifying RAR archive |
+| `phase.verifying` |  | Checking the new archive |
 | `phase.reading` |  | Reading |
 | `phase.extracting` |  | Extracting |
 | `phase.finishing_extraction` |  | Finishing extraction |

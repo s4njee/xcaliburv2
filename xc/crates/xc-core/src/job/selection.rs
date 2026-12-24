@@ -2,7 +2,7 @@
 
 use super::{Extract, RestoreVisitor};
 use crate::archive::Format;
-use crate::browse::{Access, ArchiveIndex, EntryId, EntryKind, OpenOptions};
+use crate::browse::{Access, ArchiveIndex, Encoding, EntryId, EntryKind, OpenOptions};
 use crate::codec::Filter;
 use crate::entry::{self, Entry, Kind};
 use crate::manifest::{ExtractionVerifier, VerifiedContent};
@@ -72,6 +72,10 @@ pub struct Matching {
     /// Accept a selector that matches nothing.
     #[serde(default)]
     pub allow_empty: bool,
+    /// Read names in this encoding instead of guessing. It counts for ZIP names without the UTF-8
+    /// mark and for every tar name. With this and no selector, everything is selected.
+    #[serde(default)]
+    pub encoding: Option<Encoding>,
 }
 
 /// How to match members. IDs come from an index of the same archive.
@@ -125,7 +129,7 @@ impl Selectors {
         matching: &Matching,
     ) -> Result<Self> {
         let everything = selection.is_empty() && paths.is_empty();
-        if everything && matching.exclude.is_empty() {
+        if everything && matching.exclude.is_empty() && matching.encoding.is_none() {
             return Err(Error::invalid_request(
                 "at least one archive member selector is required",
             ));
@@ -862,7 +866,7 @@ impl Selected {
                     if matches!(header.entry_type().as_byte(), b'V' | b'g') {
                         return Ok(());
                     }
-                    selected(entry, data)
+                    selected(&crate::browse::tar_entry(entry), data)
                 },
             )?;
         } else {

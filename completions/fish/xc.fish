@@ -675,6 +675,11 @@ complete -c xc -n "__fish_xc_using_subcommand mv" -l strict -d 'Fail if the oper
 complete -c xc -n "__fish_xc_using_subcommand mv" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand grep" -l member -d 'Search only members matching this glob (repeatable)' -r
+complete -c xc -n "__fish_xc_using_subcommand grep" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand grep" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -700,6 +705,11 @@ complete -c xc -n "__fish_xc_using_subcommand grep" -s h -l help -d 'Print help 
 complete -c xc -n "__fish_xc_using_subcommand list" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand list" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand list" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
@@ -738,6 +748,11 @@ complete -c xc -n "__fish_xc_using_subcommand list" -l no-config -d 'Ignore the 
 complete -c xc -n "__fish_xc_using_subcommand l" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand l" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand l" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand l" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand l" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
@@ -776,6 +791,11 @@ complete -c xc -n "__fish_xc_using_subcommand l" -l no-config -d 'Ignore the con
 complete -c xc -n "__fish_xc_using_subcommand ls" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand ls" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand ls" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand ls" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand ls" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
@@ -815,6 +835,11 @@ complete -c xc -n "__fish_xc_using_subcommand info" -l password-file -d 'Read on
 complete -c xc -n "__fish_xc_using_subcommand info" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand info" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
 complete -c xc -n "__fish_xc_using_subcommand info" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand info" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand info" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -837,6 +862,11 @@ complete -c xc -n "__fish_xc_using_subcommand i" -l password-file -d 'Read one p
 complete -c xc -n "__fish_xc_using_subcommand i" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand i" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
 complete -c xc -n "__fish_xc_using_subcommand i" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand i" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand i" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -861,6 +891,11 @@ complete -c xc -n "__fish_xc_using_subcommand cat" -l password-file -d 'Read one
 complete -c xc -n "__fish_xc_using_subcommand cat" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand cat" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
 complete -c xc -n "__fish_xc_using_subcommand cat" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand cat" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand cat" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -884,6 +919,11 @@ complete -c xc -n "__fish_xc_using_subcommand view" -l password-file -d 'Read on
 complete -c xc -n "__fish_xc_using_subcommand view" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand view" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
 complete -c xc -n "__fish_xc_using_subcommand view" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand view" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand view" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -902,6 +942,11 @@ complete -c xc -n "__fish_xc_using_subcommand view" -l strict -d 'Fail if the op
 complete -c xc -n "__fish_xc_using_subcommand view" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand view" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand browse" -s C -l directory -d 'Extract marked members into this directory (default: current directory)' -r -F
+complete -c xc -n "__fish_xc_using_subcommand browse" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand browse" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
 always\t'Also log progress when stderr is redirected'
 plain\t'Print periodic, screen-reader-friendly sentences without redraws'
@@ -934,6 +979,11 @@ complete -c xc -n "__fish_xc_using_subcommand extract" -l strip-components -d 'D
 complete -c xc -n "__fish_xc_using_subcommand extract" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand extract" -l max-ratio -d 'Stop if the files would be more than N times the archive\'s size, once past 1 GiB (default 1000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l max-entries -d 'Stop past N members (default 1000000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l max-size -d 'Stop if the files would pass SIZE, such as 500G (default: the destination\'s free space; 0 turns it off)' -r
@@ -998,6 +1048,11 @@ complete -c xc -n "__fish_xc_using_subcommand x" -l strip-components -d 'Drop th
 complete -c xc -n "__fish_xc_using_subcommand x" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand x" -l max-ratio -d 'Stop if the files would be more than N times the archive\'s size, once past 1 GiB (default 1000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l max-entries -d 'Stop past N members (default 1000000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l max-size -d 'Stop if the files would pass SIZE, such as 500G (default: the destination\'s free space; 0 turns it off)' -r
@@ -1102,6 +1157,11 @@ complete -c xc -n "__fish_xc_using_subcommand decompress" -s h -l help -d 'Print
 complete -c xc -n "__fish_xc_using_subcommand test" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand test" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand test" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand test" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand test" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand test" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand test" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
@@ -1129,6 +1189,11 @@ complete -c xc -n "__fish_xc_using_subcommand test" -s h -l help -d 'Print help 
 complete -c xc -n "__fish_xc_using_subcommand t" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand t" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand t" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand t" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
 complete -c xc -n "__fish_xc_using_subcommand t" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand t" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand t" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
