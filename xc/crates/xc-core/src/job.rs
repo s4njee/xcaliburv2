@@ -1505,24 +1505,35 @@ fn extract_into(
     frontend: Option<ExtractOptions<'_>>,
     ledger: &mut Ledger,
 ) -> Result<u64> {
-    let opened = match file {
-        Some(file) => Some(file),
-        None if archive == Path::new("-") => None,
-        None => {
-            Some(File::open(archive).with_context(|| format!("opening {}", archive.display()))?)
-        }
+    let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let named = match &file {
+        Some(file) => file.metadata()?.is_file(),
+        None => archive != Path::new("-") && fs::metadata(archive).is_ok_and(|m| m.is_file()),
     };
-    if let Some(file) = opened.as_ref()
-        && file.metadata()?.is_file()
-    {
+    let opened = archive::Input::open(archive, file, Some((progress, size_hint)))?;
+    let (file, stream) = match opened {
+        archive::Input::File(file) => (Some(file), None),
+        archive::Input::Stream(stream) => (None, Some(stream)),
+    };
+    if let Some(file) = &file {
         authenticate_archive(archive, file, &selection)?;
     }
-    let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let mut frontend = frontend;
+    if !named && let Some(options) = &mut frontend {
+        // The caller could not look at the format of a pipe.
+        options.skip_mac_metadata &= match &file {
+            Some(file) => is_zip(file)?,
+            None => false,
+        };
+    }
     let verify_manifest = frontend
         .as_ref()
         .is_some_and(|options| options.verify_manifest);
-    let archive_bytes = archive_size(archive, opened.as_ref()).or(size_hint);
-    let mark = Mark::read(archive, opened.as_ref())?;
+    let archive_bytes = match &file {
+        Some(file) => Some(file.metadata()?.len()),
+        None => size_hint,
+    };
+    let mark = Mark::read(archive, file.as_ref())?;
     restore_entries(
         destination,
         selection,
@@ -1532,16 +1543,23 @@ fn extract_into(
         (
             archive_bytes,
             mark,
-            opened.as_ref().and_then(|file| identity(file.metadata())),
+            file.as_ref().and_then(|file| identity(file.metadata())),
         ),
         ledger,
         |visit| {
             if verify_manifest {
-                return integrity::read_archive(archive, opened, progress, size_hint, visit);
+                let input = match stream {
+                    Some(stream) => archive::Input::Stream(stream),
+                    None => archive::Input::open(archive, file, None)?,
+                };
+                return integrity::read_archive(archive, input, progress, size_hint, visit);
+            }
+            if let Some(stream) = stream {
+                return stream.visit(Some((progress, Phase::Extracting, size_hint)), visit);
             }
             archive::visit_with_progress_hint(
                 archive,
-                opened,
+                file,
                 progress,
                 Phase::Extracting,
                 size_hint,
@@ -1556,6 +1574,13 @@ fn identity(archive: io::Result<fs::Metadata>) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = archive.ok().filter(fs::Metadata::is_file)?;
     Some((metadata.dev(), metadata.ino()))
+}
+
+fn is_zip(file: &File) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    let mut prefix = [0; 8];
+    let len = file.read_at(&mut prefix, 0)?;
+    Ok(Format::detect(&prefix[..len]) == Format::Zip)
 }
 
 fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {

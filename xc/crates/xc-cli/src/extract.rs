@@ -157,6 +157,8 @@ pub fn run(
     if !automatic {
         let target = show(&request.destination);
         let display = extracting(&archive, target, mode);
+        // Of a pipe, the engine applies this only when it turns out to be a ZIP.
+        options.skip_mac_metadata = !keep_mac_metadata;
         if !named {
             let summary = restore(&request, None, &display, options)?;
             finish(display, summary, &show(&request.destination), None);

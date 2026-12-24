@@ -137,16 +137,14 @@ impl Open {
 
 /// The age header of `archive`, when it is a named file that starts with one.
 pub(crate) fn header(archive: &Path) -> xc_core::Result<Option<Header>> {
-    if archive == Path::new("-") {
+    // Opening a named pipe and closing it again would lose what is in it. The command reports a
+    // missing archive in its own words.
+    if archive == Path::new("-") || !archive.is_file() {
         return Ok(None);
     }
     let Ok(file) = File::open(archive) else {
-        // The command reports a missing archive in its own words.
         return Ok(None);
     };
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
     Header::read(file)
 }
 

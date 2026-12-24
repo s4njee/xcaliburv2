@@ -88,7 +88,9 @@ impl Plan {
 
     /// An archive, or the file that one inside it is in, and what may belong to it.
     pub fn beside(archive: &Path) -> Vec<PathBuf> {
-        let Some(file) = archive.ancestors().find(|path| path.is_file()) else {
+        // It can also be a named pipe.
+        let is_archive = |path: &&Path| path.metadata().is_ok_and(|metadata| !metadata.is_dir());
+        let Some(file) = archive.ancestors().find(is_archive) else {
             return Vec::new();
         };
         let mut files = vec![file.to_owned()];
@@ -121,7 +123,9 @@ pub fn needs_program(archive: &Path) -> bool {
         b"GRZipII\0",
     ];
     if !archive.is_file() {
-        return archive == Path::new("-");
+        // A pipe can't be read twice.
+        return archive == Path::new("-")
+            || archive.metadata().is_ok_and(|metadata| !metadata.is_dir());
     }
     let mut start = Vec::new();
     // What is wrong with it is reported when it is read.

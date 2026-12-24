@@ -3993,9 +3993,10 @@ fn xc_cli_detects_content_and_explains_stream_requirements() {
         b"file\n"
     );
     let archive = fs::read(root.join("no-extension")).unwrap();
-    let error = cmd(root, XC, &["list", "-"], Some(&archive));
-    assert_eq!(error.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&error.stderr).contains("needs an archive file"));
+    assert_eq!(
+        ok(root, XC, &["list", "-"], Some(&archive)).stdout,
+        b"file\n"
+    );
     ok(
         root,
         XC,
@@ -4025,7 +4026,7 @@ fn xc_detects_fragmented_signatures_on_named_pipes() {
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     fs::write(root.join("member"), b"short pipe chunks").unwrap();
 
-    for (format, success) in [("tar.gz", true), ("zip", false)] {
+    for format in ["tar.gz", "zip"] {
         let archive = ok(
             root,
             XC,
@@ -4064,12 +4065,8 @@ fn xc_detects_fragmented_signatures_on_named_pipes() {
         writer.write_all(&archive[1..]).unwrap();
         drop(writer);
         let received = child.wait_with_output().unwrap();
-        assert_eq!(received.status.success(), success);
-        if success {
-            assert_eq!(received.stdout, b"member\n");
-        } else {
-            assert!(String::from_utf8_lossy(&received.stderr).contains("needs a seekable file"));
-        }
+        assert!(received.status.success(), "{format}: {received:?}");
+        assert_eq!(received.stdout, b"member\n");
     }
 }
 

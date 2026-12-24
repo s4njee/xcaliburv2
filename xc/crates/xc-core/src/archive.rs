@@ -655,6 +655,109 @@ pub(crate) fn visit_past_damage(
     )
 }
 
+/// An archive, opened for reading once.
+pub(crate) enum Input {
+    /// A regular file, or a copy of a pipe whose format has to be read at any offset.
+    File(File),
+    /// A tar or age file from a pipe.
+    Stream(Stream),
+}
+
+/// An archive that can only be read forward: only tar and age are.
+pub(crate) struct Stream {
+    prefix: Vec<u8>,
+    input: Box<dyn Read>,
+}
+
+impl Input {
+    /// Open the archive in `file`, or else at `path`, where `-` is standard input. A ZIP, 7z or RAR
+    /// from a pipe goes to a temporary file first: its directory is at its end, and without that a
+    /// ZIP's links, permissions and deleted members are not known.
+    pub fn open(
+        path: &Path,
+        file: Option<File>,
+        progress: Option<(&Progress, Option<u64>)>,
+    ) -> Result<Self> {
+        let input: Box<dyn Read> = match file {
+            None if path == Path::new("-") => Box::new(crate::open_input(path)?),
+            file => {
+                let file = match file {
+                    Some(file) => file,
+                    None => {
+                        File::open(path).with_context(|| format!("opening {}", path.display()))?
+                    }
+                };
+                if file.metadata()?.is_file() {
+                    return Ok(Self::File(file));
+                }
+                Box::new(BufReader::new(file))
+            }
+        };
+        let (prefix, input) = crate::probe(input)?;
+        if prefix.is_empty() {
+            return Err(empty_input());
+        }
+        let stream = Stream {
+            input: Box::new(input),
+            prefix,
+        };
+        if stream.is_age() || stream.filter().is_some() {
+            return Ok(Self::Stream(stream));
+        }
+        stream.spool(progress).map(Self::File)
+    }
+}
+
+impl Stream {
+    pub fn is_age(&self) -> bool {
+        crate::envelope::is_age(&self.prefix)
+    }
+
+    /// How a tar is compressed. None for formats that are not tar.
+    pub fn filter(&self) -> Option<Filter> {
+        match Format::detect(&self.prefix) {
+            Format::Tar(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    /// Copy it to a temporary file that has no name.
+    pub fn spool(mut self, progress: Option<(&Progress, Option<u64>)>) -> Result<File> {
+        use std::io::Seek;
+        let mut spool = tempfile::tempfile().context("creating a temporary copy of the archive")?;
+        match progress {
+            Some((progress, hint)) => {
+                progress.begin(hint, Phase::Reading);
+                crate::copy(&mut progress.reader(&mut self.input), &mut spool)
+            }
+            None => crate::copy(&mut self.input, &mut spool),
+        }
+        .context("copying the archive to a temporary file")?;
+        spool.rewind()?;
+        Ok(spool)
+    }
+
+    pub fn visit(
+        self,
+        report: Option<(&Progress, Phase, Option<u64>)>,
+        visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+    ) -> Result<()> {
+        if self.is_age() {
+            return visit_age(self.input, None, report, visitor);
+        }
+        let Some(filter) = self.filter() else {
+            unreachable!("only tar and age are read forward")
+        };
+        visit_tar(
+            filter,
+            self.input,
+            report.and_then(|(_, _, hint)| hint),
+            report.map(|(progress, phase, _)| (progress, phase)),
+            visitor,
+        )
+    }
+}
+
 fn visit_impl(
     path: &Path,
     file: Option<File>,
@@ -664,49 +767,18 @@ fn visit_impl(
     include: impl FnMut(&Entry) -> bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    if file.is_none() && path == Path::new("-") {
-        let (prefix, input) = crate::probe(crate::open_input(path)?)?;
-        if prefix.is_empty() {
-            return Err(crate::archive::empty_input());
-        }
-        if crate::envelope::is_age(&prefix) {
-            return visit_age(input, None, report, visit_if(include, visitor));
-        }
-        let format = Format::detect(&prefix);
-        require!(
-            format.capabilities().read == ReadAccess::Stream,
-            ErrorKind::InvalidRequest,
-            "ZIP, 7z and RAR input needs an archive file"
-        );
-        let Format::Tar(filter) = format else {
-            unreachable!("only tar accepts nonseekable sources")
-        };
-        return visit_tar(
-            filter,
-            input,
-            report.and_then(|(_, _, hint)| hint),
-            report.map(|(progress, phase, _)| (progress, phase)),
-            visit_if(include, visitor),
-        );
-    }
-
-    let file = match file {
-        Some(file) => file,
-        None => File::open(path).with_context(|| format!("opening {}", path.display()))?,
+    let progress = report.map(|(progress, _, hint)| (progress, hint));
+    let file = match Input::open(path, file, progress)? {
+        Input::File(file) => file,
+        Input::Stream(stream) => return stream.visit(report, visit_if(include, visitor)),
     };
     let mut input = BufReader::new(file);
-    // A named path can be a FIFO. A single read can return fewer bytes
-    // than the file signature, so fill the probe before selecting a reader.
     let (prefix, _) = crate::probe(&mut input)?;
     if prefix.is_empty() {
         return Err(crate::archive::empty_input());
     }
     if crate::envelope::is_age(&prefix) {
         let metadata = input.get_ref().metadata()?;
-        if !metadata.is_file() {
-            let input = Cursor::new(prefix).chain(input);
-            return visit_age(input, None, report, visit_if(include, visitor));
-        }
         // PQ4.4: the plaintext of a file can be read at any offset, as ZIP and 7z need.
         let age = crate::envelope::Unlocked::open(FileSource::open(input.into_inner())?)?;
         let (prefix, plain) = crate::probe(age.stream())?;

@@ -11,6 +11,8 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **ZIP, 7z and RAR from a pipe.** `xc extract - -C DIR`, `list -` and `test -` now read them, through
+  a temporary copy. They refused before. The result is the same as from a file.
 - **More of each file is kept.** The tars that `xc create`, `append` and `add` write have times to the
   nanosecond, holes in files, extended attributes and ACLs, as `xct` could store. `xc extract` restores
   them, ACLs only with `--acls`. `--no-xattrs` leaves attributes out, in either command. Where a file

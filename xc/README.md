@@ -83,7 +83,7 @@ line, tested option by option against the real thing.
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
 | Failed or cancelled extract | leaves what was written | **undone**, replaced files included; `--keep-partial` keeps it |
 | Damaged archive | stops at the damage | **the rest is recovered** with `--salvage`, and what is lost is named |
-| Pipes | tar only | tar family reads stdin and writes stdout; ZIP, 7z and RAR can be **written** to stdout |
+| Pipes | tar only | every format can be read from stdin and written to stdout. ZIP, 7z and RAR input goes to a temporary file first, because their directory is at the end |
 
 ## Quick start
 
