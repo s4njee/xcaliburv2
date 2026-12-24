@@ -304,6 +304,7 @@ xdis2/
 - [docs/events.md](docs/events.md): the monitor, notifications and the event stream.
 - [docs/migrate-python-runner.md](docs/migrate-python-runner.md): moving a half-finished season from the old runner.
 - [backlog.md](backlog.md): open work, first of all changing the fleet while it runs.
+- [backlog-docs.md](backlog-docs.md): what these pages still lack.
 - [plan.md](plan.md): the design, its decisions and the finished stories.
 
 `xdis2 help <command>` lists every option.
