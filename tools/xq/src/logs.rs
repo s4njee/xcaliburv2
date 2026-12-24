@@ -317,14 +317,24 @@ pub fn records(path: &Path) -> io::Result<Vec<Record>> {
 
 /// What is kept, as [`records`] gives it, and what is written from there on.
 pub fn records_and_follow(path: &Path) -> io::Result<(Vec<Record>, Follow)> {
+    records_and_follow_with(path, || {})
+}
+
+/// `opened` is called each time the current part is open and the ones before it are not read yet:
+/// tests rotate the log there.
+fn records_and_follow_with(
+    path: &Path,
+    mut opened: impl FnMut(),
+) -> io::Result<(Vec<Record>, Follow)> {
     let mut tries = 0;
     loop {
         let mut follow = Follow::new(path);
+        opened();
         let past = past_parts(path);
         tries += 1;
         // Rotated in between: a part before may be the one that is open here, or one was packed
         // while it was read.
-        if tries < 100 && (follow.rotated() || past.is_err()) {
+        if tries < 100 && (follow.moved() || past.is_err()) {
             continue;
         }
         let mut out = Vec::new();
@@ -443,9 +453,20 @@ impl Follow {
 
     /// Whether the log has begun another part since the last look.
     fn rotated(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let now = fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
+        let now = self.current();
         now != self.ino && now != 0
+    }
+
+    /// Whether the part that is open here is no longer the log's current one. Between two parts
+    /// there is none for a moment.
+    fn moved(&self) -> bool {
+        self.current() != self.ino
+    }
+
+    /// The current part's inode, or 0.
+    fn current(&self) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&self.path).map_or(0, |m| m.ino())
     }
 
     fn reopen(&mut self) {
@@ -656,5 +677,32 @@ mod tests {
             assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
         }
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn a_rotation_while_following_starts_gives_nothing_twice() {
+        // The writer renames the full part, then starts a new one: a reader may see only the first.
+        for finished in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("1.log");
+            fs::write(&path, "1\n2\n").unwrap();
+            let mut rotations = 0;
+            let (records, mut follow) = records_and_follow_with(&path, || {
+                rotations += 1;
+                if rotations == 1 {
+                    fs::rename(&path, older(&path)).unwrap();
+                    if finished {
+                        fs::write(&path, "3\n").unwrap();
+                    }
+                }
+            })
+            .unwrap();
+            let mut text: Vec<u8> = records.into_iter().flat_map(|r| r.bytes).collect();
+            if !finished {
+                fs::write(&path, "3\n").unwrap();
+            }
+            text.extend(follow.more().unwrap());
+            assert_eq!(String::from_utf8(text).unwrap(), "1\n2\n3\n", "{finished}");
+        }
     }
 }
