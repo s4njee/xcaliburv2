@@ -1,0 +1,41 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-DOWN 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-down \- Stop a project file\*(Aqs services
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq down\fR [\fB\-f\fR|\fB\-\-file\fR] [\fB\-\-queue\-host\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIFILE\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Stop a project file\*(Aqs services
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-f\fR, \fB\-\-file\fR \fI<FILE>\fR
+The project file, from another folder
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIFILE\fR]
+The project file (default: xq.toml in this folder)
+.SH "SEE ALSO"
+.BR xq (1)

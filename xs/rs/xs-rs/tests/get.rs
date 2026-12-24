@@ -59,9 +59,18 @@ fn one_that_fails_holds_up_no_other() {
     let lab = Lab::new();
     let output = lab.get(&["web1:log/", "gone:log/", "web2:log/", "logs/{host}"]);
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && said.contains("1 of 3 computers failed: gone (exit") && said.contains("gone: no route"), "{said}");
+    assert!(
+        !output.status.success() && said.contains("1 of 3 computers failed: gone (exit") && said.contains("gone: no route"),
+        "{said}"
+    );
     assert!(lab.read("logs/web1/app.log") == "web1" && lab.read("logs/web2/app.log") == "web2");
-    for wrong in [&["web{1,2}:log", "logs"][..], &["log", "logs/{host}"], &["web1:log"], &["--watch", "web1:log", "x"], &["--hosts=0", "web1:log", "x"]] {
+    for wrong in [
+        &["web{1,2}:log", "logs"][..],
+        &["log", "logs/{host}"],
+        &["web1:log"],
+        &["--watch", "web1:log", "x"],
+        &["--hosts=0", "web1:log", "x"],
+    ] {
         assert_eq!(lab.get(wrong).status.code(), Some(1), "{wrong:?}");
     }
 }
@@ -74,7 +83,12 @@ fn stopping_it_stops_every_copy() {
         fs::write(lab.0.path().join("hosts").join(host).join("log/big"), noise).unwrap();
     }
     let started = Instant::now();
-    let child = lab.command(&["--bwlimit=200K", "web{1,2}:log/", "logs/{host}"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let child = lab
+        .command(&["--bwlimit=200K", "web{1,2}:log/", "logs/{host}"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     std::thread::sleep(Duration::from_millis(1500));
     Command::new("kill").arg(child.id().to_string()).status().unwrap();
     let output = child.wait_with_output().unwrap();
@@ -93,11 +107,26 @@ fn a_command_is_explained_in_words() {
     };
     // Nothing is looked at: neither path is there.
     let said = explain(&["-avz", "--delete", "--exclude", "*.o", "src", "host:dst"]);
-    for part in ["Copy src, itself", "A folder src arrives as host:dst/src.", "host is another computer", "not in the source is deleted", "\n  -a ", "\n  -v ", "\n  -z ", "\n  --exclude *.o  leave out what matches", "\n  --delete "] {
+    for part in [
+        "Copy src, itself",
+        "A folder src arrives as host:dst/src.",
+        "host is another computer",
+        "not in the source is deleted",
+        "\n  -a ",
+        "\n  -v ",
+        "\n  -z ",
+        "\n  --exclude *.o  leave out what matches",
+        "\n  --delete ",
+    ] {
         assert!(said.contains(part), "{part}: {said}");
     }
     assert!(!said.contains("see rsync's manual"), "{said}");
     let said = explain(&["-t", "src/", "dst"]);
-    assert!(said.contains("what is in src/, but not the folder itself") && said.contains("Folders are left out") && said.contains("Nothing is deleted"), "{said}");
+    assert!(
+        said.contains("what is in src/, but not the folder itself")
+            && said.contains("Folders are left out")
+            && said.contains("Nothing is deleted"),
+        "{said}"
+    );
     assert!(explain(&["-an", "--delete", "src/", "dst"]).contains("only a trial"));
 }

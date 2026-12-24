@@ -263,7 +263,9 @@ impl<'a> Runner<'a> {
         command.arg0(&self.arg0).arg(child);
         if let Some(content) = self.filter_stdin {
             match crate::fallback::replay(content) {
-                Ok(input) => { command.stdin(input); }
+                Ok(input) => {
+                    command.stdin(input);
+                }
                 Err(error) => {
                     warn(verbose, &format!("cannot replay filter input: {}", crate::errors::describe(&error)));
                     return 11;

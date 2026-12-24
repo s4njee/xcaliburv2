@@ -122,7 +122,11 @@ fn a_change_on_either_side_stops_it() {
         ("a source file gone", |place| fs::remove_file(place.path("source/new")).unwrap(), "new"),
         ("a new file that would be deleted", |place| fs::write(place.path("dest/old/work"), "x").unwrap(), "old/work"),
         ("work in a file that would be deleted", |place| fs::write(place.path("dest/extra"), "more work").unwrap(), "extra"),
-        ("work in a file that would be replaced", |place| fs::write(place.path("dest/changed"), "my own work").unwrap(), "changed"),
+        (
+            "work in a file that would be replaced",
+            |place| fs::write(place.path("dest/changed"), "my own work").unwrap(),
+            "changed",
+        ),
         ("a file there that was to be new", |place| fs::write(place.path("dest/new"), "mine").unwrap(), "new"),
     ];
     for (index, (what, change, named)) in changes.into_iter().enumerate() {

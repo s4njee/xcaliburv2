@@ -1051,7 +1051,15 @@ fn interrupted_create_preserves_its_archive_and_returns_130() {
 }
 
 #[test]
-fn interrupted_extract_counts_restored_entries_even_on_stalled_input() {
+fn interrupted_extract_says_what_it_leaves_even_on_stalled_input() {
+    interrupt_extract(&[], "Interrupted. restored is as it was before.");
+    interrupt_extract(
+        &["--keep-partial"],
+        "Interrupted after restoring 1 entry in restored.",
+    );
+}
+
+fn interrupt_extract(options: &[&str], outcome: &str) {
     let root = tempfile::tempdir().unwrap();
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -1067,6 +1075,7 @@ fn interrupted_extract_counts_restored_entries_even_on_stalled_input() {
         .current_dir(root.path())
         .env("LC_ALL", "C.UTF-8")
         .args(["extract", "-", "-C", "restored", "-v", "--progress=plain"])
+        .args(options)
         .stdin(Stdio::piped())
         .stderr(slave)
         .spawn()
@@ -1095,13 +1104,11 @@ fn interrupted_extract_counts_restored_entries_even_on_stalled_input() {
     drop(stdin);
     let text = read_terminal(master, Vec::new());
     assert_eq!(status.code(), Some(130), "{text}");
-    assert!(
-        text.contains("Interrupted after restoring 1 entry in restored."),
-        "{text}"
-    );
+    assert!(text.contains(outcome), "{text}");
+    let restored = fs::read(root.path().join("restored/first")).ok();
     assert_eq!(
-        fs::read(root.path().join("restored/first")).unwrap(),
-        b"first"
+        restored.as_deref(),
+        (!options.is_empty()).then_some(&b"first"[..])
     );
 }
 

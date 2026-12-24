@@ -92,7 +92,24 @@ const XS_ONLY: &[&str] = &[
 /// Whether the argument after `arg` is its value.
 pub fn wants_value(arg: &OsStr) -> bool {
     let bytes = arg.as_bytes();
-    let more = ["max-delete", "log-file", "link-dest", "compare-dest", "copy-dest", "backup-dir", "suffix", "temp-dir", "partial-dir", "modify-window", "newer-than", "older-than", "skip", "only", "plan", "explain"];
+    let more = [
+        "max-delete",
+        "log-file",
+        "link-dest",
+        "compare-dest",
+        "copy-dest",
+        "backup-dir",
+        "suffix",
+        "temp-dir",
+        "partial-dir",
+        "modify-window",
+        "newer-than",
+        "older-than",
+        "skip",
+        "only",
+        "plan",
+        "explain",
+    ];
     match bytes.strip_prefix(b"--") {
         Some(long) => std::str::from_utf8(long).is_ok_and(|long| LONG_WITH_VALUE.contains(&long) || more.contains(&long)),
         None => bytes.starts_with(b"-") && bytes.last().is_some_and(|flag| b"efjBMT".contains(flag)),
@@ -308,7 +325,8 @@ mod tests {
 
     #[test]
     fn rsync_gets_the_port_as_ssh_s() {
-        let mut args: Vec<OsString> = ["-a", "--port", "22", "-e", "x", "--contimeout=3", "s", "--", "--port=1"].map(OsString::from).to_vec();
+        let mut args: Vec<OsString> =
+            ["-a", "--port", "22", "-e", "x", "--contimeout=3", "s", "--", "--port=1"].map(OsString::from).to_vec();
         over_ssh(&mut args, Some("ssh -p22".into()));
         assert_eq!(args, ["-a", "-e", "x", "s", "-e", "ssh -p22", "--", "--port=1"]);
     }

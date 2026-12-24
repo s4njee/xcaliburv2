@@ -25,7 +25,14 @@ fn rsync_does_not_do_a_copy_whose_choice_it_does_not_know() {
         command.env("XSYNC_CONFIG", "").env("XDG_CACHE_HOME", lab.join("cache")).env_remove("XSYNC_FALLBACK");
         command.arg("-a").args(options).arg("-e").arg(lab.join("ssh")).arg(lab.join("src/")).arg("host:/dst/").output().unwrap()
     };
-    for options in [&["--gitignore"][..], &["--no-git-dir"], &["--only=a"], &["--skip", "junk"], &["--newer-than", "7d"], &["--older-than=7d"]] {
+    for options in [
+        &["--gitignore"][..],
+        &["--no-git-dir"],
+        &["--only=a"],
+        &["--skip", "junk"],
+        &["--newer-than", "7d"],
+        &["--older-than=7d"],
+    ] {
         let output = run(options);
         assert!(output.status.code() == Some(127) && !lab.join("ran").exists(), "{options:?}: {output:?}");
     }

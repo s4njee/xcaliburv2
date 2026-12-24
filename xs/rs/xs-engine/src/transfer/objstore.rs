@@ -29,7 +29,7 @@ use super::event::{directory_event, progress_ack, taken_event};
 use super::msg_code;
 use super::outbox::{FrameOut, FrameTx};
 use super::receiver::data::decode_data;
-use super::receiver::dir::{file_requests, parse_dir, DirectoryBudget, DirectoryCharge, ParsedDir, unsafe_link};
+use super::receiver::dir::{file_requests, parse_dir, unsafe_link, DirectoryBudget, DirectoryCharge, ParsedDir};
 
 /// What an object store can do: no hard links, xattrs, ACLs, devices, resumed or delta
 /// transfers, and nothing a journal or index of a directory would need.
@@ -957,9 +957,9 @@ impl UpReader<'_, '_> {
                 && flags & protocol::DF_MORE == 0
                 && top.is_some_and(|top| !top.is_empty())
                 && !entries.is_empty()
-                && !entries.iter().any(|entry| {
-                    std::str::from_utf8(&entry.name).is_ok_and(|name| top.is_some_and(|top| top.contains_key(name)))
-                })
+                && !entries
+                    .iter()
+                    .any(|entry| std::str::from_utf8(&entry.name).is_ok_and(|name| top.is_some_and(|top| top.contains_key(name))))
             {
                 return Err(io::Error::other(crate::transfer::unrelated_destination(&String::from_utf8_lossy(self.url))));
             }
@@ -1049,7 +1049,9 @@ impl UpReader<'_, '_> {
                 }
                 T_REG => {
                     if opts.skips_file(entry.size, entry.attrs.mtime)
-                        || (existing.is_some() && opts.ignore_existing) || (existing.is_none() && opts.existing) {
+                        || (existing.is_some() && opts.ignore_existing)
+                        || (existing.is_none() && opts.existing)
+                    {
                         continue;
                     }
                     let file = existing.filter(|meta| meta.kind == T_REG);
@@ -1452,7 +1454,10 @@ fn delete_extras(up: &Up, dirs: &[Option<UpDir>], sender_failed: bool) -> bool {
     order.sort_by(|a, b| b.0.cmp(&a.0));
     // --max-delete=N% (UX-U6): of everything under the destination prefix, its root aside.
     if let Some(share) = opts.max_delete_share {
-        let (gone, total) = (order.len() as u64, (up.listing.objects.len() + up.listing.dirs.iter().filter(|dir| !dir.is_empty()).count()) as u64);
+        let (gone, total) = (
+            order.len() as u64,
+            (up.listing.objects.len() + up.listing.dirs.iter().filter(|dir| !dir.is_empty()).count()) as u64,
+        );
         if total > 0 && u128::from(gone) * 10_000 > u128::from(share) * u128::from(total) {
             let limit = crate::cli::share_text(share);
             let actual = crate::cli::share_over(gone, total, share);

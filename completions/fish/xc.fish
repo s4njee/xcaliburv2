@@ -91,6 +91,8 @@ portable\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -s C -l directory -d 'Resolve the inputs from this directory. The archive\'s own path is not affected' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l as -d 'Add SRC under the name DST. Repeat for more inputs. The last = separates the two' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this relative path to member names' -r -F
+complete -c xc -n "__fish_xc_using_subcommand create" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
 zipcrypto\t''
@@ -112,6 +114,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l color -d 'Control termi
 always\t''
 never\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand create" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand create" -l verify -d 'Read back and verify every member before publishing the new archive'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-verify -d 'Don\'t verify, even when create.verify is set'
 complete -c xc -n "__fish_xc_using_subcommand create" -l checksum -d 'Write a SHA-256 checksum to ARCHIVE.sha256'
@@ -122,6 +125,9 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l keep-mac-metadata -d 'I
 complete -c xc -n "__fish_xc_using_subcommand create" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand create" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
 complete -c xc -n "__fish_xc_using_subcommand create" -l absolute-names -d 'Store absolute inputs under their whole path, without the leading /'
+complete -c xc -n "__fish_xc_using_subcommand create" -l exclude-vcs -d 'Leave out the files and folders of version control systems, such as .git'
+complete -c xc -n "__fish_xc_using_subcommand create" -l gitignore -d 'Leave out what the .gitignore files in and above the inputs say'
+complete -c xc -n "__fish_xc_using_subcommand create" -l no-xcignore -d 'Do not read .xcignore files'
 complete -c xc -n "__fish_xc_using_subcommand create" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
 complete -c xc -n "__fish_xc_using_subcommand create" -l weak-ok -d 'Accept a new passphrase or password that is easy to guess'
 complete -c xc -n "__fish_xc_using_subcommand create" -l armor -d 'Write the age file as text, for mail and paste. For archives up to 16 MiB'
@@ -153,6 +159,8 @@ portable\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -s C -l directory -d 'Resolve the inputs from this directory. The archive\'s own path is not affected' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l as -d 'Add SRC under the name DST. Repeat for more inputs. The last = separates the two' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this relative path to member names' -r -F
+complete -c xc -n "__fish_xc_using_subcommand c" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
 zipcrypto\t''
@@ -174,6 +182,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l color -d 'Control terminal c
 always\t''
 never\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand c" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand c" -l verify -d 'Read back and verify every member before publishing the new archive'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-verify -d 'Don\'t verify, even when create.verify is set'
 complete -c xc -n "__fish_xc_using_subcommand c" -l checksum -d 'Write a SHA-256 checksum to ARCHIVE.sha256'
@@ -184,6 +193,9 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l keep-mac-metadata -d 'Includ
 complete -c xc -n "__fish_xc_using_subcommand c" -l print-size-hint -d 'Print the exact encoded byte count for the receiver of a pipe'
 complete -c xc -n "__fish_xc_using_subcommand c" -l reproducible -d 'Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS'
 complete -c xc -n "__fish_xc_using_subcommand c" -l absolute-names -d 'Store absolute inputs under their whole path, without the leading /'
+complete -c xc -n "__fish_xc_using_subcommand c" -l exclude-vcs -d 'Leave out the files and folders of version control systems, such as .git'
+complete -c xc -n "__fish_xc_using_subcommand c" -l gitignore -d 'Leave out what the .gitignore files in and above the inputs say'
+complete -c xc -n "__fish_xc_using_subcommand c" -l no-xcignore -d 'Do not read .xcignore files'
 complete -c xc -n "__fish_xc_using_subcommand c" -l git -d 'Archive tracked working-tree files, ignoring untracked files'
 complete -c xc -n "__fish_xc_using_subcommand c" -l weak-ok -d 'Accept a new passphrase or password that is easy to guess'
 complete -c xc -n "__fish_xc_using_subcommand c" -l armor -d 'Write the age file as text, for mail and paste. For archives up to 16 MiB'
@@ -460,8 +472,8 @@ complete -c xc -n "__fish_xc_using_subcommand append" -s v -l verbose -d 'Print 
 complete -c xc -n "__fish_xc_using_subcommand append" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand append" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand append" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c xc -n "__fish_xc_using_subcommand add" -l exclude -d 'Exclude members matching this glob (repeatable)' -r
-complete -c xc -n "__fish_xc_using_subcommand add" -l exclude-from -d 'Read excludes from a newline-delimited file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand add" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand add" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -480,8 +492,8 @@ complete -c xc -n "__fish_xc_using_subcommand add" -s v -l verbose -d 'Print pro
 complete -c xc -n "__fish_xc_using_subcommand add" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand add" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand add" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude -d 'Exclude members matching this glob (repeatable)' -r
-complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude-from -d 'Read excludes from a newline-delimited file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand rm" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -500,8 +512,8 @@ complete -c xc -n "__fish_xc_using_subcommand rm" -s v -l verbose -d 'Print proc
 complete -c xc -n "__fish_xc_using_subcommand rm" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand rm" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s h -l help -d 'Print help (see more with \'--help\')'
-complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude -d 'Exclude members matching this glob (repeatable)' -r
-complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude-from -d 'Read excludes from a newline-delimited file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand mv" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -541,6 +553,9 @@ complete -c xc -n "__fish_xc_using_subcommand grep" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand grep" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand grep" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand grep" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand list" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand list" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand list" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand list" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
@@ -557,6 +572,8 @@ complete -c xc -n "__fish_xc_using_subcommand list" -l warnings-file -d 'Write e
 complete -c xc -n "__fish_xc_using_subcommand list" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand list" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand list" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand list" -l json -d 'Write a JSON array containing one index per archive'
 complete -c xc -n "__fish_xc_using_subcommand list" -s l -l long -d 'Show permissions, ownership, sizes, and dates'
 complete -c xc -n "__fish_xc_using_subcommand list" -s h -l human-readable -d 'Show sizes in binary units (the terminal default)'
@@ -569,6 +586,9 @@ complete -c xc -n "__fish_xc_using_subcommand list" -s q -l quiet -d 'Hide progr
 complete -c xc -n "__fish_xc_using_subcommand list" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand list" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand list" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand l" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand l" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand l" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand l" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
@@ -585,6 +605,8 @@ complete -c xc -n "__fish_xc_using_subcommand l" -l warnings-file -d 'Write ever
 complete -c xc -n "__fish_xc_using_subcommand l" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand l" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand l" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand l" -l json -d 'Write a JSON array containing one index per archive'
 complete -c xc -n "__fish_xc_using_subcommand l" -s l -l long -d 'Show permissions, ownership, sizes, and dates'
 complete -c xc -n "__fish_xc_using_subcommand l" -s h -l human-readable -d 'Show sizes in binary units (the terminal default)'
@@ -597,6 +619,9 @@ complete -c xc -n "__fish_xc_using_subcommand l" -s q -l quiet -d 'Hide progress
 complete -c xc -n "__fish_xc_using_subcommand l" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand l" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand l" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand ls" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand ls" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand ls" -l sort -d 'Sort by name, size, or modification date' -r -f -a "name\t''
 size\t''
 date\t''"
@@ -613,6 +638,8 @@ complete -c xc -n "__fish_xc_using_subcommand ls" -l warnings-file -d 'Write eve
 complete -c xc -n "__fish_xc_using_subcommand ls" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand ls" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand ls" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand ls" -l json -d 'Write a JSON array containing one index per archive'
 complete -c xc -n "__fish_xc_using_subcommand ls" -s l -l long -d 'Show permissions, ownership, sizes, and dates'
 complete -c xc -n "__fish_xc_using_subcommand ls" -s h -l human-readable -d 'Show sizes in binary units (the terminal default)'
@@ -729,9 +756,15 @@ skip\t''
 keep-newer\t''
 rename\t''
 backup\t''"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l expect -d 'Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l sums -d 'Extract only if the archive matches its line in this file, such as SHA256SUMS' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l sig -d 'Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc' -r -F
+complete -c xc -n "__fish_xc_using_subcommand extract" -l by -d 'Who must have signed: a trusted signer, a public key file or a minisign public key' -r -F
 complete -c xc -n "__fish_xc_using_subcommand extract" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l strip-components -d 'Drop this many leading path components from each member name' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand extract" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand extract" -l max-ratio -d 'Stop if the files would be more than N times the archive\'s size, once past 1 GiB (default 1000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l max-entries -d 'Stop past N members (default 1000000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand extract" -l max-size -d 'Stop if the files would pass SIZE, such as 500G (default: the destination\'s free space; 0 turns it off)' -r
@@ -749,6 +782,7 @@ complete -c xc -n "__fish_xc_using_subcommand extract" -l warnings-file -d 'Writ
 complete -c xc -n "__fish_xc_using_subcommand extract" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand extract" -l dry-run -d 'Show what would be written, replaced, skipped or refused, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l here -d 'Extract into the current directory, the same as -C '
 complete -c xc -n "__fish_xc_using_subcommand extract" -l overwrite -d 'Replace existing files when they conflict with archive members'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l skip-existing -d 'Keep existing files and continue extracting other members'
@@ -756,9 +790,15 @@ complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-newer -d 'Replace
 complete -c xc -n "__fish_xc_using_subcommand extract" -l rename -d 'Keep both versions, naming the incoming file like a (2).txt'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l backup -d 'Replace existing files after saving them under a name like a.txt~'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l skip-identical -d 'Leave byte-for-byte identical files untouched, regardless of policy'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-partial -d 'After an error or Ctrl-C, keep what was extracted instead of undoing it'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l salvage -d 'Extract what can be read of a damaged archive, and name what is lost'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l keep -d 'Keep an archive given by its URL, in the current folder'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l no-verify -d 'Skip digest checks against a detached or embedded manifest'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l no-sandbox -d 'Do not limit what xc can reach while it extracts. See docs/security.md'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l no-input -d 'Never prompt for a conflict, even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand extract" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand extract" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l re-root -d 'Drop the parent of each selected member or subtree'
 complete -c xc -n "__fish_xc_using_subcommand extract" -l no-limits -d 'Turn off every limit against archive bombs. Only for archives you trust'
 complete -c xc -n "__fish_xc_using_subcommand extract" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
@@ -773,9 +813,15 @@ skip\t''
 keep-newer\t''
 rename\t''
 backup\t''"
+complete -c xc -n "__fish_xc_using_subcommand x" -l expect -d 'Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l sums -d 'Extract only if the archive matches its line in this file, such as SHA256SUMS' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l sig -d 'Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc' -r -F
+complete -c xc -n "__fish_xc_using_subcommand x" -l by -d 'Who must have signed: a trusted signer, a public key file or a minisign public key' -r -F
 complete -c xc -n "__fish_xc_using_subcommand x" -l size-hint -d 'Expected number of archive bytes when reading a pipe' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l strip-components -d 'Drop this many leading path components from each member name' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand x" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand x" -l max-ratio -d 'Stop if the files would be more than N times the archive\'s size, once past 1 GiB (default 1000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l max-entries -d 'Stop past N members (default 1000000; 0 turns it off)' -r
 complete -c xc -n "__fish_xc_using_subcommand x" -l max-size -d 'Stop if the files would pass SIZE, such as 500G (default: the destination\'s free space; 0 turns it off)' -r
@@ -793,6 +839,7 @@ complete -c xc -n "__fish_xc_using_subcommand x" -l warnings-file -d 'Write ever
 complete -c xc -n "__fish_xc_using_subcommand x" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand x" -l dry-run -d 'Show what would be written, replaced, skipped or refused, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand x" -l here -d 'Extract into the current directory, the same as -C '
 complete -c xc -n "__fish_xc_using_subcommand x" -l overwrite -d 'Replace existing files when they conflict with archive members'
 complete -c xc -n "__fish_xc_using_subcommand x" -l skip-existing -d 'Keep existing files and continue extracting other members'
@@ -800,9 +847,15 @@ complete -c xc -n "__fish_xc_using_subcommand x" -l keep-newer -d 'Replace an ex
 complete -c xc -n "__fish_xc_using_subcommand x" -l rename -d 'Keep both versions, naming the incoming file like a (2).txt'
 complete -c xc -n "__fish_xc_using_subcommand x" -l backup -d 'Replace existing files after saving them under a name like a.txt~'
 complete -c xc -n "__fish_xc_using_subcommand x" -l skip-identical -d 'Leave byte-for-byte identical files untouched, regardless of policy'
+complete -c xc -n "__fish_xc_using_subcommand x" -l keep-partial -d 'After an error or Ctrl-C, keep what was extracted instead of undoing it'
+complete -c xc -n "__fish_xc_using_subcommand x" -l salvage -d 'Extract what can be read of a damaged archive, and name what is lost'
+complete -c xc -n "__fish_xc_using_subcommand x" -l keep -d 'Keep an archive given by its URL, in the current folder'
 complete -c xc -n "__fish_xc_using_subcommand x" -l no-verify -d 'Skip digest checks against a detached or embedded manifest'
+complete -c xc -n "__fish_xc_using_subcommand x" -l no-sandbox -d 'Do not limit what xc can reach while it extracts. See docs/security.md'
 complete -c xc -n "__fish_xc_using_subcommand x" -l keep-mac-metadata -d 'Keep AppleDouble and Finder metadata when unpacking ZIPs'
 complete -c xc -n "__fish_xc_using_subcommand x" -l no-input -d 'Never prompt for a conflict, even on a terminal'
+complete -c xc -n "__fish_xc_using_subcommand x" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand x" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand x" -l re-root -d 'Drop the parent of each selected member or subtree'
 complete -c xc -n "__fish_xc_using_subcommand x" -l no-limits -d 'Turn off every limit against archive bombs. Only for archives you trust'
 complete -c xc -n "__fish_xc_using_subcommand x" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
@@ -857,6 +910,8 @@ complete -c xc -n "__fish_xc_using_subcommand decompress" -l strict -d 'Fail if 
 complete -c xc -n "__fish_xc_using_subcommand decompress" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand decompress" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand test" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand test" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand test" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand test" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand test" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand test" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
@@ -870,12 +925,16 @@ complete -c xc -n "__fish_xc_using_subcommand test" -l warnings-file -d 'Write e
 complete -c xc -n "__fish_xc_using_subcommand test" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand test" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand test" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand test" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand test" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand test" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand test" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand test" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand t" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand t" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand t" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand t" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
 complete -c xc -n "__fish_xc_using_subcommand t" -l password-fd -d 'Read the password from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand t" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
@@ -889,6 +948,8 @@ complete -c xc -n "__fish_xc_using_subcommand t" -l warnings-file -d 'Write ever
 complete -c xc -n "__fish_xc_using_subcommand t" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
 never\t''"
+complete -c xc -n "__fish_xc_using_subcommand t" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand t" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
 complete -c xc -n "__fish_xc_using_subcommand t" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand t" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand t" -l strict -d 'Fail if the operation encounters any warnings'

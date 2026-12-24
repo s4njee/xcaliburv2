@@ -117,7 +117,12 @@ impl Job {
     }
 }
 
+/// The system's Trash. The tests set `XCAL_XDU_TRASH` to a data folder of their own: on the Mac
+/// the system's Trash does not follow `$HOME`.
 fn trash() -> Result<Trash> {
+    if let Some(own) = std::env::var_os("XCAL_XDU_TRASH").filter(|dir| !dir.is_empty()) {
+        return Ok(Trash::new(Path::new(&own)));
+    }
     let home = x_config::data_home_in(&x_config::process_env).context("$HOME is not set")?;
     Ok(Trash::system(&home))
 }

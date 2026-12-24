@@ -29,6 +29,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod cpus;
+#[cfg(feature = "leases")]
+pub mod leases;
 pub mod ssh;
 pub mod stats;
 pub mod telemetry;

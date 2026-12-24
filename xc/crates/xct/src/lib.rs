@@ -4099,6 +4099,7 @@ fn read_archive(
         filters::with_reader(options, archive, options.filter.as_ref(), seek, |input| {
             labels::guard_read(options, input, |input| {
                 let settings = tarball::ReadOptions {
+                    resync: None,
                     ignore_zeros: options.ignore_zeros,
                     pax: Some(&options.metadata.pax),
                     guard_label: options.label.is_some(),

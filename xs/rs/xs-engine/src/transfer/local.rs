@@ -58,7 +58,8 @@ pub(super) fn copy(
         return Err(Failed::Source(io::Error::other("not a regular file any more")));
     }
     let failed = |error| Failed::Write(write_error(final_path, error));
-    let dir = opts.temp_dir.as_deref().or(final_path.parent()).filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir =
+        opts.temp_dir.as_deref().or(final_path.parent()).filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
     let kept_at = partial_path(opts, final_path);
     let keep_at = kept_at.as_deref().unwrap_or(final_path);
@@ -152,7 +153,11 @@ pub(super) fn clone(from: &File, _metadata: &fs::Metadata, _temp: &Path, file: &
     use std::os::fd::AsRawFd;
     // SAFETY: both descriptors are open, and FICLONE takes the source's as its argument.
     let code = unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) };
-    if code == 0 { file.try_clone().map(Some) } else { Ok(None) }
+    if code == 0 {
+        file.try_clone().map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 /// A clone on APFS is a new file, with the source's mode, flags and extended attributes: they

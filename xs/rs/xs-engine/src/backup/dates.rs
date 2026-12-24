@@ -61,7 +61,9 @@ impl Keep {
             let period = PERIODS.iter().find(|period| **period == name.trim());
             let count = count.trim().parse::<usize>().ok().filter(|count| *count > 0);
             let (Some(period), Some(count)) = (period, count) else {
-                return Err(format!("--keep={text}: write it as daily=7,weekly=4,monthly=12 (also last, hourly and yearly), each at least 1"));
+                return Err(format!(
+                    "--keep={text}: write it as daily=7,weekly=4,monthly=12 (also last, hourly and yearly), each at least 1"
+                ));
             };
             if rules.iter().any(|(known, _)| known == period) {
                 return Err(format!("--keep={text}: {period} is there twice"));
@@ -109,7 +111,17 @@ mod tests {
     #[test]
     fn names_are_recognised_exactly() {
         assert!(is_name(&name_at(1_766_000_000)), "{}", name_at(1_766_000_000));
-        for other in ["latest", "2026-12-22", "2026-12-22T19-05-3", "2026-12-22T19-05-333", "2026-13-22T19-05-33", "2026-12-22T24-05-33", "2026-12-22 19:05:33", "2026-12-2éT19-05-3", ""] {
+        for other in [
+            "latest",
+            "2026-12-22",
+            "2026-12-22T19-05-3",
+            "2026-12-22T19-05-333",
+            "2026-13-22T19-05-33",
+            "2026-12-22T24-05-33",
+            "2026-12-22 19:05:33",
+            "2026-12-2éT19-05-3",
+            "",
+        ] {
             assert!(!is_name(other), "{other}");
         }
     }
@@ -141,7 +153,11 @@ mod tests {
     fn each_period_keeps_its_last_backup() {
         // 2026-12-20 is a Sunday and 2026-12-21 a Monday.
         let names = [
-            "2025-12-31T10-00-00", "2026-11-30T10-00-00", "2026-12-20T10-00-00", "2026-12-21T09-00-00", "2026-12-21T18-00-00",
+            "2025-12-31T10-00-00",
+            "2026-11-30T10-00-00",
+            "2026-12-20T10-00-00",
+            "2026-12-21T09-00-00",
+            "2026-12-21T18-00-00",
             "2026-12-22T10-00-00",
         ];
         assert_eq!(kept("daily=2", &names), [names[4], names[5]]);

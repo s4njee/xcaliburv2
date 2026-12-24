@@ -107,7 +107,12 @@ async fn files_are_listed_and_read() {
     assert_eq!(file.entry(), &entry);
     let whole = content(3_000_000);
     // Several reads at once, over the borders of the frames and past the end.
-    let (a, b, c, d) = tokio::join!(file.read_at(0, 2_500_000), file.read_at(1_048_570, 20), file.read_at(2_999_990, 100), file.read_at(5_000_000, 10));
+    let (a, b, c, d) = tokio::join!(
+        file.read_at(0, 2_500_000),
+        file.read_at(1_048_570, 20),
+        file.read_at(2_999_990, 100),
+        file.read_at(5_000_000, 10)
+    );
     assert!(a.unwrap() == whole[..2_500_000] && b.unwrap() == whole[1_048_570..1_048_590]);
     assert!(c.unwrap() == whole[2_999_990..] && d.unwrap().is_empty());
     // Another file under its name is not the one that is open.
@@ -120,7 +125,12 @@ async fn files_are_listed_and_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_tree_comes_in_one_listing() {
     let lab = Lab::new().await;
-    let mut wanted = BTreeMap::from([("note".to_string(), Kind::File), ("show".into(), Kind::Folder), ("show/season 1".into(), Kind::Folder), ("show/season 1/e1.mkv".into(), Kind::File)]);
+    let mut wanted = BTreeMap::from([
+        ("note".to_string(), Kind::File),
+        ("show".into(), Kind::Folder),
+        ("show/season 1".into(), Kind::Folder),
+        ("show/season 1/e1.mkv".into(), Kind::File),
+    ]);
     for folder in 0..40 {
         fs::create_dir(lab.tv(&format!("f{folder}"))).unwrap();
         wanted.insert(format!("f{folder}"), Kind::Folder);
@@ -147,7 +157,9 @@ async fn a_whole_tree_comes_in_one_listing() {
     if fs::read_dir(lab.tv("f1")).is_err() {
         let mut listing = client.list("tv", "", true).await.unwrap();
         assert_eq!(listing.all().await.unwrap().len(), count - 20);
-        assert!(listing.unreadable.len() == 1 && listing.unreadable[0].0 == b"f1" && listing.unreadable[0].1.code == Code::Denied);
+        assert!(
+            listing.unreadable.len() == 1 && listing.unreadable[0].0 == b"f1" && listing.unreadable[0].1.code == Code::Denied
+        );
     }
     fs::set_permissions(lab.tv("f1"), fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -164,13 +176,28 @@ async fn nothing_leads_out_of_a_root() {
     symlink("show/season 1", lab.tv("season")).unwrap();
     symlink("../note", lab.tv("show/note")).unwrap();
     let client = lab.connect().await;
-    for path in ["../secret/key", "show/../../secret/key", "/etc/passwd", "absolute/key", "relative", "show/winding/key", "absolute"] {
-        for code in [client.stat("tv", path).await.unwrap_err(), client.open("tv", path).await.unwrap_err(), client.list("tv", path, true).await.unwrap().all().await.unwrap_err()] {
+    for path in
+        ["../secret/key", "show/../../secret/key", "/etc/passwd", "absolute/key", "relative", "show/winding/key", "absolute"]
+    {
+        for code in [
+            client.stat("tv", path).await.unwrap_err(),
+            client.open("tv", path).await.unwrap_err(),
+            client.list("tv", path, true).await.unwrap().all().await.unwrap_err(),
+        ] {
             assert!(code.code == Code::Outside && code.is_refusal(), "{path}: {code:?}");
         }
     }
     // Neither do names that do not exist, a root for others, and what is no file.
-    for (root, path, code) in [("tv", "gone", Code::NotFound), ("tv", "note/x", Code::NotFound), ("tv", "loop", Code::NotFound), ("tv", "show", Code::WrongKind), ("tv", "", Code::WrongKind), ("tv", "a\0b", Code::BadRequest), ("secret", "key", Code::NoRoot), ("none", "", Code::NoRoot)] {
+    for (root, path, code) in [
+        ("tv", "gone", Code::NotFound),
+        ("tv", "note/x", Code::NotFound),
+        ("tv", "loop", Code::NotFound),
+        ("tv", "show", Code::WrongKind),
+        ("tv", "", Code::WrongKind),
+        ("tv", "a\0b", Code::BadRequest),
+        ("secret", "key", Code::NoRoot),
+        ("none", "", Code::NoRoot),
+    ] {
         assert_eq!(client.open(root, path).await.unwrap_err().code, code, "{root} {path:?}");
     }
     assert_eq!(client.open("tv", "season/e1.mkv").await.unwrap().read_at(0, 9).await.unwrap(), content(9));
@@ -230,7 +257,11 @@ async fn strangers_and_old_servers_are_told_apart() {
 
     let old = endpoint(b"xs-helper/5").await;
     let accepting = old.clone();
-    tokio::spawn(async move { while let Some(incoming) = accepting.accept().await { let _ = incoming.await; } });
+    tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            let _ = incoming.await;
+        }
+    });
     let address = old.bound_sockets().into_iter().fold(EndpointAddr::from(old.id()), EndpointAddr::with_ip_addr);
     let started = Instant::now();
     let error = Client::connect(&lab.client, address).await.unwrap_err();

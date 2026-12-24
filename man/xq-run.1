@@ -1,0 +1,50 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-RUN 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-run \- Queue the jobs that a workflow file declares, as one batch
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq run\fR [\fB\-n\fR|\fB\-\-name\fR] [\fB\-\-queue\-host\fR] [\fB\-\-profile\fR] [\fB\-\-dry\-run\fR] [\fB\-w\fR|\fB\-\-wait\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFILE\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Queue the jobs that a workflow file declares, as one batch
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-n\fR, \fB\-\-name\fR \fI<NAME>\fR
+The batch\*(Aqs name (default: the file\*(Aqs)
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-\-profile\fR \fI<NAME>\fR
+Put [profile.NAME]\*(Aqs changes on top
+.TP
+\fB\-\-dry\-run\fR
+Only check the file, and print the jobs in the order they depend on one another
+.TP
+\fB\-w\fR, \fB\-\-wait\fR
+Wait for all of it, and exit 1 if a job did not succeed
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIFILE\fR>
+The workflow: jobs in [jobs.NAME] tables, as in a project\*(Aqs xq.toml
+.SH "SEE ALSO"
+.BR xq (1)

@@ -23,25 +23,58 @@ fn one(payload: &[u8]) -> Result<(), DecodeError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Config {
     DeltaSeed(std::num::NonZeroU64),
-    Io { bwlimit: u64, timeout: u64 },
-    Compress { explicit_level: bool, skip_compress: Vec<u8> },
+    Io {
+        bwlimit: u64,
+        timeout: u64,
+    },
+    Compress {
+        explicit_level: bool,
+        skip_compress: Vec<u8>,
+    },
     Xattr(u8),
     Acl,
-    Chown { user: Vec<u8>, group: Vec<u8> },
+    Chown {
+        user: Vec<u8>,
+        group: Vec<u8>,
+    },
     Sparse,
-    LinkDest { dirs: Vec<Vec<u8>> },
+    LinkDest {
+        dirs: Vec<Vec<u8>>,
+    },
     Relative,
-    Files { mode: u8, from0: bool, path: Vec<u8> },
-    Filter { cvs: Option<bool>, rules: Vec<Vec<u8>> },
+    Files {
+        mode: u8,
+        from0: bool,
+        path: Vec<u8>,
+    },
+    Filter {
+        cvs: Option<bool>,
+        rules: Vec<Vec<u8>>,
+    },
     Delete,
     Prune,
-    Output { attrs: bool, unchanged: bool, mkpath: bool, delete_before: bool },
+    Output {
+        attrs: bool,
+        unchanged: bool,
+        mkpath: bool,
+        delete_before: bool,
+    },
     /// `--max-delete=N%`, in hundredths of a percent, and whether to refuse a destination
     /// unrelated to the source (`xs mirror`).
-    DeleteGuard { share: Option<u32>, unrelated: bool },
+    DeleteGuard {
+        share: Option<u32>,
+        unrelated: bool,
+    },
     /// The client's word of `extended` feature bits, `--memory` with `extended::MEMORY`, and
     /// which run it is with `extended::TRASH` or `VERIFY`.
-    Extended { word: u64, memory: Option<u64>, age: Option<(i64, i64)>, block: Option<u64>, maps: Option<(Vec<u8>, Vec<u8>)>, run: Option<Vec<u8>> },
+    Extended {
+        word: u64,
+        memory: Option<u64>,
+        age: Option<(i64, i64)>,
+        block: Option<u64>,
+        maps: Option<(Vec<u8>, Vec<u8>)>,
+        run: Option<Vec<u8>>,
+    },
 }
 
 impl Config {
@@ -124,8 +157,7 @@ impl Config {
         let config = match kind {
             frame_type::DELTA_SEED => {
                 let bytes = payload.try_into().map_err(|_| bad("malformed delta checksum seed"))?;
-                let seed = std::num::NonZeroU64::new(u64::from_le_bytes(bytes))
-                    .ok_or_else(|| bad("zero delta checksum seed"))?;
+                let seed = std::num::NonZeroU64::new(u64::from_le_bytes(bytes)).ok_or_else(|| bad("zero delta checksum seed"))?;
                 if features & feature::DELTA == 0 {
                     return Err(bad("delta checksum seed requires delta support"));
                 }
@@ -362,10 +394,33 @@ mod tests {
         case!(Config::DeleteGuard { share: None, unrelated: true }, 73, [0, 1]);
         case!(Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None }, 74, [3]);
         case!(Config::Extended { word: 16, memory: Some(64), age: None, block: None, maps: None, run: None }, 74, [16, 64]);
-        case!(Config::Extended { word: 1 << 11, memory: None, age: Some((-1, 2)), block: None, maps: None, run: None }, 74, [128, 16, 1, 4]);
-        case!(Config::Extended { word: 1 << 14, memory: None, age: None, block: None, maps: Some((b"a:b".to_vec(), vec![])), run: None }, 74, [128, 128, 1, 3, b'a', b':', b'b', 0]);
-        case!(Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None }, 74, [128, 32, 128, 32]);
-        case!(Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1 a".to_vec()) }, 74, [128, 128, 4, 3, b'1', b' ', b'a']);
+        case!(
+            Config::Extended { word: 1 << 11, memory: None, age: Some((-1, 2)), block: None, maps: None, run: None },
+            74,
+            [128, 16, 1, 4]
+        );
+        case!(
+            Config::Extended {
+                word: 1 << 14,
+                memory: None,
+                age: None,
+                block: None,
+                maps: Some((b"a:b".to_vec(), vec![])),
+                run: None
+            },
+            74,
+            [128, 128, 1, 3, b'a', b':', b'b', 0]
+        );
+        case!(
+            Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None },
+            74,
+            [128, 32, 128, 32]
+        );
+        case!(
+            Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1 a".to_vec()) },
+            74,
+            [128, 128, 4, 3, b'1', b' ', b'a']
+        );
         assert!(Config::decode(74, &[128, 128, 4], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[16], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[3, 64], feature::EXTENDED).is_err());

@@ -1139,7 +1139,7 @@ impl Browser {
             let (question, detail) = match card.operation {
                 JobOperation::Extract => (
                     "Stop extracting?",
-                    "Files already extracted may remain in the destination.",
+                    "Files already extracted are removed again where the disk allows it.",
                 ),
                 JobOperation::Decompress => ("Stop decompressing?", "The original will be kept."),
                 JobOperation::Create => {

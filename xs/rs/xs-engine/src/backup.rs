@@ -89,8 +89,16 @@ pub(crate) fn parse(command: &str, args: &[OsString]) -> Result<Cli, Failure> {
     crate::transport::load_pq_defaults(&mut parsed).map_err(|error| usage(error.to_string()))?;
     for path in &parsed.paths {
         let spec = cli::parse_remote(path);
-        if cli::object_url(path) || cli::daemon_address(path) || crate::download::has_url(std::slice::from_ref(path)) || spec.iroh || spec.xsh {
-            return Err(usage(format!("{command} works with folders here and over ssh (HOST:PATH), not {}", path.to_string_lossy())));
+        if cli::object_url(path)
+            || cli::daemon_address(path)
+            || crate::download::has_url(std::slice::from_ref(path))
+            || spec.iroh
+            || spec.xsh
+        {
+            return Err(usage(format!(
+                "{command} works with folders here and over ssh (HOST:PATH), not {}",
+                path.to_string_lossy()
+            )));
         }
     }
     Ok(parsed)
@@ -181,7 +189,10 @@ impl Keeper {
         Err(match code {
             255 => (255, format!("cannot connect to {}", keeper.place)),
             127 => (127, format!("xs is not installed on {0}; `xs --install {0}` puts it there", keeper.place)),
-            _ => (code.max(1), format!("the xs on {0} is too old for {1}; `xs --install {0}` updates it", keeper.place, kind.purpose)),
+            _ => (
+                code.max(1),
+                format!("the xs on {0} is too old for {1}; `xs --install {0}` updates it", keeper.place, kind.purpose),
+            ),
         })
     }
 
@@ -245,11 +256,17 @@ fn answer<'a>(answers: &'a [(String, Vec<u8>)], word: &str) -> &'a [u8] {
 fn refuse(cli: &Cli) -> Result<(), Failure> {
     let options = &cli.options;
     let refused = [
-        (cli.server || cli.install.is_some() || cli.upgrade || options.list_only || cli.version, "makes a copy: xs backup [options] SRC... DST"),
+        (
+            cli.server || cli.install.is_some() || cli.upgrade || options.list_only || cli.version,
+            "makes a copy: xs backup [options] SRC... DST",
+        ),
         (cli.watch, "does not work with --watch; xt can run it on a schedule"),
         (crate::after::asked(cli), "does not work with --then, --snapshot-dest, --notify or --remote-sudo"),
         (options.alt_dest != 0, "chooses what to link to by itself, without --link-dest, --compare-dest or --copy-dest"),
-        (options.inplace || options.append != 0 || options.write_devices, "does not work with --inplace, --append or --write-devices"),
+        (
+            options.inplace || options.append != 0 || options.write_devices,
+            "does not work with --inplace, --append or --write-devices",
+        ),
         (options.del, "needs no --delete: each backup is a new folder"),
         (cli.trash, "needs no --trash: each backup is a new folder"),
         (options.backup, "needs no -b: each backup is a new folder"),
@@ -291,8 +308,10 @@ fn leave_out(cli: &Cli, sources: &[OsString], root: &Path) -> Result<Vec<OsStrin
         }
         let bytes = source.as_bytes();
         // `SRC/`, `.` and `..` copy what is in the folder; `SRC` the folder too.
-        let contents = bytes.ends_with(b"/") || bytes.ends_with(b"/.") || Path::new(source).file_name().is_none() || bytes == b".";
-        let name = if contents { Vec::new() } else { [b"/", Path::new(source).file_name().unwrap_or_default().as_bytes()].concat() };
+        let contents =
+            bytes.ends_with(b"/") || bytes.ends_with(b"/.") || Path::new(source).file_name().is_none() || bytes == b".";
+        let name =
+            if contents { Vec::new() } else { [b"/", Path::new(source).file_name().unwrap_or_default().as_bytes()].concat() };
         args.push(join(&[b"--exclude=", &literal(&[&name[..], b"/", rest.as_os_str().as_bytes()].concat()), b"/"]));
     }
     Ok(args)
@@ -302,7 +321,9 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
     // Parsed as a run will parse it, so that what is wrong is said before anything is made.
     let cli = parse("backup", args)?;
     let Some((dest, sources)) = cli.paths.split_last().filter(|(_, sources)| !sources.is_empty()) else {
-        return Err(usage("backup needs what to back up and where to: xs backup [options] SRC... DST (a folder called backup is ./backup)"));
+        return Err(usage(
+            "backup needs what to back up and where to: xs backup [options] SRC... DST (a folder called backup is ./backup)",
+        ));
     };
     refuse(&cli)?;
     let spec = cli::parse_remote(dest);
@@ -319,7 +340,8 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
     // Two backups can start within a second of each other.
     let names: Vec<OsString> = (0..10).map(|later| dates::name_at(now + later).into()).collect();
     crate::signals::reconnecting();
-    let mut keeper = Keeper::open(&FAR_END, &cli, dest, if dry_run { "peek" } else { "start" }, if dry_run { &[] } else { &names })?;
+    let mut keeper =
+        Keeper::open(&FAR_END, &cli, dest, if dry_run { "peek" } else { "start" }, if dry_run { &[] } else { &names })?;
     let answers = keeper.answers()?;
     let root = answer(&answers, "root");
     let name = if dry_run { names[0].as_bytes().to_vec() } else { answer(&answers, "name").to_vec() };
@@ -347,7 +369,11 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
     // 24: files went away while they were being copied, as they do in a folder in use.
     if !matches!(code, 0 | 24) {
         keeper.end();
-        let why = if code == 23 { "some files could not be copied (exclude them if they need not be)" } else { "the copy did not finish" };
+        let why = if code == 23 {
+            "some files could not be copied (exclude them if they need not be)"
+        } else {
+            "the copy did not finish"
+        };
         return Err((code, format!("no backup was made: {why}. Run it again to go on from what was copied")));
     }
     if !keeper.done()? {
@@ -355,7 +381,13 @@ fn make(args: &[OsString]) -> Result<i32, Failure> {
         keeper.end();
         keeper = Keeper::open(&FAR_END, &cli, dest, "finish", &[OsStr::from_bytes(&name).to_owned()])?;
         if !keeper.saved()? {
-            return Err((12, format!("lost the connection to {} before the backup was complete. Run it again to go on from what was copied", keeper.place)));
+            return Err((
+                12,
+                format!(
+                    "lost the connection to {} before the backup was complete. Run it again to go on from what was copied",
+                    keeper.place
+                ),
+            ));
         }
     }
     if !quiet {
@@ -390,7 +422,8 @@ fn print(mut keeper: Keeper) -> Result<i32, Failure> {
 
 fn prune(args: &[OsString]) -> Result<i32, Failure> {
     let mut args = args.to_vec();
-    let keep = text(take(&mut args, "--keep")?.ok_or_else(|| usage("prune needs --keep, such as --keep=daily=7,weekly=4,monthly=12"))?)?;
+    let keep =
+        text(take(&mut args, "--keep")?.ok_or_else(|| usage("prune needs --keep, such as --keep=daily=7,weekly=4,monthly=12"))?)?;
     dates::Keep::parse(&keep).map_err(usage)?;
     let before = args.len();
     args.retain(|arg| arg != "--yes");
@@ -415,7 +448,9 @@ fn restore(args: &[OsString]) -> Result<i32, Failure> {
     let cli = parse("backup", &args)?;
     refuse(&cli)?;
     let [dest, path] = &cli.paths[..] else {
-        return Err(usage("usage: xs backup restore [--from=DATE] --to=DIR DST PATH (PATH as it is inside a backup, . for all of it)"));
+        return Err(usage(
+            "usage: xs backup restore [--from=DATE] --to=DIR DST PATH (PATH as it is inside a backup, . for all of it)",
+        ));
     };
     if cli::parse_remote(&to).remote {
         return Err(usage("restore copies to this computer: --to is a folder here"));

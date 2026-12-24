@@ -42,6 +42,7 @@ fn request(archive: &Path, destination: &Path, selection: Vec<MemberSelector>) -
         },
         selection,
         re_root: false,
+        matching: Default::default(),
     }
 }
 

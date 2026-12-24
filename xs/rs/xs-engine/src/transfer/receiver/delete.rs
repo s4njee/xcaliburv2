@@ -49,7 +49,9 @@ pub(super) fn note_extras<'l>(
             continue;
         }
         let rel = scan::join_rel(rel, name);
-        if filters.protected(&rel, is_dir, r.opts.delete_excluded, false) {
+        // --delete-after goes by the merge files the transfer brings: asked in `run`.
+        let later = r.opts.delete_after && r.opts.filters.is_local();
+        if !later && filters.protected(&rel, is_dir, r.opts.delete_excluded, false) {
             continue;
         }
         let path = dir.join(std::ffi::OsStr::from_bytes(name));
@@ -70,6 +72,15 @@ pub(super) fn run(r: &Receiving, sender_failed: bool) {
     if sender_failed && !r.opts.ignore_errors {
         crate::progress::eprint("xs: IO error encountered -- skipping file deletion");
         return;
+    }
+    if r.opts.delete_after && r.opts.filters.is_local() {
+        r.rules.lock().unwrap().clear();
+        // Asked of every one before any goes: a merge file may be among them.
+        candidates.retain(|(candidate, _)| {
+            let above = candidate.rel.iter().rposition(|&byte| byte == b'/').map_or(&b""[..], |at| &candidate.rel[..at]);
+            let folder = candidate.path.parent().unwrap_or(Path::new("."));
+            !r.rules_in(folder, above).protected(&candidate.rel, candidate.is_dir, r.opts.delete_excluded, false)
+        });
     }
     if let Some(share) = r.opts.max_delete_share {
         if !within_share(r, &candidates, share) {
@@ -126,16 +137,21 @@ impl Receiving<'_> {
             return found.clone();
         }
         let inside = |filters: &FilterList| {
-            if filters.has_merges() { filters.in_directory(path, rel, true) } else { filters.clone() }
+            if filters.is_local() {
+                filters.in_directory(path, rel, true)
+            } else {
+                filters.clone()
+            }
         };
         let own = Arc::new(match (rel, path.parent()) {
+            (b"" | b".", _) if !self.root_sent.load(Ordering::Relaxed) => self.opts.filters.at(path),
             (b"" | b".", _) | (_, None) => inside(&self.opts.filters),
             (_, Some(parent)) => {
                 let above = rel.iter().rposition(|&byte| byte == b'/').map_or(&b""[..], |at| &rel[..at]);
                 inside(&self.rules_in(parent, above))
             }
         });
-        if own.has_merges() {
+        if own.is_local() {
             self.rules.lock().unwrap().entry(rel.to_vec()).or_insert(own).clone()
         } else {
             own
@@ -181,6 +197,70 @@ fn permit(r: &Receiving, limited: bool) -> bool {
     false
 }
 
+/// What a folder that is to go is now, for `--trash`.
+fn had_before(opts: &Options, path: &Path) -> Option<Had> {
+    opts.trash.as_ref().filter(|_| !opts.dry_run).and_then(|_| path.symlink_metadata().ok()).map(|meta| Had::from(&meta))
+}
+
+/// Empty and remove a folder that is in the way of something else (`--force`, `--delete`). What
+/// is in it counts for `--max-delete` and is reported, and the folder itself is not, as rsync's.
+pub(super) fn clear_folder(r: &Receiving, path: &Path, rel: &[u8]) -> bool {
+    let had = had_before(r.opts, path);
+    remove_contents(r, path, rel, true, true) && (r.opts.dry_run || remove_folder(r.opts, path, had).is_ok())
+}
+
+/// Remove everything in a folder that no rule protects. False when something stayed.
+fn remove_contents(r: &Receiving, path: &Path, rel: &[u8], limited: bool, report: bool) -> bool {
+    let opts = r.opts;
+    let filters = r.rules_in(path, rel);
+    // As rsync, a folder this user may not empty is opened up first.
+    let mut opened = None;
+    if !opts.dry_run {
+        let mode = path.symlink_metadata().map_or(0o700, |meta| meta.permissions().mode() & 0o7777);
+        if mode & 0o200 == 0 && fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200)).is_ok() {
+            opened = Some(mode);
+        }
+    }
+    let mut children = match list(path) {
+        Err(error) if !opts.dry_run && error.kind() == io::ErrorKind::PermissionDenied => {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+            list(path)
+        }
+        other => other,
+    };
+    if let Err(error) = &children {
+        if !(opts.dry_run && error.kind() == io::ErrorKind::NotFound) {
+            r.file_failed(
+                path,
+                Some(error),
+                &format!("delete_file: opendir \"{}\" failed: {}", path.display(), crate::errors::describe(error)),
+            );
+            return false;
+        }
+        children = Ok(Vec::new());
+    }
+    let mut ok = true;
+    for (name, child_is_dir) in children.unwrap().into_iter().rev() {
+        let child_rel = scan::join_rel(rel, &name);
+        if filters.protected(&child_rel, child_is_dir, opts.delete_excluded, true) {
+            if ok {
+                crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
+            }
+            ok = false;
+            continue;
+        }
+        let child = path.join(std::ffi::OsStr::from_bytes(&name));
+        if !remove_tree(r, &child, child_is_dir, &child_rel, limited, report) {
+            ok = false;
+        }
+    }
+    // It stays, so it stays as it was.
+    if let Some(mode) = opened.filter(|_| !ok) {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    ok
+}
+
 /// Remove `path` and, for a directory, everything in it that no rule protects; `report`
 /// emits `*deleting` for each entry removed. False when something stayed. A dry run removes
 /// nothing but reports and counts what it would.
@@ -191,37 +271,8 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
     let opts = r.opts;
     if is_dir {
         // As it is before what is in it goes, for --trash.
-        let had = opts.trash.as_ref().filter(|_| !opts.dry_run).and_then(|_| path.symlink_metadata().ok()).map(|meta| Had::from(&meta));
-        let filters = r.rules_in(path, rel);
-        let mut children = match list(path) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-                list(path)
-            }
-            other => other,
-        };
-        if let Err(error) = &children {
-            if !(opts.dry_run && error.kind() == io::ErrorKind::NotFound) {
-                r.file_failed(path, Some(error), &format!("delete_file: opendir \"{}\" failed: {}", path.display(), crate::errors::describe(error)));
-                return false;
-            }
-            children = Ok(Vec::new());
-        }
-        let mut ok = true;
-        for (name, child_is_dir) in children.unwrap().into_iter().rev() {
-            let child_rel = scan::join_rel(rel, &name);
-            if filters.protected(&child_rel, child_is_dir, opts.delete_excluded, true) {
-                if ok {
-                    crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
-                }
-                ok = false;
-                continue;
-            }
-            if !remove_tree(r, &path.join(std::ffi::OsStr::from_bytes(&name)), child_is_dir, &child_rel, limited, report) {
-                ok = false;
-            }
-        }
-        if !ok || !permit(r, limited) {
+        let had = had_before(opts, path);
+        if !remove_contents(r, path, rel, limited, report) || !permit(r, limited) {
             return false;
         }
         if !opts.dry_run {
@@ -231,14 +282,22 @@ pub(super) fn remove_tree(r: &Receiving, path: &Path, is_dir: bool, rel: &[u8], 
                     crate::progress::eprint(&format!("xs: cannot delete non-empty directory: {}", String::from_utf8_lossy(rel)));
                     return false;
                 }
-                r.file_failed(path, Some(&error), &format!("delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
+                r.file_failed(
+                    path,
+                    Some(&error),
+                    &format!("delete_file: rmdir \"{}\" failed: {}", path.display(), crate::errors::describe(&error)),
+                );
                 return false;
             }
         }
     } else if !opts.dry_run {
         if let Err(error) = crate::transfer::file::remove_or_keep(opts, path) {
             if error.kind() != io::ErrorKind::NotFound {
-                r.file_failed(path, Some(&error), &format!("delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)));
+                r.file_failed(
+                    path,
+                    Some(&error),
+                    &format!("delete_file: unlink \"{}\" failed: {}", path.display(), crate::errors::describe(&error)),
+                );
                 return false;
             }
         }

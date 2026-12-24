@@ -32,7 +32,11 @@ const AES_FIRST: &str =
 
 /// `feature::AES_HARDWARE` when this machine has AES instructions, for HELLO.
 pub fn feature_bit() -> u64 {
-    if local_has_aes() { feature::AES_HARDWARE } else { 0 }
+    if local_has_aes() {
+        feature::AES_HARDWARE
+    } else {
+        0
+    }
 }
 
 fn cache_file() -> Option<PathBuf> {

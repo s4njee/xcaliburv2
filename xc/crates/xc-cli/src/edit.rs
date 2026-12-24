@@ -24,12 +24,8 @@ pub(crate) struct Options {
     /// Ignore case when matching member names.
     #[arg(short = 'i', long)]
     ignore_case: bool,
-    /// Exclude members matching this glob (repeatable).
-    #[arg(long, value_name = "GLOB")]
-    exclude: Vec<String>,
-    /// Read excludes from a newline-delimited file.
-    #[arg(long, value_name = "FILE")]
-    exclude_from: Vec<PathBuf>,
+    #[command(flatten)]
+    exclude: crate::select::Exclude,
 }
 pub enum Edit {
     Add(Vec<PathBuf>),
@@ -90,9 +86,6 @@ impl Pattern {
         path.ancestors().any(|prefix| self.matches(prefix))
     }
 }
-fn excluded(excludes: &[Pattern], path: &Path) -> bool {
-    excludes.iter().any(|p| p.includes(path))
-}
 fn moved(path: &Path, map: &HashMap<PathBuf, PathBuf>) -> Option<PathBuf> {
     for prefix in path.ancestors() {
         if let Some(to) = map.get(prefix) {
@@ -123,19 +116,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
         return Err(Error::unsupported_format("editing supports tar, ZIP and 7z").into());
     }
     target.check_create(None)?;
-    let mut excludes = opts.exclude;
-    for exclusions in opts.exclude_from {
-        excludes.extend(
-            fs::read_to_string(exclusions)?
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned),
-        );
-    }
-    let excludes = excludes
-        .iter()
-        .map(|s| Pattern::new(s, opts.ignore_case))
-        .collect::<CoreResult<Vec<_>>>()?;
+    let excludes = opts.exclude.resolve(opts.ignore_case)?;
     let paths = index
         .entries()
         .map(|item| {
@@ -168,7 +149,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     progress: &Default::default(),
                 },
                 |member| {
-                    Ok(if excluded(&excludes, member.path) {
+                    Ok(if excludes.has(member.path) {
                         WalkDecision::Skip
                     } else {
                         WalkDecision::Include
@@ -199,7 +180,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                 let pattern = Pattern::new(selector, opts.ignore_case)?;
                 let matching: Vec<_> = paths
                     .iter()
-                    .filter(|path| pattern.includes(path) && !excluded(&excludes, path))
+                    .filter(|path| pattern.includes(path) && !excludes.has(path))
                     .cloned()
                     .collect();
                 if matching.is_empty() {
@@ -222,7 +203,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
             }
             let roots: BTreeSet<_> = paths
                 .iter()
-                .filter(|path| !excluded(&excludes, path))
+                .filter(|path| !excludes.has(path))
                 .filter_map(|path| {
                     path.ancestors()
                         .filter(|part| pattern.matches(part))
@@ -258,7 +239,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
             }
             let mut used = HashSet::new();
             for path in &paths {
-                let new = (!excluded(&excludes, path))
+                let new = (!excludes.has(path))
                     .then(|| moved(path, &renames))
                     .flatten();
                 if !used.insert(new.as_ref().unwrap_or(path).clone()) {

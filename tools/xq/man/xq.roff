@@ -67,6 +67,53 @@ the machine is free, and reserve it. On Linux each job has a cgroup of its own, 
 systemd. Without one, and on macOS, \fB\-\-cpu\fR, \fB\-\-io\-weight\fR and \fB\-\-pids\-max\fR do
 nothing, which the job's log says, and \fB\-\-mem\fR is checked four times a second.
 \fBxq stats\fR sums what jobs cost.
+.SH "TIMERS, WINDOWS AND CONDITIONS"
+.B \-\-every
+and
+.B \-\-cron
+make a timer, which queues a new job each time it is due;
+.B xq timers
+lists them. Cron expressions have five fields: minute, hour, day of the month, month, day of the
+week.
+.PP
+A job with
+.B \-\-window
+starts only in those hours, and one with
+.B \-\-when
+once all of its conditions hold: power, idle:TIME, load<N, free:FOLDER>SIZE, exists:PATH, host:NAME,
+cool or cool:DEGREES.
+.SH BATCHES
+.BR "xq run" ,
+.B \-\-each
+and
+.B \-\-each\-line
+queue many jobs as one batch, which is one line in the list. %3 is a batch's jobs, %NAME the newest
+batch of that name, and %3/TASK one of its jobs. In commands, {} is the path, {.} the path without
+its extension, {/} the file name, {//} the folder and {/.} the file name without its extension.
+.SH SERVICES
+\fBxq start NAME \-\- COMMAND\fR keeps a command running: it is started again when it ends, after a
+delay that doubles with each quick end, until it has ended more than \fB\-\-max\-restarts\fR times
+within \fB\-\-within\fR. Then it is \fBerrored\fR. Starting a name again with another command or
+options changes and restarts it. \fBxq ps\fR lists services and \fBxq logs\fR prints their output;
+the queue's view, \fBxq wait\fR and \fBxq clean\fR leave them out. They start again with the daemon.
+.PP
+With \fB\-i N\fR there are N instances, \fINAME\fR\-0 and on, each with its number in
+\fBXQ_INSTANCE\fR. \fBxq reload NAME\fR restarts them one at a time, each once the one before is
+ready: running for a second, or past its first health check.
+.PP
+\fBxq up\fR starts and updates what a project's \fIxq.toml\fR declares in \fB[services.\fINAME\fB]\fR
+and \fB[jobs.\fINAME\fB]\fR, with the long options as keys (\fBrestart_delay = "1s"\fR), and
+removes services that it no longer has. \fBxq down\fR stops them.
+.SH "INPUT, PROGRESS AND HISTORY"
+Input on a pipe or from a file that is this command's own is saved with the job and given to it when
+it starts. Input shared with the shell around it (a loop's or a script's) is left alone.
+\fB\-\-stdin\fR \fIFILE\fR names a file instead.
+.PP
+The state of a running job has percent and the time left for the suite's own tools and ffmpeg, and
+for any program with \fB\-\-progress\-regex\fR.
+.PP
+\fBxq clean\fR, and \fB[history] keep\fR in xq.toml (as "30d"), move finished jobs to the history:
+their summary and the last 16 KiB of their output. \fBxq remove\fR keeps nothing.
 .SH "HOOKS AND NOTIFICATIONS"
 When a job ends for good, its hooks (\fB\-\-on\-success\fR, \fB\-\-on\-failure\fR,
 \fB\-\-on\-finish\fR) and those in xq.toml run with \fI/bin/sh\fR in its folder, with its
@@ -75,7 +122,7 @@ environment and \fBXQ_ID\fR, \fBXQ_NAME\fR, \fBXQ_STATE\fR, \fBXQ_EXIT\fR, \fBXQ
 job's log. A notification goes to each \fB[notify] to\fR target (\fBdesktop\fR,
 \fBntfy:\fIURL\fR, \fBwebhook:\fIURL\fR, \fBmail:\fIADDRESS\fR, \fBcommand:\fILINE\fR) when the
 job asked (\fB\-\-notify\fR) or a \fB[notify] when\fR rule matches (\fBfailed\fR, \fBsucceeded\fR,
-\fBkilled\fR, \fBfinished\fR, \fBlonger:\fIDURATION\fR, each with an optional \fB@\fIGROUP\fR).
+\fBkilled\fR, \fBfinished\fR, \fBerrored\fR (a service), \fBlonger:\fIDURATION\fR, each with an optional \fB@\fIGROUP\fR).
 .SH ENVIRONMENT
 .TP
 .B XCAL_XQ_DIR
@@ -95,7 +142,7 @@ colours, as the suite's other tools take them.
 .I ~/.config/xcalibur/xq.toml
 settings: \fB[groups.\fINAME\fB]\fR (slots, priority, timeout, cores_per_job, cpus, nice, ionice,
 sched, mem, cpu, io_weight, pids_max), \fB[machine]\fR (cores, mem, gpus, reserve),
-\fB[log] max\fR, \fB[hooks]\fR (on_success, on_failure, on_finish), \fB[notify]\fR (to, when) and
+\fB[log]\fR (max, keep, rotate), \fB[hooks]\fR (on_success, on_failure, on_finish), \fB[notify]\fR (to, when) and
 \fB[env] exclude\fR, names (with \fB*\fR) kept out of the ledger unless given with \fB\-e\fR; a job
 gets them from the daemon's environment. Read when used: no restart needed.
 .TP
@@ -128,6 +175,8 @@ xq \-\-on apollo make \-j32        # on a host from hosts.toml
 xq \-\- log 3                     # a program named like a subcommand
 xq show enc; xq log enc \-f
 xq kill @encode; xq restart 3\-7
+xq start web \-i 2 \-\-port\-base 8000 \-\- npm run serve
+xq \-\-watch . cargo test          # again after each change
 xq \-\-state failed \-\-since 2d
 .fi
 .SH "SEE ALSO"

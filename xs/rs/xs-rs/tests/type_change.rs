@@ -96,11 +96,12 @@ fn a_non_empty_directory_is_not_replaced_by_another_type() {
     assert!(stdout.contains(">f+++++++++ empty"), "{stdout:?}");
     assert!(!stdout.contains(" file\n") && !stdout.contains("link ->"), "skipped entries are not itemized: {stdout:?}");
 
-    // A dry run predicts success, as the C++ one does, and deletes nothing.
+    // A dry run finds the same in the way, as rsync's does, and deletes nothing.
     let (source, dest) = setup(&root);
     let output = run(xs_rs(), None, &source, &dest, &["-n"]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(text(&output.stdout).contains("would transfer 2 files (2B), delete 0"), "{}", text(&output.stdout));
+    assert_eq!(output.status.code(), Some(23), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("could not make way for new regular file: file"), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("would transfer 1 files (1B), delete 0"), "{}", text(&output.stdout));
     assert!(dest.join("empty").is_dir());
     let _ = fs::remove_dir_all(&root);
 }
@@ -137,8 +138,11 @@ fn directory_replacement_matches_the_cpp_engine() {
         lines
     };
     let itemized = |output: &Output| {
-        let mut lines: Vec<String> =
-            text(&output.stdout).lines().filter(|line| line.len() > 12 && line.as_bytes()[11] == b' ').map(str::to_owned).collect();
+        let mut lines: Vec<String> = text(&output.stdout)
+            .lines()
+            .filter(|line| line.len() > 12 && line.as_bytes()[11] == b' ')
+            .map(str::to_owned)
+            .collect();
         lines.sort();
         lines
     };

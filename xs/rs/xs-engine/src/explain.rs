@@ -91,7 +91,11 @@ fn why(change: &str, there: Option<&str>, checksum: bool) -> String {
     let flag = |at: usize| bytes.get(at).copied().unwrap_or(b' ');
     let folder = flag(1) == b'd';
     if code.ends_with("+++++++++") {
-        return if folder { "would be made: it is not at the destination".into() } else { "would be sent: it is not at the destination".into() };
+        return if folder {
+            "would be made: it is not at the destination".into()
+        } else {
+            "would be sent: it is not at the destination".into()
+        };
     }
     let (now, there) = (source(change), there.and_then(destination));
     let (now, there) = (now.as_ref(), there.as_ref());
@@ -134,16 +138,26 @@ fn explain(path: &OsString, args: &[OsString]) -> Result<i32, Failure> {
     if !matches!(code, 0 | 23 | 24) {
         return Err((code, String::new()));
     }
-    let meant: Vec<&str> = plan::changes(&text).into_iter().filter(|change| is_meant(&plan::unescape(plan::name(change)), path)).collect();
+    let meant: Vec<&str> =
+        plan::changes(&text).into_iter().filter(|change| is_meant(&plan::unescape(plan::name(change)), path)).collect();
     if meant.is_empty() {
         let path = String::from_utf8_lossy(path);
-        return Err((23, format!("{path} is no part of this copy: it is not in the source, or an exclude rule or another option leaves it out")));
+        return Err((
+            23,
+            format!(
+                "{path} is no part of this copy: it is not in the source, or an exclude rule or another option leaves it out"
+            ),
+        ));
     }
     let mut out = std::io::stdout().lock();
     for change in meant.iter().take(SHOWN) {
         let name = plan::unescape(plan::name(change));
         let is_there = !plan::deletes(change) && !plan::code(change).ends_with("+++++++++");
-        let there = if is_there && name != b"./" { plan::look(&cli, std::slice::from_ref(&name), cli.paths.len() == 2 && lone(&cli))? } else { Default::default() };
+        let there = if is_there && name != b"./" {
+            plan::look(&cli, std::slice::from_ref(&name), cli.paths.len() == 2 && lone(&cli))?
+        } else {
+            Default::default()
+        };
         let line = there.iter().find(|line| plan::listed(line).is_some_and(|listed| is_meant(&listed, &name)));
         if writeln!(out, "{} {}", plan::escape(&name), why(change, line.map(String::as_str), cli.options.checksum)).is_err() {
             break;

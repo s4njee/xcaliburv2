@@ -112,7 +112,11 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
         same_contents(&root);
         let label = format!("{way:?}");
         assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
-        assert!(cfg!(target_os = "macos") || allocated(&root.join("dst/small")) <= 64 << 10, "{label}: {}", allocated(&root.join("dst/small")));
+        assert!(
+            cfg!(target_os = "macos") || allocated(&root.join("dst/small")) <= 64 << 10,
+            "{label}: {}",
+            allocated(&root.join("dst/small"))
+        );
         assert_eq!(allocated(&root.join("dst/hole")), 0, "{label}");
         assert_eq!(fs::metadata(root.join("dst/hole")).unwrap().len(), 3 << 20, "{label}");
 
@@ -126,7 +130,11 @@ fn sparse_leaves_zeros_as_holes_in_every_direction() {
             fs::File::options().write(true).open(root.join("src/big")).unwrap().set_modified(earlier).unwrap();
             let output = sync(&root, &["-aS", "--no-W", "--stats"], &way);
             assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
-            assert!(String::from_utf8_lossy(&output.stdout).contains(MATCHED), "{label}: {}", String::from_utf8_lossy(&output.stdout));
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains(MATCHED),
+                "{label}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
             same_contents(&root);
             assert!(allocated(&root.join("dst/big")) <= 1 << 20, "{label}: {}", allocated(&root.join("dst/big")));
         }
