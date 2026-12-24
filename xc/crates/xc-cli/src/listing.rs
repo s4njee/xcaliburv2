@@ -99,7 +99,7 @@ pub fn open(path: &Path, options: &OpenOptions) -> Result<ArchiveIndex> {
     let input = if path == Path::new("-") {
         None
     } else {
-        Some(File::open(path)?)
+        Some(File::open(path).map_err(|error| xc_core::Error::io(error, "opening", path))?)
     };
     if let Some(file) = &input
         && file.metadata()?.is_file()
@@ -127,11 +127,11 @@ pub fn write_json(
     use xc_core::browse::IndexCache;
     let mut output = io::BufWriter::with_capacity(64 * 1024, crate::stdout::stdout());
     let lines = form.jsonl;
-    if !lines {
-        output.write_all(b"[\n")?;
-    }
     let mut count = 0;
-    for (i, path) in archives.iter().enumerate() {
+    // Before each archive in the array. One that fails ends the array, so that what was written is
+    // whole; with none before it nothing is written.
+    let mut before = &b"[\n"[..];
+    for path in archives {
         let mut options = OpenOptions::new().progress(progress.clone());
         if let Some(dir) = IndexCache::default_location() {
             options = options.cache(IndexCache::new(dir));
@@ -141,10 +141,15 @@ pub fn write_json(
         } else {
             open(path, &options)
         };
-        let index = match opened {
+        let index = opened.and_then(|index| {
+            let selected = Shown::new(&index, selection)?.selected;
+            Ok((index, selected))
+        });
+        let (index, selected) = match index {
             Ok(index) => index,
             Err(error) => {
-                if let Some(raw) = raw_stream(path, &error)? {
+                let raw = raw_stream(path, &error);
+                if let Ok(Some(raw)) = raw {
                     count += 1;
                     let entry = serde_json::json!({"name":raw.name,"kind":"file","size":raw.size,"packed_size":raw.packed});
                     let (archive, format) = (&path.to_string_lossy(), raw.filter.name());
@@ -159,18 +164,23 @@ pub fn write_json(
                         output.write_all(b"\n")?;
                         continue;
                     }
-                    if i != 0 {
-                        output.write_all(b",\n")?;
-                    }
+                    output.write_all(std::mem::replace(&mut before, b",\n"))?;
                     let object = serde_json::json!({"schema_version":crate::report::VERSION,"archive":archive,"format":format,"entries":[entry]});
                     serde_json::to_writer(&mut output, &object).map_err(io::Error::from)?;
                     continue;
                 }
+                if !lines && before == b",\n" {
+                    output.write_all(b"\n]\n")?;
+                    output.flush()?;
+                }
+                let error = raw.err().unwrap_or(error);
                 return Err(crate::diagnostics::archive_error(path, error));
             }
         };
-        let shown = Shown::new(&index, selection)
-            .map_err(|error| crate::diagnostics::archive_error(path, error))?;
+        let shown = Shown {
+            index: &index,
+            selected,
+        };
         count += shown.len();
         if lines {
             for entry in shown.entries() {
@@ -186,9 +196,7 @@ pub fn write_json(
             }
             continue;
         }
-        if i != 0 {
-            output.write_all(b",\n")?;
-        }
+        output.write_all(std::mem::replace(&mut before, b",\n"))?;
         write!(
             output,
             "{{\"schema_version\":{},\"archive\":",

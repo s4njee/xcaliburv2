@@ -67,6 +67,7 @@ difference, and commit it with the change:
 |---|---|
 | Man pages and shell completions | `XCAL_BLESS=1 cargo test -p xc-cli --lib docs::` |
 | What `--help` prints | `XC_BLESS=1 cargo test -p xc-cli --test help short_and_long` |
+| The commands and output in `docs/examples.md` | `XC_BLESS=1 cargo test -p xc-cli --test examples` |
 | The table in `docs/formats.md` | `XC_BLESS=1 cargo test -p xc-core --test capabilities` |
 | `docs/messages.md` | `XC_BLESS=1 cargo test -p xc-core --lib messages` |
 

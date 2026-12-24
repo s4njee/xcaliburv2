@@ -92,7 +92,12 @@ pub(crate) fn run(old: &Path, new: &Path, options: &Options, mode: Mode) -> Resu
         }
     }
     out.flush()?;
-    display.finish(None);
+    let compared = found.same as usize
+        + found.added.len()
+        + found.removed.len()
+        + found.renamed.len()
+        + found.changed.len();
+    display.finish(Some(compared as u64));
     if found.is_same() {
         return Ok(());
     }

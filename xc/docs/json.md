@@ -51,6 +51,9 @@ xc list backup.tar --format '{path}\t{size}\t{modified}'
 xc list a.tar b.zip --jsonl | jq -r 'select(.size > 1000000) | .name'
 ```
 
+`xc list --json` writes an array with a document for each archive. When one cannot be read, the array ends
+before it, and nothing is written when it is the first.
+
 `-0` ends each name with a NUL byte and writes it as the archive has it. Without it, each entry of
 `--format` is one line, and control characters in names are escaped. `xc list --help` has the fields.
 

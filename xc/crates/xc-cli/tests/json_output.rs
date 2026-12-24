@@ -415,3 +415,29 @@ fn diff_and_find_match_their_schemas() {
     assert_eq!(found["not_searched"][0]["archive"], "./a.tar");
     whole("find", &["find", "--name", "absent", "--json"], 1);
 }
+
+/// An archive that cannot be read ends the array of `list --json`, which stays whole.
+#[test]
+fn a_list_that_fails_is_still_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("a"), "text").unwrap();
+    assert!(run(root, &["create", "a.zip", "a"]).status.success());
+    assert!(
+        run(root, &["compress", "a", "--format", "gzip"])
+            .status
+            .success()
+    );
+    let whole = fs::read(root.join("a.gz")).unwrap();
+    fs::write(root.join("cut.gz"), &whole[..whole.len() - 6]).unwrap();
+    for bad in ["absent.zip", "a", "cut.gz"] {
+        let output = run(root, &["list", "--json", "a.zip", "a.gz", bad, "a.zip"]);
+        assert!(!output.status.success(), "{bad}");
+        let list: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(list.len(), 2, "{bad}");
+        let output = run(root, &["list", "--json", bad]);
+        assert!(!output.status.success(), "{bad}");
+        assert!(output.stdout.is_empty(), "{bad}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(bad));
+    }
+}

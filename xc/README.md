@@ -693,7 +693,8 @@ bench/            progress and streaming benchmarks
 - **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[JSON for scripts](docs/json.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
 - **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
-- **[Comparing and finding](docs/compare.md)**: `xc diff` and `xc find`
+- **[What xc prints](docs/examples.md)**: commands with their output, checked by a test
+- **[Comparing and finding](docs/compare.md)**: `xc diff`, `xc find` and `xc sum`
 - **[Browsing archives](docs/browsing.md)** without extracting them
 - **[Embedding xc-core](docs/integration.md)** and its **[API stability policy](docs/api-stability.md)**
 - **[Installation](docs/install.md)**
