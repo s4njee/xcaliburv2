@@ -31,6 +31,8 @@ fn run(root: &Path, command: &str) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_xc"))
         .current_dir(root)
         .env_clear()
+        // Where a libarchive of one's own is.
+        .envs(std::env::vars_os().filter(|(name, _)| name == "LD_LIBRARY_PATH"))
         .envs([("LC_ALL", "C.UTF-8"), ("NO_COLOR", "1"), ("TZ", "UTC")])
         .env("PATH", "/dev/null")
         .env("HOME", root.join("home"))
