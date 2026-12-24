@@ -3,8 +3,8 @@
 //! Landlock says which files it can reach, seccomp which system calls it can make. Both are for
 //! the calling thread and what it starts, and can't be taken back.
 //!
-//! - The built-in decoders ([`decode_only`]) read the one item and use the thumbnail cache.
-//!   They start no programs and open no connections.
+//! - The built-in decoders run in a child ([`decode`]) that is given the open file and says what
+//!   picture it made. It can open nothing, start nothing and connect to nothing.
 //! - Installed thumbnailers ([`Confined`]) are other people's programs that load what they need
 //!   from anywhere, so they may read, but write only to their own temporary folder, and have no
 //!   network, message bus or namespaces of their own.
@@ -12,20 +12,24 @@
 //! A kernel without one of the two still gets the other: old and unusual systems keep their
 //! thumbnails, with the limits in `helper::confine`.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::ptr::null_mut;
 
+use anyhow::{Context, bail};
+use image::RgbaImage;
 use libc::{c_int, c_long, sock_filter, sock_fprog};
+
+use crate::generate::Thumb;
 
 // Landlock's rights for files (linux/landlock.h).
 const EXECUTE: u64 = 1;
 const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
-const READ_DIR: u64 = 1 << 3;
 const REMOVE_DIR: u64 = 1 << 4;
 const REMOVE_FILE: u64 = 1 << 5;
 const MAKE_DIR: u64 = 1 << 7;
@@ -165,16 +169,111 @@ fn enter(rules: Option<&OwnedFd>, filter: &[sock_filter]) -> io::Result<()> {
     }
 }
 
-/// From here on this thread only decodes: it reads `source` (a file, or a folder whose pictures
-/// are previewed) and reads and writes under `cache`, which must exist.
-pub fn decode_only(source: &Path, cache: &Path) -> io::Result<()> {
-    let in_cache =
-        READ_FILE | READ_DIR | WRITE_FILE | TRUNCATE | MAKE_REG | MAKE_DIR | REMOVE_FILE | REFER;
-    let rules = rules(
-        u64::MAX,
-        &[(source, READ_FILE | READ_DIR), (cache, in_cache)],
-    )?;
-    enter(rules.as_ref(), &filter::decoder())
+/// From here on this thread only computes: it may read and write what is open, and open nothing.
+fn compute_only() -> io::Result<()> {
+    enter(rules(u64::MAX, &[])?.as_ref(), &filter::decoder())
+}
+
+/// Run `work` in a child that can only compute and tell us its picture, at most `max` wide and
+/// high. What it reads must be open. Not a rule for each file instead: Landlock knows files by
+/// their inodes, and some file systems outside the kernel give a file a new one each time.
+pub fn decode(max: u32, work: impl FnOnce() -> anyhow::Result<Thumb>) -> anyhow::Result<Thumb> {
+    let (from, to) = io::pipe()?;
+    let parent = std::process::id();
+    // SAFETY: the helper has one thread, so the child has all of it. It ends in `_exit`.
+    let child = unsafe { libc::fork() };
+    if child < 0 {
+        return Err(io::Error::last_os_error()).context("Can't start the decoder");
+    }
+    if child == 0 {
+        drop(from);
+        let told = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: plain system calls. When the app stops the helper, this ends too.
+            unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+            if std::os::unix::process::parent_id() != parent {
+                return;
+            }
+            let made = compute_only()
+                .context("Can't confine the decoder")
+                .and_then(|()| work());
+            let _ = tell(made, to);
+        }));
+        // SAFETY: nothing of the parent's is run on the way out.
+        unsafe { libc::_exit(told.is_err().into()) };
+    }
+    drop(to);
+    let made = hear(max, io::BufReader::new(from));
+    // SAFETY: our own child, waited for once.
+    while unsafe { libc::waitpid(child, null_mut(), 0) } < 0
+        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+    {}
+    made
+}
+
+fn tell(made: anyhow::Result<Thumb>, mut to: impl Write) -> io::Result<()> {
+    match made {
+        Ok(thumb) => {
+            let (width, height) = thumb.original.unwrap_or_default();
+            to.write_all(b"T")?;
+            for size in [thumb.image.width(), thumb.image.height(), width, height] {
+                to.write_all(&size.to_le_bytes())?;
+            }
+            to.write_all(thumb.image.as_raw())
+        }
+        Err(error) => {
+            to.write_all(b"E")?;
+            to.write_all(format!("{error:#}").as_bytes())
+        }
+    }
+}
+
+/// The child met the file's contents, so what it says isn't trusted.
+fn hear(max: u32, mut from: impl Read) -> anyhow::Result<Thumb> {
+    let mut what = [0];
+    from.read_exact(&mut what)
+        .context("The decoder stopped before it was done")?;
+    if what != *b"T" {
+        let mut why = Vec::new();
+        from.take(2000).read_to_end(&mut why)?;
+        bail!("{}", String::from_utf8_lossy(&why));
+    }
+    let mut size = || {
+        let mut size = [0; 4];
+        from.read_exact(&mut size)?;
+        io::Result::Ok(u32::from_le_bytes(size))
+    };
+    let (width, height) = (size()?, size()?);
+    let original = (size()?, size()?);
+    if !(1..=max).contains(&width) || !(1..=max).contains(&height) {
+        bail!("The decoder made a picture of the wrong size");
+    }
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    from.read_exact(&mut pixels)?;
+    Ok(Thumb {
+        image: RgbaImage::from_raw(width, height, pixels).context("Not a picture")?,
+        original: (original != (0, 0)).then_some(original),
+    })
+}
+
+/// From here on this process plays media with the system's GStreamer: it may read and use the
+/// sound and graphics devices, and write only to GStreamer's list of plugins (`list`). Sound
+/// goes over a local socket, so those stay; the network doesn't.
+pub fn play_only(list: Option<&Path>) -> io::Result<()> {
+    let devices = [
+        "/dev/null",
+        "/dev/dri",
+        "/dev/snd",
+        "/dev/nvidia0",
+        "/dev/nvidiactl",
+        "/dev/nvidia-modeset",
+        "/dev/nvidia-uvm",
+    ];
+    let mut allowed: Vec<_> = devices
+        .iter()
+        .map(|at| (Path::new(at), WRITE_FILE | TRUNCATE))
+        .collect();
+    allowed.extend(list.map(|list| (list, CHANGE)));
+    enter(rules(CHANGE, &allowed)?.as_ref(), &filter::player())
 }
 
 /// The limits for an installed thumbnailer, made before it starts.
@@ -212,6 +311,9 @@ mod filter {
         Vec::new()
     }
     pub fn program() -> Vec<libc::sock_filter> {
+        Vec::new()
+    }
+    pub fn player() -> Vec<libc::sock_filter> {
         Vec::new()
     }
 }
@@ -283,7 +385,7 @@ mod filter {
         ]);
     }
 
-    /// What decoding, reading a file and writing a cache entry take. All else is refused.
+    /// What decoding an open file and writing to an open pipe take. All else is refused.
     pub fn decoder() -> Vec<sock_filter> {
         let mut filter = start();
         let denied = refuse(EPERM);
@@ -306,28 +408,12 @@ mod filter {
             SYS_readv,
             SYS_writev,
             SYS_pread64,
-            SYS_pwrite64,
             SYS_close,
             SYS_fcntl,
-            SYS_openat,
             SYS_fstat,
             SYS_newfstatat,
             SYS_statx,
-            SYS_getdents64,
             SYS_lseek,
-            SYS_faccessat,
-            SYS_faccessat2,
-            SYS_readlinkat,
-            SYS_getcwd,
-            SYS_mkdirat,
-            SYS_unlinkat,
-            SYS_renameat,
-            SYS_renameat2,
-            SYS_linkat,
-            SYS_fchmod,
-            SYS_ftruncate,
-            SYS_fsync,
-            SYS_fdatasync,
             SYS_gettid,
             SYS_getpid,
             SYS_getuid,
@@ -357,19 +443,7 @@ mod filter {
             SYS_nanosleep,
         ];
         #[cfg(target_arch = "x86_64")]
-        let older = [
-            SYS_open,
-            SYS_stat,
-            SYS_lstat,
-            SYS_access,
-            SYS_readlink,
-            SYS_unlink,
-            SYS_mkdir,
-            SYS_rename,
-            SYS_link,
-            SYS_time,
-            SYS_gettimeofday,
-        ];
+        let older = [SYS_time, SYS_gettimeofday];
         #[cfg(target_arch = "aarch64")]
         let older = [];
         for call in common.into_iter().chain(older) {
@@ -382,6 +456,25 @@ mod filter {
     /// What no thumbnailer needs. All else is allowed.
     pub fn program() -> Vec<sock_filter> {
         let mut filter = start();
+        // No network and no message bus.
+        answer(&mut filter, SYS_socket, refuse(EPERM));
+        without_ways_out(filter)
+    }
+
+    /// The same, but a player's sound goes over a local socket.
+    pub fn player() -> Vec<sock_filter> {
+        let mut filter = start();
+        filter.extend([
+            step(EQUAL, 0, 4, SYS_socket as u32),
+            step(LOAD, 0, 0, argument(0)),
+            step(EQUAL, 0, 1, AF_UNIX as u32),
+            step(RETURN, 0, 0, ALLOW),
+            step(RETURN, 0, 0, refuse(EPERM)),
+        ]);
+        without_ways_out(filter)
+    }
+
+    fn without_ways_out(mut filter: Vec<sock_filter>) -> Vec<sock_filter> {
         let denied = refuse(EPERM);
         answer(&mut filter, SYS_clone3, refuse(ENOSYS));
         by_bits(&mut filter, SYS_clone, 0, CLONE_NEWUSER, denied, ALLOW);
@@ -394,8 +487,7 @@ mod filter {
             step(RETURN, 0, 0, ALLOW),
         ]);
         let refused = [
-            // The network, the message bus, and the way around this list.
-            SYS_socket,
+            // A way around this list.
             SYS_io_uring_setup,
             // Other programs, and this one's own limits.
             SYS_ptrace,
@@ -432,34 +524,51 @@ mod tests {
     }
 
     #[test]
-    fn a_decoder_reaches_only_its_file_and_the_cache() {
+    fn a_decoder_reaches_nothing_but_what_is_open() {
         let temp = tempfile::tempdir().unwrap();
-        let at = |name: &str| temp.path().join(name);
-        let (source, secret, cache) = (at("a.png"), at("secret"), at("cache"));
-        fs::write(&source, "picture").unwrap();
+        let secret = temp.path().join("secret");
         fs::write(&secret, "secret").unwrap();
-        fs::create_dir(&cache).unwrap();
-        let landlock = landlock_version() > 0;
         on_a_thread(|| {
-            decode_only(&source, &cache).unwrap();
-            assert_eq!(fs::read(&source).unwrap(), b"picture");
-            fs::create_dir(cache.join("large")).unwrap();
-            fs::write(cache.join("large/.new"), "x").unwrap();
-            fs::rename(cache.join("large/.new"), cache.join("large/x")).unwrap();
-            assert_eq!(fs::read(cache.join("large/x")).unwrap(), b"x");
+            let mut open = fs::File::open(&secret).unwrap();
+            compute_only().unwrap();
+            let mut read = String::new();
+            open.read_to_string(&mut read).unwrap();
+            assert_eq!(read, "secret");
             assert_eq!(std::thread::spawn(|| 7).join().unwrap(), 7);
 
+            assert!(fs::read(&secret).is_err());
+            assert!(fs::write(temp.path().join("new"), "x").is_err());
+            assert!(fs::remove_file(&secret).is_err());
             assert!(TcpListener::bind("127.0.0.1:0").is_err());
             assert!(Command::new("true").status().is_err());
-            if landlock {
-                assert!(fs::read(&secret).is_err());
-                assert!(fs::write(&source, "changed").is_err());
-                assert!(fs::write(at("new"), "x").is_err());
-                assert!(fs::remove_file(&secret).is_err());
-            }
         });
-        assert_eq!(fs::read(&source).unwrap(), b"picture");
-        assert!(landlock || std::env::var_os("CI").is_some(), "no Landlock");
+        assert!(secret.exists());
+        assert!(landlock_version() > 0 || std::env::var_os("CI").is_some());
+    }
+
+    #[test]
+    fn a_decoder_says_what_it_made_or_why_not() {
+        let thumb = |original| Thumb {
+            image: RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 4])),
+            original,
+        };
+        for original in [None, Some((30, 20))] {
+            assert_eq!(decode(3, || Ok(thumb(original))).unwrap(), thumb(original));
+        }
+        let error = |max, work: fn() -> anyhow::Result<Thumb>| {
+            format!("{:#}", decode(max, work).unwrap_err())
+        };
+        assert_eq!(error(9, || bail!("no such luck")), "no such luck");
+        // A crash is one bad picture, and what comes back is checked.
+        let crash = || unsafe { libc::_exit(1) };
+        assert!(error(9, crash).contains("stopped"));
+        let large = || {
+            Ok(Thumb {
+                image: RgbaImage::new(5, 5),
+                original: None,
+            })
+        };
+        assert!(error(4, large).contains("wrong size"));
     }
 
     #[test]
@@ -497,6 +606,15 @@ mod tests {
             // A pair that leads nowhere is fine.
             assert!(std::os::unix::net::UnixStream::pair().is_ok());
             assert!(Command::new("true").status().unwrap().success());
+        });
+    }
+
+    #[test]
+    fn a_player_has_local_sockets_only() {
+        on_a_thread(|| {
+            play_only(None).unwrap();
+            assert!(TcpListener::bind("127.0.0.1:0").is_err());
+            assert!(std::os::unix::net::UnixDatagram::unbound().is_ok());
         });
     }
 }

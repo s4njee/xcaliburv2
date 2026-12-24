@@ -1,6 +1,8 @@
 //! Decoding and scaling. These run in the `xxplorer-thumbnailer` helper process, never in the
 //! UI process: a hostile file can at worst crash or exhaust a short-lived, rlimit-capped child.
 
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -52,6 +54,7 @@ pub fn builtin_supports(mime: &str) -> bool {
 }
 
 /// A generated thumbnail and, when known, the original's pixel size.
+#[derive(Debug, PartialEq)]
 pub struct Thumb {
     pub image: RgbaImage,
     pub original: Option<(u32, u32)>,
@@ -67,44 +70,68 @@ fn limits() -> Limits {
 
 /// Decode `path` (of type `mime`) and scale it to fit `max`×`max`, never upscaling.
 pub fn builtin(path: &Path, mime: &str, max: u32) -> anyhow::Result<RgbaImage> {
-    Ok(builtin_thumb(path, mime, max)?.image)
+    Ok(Opened::open(path, mime)?.decode(max)?.image)
 }
 
-pub fn builtin_thumb(path: &Path, mime: &str, max: u32) -> anyhow::Result<Thumb> {
-    if mime == DIRECTORY {
-        return Ok(Thumb {
-            image: folder_preview(path, max)?,
-            original: None,
-        });
+/// What a built-in decoder is about to read, opened, so that decoding needs no files itself.
+pub struct Opened {
+    mime: String,
+    /// The file, or some of a folder's pictures.
+    files: Vec<File>,
+}
+
+impl Opened {
+    pub fn open(path: &Path, mime: &str) -> anyhow::Result<Self> {
+        let files = if mime == DIRECTORY {
+            pictures_in(path)?
+        } else {
+            if std::fs::metadata(path)?.len() > max_builtin_bytes() {
+                bail!("File is larger than the thumbnail limit");
+            }
+            vec![File::open(path)?]
+        };
+        Ok(Self {
+            mime: mime.into(),
+            files,
+        })
     }
-    let len = std::fs::metadata(path)?.len();
-    if len > max_builtin_bytes() {
-        bail!("File is larger than the thumbnail limit");
+
+    pub fn decode(mut self, max: u32) -> anyhow::Result<Thumb> {
+        if self.mime == DIRECTORY {
+            return Ok(Thumb {
+                image: folder_preview(self.files, max)?,
+                original: None,
+            });
+        }
+        let mut file = self.files.pop().context("No file")?;
+        let svg = self.mime == "image/svg+xml";
+        if svg || FONTS.contains(&self.mime.as_str()) {
+            let mut data = Vec::new();
+            file.read_to_end(&mut data)?;
+            if svg {
+                let (image, size) = svg_sized(&data, max)?;
+                return Ok(Thumb {
+                    image,
+                    original: Some(size),
+                });
+            }
+            return Ok(Thumb {
+                image: font_sample(data, max)?,
+                original: None,
+            });
+        }
+        let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
+        reader.limits(limits());
+        let mut decoder = reader.into_decoder().context("Unsupported image")?;
+        let orientation = decoder.orientation()?;
+        let mut img = DynamicImage::from_decoder(decoder)?;
+        img.apply_orientation(orientation);
+        let original = Some((img.width(), img.height()));
+        Ok(Thumb {
+            image: fit(img, max),
+            original,
+        })
     }
-    if mime == "image/svg+xml" {
-        let (image, size) = svg_sized(&std::fs::read(path)?, max)?;
-        return Ok(Thumb {
-            image,
-            original: Some(size),
-        });
-    }
-    if FONTS.contains(&mime) {
-        return Ok(Thumb {
-            image: font_sample(std::fs::read(path)?, max)?,
-            original: None,
-        });
-    }
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
-    reader.limits(limits());
-    let mut decoder = reader.into_decoder().context("Unsupported image")?;
-    let orientation = decoder.orientation()?;
-    let mut img = DynamicImage::from_decoder(decoder)?;
-    img.apply_orientation(orientation);
-    let original = Some((img.width(), img.height()));
-    Ok(Thumb {
-        image: fit(img, max),
-        original,
-    })
 }
 
 /// Image names a folder preview may use (by extension: the helper has no MIME database).
@@ -112,9 +139,12 @@ const PREVIEWABLE: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "avif",
 ];
 
-/// Up to four images from the folder (name order, hidden files skipped) tiled 2×2, each
-/// cropped to fill its cell. Errors if the folder holds no images.
-pub fn folder_preview(dir: &Path, max: u32) -> anyhow::Result<RgbaImage> {
+/// How many of a folder's pictures are opened for its preview, which shows four: some may not
+/// be readable.
+const TRIED: usize = 16;
+
+/// The folder's first pictures (name order, hidden files skipped).
+fn pictures_in(dir: &Path) -> anyhow::Result<Vec<File>> {
     let mut names: Vec<_> = std::fs::read_dir(dir)?
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -131,21 +161,37 @@ pub fn folder_preview(dir: &Path, max: u32) -> anyhow::Result<RgbaImage> {
         .collect();
     names.sort();
     let mut elsewhere = false;
-    let cell = (max / 2).saturating_sub(1).max(1);
-    let mut tiles = Vec::new();
+    let mut files = Vec::new();
     for p in names {
-        if tiles.len() == 4 {
+        if files.len() == TRIED {
             break;
         }
         if cloud::online_only(&p) {
             elsewhere = true;
             continue;
         }
-        // One unreadable image shouldn't spoil the preview.
         if std::fs::metadata(&p).map_or(true, |m| m.len() > max_builtin_bytes()) {
             continue;
         }
-        let Ok(mut reader) = ImageReader::open(&p).and_then(|r| r.with_guessed_format()) else {
+        files.extend(File::open(&p));
+    }
+    if files.is_empty() && elsewhere {
+        return Err(std::io::Error::other(cloud::ONLINE_ONLY).into());
+    }
+    Ok(files)
+}
+
+/// Up to four of a folder's pictures tiled 2×2, each cropped to fill its cell. Errors if there
+/// are none.
+fn folder_preview(files: Vec<File>, max: u32) -> anyhow::Result<RgbaImage> {
+    let cell = (max / 2).saturating_sub(1).max(1);
+    let mut tiles = Vec::new();
+    for file in files {
+        if tiles.len() == 4 {
+            break;
+        }
+        // One unreadable image shouldn't spoil the preview.
+        let Ok(mut reader) = ImageReader::new(BufReader::new(file)).with_guessed_format() else {
             continue;
         };
         reader.limits(limits());
@@ -154,9 +200,6 @@ pub fn folder_preview(dir: &Path, max: u32) -> anyhow::Result<RgbaImage> {
         }
     }
     if tiles.is_empty() {
-        if elsewhere {
-            return Err(std::io::Error::other(cloud::ONLINE_ONLY).into());
-        }
         bail!("No images in the folder");
     }
     let mut canvas = RgbaImage::new(max, max);
@@ -377,6 +420,10 @@ fn render_svg(tree: &resvg::usvg::Tree, max: u32) -> anyhow::Result<RgbaImage> {
 mod tests {
     use super::*;
 
+    fn thumb(path: &Path, mime: &str, max: u32) -> anyhow::Result<Thumb> {
+        Opened::open(path, mime)?.decode(max)
+    }
+
     #[test]
     fn scales_down_keeps_aspect_and_never_upscales() {
         let d = tempfile::tempdir().unwrap();
@@ -450,14 +497,14 @@ mod tests {
                 .unwrap();
         }
         std::fs::write(d.path().join("notes.txt"), "x").unwrap();
-        let t = builtin_thumb(d.path(), DIRECTORY, 128).unwrap();
+        let t = thumb(d.path(), DIRECTORY, 128).unwrap();
         assert_eq!((t.image.width(), t.image.height()), (128, 128));
         // Four cells are filled (opaque), the gaps between them transparent.
         assert_eq!(t.image.get_pixel(10, 10).0[3], 255);
         assert_eq!(t.image.get_pixel(100, 100).0[3], 255);
         assert_eq!(t.image.get_pixel(64, 10).0[3], 0);
         let empty = tempfile::tempdir().unwrap();
-        assert!(builtin_thumb(empty.path(), DIRECTORY, 128).is_err());
+        assert!(thumb(empty.path(), DIRECTORY, 128).is_err());
     }
 
     fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
@@ -522,7 +569,7 @@ mod tests {
         RgbaImage::from_pixel(900, 300, image::Rgba([1, 2, 3, 255]))
             .save(&p)
             .unwrap();
-        let t = builtin_thumb(&p, "image/png", 128).unwrap();
+        let t = thumb(&p, "image/png", 128).unwrap();
         assert_eq!(t.original, Some((900, 300)));
     }
 

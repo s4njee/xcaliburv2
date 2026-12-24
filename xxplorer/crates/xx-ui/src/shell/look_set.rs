@@ -55,8 +55,8 @@ impl Looking {
         self.set.as_ref().is_some_and(|set| set.items.len() > 1)
     }
 
-    #[cfg(test)]
-    fn grid(&self) -> bool {
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn in_grid(&self) -> bool {
         self.set.as_ref().is_some_and(|set| set.grid)
     }
 
@@ -170,6 +170,10 @@ impl Shell {
         } else if self.preview.looking.slides.take().is_some() {
             cx.notify();
         } else {
+            #[cfg(target_os = "linux")]
+            if self.toggle_media(cx) {
+                return;
+            }
             self.play_slides(cx);
         }
     }
@@ -382,7 +386,7 @@ mod tests {
             shell.read_with(cx, |shell, _| {
                 let looking = &shell.preview.looking;
                 let name = shell.preview_target().map(|e| e.display_name);
-                let grid = looking.grid();
+                let grid = looking.in_grid();
                 shell.preview.quick_look.as_ref()?;
                 Some((name.unwrap(), grid, looking.full, looking.playing()))
             })

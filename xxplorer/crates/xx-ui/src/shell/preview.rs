@@ -43,6 +43,8 @@ actions!(
         QuickLookTurnLeft,
         /// Space: close, or in full screen play and pause.
         QuickLookPlay,
+        /// Play or pause a song or video (the Mac's own view has its buttons for it).
+        QuickLookPause,
         Slideshow,
     ]
 );
@@ -67,6 +69,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f11", TogglePreview, l),
         KeyBinding::new("escape", CloseQuickLook, q),
         KeyBinding::new("space", QuickLookPlay, q),
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("k", QuickLookPause, q),
         KeyBinding::new("enter", QuickLookGrid, q),
         KeyBinding::new("f", QuickLookFullScreen, q),
         KeyBinding::new("r", QuickLookTurnRight, q),
@@ -121,6 +125,8 @@ pub(super) struct PreviewState {
     pub(super) looking: Looking,
     #[cfg(target_os = "macos")]
     pub(super) text: super::image_text::ImageText,
+    #[cfg(target_os = "linux")]
+    pub(super) media: Option<super::media::Media>,
     /// Quick Look image zoom (1 = fit) and pan offset; reset per item.
     zoom: f32,
     pan: gpui::Point<gpui::Pixels>,
@@ -773,6 +779,11 @@ impl Shell {
         let (w, h) = quick_look_card(full, window);
         // A slideshow is the picture alone.
         let body_h = if playing { h } else { h - 57. };
+        #[cfg(target_os = "linux")]
+        let body_h = match self.has_media_bar() {
+            true => body_h - super::media::BAR,
+            false => body_h,
+        };
         let grid = self.look_grid(w, p, cx);
         let in_grid = grid.is_some();
         let data = self.preview_data(&e);
@@ -792,7 +803,7 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let native = native.then(|| super::native_look::body(e.path.clone(), p.dark, window, cx));
         #[cfg(target_os = "linux")]
-        let native = None;
+        let native = self.media_picture();
         let body: AnyElement = if let Some(grid) = grid {
             grid
         } else if let Some(native) = native {
@@ -986,6 +997,13 @@ impl Shell {
             .on_action(
                 cx.listener(|this, _: &QuickLookPlay, window, cx| this.look_space(window, cx)),
             )
+            .map(|card| {
+                #[cfg(target_os = "linux")]
+                let card = card.on_action(cx.listener(|this, _: &QuickLookPause, _, cx| {
+                    this.toggle_media(cx);
+                }));
+                card
+            })
             .on_action(cx.listener(|this, _: &QuickLookGrid, _, cx| this.toggle_look_grid(cx)))
             .on_action(cx.listener(|this, _: &QuickLookFullScreen, window, cx| {
                 let full = !this.preview.looking.full;
@@ -1173,7 +1191,12 @@ impl Shell {
                             .child(icon("close", 16., p.text)),
                     )
             }))
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().child(body))
+            .map(|card| {
+                #[cfg(target_os = "linux")]
+                let card = card.children(self.media_bar(p, cx));
+                card
+            });
         let backdrop = div()
             .id("quick-look-backdrop")
             .w(viewport.width)
@@ -1200,7 +1223,7 @@ impl Shell {
 }
 
 /// A small button beside the name in Quick Look.
-fn header_button(
+pub(super) fn header_button(
     id: &'static str,
     text: impl Into<SharedString>,
     label: impl Into<SharedString>,

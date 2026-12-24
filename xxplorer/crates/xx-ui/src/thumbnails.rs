@@ -124,6 +124,18 @@ fn helper_path() -> Option<PathBuf> {
     helper.is_file().then_some(helper)
 }
 
+/// The helper, if thumbnails are on: it plays media too.
+#[cfg(target_os = "linux")]
+pub(crate) fn helper(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Thumbs>()?.0.borrow().helper.clone()
+}
+
+/// For tests: a stand-in for the helper.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn set_helper(helper: PathBuf, cx: &App) {
+    cx.global::<Thumbs>().0.borrow_mut().helper = Some(helper);
+}
+
 pub fn init(cx: &mut App) {
     let enabled = std::env::var("XXPLORER_THUMBNAILS").as_deref() != Ok("0");
     let helper = helper_path();

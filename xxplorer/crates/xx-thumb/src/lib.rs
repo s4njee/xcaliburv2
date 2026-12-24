@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod generate;
 pub mod helper;
+pub mod media;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 pub mod thumbnailers;

@@ -281,6 +281,10 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         "QuickLookGrid",
         Some((QuickLook, "Show several items as a grid")),
     ),
+    (
+        "QuickLookPause",
+        Some((QuickLook, "Play or pause a song or video")),
+    ),
     ("QuickLookFullScreen", Some((QuickLook, "Full screen"))),
     ("QuickLookTurnRight", Some((QuickLook, "Rotate right"))),
     ("QuickLookTurnLeft", Some((QuickLook, "Rotate left"))),
@@ -333,11 +337,17 @@ const ONLY_ON_MAC: &[&str] = &[
     "CloseAllWindows",
 ];
 
+/// The Mac's own Quick Look view plays there.
+const ONLY_ON_LINUX: &[&str] = &["QuickLookPause"];
+
 /// Every labelled action, for the shortcut editor: name and label, in the sheet's order.
 pub(crate) fn labelled_actions() -> Vec<(&'static str, &'static str)> {
     ACTIONS
         .iter()
-        .filter(|(name, _)| crate::words::MAC || !ONLY_ON_MAC.contains(name))
+        .filter(|(name, _)| match crate::words::MAC {
+            true => !ONLY_ON_LINUX.contains(name),
+            false => !ONLY_ON_MAC.contains(name),
+        })
         .filter_map(|(name, labelled)| labelled.as_ref().map(|(_, label)| (*name, *label)))
         .collect()
 }

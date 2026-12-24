@@ -41,6 +41,8 @@ mod gallery;
 mod gallery_view;
 mod list_view;
 pub(crate) use list_view::DraggedColumn;
+#[cfg(target_os = "linux")]
+mod media;
 mod mutations;
 pub(crate) mod network;
 mod pairs;
@@ -1059,6 +1061,8 @@ impl Shell {
             self.watch_task = None;
             self.forget_cloud();
             self.forget_git();
+            #[cfg(target_os = "linux")]
+            self.stop_media();
         }
     }
 
@@ -6732,6 +6736,8 @@ impl Render for Shell {
         self.sync_preview(cx);
         #[cfg(target_os = "macos")]
         self.sync_image_text(cx);
+        #[cfg(target_os = "linux")]
+        self.sync_media(cx);
         self.sync_rich(window, cx);
         self.sync_zoom_slider(cx);
         self.prepare_problem_alert(window, cx);

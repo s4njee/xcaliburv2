@@ -105,7 +105,7 @@ pub(super) struct RichState {
     /// Show the file's text instead (Tree, Table, Explained); kept between items.
     pub source: bool,
     /// Images replaced since the last frame, released from the GPU on the next one.
-    retired: Vec<Arc<RenderImage>>,
+    pub(super) retired: Vec<Arc<RenderImage>>,
 }
 
 impl RichState {

@@ -15,6 +15,8 @@ depends=(fontconfig freetype2 gcc-libs glib2 glibc hicolor-icon-theme libarchive
 makedepends=(cargo clang cmake pkgconf)
 optdepends=('cifs-utils: mount SMB shares'
             'ffmpeg: video thumbnails and converting media'
+            'gst-libav: play more kinds of audio and video in Quick Look'
+            'gst-plugins-good: play audio and video in Quick Look'
             'nfs-utils: mount NFS shares'
             'polkit: mount shares and change protected files'
             'udisks2: mount, unlock and format drives')

@@ -2,11 +2,12 @@
 //!
 //! ```text
 //! xxplorer-thumbnailer CACHE_ROOT FLAVOR MIME[;PARENT…] PATH
+//! xxplorer-thumbnailer play PATH      (see `media`)
 //! ```
 //!
-//! It caps its own memory and CPU (children inherit the limits), lowers its priority, on Linux
-//! gives up what the work doesn't need (`sandbox`), then
-//! decodes with the built-in decoders or an installed `.thumbnailer`, and writes the cache
+//! It caps its own memory and CPU (children inherit the limits), lowers its priority, then
+//! decodes with the built-in decoders or an installed `.thumbnailer` (on Linux
+//! in a `sandbox`), and writes the cache
 //! entry, or a failure entry so the file isn't retried until it changes.
 
 use std::ffi::OsString;
@@ -55,8 +56,8 @@ pub fn confine() {
     let _ = setpriority_process(None, 10);
 }
 
-/// Whether to give up, for good, what the work ahead doesn't need. For a process that makes one
-/// thumbnail and ends; the limits would stay with a caller that goes on.
+/// Where to meet a file's contents. [`Sandbox::On`] forks, so it is for the helper, which has
+/// one thread.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sandbox {
     On,
@@ -64,15 +65,18 @@ enum Sandbox {
 }
 
 impl Sandbox {
-    /// Before the first byte of `source` is decoded here.
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
-    fn decode_only(self, source: &Path, cache: &Path) -> anyhow::Result<()> {
+    /// Decode what was opened, at most `max` wide and high.
+    fn decode(
+        self,
+        max: u32,
+        work: impl FnOnce() -> anyhow::Result<generate::Thumb>,
+    ) -> anyhow::Result<generate::Thumb> {
         #[cfg(target_os = "linux")]
         if self == Sandbox::On {
-            cache::ensure_dir(cache)?;
-            crate::sandbox::decode_only(source, cache).context("Can't confine the decoder")?;
+            return crate::sandbox::decode(max, work);
         }
-        Ok(())
+        let _ = max;
+        work()
     }
 }
 
@@ -104,14 +108,11 @@ fn generate_in(
     let max = flavor.size();
     let mime = mimes.first().map(String::as_str).unwrap_or_default();
     let thumb = if generate::builtin_supports(mime) {
-        sandbox.decode_only(path, root)?;
-        generate::builtin_thumb(path, mime, max)
+        generate::Opened::open(path, mime).and_then(|file| sandbox.decode(max, || file.decode(max)))
     } else {
-        external(sandbox, root, &thumbnailers::load(), mimes, &src, max).map(|image| {
-            generate::Thumb {
-                image,
-                original: None,
-            }
+        external(sandbox, &thumbnailers::load(), mimes, &src, max).map(|image| generate::Thumb {
+            image,
+            original: None,
         })
     };
     match thumb {
@@ -161,7 +162,6 @@ const EXTERNAL_BYTES: u64 = 64 * 1024 * 1024;
 
 fn external(
     sandbox: Sandbox,
-    root: &Path,
     all: &[thumbnailers::Thumbnailer],
     mimes: &[String],
     src: &Source,
@@ -182,8 +182,15 @@ fn external(
     }
     let png = std::fs::read(&out)?;
     drop(dir);
-    sandbox.decode_only(&src.path, root)?;
-    generate::load_png(&png, max).with_context(|| format!("{} wrote no usable image", t.id))
+    let decoded = sandbox.decode(max, || {
+        Ok(generate::Thumb {
+            image: generate::load_png(&png, max)?,
+            original: None,
+        })
+    });
+    decoded
+        .map(|thumb| thumb.image)
+        .with_context(|| format!("{} wrote no usable image", t.id))
 }
 
 /// Quick Look's zoomable render: built-in decoders only, up to `FULL_SIZE` px, into
@@ -209,17 +216,21 @@ fn generate_full_in(
         return Ok(p);
     }
     cloud::local(path)?;
-    sandbox.decode_only(path, full_root)?;
+    let decode = || {
+        let file = generate::Opened::open(path, mime)?;
+        let thumb = sandbox.decode(cache::FULL_SIZE, || file.decode(cache::FULL_SIZE))?;
+        anyhow::Ok(thumb.image)
+    };
     #[cfg(target_os = "macos")]
     let img = if system {
         let read = xx_sys::quick_look::picture(path, cache::FULL_SIZE);
         read.and_then(|read| image::RgbaImage::from_raw(read.width, read.height, read.rgba))
             .context("The system can't read this picture")?
     } else {
-        generate::builtin(path, mime, cache::FULL_SIZE)?
+        decode()?
     };
     #[cfg(target_os = "linux")]
-    let img = generate::builtin(path, mime, cache::FULL_SIZE)?;
+    let img = decode()?;
     Ok(cache::store_full(
         full_root,
         &src,
@@ -231,6 +242,11 @@ fn generate_full_in(
 
 /// Entry point for the helper binary. Returns the process exit code.
 pub fn main(args: &[OsString]) -> i32 {
+    if let [play, path] = args
+        && play == "play"
+    {
+        return crate::media::main(Path::new(path));
+    }
     let [root, flavor, mimes, path] = args else {
         eprintln!("usage: xxplorer-thumbnailer CACHE_ROOT FLAVOR MIME[;PARENT…] PATH");
         return EXIT_USAGE;
@@ -360,14 +376,8 @@ mod tests {
         std::fs::write(folder.join("bad.png"), "nope").unwrap();
         let confined = |mime: &str, path: PathBuf| {
             let (root, mimes) = (root.clone(), vec![mime.to_owned()]);
-            // The limits stay with the thread.
-            std::thread::spawn(move || {
-                let made = generate_in(Sandbox::On, &root, Flavor::Large, &mimes, &path);
-                assert!(std::fs::read_dir("/etc").is_err() || !landlock());
-                made.map_err(|error| format!("{error:#}"))
-            })
-            .join()
-            .unwrap()
+            generate_in(Sandbox::On, &root, Flavor::Large, &mimes, &path)
+                .map_err(|error| format!("{error:#}"))
         };
         for (name, mime) in [
             ("a.png", "image/png"),
@@ -391,11 +401,7 @@ mod tests {
 
         let full = d.path().join("full");
         let picture = folder.join("a.png");
-        std::thread::spawn(move || {
-            generate_full_in(Sandbox::On, &full, "image/png", &picture).unwrap();
-        })
-        .join()
-        .unwrap();
+        generate_full_in(Sandbox::On, &full, "image/png", &picture).unwrap();
     }
 
     /// An installed thumbnailer makes its picture, and can't change the file it was given.
@@ -403,7 +409,7 @@ mod tests {
     #[test]
     fn an_installed_thumbnailer_works_confined() {
         let d = tempfile::tempdir().unwrap();
-        let (root, file) = (d.path().join("thumbnails"), d.path().join("a.odd"));
+        let file = d.path().join("a.odd");
         RgbaImage::from_pixel(300, 300, image::Rgba([9, 8, 7, 255]))
             .save_with_format(&file, image::ImageFormat::Png)
             .unwrap();
@@ -411,13 +417,9 @@ mod tests {
         let with = |exec: &str| {
             let text = format!("[Thumbnailer Entry]\nExec={exec}\nMimeType=x/odd;\n");
             let all = vec![thumbnailers::parse("odd", &text).unwrap()];
-            let (root, src) = (root.clone(), Source::of(&file).unwrap());
-            std::thread::spawn(move || {
-                external(Sandbox::On, &root, &all, &["x/odd".into()], &src, 128)
-                    .map_err(|error| format!("{error:#}"))
-            })
-            .join()
-            .unwrap()
+            let src = Source::of(&file).unwrap();
+            external(Sandbox::On, &all, &["x/odd".into()], &src, 128)
+                .map_err(|error| format!("{error:#}"))
         };
         let image = with("cp %i %o").unwrap();
         assert_eq!((image.width(), image.height()), (128, 128));
