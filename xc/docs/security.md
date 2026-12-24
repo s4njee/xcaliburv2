@@ -40,8 +40,10 @@ Device nodes, sockets and named pipes are not extracted. xc stops there with sta
 - **Nothing is overwritten by default.** An existing file stops the extraction or asks, unless you
   give a policy such as `--overwrite` or `--skip-existing`.
 - **All or nothing.** Files are written in a private folder, `.xc-extract-…`, and moved into place
-  when they are complete. After an error or Ctrl-C the destination is as it was before, replaced
-  files included. After a crash, the next `xc extract` to the same destination puts that right.
+  when they are complete. An empty destination gets everything at once, at the end. After an error or
+  Ctrl-C the destination is as it was before, replaced files included. After a crash, the next
+  `xc extract` to the same destination puts that right: it undoes the extraction, or finishes it if
+  only the last step was missing.
   `--keep-partial` keeps what was extracted.
 - **Archive bombs are stopped.** The files may be at most 1,000 times the archive's size once past
   1 GiB, and no more than the destination has free, with at most 1,000,000 members and 256 levels of

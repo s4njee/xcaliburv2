@@ -1595,6 +1595,9 @@ fn restore_entries(
     if selection.conflicts == OnConflict::Backup {
         extractor.keep_backups();
     }
+    if selection.publication != Some(ExtractPublication::PerFile) {
+        extractor.publish_at_once()?;
+    }
     extractor.mark_downloaded(mark);
     extractor.protect_archive(identity);
     let compare = frontend

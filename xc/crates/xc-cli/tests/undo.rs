@@ -308,6 +308,9 @@ fn extractions_to_one_place_do_not_disturb_each_other() {
     let root = dir.path();
     let archive = long();
     let half = archive.len() / 2;
+    // Not empty, so that members go to their places one by one.
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/own"), "own").unwrap();
     let mut child = waiting(root, &archive, half, &["-C", "out"]);
     until("the first members", || root.join("out/more/20").exists());
     // Into a folder that the first one made.
@@ -319,7 +322,7 @@ fn extractions_to_one_place_do_not_disturb_each_other() {
     assert!(!child.wait().unwrap().success());
     let left = tree(&root.join("out"));
     let names: Vec<_> = left.keys().map(String::as_str).collect();
-    assert_eq!(names, ["", "b", "more", "more/b"]);
+    assert_eq!(names, ["", "b", "more", "more/b", "own"]);
 
     let children: Vec<_> = (0..8)
         .map(|n| {
@@ -386,4 +389,126 @@ fn new_files_get_the_group_of_their_folder() {
     let gid = |name| fs::metadata(root.join(name)).unwrap().gid();
     assert_eq!(gid("out/shared/a"), group.as_raw());
     assert_eq!(gid("out/b"), own);
+}
+
+/// Whether the extraction to the empty folder `out` has made `name` out of sight.
+fn staged(out: &Path, name: &str) -> bool {
+    fs::read_dir(out).is_ok_and(|mut entries| {
+        entries.any(|entry| entry.unwrap().path().join("tree").join(name).exists())
+    })
+}
+
+#[test]
+fn an_empty_destination_is_filled_at_once() {
+    let archive = long();
+    let half = archive.len() / 2;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    let mut child = waiting(root, &archive, half, &["-C", "out"]);
+    until("the first members", || staged(&out, "more/20"));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(stages(&out), 1);
+
+    // The next one cleans up and is not hindered.
+    fs::write(root.join("a.tar"), &archive).unwrap();
+    let output = run(root, &["extract", "a.tar", "-C", "out"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(stages(&out), 0);
+    assert!(out.join("more/199").exists());
+    // The same as when members go to their places one by one.
+    fs::create_dir(root.join("other")).unwrap();
+    fs::write(root.join("other/own"), "own").unwrap();
+    let output = run(root, &["extract", "a.tar", "-C", "other"]);
+    assert!(output.status.success(), "{output:?}");
+    let (mut one, mut other) = (tree(&out), tree(&root.join("other")));
+    other.remove("own");
+    // The archive has no entry for these, so they have the time of their making.
+    for name in ["", "more", "dir/new"] {
+        one.remove(name);
+        other.remove(name);
+    }
+    assert_eq!(one, other);
+}
+
+#[test]
+fn what_appears_in_an_empty_destination_is_kept() {
+    let archive = long();
+    let half = archive.len() / 2;
+    for overwrite in [false, true] {
+        for clash in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let out = root.join("out");
+            fs::create_dir(&out).unwrap();
+            let args = ["-C", "out", "--overwrite"];
+            let args = &args[..if overwrite { 3 } else { 2 }];
+            let mut child = waiting(root, &archive, half, args);
+            until("the first members", || staged(&out, "more/20"));
+            // Sorted last but one, after others have been moved.
+            let theirs = if clash { "more/99" } else { "more/theirs" };
+            fs::create_dir(out.join("more")).unwrap();
+            fs::write(out.join(theirs), "theirs").unwrap();
+            let before = tree(&out.join("more"));
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&archive[half..])
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(stages(&out), 0);
+            if clash && !overwrite {
+                assert_eq!(output.status.code(), Some(6), "{output:?}");
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert!(said.contains("more/99 appeared"), "{said}");
+                assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+                let after = tree(&out.join("more"));
+                assert!(after.keys().eq(before.keys()));
+                assert_eq!(after["99"], before["99"]);
+                continue;
+            }
+            assert!(output.status.success(), "{output:?}");
+            let expected = if clash { "more/99" } else { "theirs" };
+            assert_eq!(fs::read_to_string(out.join(theirs)).unwrap(), expected);
+            assert_eq!(fs::read(out.join("more/100")).unwrap(), b"more/100");
+            assert_eq!(fs::read(out.join("dir/file")).unwrap(), b"dir/file");
+        }
+    }
+}
+
+#[test]
+fn read_only_folders_are_moved_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut archive = tar::Builder::new(Vec::new());
+    for name in ["sealed/", "sealed/inner/"] {
+        let mut header = tar::Header::new_gnu();
+        header.set_mtime(1_000_000);
+        header.set_mode(0o555);
+        header.set_size(0);
+        header.set_entry_type(tar::EntryType::Directory);
+        archive
+            .append_data(&mut header, name, std::io::empty())
+            .unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o444);
+        header.set_size(1);
+        archive
+            .append_data(&mut header, format!("{name}file"), &b"x"[..])
+            .unwrap();
+    }
+    fs::write(root.join("a.tar"), archive.into_inner().unwrap()).unwrap();
+    let output = run(root, &["extract", "a.tar", "-C", "out"]);
+    assert!(output.status.success(), "{output:?}");
+    for name in ["out/sealed", "out/sealed/inner"] {
+        let meta = root.join(name).metadata().unwrap();
+        assert_eq!((meta.mode() & 0o7777, meta.mtime()), (0o555, 1_000_000));
+    }
+    for name in ["out/sealed", "out/sealed/inner"] {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }

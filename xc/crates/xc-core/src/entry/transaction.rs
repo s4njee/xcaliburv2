@@ -123,6 +123,11 @@ enum Undo {
         new: Identity,
     },
     Checkpoint,
+    /// The tree in the stage is complete, and is being moved to the destination. From here on a
+    /// killed extraction is finished and not undone.
+    Publish {
+        replace: bool,
+    },
     DirectoryMetadata {
         path: Name,
         id: Identity,
@@ -140,6 +145,13 @@ enum Found {
     /// Undo it, unless that extraction is still running.
     RecoverIdle,
 }
+
+/// The folder in the stage that stands in for an empty destination.
+const TREE: &str = "tree";
+
+/// What was moved from the tree: the folder that it came from, the one that it went to, its name,
+/// and whether it traded places with something.
+type Moved = (Dir, Dir, PathBuf, bool);
 
 pub(super) struct Transaction {
     anchor: Dir,
@@ -374,12 +386,15 @@ impl Transaction {
                     let mut reader = BufReader::new(&mut log);
                     let scope = destination.strip_prefix(path).expect("ancestor");
                     let mut root_id = recorded.root;
+                    let mut publish = None;
                     read_record(&mut reader, &mut line)?;
                     while read_record(&mut reader, &mut line)? {
                         let record = serde_json::from_slice::<Undo>(&line)
                             .map_err(io::Error::other)
                             .context("reading extraction recovery journal")?;
-                        if matches!(record, Undo::Checkpoint) {
+                        if let Undo::Publish { replace } = record {
+                            publish = Some(replace);
+                        } else if matches!(record, Undo::Checkpoint) {
                             undo.clear();
                         } else {
                             if let Undo::Installed {
@@ -397,6 +412,12 @@ impl Transaction {
                         }
                     }
                     verify_destination(&anchor, scope, root_id, recorded.root.is_none())?;
+                    if let Some(replace) = publish {
+                        publish_tree(&anchor, scope, &stage, replace, &mut Vec::new())
+                            .context("finishing an interrupted extraction")?;
+                        clear_retired(&anchor, &retire(&anchor, &name)?)?;
+                        continue;
+                    }
                     for operation in undo.iter().rev() {
                         undo_one(&anchor, scope, &name, operation)
                             .context("recovering interrupted extraction")?;
@@ -424,6 +445,60 @@ impl Transaction {
             return Err(destination_changed());
         }
         self.root_id = actual;
+        Ok(())
+    }
+
+    /// A folder in the stage to extract to, when there is nothing yet in the destination. It costs
+    /// one move at the end for each entry at the top, and none for each file.
+    pub(super) fn stage_tree(&self) -> Result<Option<Dir>> {
+        let destination = if self.destination.as_os_str().is_empty() {
+            self.anchor.try_clone()?
+        } else {
+            let (parent, leaf) = parent(&self.anchor, &self.destination)?;
+            Dir::from_std_file(open_directory(&parent, leaf)?)
+        };
+        for entry in destination.entries()? {
+            // Another extraction to the same place has its own.
+            if !entry?.file_name().as_bytes().starts_with(b".xc-extract-") {
+                return Ok(None);
+            }
+        }
+        self.stage.create_dir(TREE)?;
+        let tree = open_directory(&self.stage, Path::new(TREE))?;
+        // What is made in it gets the group that it would have got in the destination.
+        let meta = destination.dir_metadata()?;
+        self.inherit_group(
+            OsStr::new(TREE),
+            &self.stage.symlink_metadata(TREE)?,
+            &destination,
+        )?;
+        tree.set_permissions(fs::Permissions::from_mode(0o700 | meta.mode() & 0o2000))?;
+        Ok(Some(Dir::from_std_file(tree)))
+    }
+
+    /// Move the tree to the destination. With `replace`, take the place of files that appeared
+    /// there in the meantime.
+    pub(super) fn publish_tree(&mut self, replace: bool) -> Result<()> {
+        crate::check_interrupt()?;
+        self.check_destination()?;
+        self.record(Undo::Publish { replace })?;
+        self.undo.pop();
+        let mut moved = Vec::new();
+        let result = publish_tree(
+            &self.anchor,
+            &self.destination,
+            &self.stage,
+            replace,
+            &mut moved,
+        );
+        if let Err(error) = result {
+            // Nothing of it was there for long. Take it back.
+            for (from, to, name, swapped) in moved.iter().rev() {
+                move_entry(to, from, name, *swapped)
+                    .with_context(|| format!("rolling back extraction after {error}"))?;
+            }
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -844,7 +919,7 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
     }
 
     match undo {
-        Undo::Checkpoint => {}
+        Undo::Checkpoint | Undo::Publish { .. } => {}
         Undo::Installed {
             path,
             slot,
@@ -952,6 +1027,102 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
         }
     }
     Ok(())
+}
+
+fn publish_tree(
+    anchor: &Dir,
+    destination: &Path,
+    stage: &Dir,
+    replace: bool,
+    moved: &mut Vec<Moved>,
+) -> Result<()> {
+    let to = if destination.as_os_str().is_empty() {
+        anchor.try_clone()?
+    } else {
+        let (parent, leaf) = parent(anchor, destination)?;
+        Dir::from_std_file(open_directory(&parent, leaf)?)
+    };
+    let from = Dir::from_std_file(open_directory(stage, Path::new(TREE))?);
+    move_all(&from, &to, Path::new(""), replace, moved)
+}
+
+/// Move everything in `from` to `to`. A folder that is already there is added to.
+fn move_all(
+    from: &Dir,
+    to: &Dir,
+    visible: &Path,
+    replace: bool,
+    moved: &mut Vec<Moved>,
+) -> Result<()> {
+    let mut entries = from.entries()?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(cap_std::fs::DirEntry::file_name);
+    for entry in entries {
+        let name = PathBuf::from(entry.file_name());
+        let visible = visible.join(&name);
+        let mut swapped = false;
+        match move_entry(from, to, &name, false) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+                ) =>
+            {
+                let directory = entry.file_type()?.is_dir();
+                let existing = stat(to, &name)?;
+                if directory && existing.as_ref().is_some_and(Metadata::is_dir) {
+                    let from = Dir::from_std_file(open_directory(from, &name)?);
+                    let to = Dir::from_std_file(open_directory(to, &name)?);
+                    move_all(&from, &to, &visible, replace, moved)?;
+                    continue;
+                }
+                if !replace || directory || !existing.is_some_and(|meta| meta.is_file()) {
+                    return Err(Error::new(
+                        ErrorKind::Conflict,
+                        format!("{} appeared during extraction", visible.display()),
+                    )
+                    .at_member(&visible));
+                }
+                move_entry(from, to, &name, true)?;
+                swapped = true;
+            }
+            Err(error) => {
+                return Err(Error::from(error)
+                    .context(format!("moving {} into place", visible.display()))
+                    .at_member(&visible));
+            }
+        }
+        moved.push((from.try_clone()?, to.try_clone()?, name, swapped));
+    }
+    Ok(())
+}
+
+fn move_entry(from: &Dir, to: &Dir, name: &Path, swap: bool) -> io::Result<()> {
+    let rename = || {
+        if swap {
+            renameat_with(from, name, to, name, RenameFlags::EXCHANGE).map_err(io::Error::from)
+        } else {
+            rename_exclusive(from, name, to, name)
+        }
+    };
+    match rename() {
+        // A folder can only move while its owner may write to it.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let Ok(folder) = open_directory(from, name) else {
+                return Err(error);
+            };
+            let permissions = folder.metadata()?.permissions();
+            if permissions.mode() & 0o300 == 0o300 {
+                return Err(error);
+            }
+            let mode = permissions.mode() & 0o7777;
+            folder.set_permissions(fs::Permissions::from_mode(mode | 0o300))?;
+            let result = rename();
+            folder.set_permissions(permissions)?;
+            result
+        }
+        result => result,
+    }
 }
 
 fn stat(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
@@ -1122,7 +1293,14 @@ fn remove_staged(stage: &Dir, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
     let name = entry.file_name();
     let removed = entry.file_type().and_then(|kind| {
         if kind.is_dir() {
-            stage.remove_dir_all(&name)
+            match stage.remove_dir_all(&name) {
+                // Folders can have been made read-only, as the archive says.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    open_folders(stage, Path::new(&name))?;
+                    stage.remove_dir_all(&name)
+                }
+                result => result,
+            }
         } else {
             stage.remove_file(&name)
         }
@@ -1132,6 +1310,25 @@ fn remove_staged(stage: &Dir, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// Let the owner change every folder from `name` down.
+fn open_folders(parent: &Dir, name: &Path) -> io::Result<()> {
+    // One that can't be read can't be opened to change it either.
+    rustix::fs::chmodat(
+        parent,
+        name,
+        rustix::fs::Mode::RWXU,
+        rustix::fs::AtFlags::empty(),
+    )?;
+    let folder = Dir::from_std_file(open_directory(parent, name)?);
+    for entry in folder.entries()? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_folders(&folder, Path::new(&entry.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 fn clear_retired(anchor: &Dir, name: &OsStr) -> io::Result<()> {
@@ -1147,4 +1344,80 @@ fn clear_retired(anchor: &Dir, name: &OsStr) -> io::Result<()> {
         stage.remove_file(LOG)?;
     }
     anchor.remove_dir(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An extraction to an empty destination, killed when it had written `publish` or not, and
+    /// had moved one of its two entries.
+    fn killed_at_the_end(publish: bool) -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().canonicalize().unwrap().join("out");
+        let mut transaction = Transaction::begin_shared(&destination).unwrap().unwrap();
+        transaction.create_destination().unwrap();
+        let tree = transaction.stage_tree().unwrap().unwrap();
+        for name in ["one", "two"] {
+            tree.create_dir(name).unwrap();
+            tree.write(format!("{name}/file"), name).unwrap();
+        }
+        let folder = tree.open_dir("two").unwrap().into_std_file();
+        folder
+            .set_permissions(fs::Permissions::from_mode(0o500))
+            .unwrap();
+        if publish {
+            transaction
+                .record(Undo::Publish { replace: false })
+                .unwrap();
+            let to = Dir::open_ambient_dir(&destination, ambient_authority()).unwrap();
+            move_entry(&tree, &to, Path::new("one"), false).unwrap();
+        }
+        transaction.closed = true;
+        drop(transaction);
+        (root, destination)
+    }
+
+    #[test]
+    fn a_kill_while_publishing_is_finished_by_the_next_run() {
+        let (root, destination) = killed_at_the_end(true);
+        // Something that came later than the kill.
+        fs::write(destination.join("one/later"), "later").unwrap();
+        Transaction::recover(&destination).unwrap();
+        for name in ["one", "two"] {
+            let contents = fs::read_to_string(destination.join(name).join("file")).unwrap();
+            assert_eq!(contents, name);
+        }
+        assert!(destination.join("one/later").exists());
+        let mode = destination
+            .join("two")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o500);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        fs::set_permissions(destination.join("two"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn a_kill_before_publishing_is_undone_by_the_next_run() {
+        let (root, destination) = killed_at_the_end(false);
+        Transaction::recover(&destination).unwrap();
+        assert!(!destination.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn finishing_never_replaces_what_came_later() {
+        let (_root, destination) = killed_at_the_end(true);
+        fs::write(destination.join("two"), "mine").unwrap();
+        assert!(Transaction::recover(&destination).is_err());
+        assert_eq!(fs::read(destination.join("two")).unwrap(), b"mine");
+        // It works once that is out of the way.
+        fs::remove_file(destination.join("two")).unwrap();
+        Transaction::recover(&destination).unwrap();
+        assert!(destination.join("two").is_dir());
+        fs::set_permissions(destination.join("two"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
