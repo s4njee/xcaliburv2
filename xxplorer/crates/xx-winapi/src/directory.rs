@@ -9,6 +9,7 @@ pub mod copy;
 pub mod delete;
 pub mod disk_usage;
 mod enumeration;
+mod link_copy;
 pub mod links;
 pub mod rename;
 pub mod transfer;

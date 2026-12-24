@@ -398,7 +398,7 @@ impl Directory {
     }
 }
 
-fn put_basic(target: &MetadataHandle, basic: FILE_BASIC_INFO) -> io::Result<()> {
+pub(super) fn put_basic(target: &MetadataHandle, basic: FILE_BASIC_INFO) -> io::Result<()> {
     let attributes = basic.FileAttributes & COPYABLE;
     let mut next = FILE_BASIC_INFO {
         CreationTime: basic.CreationTime,

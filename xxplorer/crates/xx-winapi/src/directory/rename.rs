@@ -178,7 +178,7 @@ impl Directory {
         rename_stamp(&entry, Some(name))
     }
 
-    fn open_rename(
+    pub(super) fn open_rename(
         &self,
         name: &OsStr,
         access: u32,

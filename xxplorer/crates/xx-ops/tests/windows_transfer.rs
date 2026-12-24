@@ -7,7 +7,9 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes};
 use std::io;
-use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::{
+    FileTimesExt, FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir, symlink_file,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -147,6 +149,49 @@ fn whole_without_mark(album: &Path) -> Result {
     );
     assert_eq!(fs::read_dir(album)?.count(), 5);
     assert_eq!(fs::metadata(album)?.file_attributes() & 0x2002, 0);
+    Ok(())
+}
+
+fn junction(link: &Path, target: &Path) -> Result {
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([link, target])
+        .output()?;
+    assert!(made.status.success(), "{made:?}");
+    Ok(())
+}
+
+/// A folder of links of every kind, one of them back to the folder itself, and what they lead to.
+fn links(fixture: &Fixture) -> Result<PathBuf> {
+    let folder = fixture.from.join("Links");
+    let outside = fixture.from.join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("kept"), b"kept")?;
+    fs::create_dir(&folder)?;
+    junction(&folder.join("junction"), &outside)?;
+    junction(&folder.join("loop"), &folder)?;
+    // The test machine's account may make these.
+    symlink_file(r"..\outside\kept", folder.join("relative"))?;
+    symlink_file(outside.join("kept"), folder.join("absolute"))?;
+    symlink_file("nowhere", folder.join("broken"))?;
+    symlink_dir(r"..\outside", folder.join("folder"))?;
+    Ok(folder)
+}
+
+fn same_links(fixture: &Fixture, folder: &Path) -> Result {
+    let outside = fixture.from.join("outside");
+    let leads = |name: &str| fs::read_link(folder.join(name));
+    assert_eq!(leads("junction")?, outside);
+    assert_eq!(leads("loop")?, fixture.from.join("Links"));
+    assert_eq!(leads("relative")?, Path::new(r"..\outside\kept"));
+    assert_eq!(leads("absolute")?, outside.join("kept"));
+    assert_eq!(leads("broken")?, Path::new("nowhere"));
+    assert_eq!(leads("folder")?, Path::new(r"..\outside"));
+    let kind = |name: &str| fs::symlink_metadata(folder.join(name)).map(|meta| meta.file_type());
+    assert!(kind("broken")?.is_symlink_file() && kind("folder")?.is_symlink_dir());
+    assert_eq!(fs::read_dir(folder)?.count(), 6);
+    assert_eq!(fs::read(outside.join("kept"))?, b"kept");
+    assert_eq!(fs::read_dir(&outside)?.count(), 1);
     Ok(())
 }
 
@@ -384,16 +429,7 @@ fn what_cannot_be_done_is_refused_before_anything_is_written() -> Result {
     }
     let error = create(&album, &fixture.from, Transfer::Move);
     assert!(error.contains("different destination"), "{error}");
-    let link = album.join("junction");
-    let made = Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .args([&link, &fixture.to])
-        .output()?;
-    assert!(made.status.success(), "{made:?}");
-    let error = create(&album, &fixture.to, Transfer::Copy);
-    assert!(error.contains("junction is a link"), "{error}");
-    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
-    assert!(!fixture.jobs.try_exists()?);
+    junction(&album.join("junction"), &fixture.to)?;
     // On one drive a move takes links along as they are.
     done(&mut fixture.job(Transfer::Move)?)?;
     assert!(
@@ -870,4 +906,89 @@ fn a_folder_reached_through_a_share_is_known_as_the_same() -> Result {
     job.discard()?;
     assert_eq!(fs::read(&one)?, b"one");
     fixture.tidy()
+}
+
+#[test]
+fn links_are_copied_as_links_and_never_followed() -> Result {
+    let fixture = Fixture::new(None)?;
+    let folder = links(&fixture)?;
+    let there = fixture.to.join("Links");
+    let one = folder.join("junction");
+    let sources = [folder.clone(), one.clone()];
+    let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Copy, |_| {
+        Ok(())
+    })?;
+    done(&mut job)?;
+    same_links(&fixture, &there)?;
+    same_links(&fixture, &folder)?;
+    let alone = fixture.to.join("junction");
+    assert_eq!(fs::read_link(&alone)?, fixture.from.join("outside"));
+    let dates = |path: &Path| -> io::Result<_> {
+        let meta = fs::symlink_metadata(path)?;
+        Ok((meta.modified()?, meta.created()?, meta.file_attributes()))
+    };
+    assert_eq!(dates(&alone)?, dates(&one)?);
+    assert_eq!(
+        dates(&there.join("broken"))?,
+        dates(&folder.join("broken"))?
+    );
+    // Undo takes only the links away.
+    assert_eq!(job.undo(&Trash)?, 2);
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+    same_links(&fixture, &folder)?;
+    fixture.tidy()
+}
+
+#[test]
+#[ignore = "needs a folder on a second NTFS drive"]
+fn links_move_between_drives_stopped_anywhere() -> Result {
+    for at in 0.. {
+        let fixture = Fixture::new(second_drive())?;
+        let folder = links(&fixture)?;
+        let sources = [folder.clone()];
+        let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Move, |_| {
+            Ok(())
+        })?;
+        let mut left = at;
+        let stopped = job.run(|_| {
+            if left == 0 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            left -= 1;
+            Ok(())
+        });
+        let path = job.path().to_owned();
+        drop(job);
+        let mut job = Job::open(&path)?;
+        if stopped.is_err() {
+            done(&mut job)?;
+        }
+        same_links(&fixture, &fixture.to.join("Links"))?;
+        assert!(!folder.try_exists()?);
+        fixture.tidy()?;
+        assert_eq!(job.undo(&Trash)?, 1);
+        same_links(&fixture, &folder)?;
+        if stopped.is_ok() {
+            assert!(at > 8, "only {at} steps");
+            return Ok(());
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+#[ignore = "needs empty FAT32 and exFAT disks"]
+fn links_are_refused_for_a_stick_before_anything_is_written() -> Result {
+    on_sticks(|stick| {
+        let fixture = Fixture::new(Some(stick))?;
+        let sources = [links(&fixture)?];
+        let error = Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Copy, |_| {
+            Ok(())
+        })
+        .err()
+        .expect("refused");
+        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+        fixture.tidy()
+    })
 }

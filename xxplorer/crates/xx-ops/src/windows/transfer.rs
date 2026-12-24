@@ -18,7 +18,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, anyhow, bail, ensure};
+use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::rename::RenameStamp;
@@ -337,6 +337,7 @@ impl Job {
         let limits = Limits {
             unit: to.0.volume_space()?.allocation_unit.max(1),
             longest: to.0.longest_file()?,
+            links: to.0.holds_links()?,
         };
         let above = folders_above(&target)?;
         let mut items: Vec<Item> = Vec::with_capacity(sources.len());
@@ -852,7 +853,7 @@ impl Job {
             lost: Lost::default(),
         };
         copier.copy(
-            (&source, &name, live.stamp),
+            (&source, &name, live),
             (&stage, OsStr::new(ITEM)),
             Path::new(""),
             Path::new(&name),
@@ -1122,7 +1123,7 @@ impl Job {
         let live = look(stage, OsStr::new(ITEM))?.context("The original is gone")?;
         item.original.after_rename(live, false)?;
         let mut seen = 1;
-        if item.original.directory {
+        if item.original.directory && item.original.reparse_tag.is_none() {
             let list = listing(stage, OsStr::new(ITEM), item.original)?;
             verify(&list, Path::new(""), copied, &mut seen, 0)?;
         }
@@ -1510,7 +1511,15 @@ impl Job {
                 "{} changed since",
                 there.display()
             );
-            if self.plan.operation == Transfer::Copy {
+            if self.plan.operation == Transfer::Copy && live.reparse_tag.is_some() {
+                // The Recycle Bin takes no links, and there is nothing in one to lose.
+                (target.0)
+                    .delete_confirmed(&to, live.stamp, ReadOnlyPolicy::DeleteConfirmed, |_, _| {
+                        Ok(())
+                    })
+                    .map_err(|failure| failure.source)?;
+                *again = None;
+            } else if self.plan.operation == Transfer::Copy {
                 let entry = trash.recycle(target.prepare_trash(&to)?)?;
                 redo::add_step(again, Inverse::trashed(&entry).ok());
             } else if self.copies(&item) {
@@ -1615,11 +1624,19 @@ struct Tally {
     space: u64,
 }
 
-fn refuse_links(path: &Path) -> anyhow::Error {
-    anyhow!(
-        "{} is a link or an online-only file, which can't be copied yet",
-        path.display()
-    )
+/// The entry of a listing, which says of some only that they aren't ordinary: links can be
+/// copied, and files that are only online can't.
+fn observe(dir: &Dir, name: &OsStr, opaque: bool, shown: &Path) -> anyhow::Result<RenameStamp> {
+    if opaque {
+        return dir.0.inspect_rename(name).with_context(|| {
+            let shown = shown.display();
+            format!("{shown} is an online-only file or a special link, which can't be copied yet")
+        });
+    }
+    Ok(RenameStamp {
+        stamp: dir.0.observe_attributes(name)?,
+        reparse_tag: None,
+    })
 }
 
 /// What the target's format allows.
@@ -1628,6 +1645,7 @@ struct Limits {
     /// Files take whole clusters of this size.
     unit: u64,
     longest: Option<u64>,
+    links: bool,
 }
 
 /// Count what a copy will hold, and refuse what can't be copied before anything is written.
@@ -1640,11 +1658,18 @@ fn scan(
     tally: &mut Tally,
     report: &mut dyn FnMut(JobProgress) -> io::Result<()>,
 ) -> anyhow::Result<()> {
-    if proof.reparse_tag.is_some() {
-        return Err(refuse_links(Path::new(name)));
-    }
     ensure!(depth < MAX_DEPTH, "The folders in it go too deep");
     tally.entries += 1;
+    if proof.reparse_tag.is_some() {
+        let shown = Path::new(name).display();
+        ensure!(
+            limits.links && !proof.in_place,
+            "{shown} is a link, which can't be copied to or from this disk or share"
+        );
+        (parent.0.link_data(name, proof.stamp()))
+            .with_context(|| format!("The link {shown} can't be copied"))?;
+        return Ok(());
+    }
     tally.bytes = tally.bytes.saturating_add(proof.len_of_file());
     if let Some(longest) = limits.longest {
         ensure!(
@@ -1664,11 +1689,17 @@ fn scan(
     if proof.directory {
         let dir = listing(parent, name, proof)?;
         for child in dir.0.attribute_children(MAX_CHILDREN)? {
-            if child.opaque {
-                return Err(refuse_links(&Path::new(name).join(child.name)));
-            }
-            let stamp = proof_of(dir.0.observe_attributes(&child.name)?)?;
-            scan(&dir, &child.name, stamp, limits, depth + 1, tally, report)?;
+            let shown = Path::new(name).join(&child.name);
+            let stamp = observe(&dir, &child.name, child.opaque, &shown)?;
+            scan(
+                &dir,
+                &child.name,
+                Proof::capture(stamp)?,
+                limits,
+                depth + 1,
+                tally,
+                report,
+            )?;
         }
     }
     Ok(())
@@ -1687,18 +1718,25 @@ impl Copier<'_> {
     /// Copy one entry and all in it. `below` is its path in the item, `shown` the same for people.
     fn copy(
         &mut self,
-        (from, name, stamp): (&Dir, &OsStr, Stamp),
+        (from, name, seen): (&Dir, &OsStr, RenameStamp),
         (to, new): (&Dir, &OsStr),
         below: &Path,
         shown: &Path,
     ) -> anyhow::Result<()> {
         let index = self.index;
+        let stamp = seen.stamp;
         (self.report)(JobProgress::Entering {
             index,
             path: shown.to_owned(),
             file: !stamp.directory,
         })?;
-        let proof = proof_of(stamp)?;
+        let proof = Proof::capture(seen)?;
+        if seen.reparse_tag.is_some() {
+            to.0.copy_link_from(&from.0, name, seen, new)
+                .with_context(|| format!("Copying the link {}", shown.display()))?;
+            self.copied.push((below.to_owned(), proof));
+            return Ok(());
+        }
         if !stamp.directory {
             let before = self.bytes;
             let report = &mut *self.report;
@@ -1724,10 +1762,7 @@ impl Copier<'_> {
         let made = to.claim_folder(new)?;
         for child in source.0.attribute_children(MAX_CHILDREN)? {
             let shown = shown.join(&child.name);
-            if child.opaque {
-                return Err(refuse_links(&shown));
-            }
-            let stamp = source.0.observe_attributes(&child.name)?;
+            let stamp = observe(&source, &child.name, child.opaque, &shown)?;
             self.copy(
                 (&source, &child.name, stamp),
                 (&made, &child.name),
@@ -1762,7 +1797,7 @@ fn verify(
             let list = listing(dir, &child.name, *known)?;
             verify(&list, &path, copied, seen, depth + 1)?;
         } else {
-            let live = proof_of(dir.0.observe_attributes(&child.name)?)?;
+            let live = Proof::capture(observe(dir, &child.name, child.opaque, &path)?)?;
             let same = if known.in_place {
                 known.same_after_move(live)
                     && (known.len, known.modified, known.attributes)
