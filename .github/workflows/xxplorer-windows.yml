@@ -69,3 +69,15 @@ jobs:
       - name: Window
         # Opens real windows: a second start hands its folder to the first.
         run: cargo test --locked -p xxplorer-windows --test activation -- --ignored --nocapture
+  probe:
+    name: Probe
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows
+          save-if: false
+      - run: cargo test --locked -p xx-ops --test windows_probe -- --nocapture

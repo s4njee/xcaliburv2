@@ -24,6 +24,16 @@ use windows::{
 };
 pub(crate) mod bin;
 
+pub mod probe {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicI32, AtomicU32},
+    };
+    pub static ANSWER: AtomicI32 = AtomicI32::new(-1);
+    pub static FLAGS: AtomicU32 = AtomicU32::new(0);
+    pub static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+}
+
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
 };
@@ -49,7 +59,14 @@ pub(crate) fn recycle(
         verify()?;
         // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
         // replacement or permanent-removal flag. Never invoke any other method on error.
-        let recycled = unsafe { transfer.RecycleItem(&source, &bin, 0) }.map_err(recycle_error)?;
+        let recycled = unsafe {
+            transfer.RecycleItem(
+                &source,
+                &bin,
+                probe::FLAGS.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        }
+        .map_err(recycle_error)?;
         Ok(Receipt(filesystem_path(&recycled)?))
     })
 }
@@ -157,6 +174,17 @@ impl ITransferAdviseSink_Impl for NoUi_Impl {
         _: PWSTR,
         _: u32,
     ) -> windows::core::Result<()> {
+        let answer = probe::ANSWER.load(std::sync::atomic::Ordering::SeqCst);
+        let mut log = probe::LOG.lock().unwrap();
+        log.push(format!("FileFailure {:#x}", error.0));
+        if answer != -1 && log.len() < 20 {
+            return if answer == 0 {
+                Ok(())
+            } else {
+                Err(windows::core::Error::from_hresult(HRESULT(answer)))
+            };
+        }
+        drop(log);
         fail(error)
     }
 

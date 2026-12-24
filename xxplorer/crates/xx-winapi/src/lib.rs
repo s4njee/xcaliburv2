@@ -17,7 +17,7 @@ pub mod processes;
 mod restart_manager;
 pub mod shell_item;
 pub mod shell_new;
-mod shell_recycle;
+pub mod shell_recycle;
 mod shortcut;
 pub mod ui_preferences;
 pub mod volumes;
