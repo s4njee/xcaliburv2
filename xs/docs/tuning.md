@@ -166,6 +166,12 @@ xs -azP --timeout=60 src/ host:dst/
 - **`--timeout=60`**: without it a link that dies silently leaves xs waiting.
 - **Keep delta on** (no `-W`): a changed large file costs only its changed blocks.
 - **`--bwlimit=RATE`** (KiB/s, or `2m`, `500k`) leaves room for everything else on the network.
+  `--bwlimit=08-18:5M,0` does so by day only, and a copy that runs past 18:00 speeds up then. Give
+  as many times as you like, as `22:30-06:00:0`; the first that fits counts, and a rate without
+  times at the end is for the rest of the day.
+- **`--nice`** gives way to other programs, at the processors and the disks of both ends. An idle
+  computer copies as fast as without it. On Linux the disks heed it only under the BFQ scheduler
+  (`cat /sys/block/*/queue/scheduler`).
 - **More workers do not help.** The radio is the limit, and each worker costs memory at the far
   end.
 - For many short runs to one host, ssh's connection sharing (`ControlMaster auto` and

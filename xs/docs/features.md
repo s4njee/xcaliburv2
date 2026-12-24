@@ -195,7 +195,8 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Paths relative to open directories | default | Available | `openat`, `renameat`, `futimens`; a directory is opened once, from its parent |
 | Directories created with their own listing | default | Available | About 25% faster on slow cards; fewer write IOs |
 | Bounded memory | default | Available | Neither end holds the whole tree. A 400k-file copy peaks at about 40 MiB on the Pi stand-in; csearchv3 (1.8M entries) at about 330 MiB on the Mac |
-| Bandwidth limit | `--bwlimit=RATE` | Available | |
+| Bandwidth limit | `--bwlimit=RATE` | Available | `--bwlimit=08-18:5M,0` follows the time of day: 5 MiB/s from 08:00 to 18:00 and no limit otherwise. It changes during a copy, at the client's time. On a pull from an xs without this, the rate of the start holds |
+| Low priority | `--nice` | Available | At both ends: nice 10, and for the disks the lowest best-effort level on Linux or the utility policy on macOS. An xs without this at the other end stays at its own priority and xs says so |
 | Directory state freed as subtrees finish | default | Available | To be measured on the largest trees (OPT-M2) |
 | One limit for buffers | `--memory=SIZE` | Partial (M6) | At both ends; by default a quarter of the free memory, 128 MiB at most. Sizing them by the link's rate is left |
 | Local copies share storage | default; `--no-clone` | Available | Files over 512 KiB, on APFS, btrfs, XFS and ZFS 2.2 or later. Elsewhere on Linux the kernel copies (`copy_file_range`). Tried on APFS only |

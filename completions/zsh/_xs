@@ -95,6 +95,7 @@ _xs() {
 '--no-implied-dirs[with -R, leave the folders on the way to a source as they are at the destination]' \
 '--notify[say on the desktop when the run has ended, or run COMMAND]' \
 '--allow-sleep[let this computer sleep during a long copy]' \
+'--nice[give way to other programs, at the processors and the disks of both ends]' \
 '--remote-sudo[run the other end as root, where sudo needs no password for it]' \
 '--fake-super[keep owners, set-id bits and devices in an attribute of each file]' \
 '--eject[unmount the destination'\''s removable disk after a copy without errors]' \
