@@ -4823,10 +4823,11 @@ fn an_upgrade_replaces_the_program_under_a_running_chunk() {
     );
     let task = running_on(&f, "north").unwrap();
     let notes = || fleet_json(&f, &["fleet", "--json"])["notes"].to_string();
-    assert!(
-        notes().contains("runs on north; `xdis2 fleet upgrade`"),
-        "{}",
-        notes()
+    // It needs what both machines say of themselves, and one of them may still be connecting.
+    await_child(
+        daemon,
+        || notes().contains("runs on north; `xdis2 fleet upgrade`"),
+        || format!("{}\n{}", notes(), f.diagnostics()),
     );
 
     let upgrade = |args: &[&str]| {
@@ -5779,24 +5780,30 @@ fn a_checked_piece_outlives_a_coordinator_restart() {
             (task.state == xdis_core::TaskState::Planned).then_some(piece.task)
         })
     };
-    let mut first = f.daemon();
+    // While both machines are held in an encode, the piece of the third chunk has to wait.
+    let hold = root.join("release");
+    let start = || {
+        f.daemon_with(|daemon| {
+            daemon.env("XDIS2_FAKE_HOLD", &hold);
+        })
+    };
+    let mut first = start();
     let mut client = f
         .command(&["job", "run", "1"])
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    // A moment later it may be encoded already, so the first answer counts.
-    let kept = std::cell::Cell::new(None);
-    let seen = || {
-        kept.set(waiting());
-        kept.get().is_some()
+    let both = || {
+        let encodes = f.fixture.log();
+        encodes.iter().filter(|l| l.contains(": encode ")).count() == 2 && waiting().is_some()
     };
-    await_child(&mut client, seen, || f.diagnostics());
-    let kept = kept.get().unwrap();
+    await_child(&mut client, both, || f.diagnostics());
+    let kept = waiting().unwrap();
     first.crash();
     let _ = client.wait();
 
-    let mut restarted = f.daemon();
+    let mut restarted = start();
+    std::fs::write(&hold, "").unwrap();
     run_fleet_job(&f, &mut restarted);
     let store = xdis_store::Store::open(&db).unwrap();
     let chunk = store.task(kept).unwrap().ordinal;

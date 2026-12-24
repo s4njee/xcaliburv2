@@ -264,9 +264,10 @@ impl Coordinator {
                 "{name} has cores of one kind, neither fast nor slow"
             );
         }
-        let Some(stats) = &host.stats.host else {
-            return Ok(());
-        };
+        // They come with its first stats, a moment after it connects.
+        let stats = host.stats.host.as_ref().with_context(|| {
+            format!("{name} has not said yet how many cores it has; try again in a moment")
+        })?;
         let (cores, threads) = (stats.cores_total, stats.cpus.len() as u32);
         let fits = match choice {
             Choice::Cores(n) => n > 0 && n <= cores,

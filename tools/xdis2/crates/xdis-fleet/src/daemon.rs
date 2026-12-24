@@ -43,8 +43,8 @@ mod controls;
 mod indexes;
 mod machines;
 mod monitor;
-mod notifications;
 mod neighbours;
+mod notifications;
 mod peers;
 mod pieces;
 mod publishing;
@@ -1393,7 +1393,8 @@ impl Coordinator {
                                 "relay",
                                 file.manifest.size,
                                 millis,
-                                batch_files, None,
+                                batch_files,
+                                None,
                             )?;
                         }
                         self.imports.insert(
@@ -1435,7 +1436,8 @@ impl Coordinator {
                                     "pull",
                                     file.manifest.size,
                                     millis,
-                                    batch_files, None,
+                                    batch_files,
+                                    None,
                                 )?;
                             }
                             self.verify(task, Some(file.manifest))?;
