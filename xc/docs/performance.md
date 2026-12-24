@@ -164,6 +164,23 @@ small files made for this (3.0 GB of tar, 75 MB compressed):
 `--no-seekable` writes one stream, which is a little smaller but has to be
 decoded from its start and is compressed on one thread.
 
+## Next to other programs
+
+`xc/bench/scoreboard.py target/release/xc` runs common jobs with xc and with every other program for
+them that is installed: tar with zstd, gzip and pigz, bsdtar, 7z, age and b3sum. The programs take
+turns and the fastest of the runs counts. For one Mac with 10 processors on 2026-12-24, busy with other
+work, on 256 MiB in 20,000 small files and a few large ones, the best of 3:
+
+| Job | xc | tar with zstd or gzip | bsdtar |
+|---|---:|---:|---:|
+| Create .tar.zst, level 3 | 1.09 s | 0.72 s | 11.98 s |
+| Create .tar.gz | 1.40 s | 10.34 s | |
+| Extract .tar.zst | 2.54 s | 3.81 s | 4.37 s |
+| Extract .tar.gz | 2.43 s | 4.26 s | 4.09 s |
+
+A pull request that changes xc also compares it with the xc before it, on the same computer, and fails
+when one of these four takes over 15% longer (`.github/workflows/xc-speed.yml`).
+
 ## Repetitions far apart
 
 `xc create --long` lets zstd look 128 MiB back, instead of at most one frame. Like `--no-seekable` it
