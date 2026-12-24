@@ -231,7 +231,29 @@ impl Directory {
         {
             file.flush_status = FlushStatus::Unconfirmed(limit);
         }
-        let after = self.open_entry(staged_name)?;
+        let mut after = self.open_entry(staged_name)?;
+        if self.is_in_place()?
+            && file.stamp.modified.abs_diff(basic.LastWriteTime) > self.date_grain()?
+        {
+            // Closing a written file on exFAT sometimes dates it now, over the date it was given.
+            // This handle writes nothing, so what it sets stays.
+            drop(after);
+            after = MetadataHandle(self.relative(
+                staged_name,
+                ENTRY_ACCESS | FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ,
+                FILE_NON_DIRECTORY_FILE,
+                FILE_OPEN,
+                0,
+            )?);
+            if after.stamp()? != file.stamp {
+                return Err(
+                    io::Error::other("The copied staging file changed after finishing").into(),
+                );
+            }
+            put_basic(&after, basic)?;
+            file.stamp = after.stamp()?;
+        }
         // On a weaker target this can still be a staging result, but not authorization to
         // publish. Normal rename/overwrite must verify strong identity separately.
         if file.stamp != after.stamp()? {
@@ -437,9 +459,6 @@ fn compare_metadata(
     let added = target.attributes & !source.attributes & !ignored;
     if missing != 0 || added != 0 {
         differences.push(MetadataDifference::Attributes { missing, added });
-    }
-    if source.modified.abs_diff(target.modified) > grain {
-        eprintln!("TRACE dates {source:?} {target:?}"); // temporary
     }
     if source.created.abs_diff(target.created) > grain {
         differences.push(MetadataDifference::CreationTime);
