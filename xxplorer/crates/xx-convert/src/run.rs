@@ -2,7 +2,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{MetadataExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, TryLockError, mpsc};
@@ -11,10 +12,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use xx_core::shares::refuse_writes;
-use xx_ops::{ConversionUndo, JobControl, TrashSnapshot};
+#[cfg(unix)]
+use xx_ops::TrashSnapshot;
+use xx_ops::{ConversionUndo, JobControl};
 
 use crate::command;
 use crate::naming::NameFacts;
+use crate::platform::symlink;
 use crate::process::{Deadline, supervise};
 use crate::{
     Codec, EncodePass, Existing, Format, Job, NamePlanRequest, PassMode, Rate, Tools, probe_video,
@@ -64,6 +68,9 @@ struct Plan {
 }
 
 pub(crate) fn same_source(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    let identity = |m: &fs::Metadata| (m.len(), m.modified().ok(), m.created().ok());
+    #[cfg(unix)]
     let identity = |m: &fs::Metadata| {
         (
             m.dev(),
@@ -78,6 +85,7 @@ pub(crate) fn same_source(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     identity(a) == identity(b)
 }
 
+#[cfg(unix)]
 fn encode_phase(
     command: &mut Command,
     control: &JobControl,
@@ -147,6 +155,7 @@ fn encode_phase(
 }
 
 /// Run `avconvert`, turning its percentages into elapsed source time.
+#[cfg(unix)]
 fn encode_avconvert(
     command: &mut Command,
     control: &JobControl,
@@ -257,6 +266,20 @@ pub fn preview_names(
         .collect())
 }
 
+#[cfg(windows)]
+fn execute_inner(
+    _tools: &Tools,
+    _job: &Job,
+    _paths: &[PathBuf],
+    _control: &JobControl,
+    _undo: Option<&mut ConversionUndo>,
+    _image_workers: usize,
+    _progress: impl FnMut(Progress),
+) -> Result<Report> {
+    anyhow::bail!("Converting isn't available on Windows yet")
+}
+
+#[cfg(unix)]
 fn execute_inner(
     tools: &Tools,
     job: &Job,
@@ -475,6 +498,7 @@ fn image_worker_limit() -> usize {
     (available_threads() / 2).max(1)
 }
 
+#[cfg(unix)]
 struct Encoder<'a> {
     tools: &'a Tools,
     job: &'a Job,
@@ -482,6 +506,7 @@ struct Encoder<'a> {
     vips_threads: Option<usize>,
 }
 
+#[cfg(unix)]
 struct Staged {
     metadata: fs::Metadata,
     check_source: bool,
@@ -490,6 +515,7 @@ struct Staged {
     _temp: tempfile::TempDir,
 }
 
+#[cfg(unix)]
 impl Encoder<'_> {
     fn prepare(
         &self,
@@ -782,6 +808,7 @@ impl Encoder<'_> {
     }
 }
 
+#[cfg(unix)]
 struct Publisher<'a> {
     directories: &'a HashMap<PathBuf, File>,
     existing: Existing,
@@ -790,6 +817,7 @@ struct Publisher<'a> {
     undo: Option<&'a mut ConversionUndo>,
 }
 
+#[cfg(unix)]
 impl Publisher<'_> {
     fn publish(&mut self, item: &Plan, staged: Option<Staged>) -> Result<Option<PathBuf>> {
         let Some(Staged {
@@ -869,6 +897,7 @@ impl Publisher<'_> {
     }
 }
 
+#[cfg(unix)]
 fn encode_images(
     encode: &Encoder<'_>,
     plan: &[Plan],
@@ -1417,7 +1446,7 @@ fn numbered(name: &OsStr, number: usize) -> OsString {
     name
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::Output;

@@ -110,7 +110,7 @@ pub use undo::{AclReport, ConversionUndo, EditBatch, TrashSnapshot, UndoHistory}
 pub use windows::{
     transfer::{Job, UnlockPermit, pending_jobs},
     trash::{Trash, TrashEntry},
-    undo::UndoHistory,
+    undo::{ConversionUndo, UndoHistory},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

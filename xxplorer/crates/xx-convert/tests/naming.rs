@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
 use std::os::unix::ffi::OsStringExt;

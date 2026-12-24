@@ -24,6 +24,9 @@ use crate::report::{LastOperation, OperationKind};
 const VERSION: u8 = 1;
 const EXTENSION: &str = "windows-undo";
 
+/// Conversions aren't available on Windows yet, so there is none of these.
+pub enum ConversionUndo {}
+
 /// The operations Undo can take back, kept in one folder with the transfer journals.
 #[derive(Clone, Debug)]
 pub struct UndoHistory {
@@ -201,6 +204,10 @@ impl UndoHistory {
         Self {
             directory: directory.into(),
         }
+    }
+
+    pub fn begin_conversion(&self, _trash: Trash) -> anyhow::Result<ConversionUndo> {
+        anyhow::bail!("Converting isn't available on Windows yet")
     }
 
     fn record(
