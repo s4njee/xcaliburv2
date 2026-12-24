@@ -2,6 +2,7 @@ use crate::{
     app::App,
     collectors::Sampler,
     config::{Command, Config, HELP},
+    drives::Order,
     model::Snapshot,
     remote::Feed,
     terminal::Session,
@@ -141,6 +142,17 @@ impl Readings {
         }
     }
 
+    fn look_into(&mut self, drive: Option<Order>) -> Result<(), String> {
+        match self {
+            Self::Fixture => Ok(()),
+            Self::Live(sampler) => sampler.look_into(drive),
+            Self::Remote(feed) => {
+                feed.look_into(drive);
+                Ok(())
+            }
+        }
+    }
+
     fn set_interval(&mut self, interval: Duration) -> Result<(), String> {
         match self {
             Self::Fixture => Ok(()),
@@ -171,6 +183,7 @@ pub(crate) fn watch(
     start: impl FnOnce(&Config, Waker) -> io::Result<Readings>,
 ) -> io::Result<Closed> {
     let mut applied_interval = app.config.interval;
+    let mut asked_drive = None;
     let mut readings = start(&app.config, input.wake.clone())?;
     session.terminal.draw(|frame| ui::draw(frame, app))?;
     let mut last_draw = Instant::now();
@@ -208,6 +221,13 @@ pub(crate) fn watch(
                 app.notice = Some(error);
             }
             dirty = true;
+        }
+        let drive = app.drives.order();
+        if drive != asked_drive {
+            asked_drive = drive.clone();
+            if let Err(error) = readings.look_into(drive) {
+                app.notice = Some(error);
+            }
         }
         if std::mem::take(&mut app.save_requested) {
             app.notice = Some(app.config.save_preferences().unwrap_or_else(|error| error));

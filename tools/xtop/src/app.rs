@@ -150,6 +150,7 @@ pub struct App {
     pub gpu_index: usize,
     pub network_name: Option<String>,
     pub disk_index: Option<usize>,
+    pub drives: crate::drive_view::DriveView,
     pub hit_regions: Vec<(Rect, ClickAction)>,
     pub filter_error: Option<String>,
     pub aggregates: HashMap<usize, (Option<f64>, Option<u64>)>,
@@ -216,6 +217,7 @@ impl App {
             gpu_index: 0,
             network_name: None,
             disk_index: None,
+            drives: Default::default(),
             hit_regions: Vec::new(),
             filter_error: None,
             aggregates: HashMap::new(),
@@ -531,6 +533,14 @@ impl App {
 
     /// Returns whether input changed the display; release events never repeat actions.
     pub fn handle(&mut self, event: Event) -> bool {
+        let changed = self.act(event);
+        if !(self.expanded && self.focus == Focus::Disk) {
+            self.drives.close();
+        }
+        changed
+    }
+
+    fn act(&mut self, event: Event) -> bool {
         match event {
             Event::Resize(_, _) => true,
             Event::Key(key) if key.kind != KeyEventKind::Release => {
@@ -635,6 +645,12 @@ impl App {
                         }
                         _ => return false,
                     }
+                    return true;
+                }
+                if self.shows_drives()
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.drives.handle(key.code, &self.snapshot)
+                {
                     return true;
                 }
                 if self.expanded && self.focus == Focus::Disk {
@@ -877,6 +893,11 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    /// The list of drives, or one of them, is over the overview.
+    pub fn shows_drives(&self) -> bool {
+        self.expanded && self.focus == Focus::Disk && !self.snapshot.drives.is_empty()
     }
 
     fn cycle_theme(&mut self, backwards: bool) {

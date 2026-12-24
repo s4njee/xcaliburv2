@@ -1,3 +1,4 @@
+mod drives;
 pub mod layout;
 pub mod widgets;
 
@@ -88,6 +89,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
         }
     } else if app.expanded && app.focus != Focus::Processes {
+        if app.shows_drives() {
+            // All of the screen but its first and last line.
+            drives::draw(frame, inset(area, 0, 1), app);
+            return;
+        }
         let target = popup(area, 80, 28);
         frame.render_widget(Clear, target);
         match app.focus {
@@ -991,8 +997,17 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
             4,
         )
     };
+    let mut label = truncate(&stats.label, 18, theme.ascii);
+    // All drives together say little: name what the busiest one holds.
+    if disk
+        && app.disk_index.is_none()
+        && let Some(drive) = crate::drive_view::busiest(&app.snapshot.drives)
+    {
+        let title = truncate(&drive.title(), 13, theme.ascii);
+        label = format!("{title} {:.0}%", drive.busy.unwrap_or(0.0));
+    }
     let block = panel(
-        format!("{name} / {}", truncate(&stats.label, 18, theme.ascii)),
+        format!("{name} / {label}"),
         color,
         app.focus == focus,
         theme,
@@ -1664,7 +1679,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         "esc              close overlay / clear filter / back to --hosts",
         "tab / shift-tab  cycle panel focus",
         "1 2 3 4 5        toggle CPU / memory / disk / net / GPU",
-        "tab / z          focus panel / expand resource detail",
+        "tab / z          focus panel / expand it; drives: enter = who uses it",
         "g / G            next GPU / show all GPUs when wide",
         "c m d / [ ]      CPU / RSS / I/O / cycle all sorts",
         "r                toggle asc/desc + jump to top",

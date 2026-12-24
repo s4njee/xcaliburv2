@@ -185,6 +185,7 @@ xcalibur/
 ├── assets/      suite logo
 ├── crates/common/x-config where the tools keep config, state and cache; XCAL_<TOOL>_<SETTING>
 ├── crates/common/x-docs  man pages and shell completions, generated from each tool's options
+├── crates/common/x-block the drives of a machine, what is on each, and how busy they are
 ├── crates/common/x-hosts the suite's machines: hosts.toml, host selectors, shared ssh connections
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs

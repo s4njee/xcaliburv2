@@ -32,3 +32,4 @@ vt100.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading.workspace = true
+x-block.workspace = true

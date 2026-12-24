@@ -3,6 +3,8 @@ pub mod app;
 pub mod collectors;
 pub mod config;
 pub mod diagnose;
+pub mod drive_view;
+pub mod drives;
 pub mod history;
 pub mod model;
 mod remote;

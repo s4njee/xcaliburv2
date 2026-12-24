@@ -14278,6 +14278,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-block"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "x-config"
 version = "0.1.0"
 dependencies = [
@@ -14304,6 +14311,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "x-block",
  "x-config",
 ]
 
@@ -15425,6 +15433,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vt100",
+ "x-block",
  "x-config",
  "x-docs",
  "x-hosts",

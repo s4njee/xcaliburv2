@@ -124,6 +124,9 @@ pub struct Snapshot {
     pub system: SystemStats,
     pub mounts: Vec<Mount>,
     pub disks: Vec<IoStats>,
+    pub drives: Vec<crate::drives::Drive>,
+    /// Who uses the drive that is looked into (`drives::Order`).
+    pub drive_users: Option<crate::drives::Users>,
     pub interfaces: Vec<IoStats>,
     /// The GPU shown in the panel; `gpus` holds every detected device.
     pub gpu: Gpu,
@@ -538,6 +541,7 @@ impl Snapshot {
             free: 1 << 39,
         }];
         fixture.interfaces = vec![fixture.network_stats.clone()];
+        (fixture.drives, fixture.drive_users) = crate::drives::fixture();
         fixture
     }
 }

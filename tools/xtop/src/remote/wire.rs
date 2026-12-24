@@ -280,6 +280,33 @@ fn clean(snapshot: &mut Snapshot) {
     if let Some(pressure) = &mut snapshot.memory_stats.pressure {
         text(pressure);
     }
+    for drive in &mut snapshot.drives {
+        for value in [
+            &mut drive.id,
+            &mut drive.name,
+            &mut drive.model,
+            &mut drive.bus,
+        ]
+        .into_iter()
+        .chain(&mut drive.pool)
+        .chain(&mut drive.holds)
+        {
+            text(value);
+        }
+    }
+    if let Some(users) = &mut snapshot.drive_users {
+        text(&mut users.target);
+        users.notes.iter_mut().for_each(text);
+        for file in &mut users.files {
+            text(&mut file.path);
+        }
+        for group in &mut users.groups {
+            text(&mut group.name);
+            for user in &mut group.processes {
+                text(&mut user.name);
+            }
+        }
+    }
     for mount in &mut snapshot.mounts {
         text(&mut mount.name);
         text(&mut mount.device);
@@ -373,10 +400,15 @@ mod tests {
         bad.system.hostname = "\x1b]0;owned\x07box".into();
         bad.interfaces[0].label = "e\x1b[2Jn0".into();
         bad.processes[0].command = Some("\x1b[31mred\nline".into());
+        bad.drives[0].holds = vec!["\x1b[2J/".into()];
+        bad.drive_users.as_mut().unwrap().groups[0].processes[0].name = "\x1b[2Jcp".into();
         let pid = bad.processes[0].id.pid;
         let line = Encoder::new(None).encode(bad).unwrap();
         let update = Decoder::default().decode(&line).unwrap();
         assert_eq!(update.snapshot.system.hostname, "box");
+        assert_eq!(update.snapshot.drives[0].holds, ["/"]);
+        let users = update.snapshot.drive_users.as_ref().unwrap();
+        assert_eq!(users.groups[0].processes[0].name, "cp");
         assert_eq!(update.snapshot.interfaces[0].label, "en0");
         assert_eq!(find(&update, pid).command.as_deref(), Some("red line"));
     }

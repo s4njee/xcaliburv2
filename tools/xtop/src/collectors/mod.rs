@@ -5,7 +5,11 @@ mod intel_pmu;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
+mod linux_drives;
+#[cfg(target_os = "linux")]
 mod linux_system;
+#[cfg(target_os = "linux")]
+mod linux_users;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]
@@ -20,6 +24,7 @@ pub mod wall;
 
 use crate::{
     config::Config,
+    drives::Order,
     history::{CounterRate, Series, autoscale},
     model::{Gpu, IoStats, MemoryStats, Process, ProcessId, Snapshot, safe_text},
 };
@@ -37,6 +42,8 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
 pub trait Source: Send {
     fn sample(&mut self) -> Result<Snapshot, String>;
     fn set_interval(&mut self, _interval: Duration) {}
+    /// Find out who uses this drive, until told otherwise.
+    fn look_into(&mut self, _drive: Option<Order>) {}
 }
 
 type Latest = Arc<Mutex<Option<Result<Snapshot, String>>>>;
@@ -51,6 +58,7 @@ pub struct Sampler {
 enum SamplerCommand {
     Stop,
     Interval(Duration),
+    LookInto(Option<Order>),
 }
 
 impl Sampler {
@@ -94,14 +102,20 @@ impl Sampler {
                         if let Some(wake) = &wake {
                             wake.wake_by_ref();
                         }
-                        let wait = interval.saturating_sub(began.elapsed());
-                        match receiver.recv_timeout(wait.max(Duration::from_millis(1))) {
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Ok(SamplerCommand::Interval(value)) => {
-                                interval = value;
-                                source.set_interval(value);
+                        loop {
+                            let wait = interval.saturating_sub(began.elapsed());
+                            match receiver.recv_timeout(wait.max(Duration::from_millis(1))) {
+                                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                Ok(SamplerCommand::Interval(value)) => {
+                                    interval = value;
+                                    source.set_interval(value);
+                                    break;
+                                }
+                                // Rates need the whole interval, so this takes no sample now.
+                                Ok(SamplerCommand::LookInto(drive)) => source.look_into(drive),
+                                Ok(SamplerCommand::Stop)
+                                | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                             }
-                            _ => break,
                         }
                     }
                 }));
@@ -126,6 +140,11 @@ impl Sampler {
     pub fn set_interval(&self, interval: Duration) -> Result<(), String> {
         self.stop
             .send(SamplerCommand::Interval(interval))
+            .map_err(|_| "sampler stopped".into())
+    }
+    pub fn look_into(&self, drive: Option<Order>) -> Result<(), String> {
+        self.stop
+            .send(SamplerCommand::LookInto(drive))
             .map_err(|_| "sampler stopped".into())
     }
 }
@@ -489,6 +508,9 @@ impl LiveSource {
 impl Source for LiveSource {
     fn set_interval(&mut self, interval: Duration) {
         self.config.interval = interval;
+    }
+    fn look_into(&mut self, drive: Option<Order>) {
+        self.resources.look_into(drive);
     }
     fn sample(&mut self) -> Result<Snapshot, String> {
         let began = Instant::now();

@@ -1,0 +1,41 @@
+# cell styles: f250c2eed6e68d2b
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit                                                    FIXTURE DATA
+╭ drives / busiest first ──────────────────────────────────────────────────────────────────────────────────────────────╮
+│   drive          busy   read  write    wait  req/s queue temp minute                         holds                   │
+│ > ▾ tank          97%   6.3M  23.4M   48 ms    420   4.4  40C ⠴⠦⠤⣤⠤⠤⠖⠲⢤⣀⡤⠤⠶⠤⠤⠤⠤⠤⠶⠤⠤⠤⠤⠖⠲⠤⣄⣠⠤⠴ 3 drives                │
+│     sda           97%   2.1M   7.8M   48 ms    140   2.4  38C ⠴⠦⠤⣄⣠⠤⠖⠲⢤⣀⡤⠤⠶⠤⠤⠤⠤⠤⠶⠤⢤⣠⠤⠖⠲⠤⣄⣠⠤⠴ Example HDD 18TB        │
+│     sdb           41%   2.1M   7.8M   20 ms    140   1.0  39C ⣀⣀⣀⣠⠤⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⠤⣄⣀⣀⣀⣀⣀⣀⣠ Example HDD 18TB        │
+│     sdc           38%   2.1M   7.8M   19 ms    140   0.9  40C ⣀⡤⢤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡤⢤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠ Example HDD 18TB        │
+│   nvme0n1         12%  18.4M   6.1M  0.2 ms    812   0.2  44C ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ /, /boot, swap          │
+│                                                                                                                      │
+│   file systems                                                                                                       │
+│   /                             50% used, 512.00 GiB free                                                            │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰ up/down select / enter who uses it / space fold / z close ───────────────────────────────────────────────────────────╯
+ 28 fixture processes  |  static sample  |  60s histories  |  tab focus  1-5 panels  c/m/d sort

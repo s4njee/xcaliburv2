@@ -122,7 +122,24 @@ The macOS action service rechecks native start identity and real UID, then uses 
 
 CPU detail shows load average, uptime, frequency and temperature when available, and battery state on laptops. `C` selects per-core meters with mini histories. Process CPU uses one-core units by default; `%` switches the table to total capacity, while process detail shows both definitions.
 
-Disk panels use physical device counters, with separate read/write graphs; `D` cycles devices and the aggregate. Expand disk detail with `Tab`, then `z`, for mount usage/free space and use arrows to scroll mounts. Network `b`/`n` switches among independently sampled interfaces; expanded detail includes each direction's scale, session byte totals and an IP address. `G` shows all GPUs when each can fit 30 columns.
+Disk panels use physical device counters, with separate read/write graphs; `D` cycles devices and the aggregate. Its title names what the busiest drive holds. `Tab`, then `z`, opens the [drives](#which-drive-is-busy-and-who-uses-it). Network `b`/`n` switches among independently sampled interfaces; expanded detail includes each direction's scale, session byte totals and an IP address. `G` shows all GPUs when each can fit 30 columns.
+
+### Which drive is busy, and who uses it
+
+`z` on the disk panel lists every drive, the busiest first: how busy it is, what it reads and writes, how long a request waits, its last minute, its temperature and what is on it. Drives of one pool or array stand under it, and Space folds them. The file systems follow below; Down past the last drive scrolls them.
+
+A drive can be 100% busy at a few MB/s, because a hard drive spends its time moving its head. For an SSD, which does many things at once, the wait says more than the busy time.
+
+Enter on a drive shows who uses it, on Linux:
+
+- **measured**: a service or app, with what the kernel counted for it on this drive.
+- **likely**: a process that has files open on this drive, and reads or writes something somewhere. Its rate is for all drives together.
+
+Enter on a process lists its open files there and how fast it moves through each. Escape goes back.
+
+xtop says what it cannot see: files of other users' processes, ZFS writes, which the kernel charges to nobody, and services on a machine that doesn't count their I/O. The rates of the services and of the drive can differ while writes wait in memory. macOS says only how much each drive reads and writes. All of this works with `--host` too, if the xtop on that machine is as new as this one.
+
+xtop looks at open files only while this view is open, every two seconds.
 
 ## Settings and persistence
 
@@ -209,6 +226,7 @@ The background sampler owns collection and timestamped histories, and publishes 
 | RAM and swap | sysinfo totals; Linux meminfo available/cache/buffers/free and PSI pressure. macOS host_statistics64 wired/compressed/cached/free, app-resident approximation (internal minus purgeable pages) and memorystatus pressure. Swap has its own used/total meter |
 | GPU | macOS: IOKit `IOAccelerator` → `PerformanceStatistics` → `Device Utilization %`, first accelerator exposing a valid 0–100 value, retained between samples. GPU memory uses `In use system memory` on Apple Silicon or `inUseVidMemoryBytes` on AMD; used bytes are shown without an assumed capacity. Linux: DRM sysfs per card — amdgpu `gpu_busy_percent`, VRAM, hwmon temperature/power/clock; i915/xe perf PMU when available, otherwise readable DRM clients as a lower bound. NVIDIA uses optional runtime NVML. Per-process DRM stats deduplicate client IDs, honor engine capacities and support ns or cycle counters. Every detected GPU is listed; `g` cycles. No subprocesses or elevation |
 | Physical disk I/O | Linux diskstats for whole physical devices, excluding partitions/stacked/loop devices; macOS IOBlockStorageDriver statistics. Aggregate rates sum measured devices. Every device/direction has its own rate baseline and graph scale |
+| Drives | Linux: `/proc/diskstats` for busy time, requests, wait and queue; `/sys/block`, udev and `mountinfo` for what is on a drive; hwmon for temperature. Users of a drive: `io.stat` of the control groups, `/proc/PID/fd` and `fdinfo` |
 | Process disk I/O | Native per-process read/write byte counters divided by elapsed time; kept in the process column/sort, separate from physical disk rates |
 | Mount capacity | sysinfo Disks, refreshed every 10 seconds; mount usage is not summed across shared filesystems |
 | Network | Selected interface counters divided by elapsed time; automatic selection picks the non-loopback interface with the largest cumulative traffic and retains it until it disappears; `--interface IF` fixes selection |
