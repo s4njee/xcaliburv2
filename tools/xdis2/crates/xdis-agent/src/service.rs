@@ -422,12 +422,10 @@ fn handle(
         }
         AgentRequest::FetchSource { key, .. }
         | AgentRequest::VerifySource { key, .. }
-        | AgentRequest::ImportSource { key, .. } => {
-            Ok(AgentReply::SourceChecked {
-                key,
-                error: Some("two source checks are already running".into()),
-            })
-        }
+        | AgentRequest::ImportSource { key, .. } => Ok(AgentReply::SourceChecked {
+            key,
+            error: Some("two source checks are already running".into()),
+        }),
         AgentRequest::EvictSource { key, staged } => {
             let error = registry
                 .update(|records| {
