@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>File browser — Linux, Downloads panel</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#000}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer}
+button:focus-visible{outline:3px solid rgba(163,163,163,0.5);outline-offset:1px}
+svg{display:block}
+</style>
+</helmet>
+<!-- plan-downloads.md DL-03. The transfer panel is a popover under the toolbar's Downloads button,
+     440 px wide, radius 12, as tall as its rows up to 24 px above the window's bottom; the list scrolls, the add area doesn't.
+     Tokens (design/mkit-tokens.json, dark): window #0a0a0a, toolbar/sidebar #111111, surface #171717,
+     raised #1f1f1f, track #262626, border #404040, hairline #262626, text #fafafa,
+     text-muted #a3a3a3, text-subtle #737373, accent #fafafa, ok #4ade80, warn #facc15, error #f87171.
+     Icons are 16 px lucide strokes, 1.5 px. -->
+
+<!-- ============ Frame 1: the window, panel open ============ -->
+<div style="width: 1280px; height: 800px; position: relative; overflow: hidden; background: #0a0a0a; font-family: Geist, system-ui, sans-serif; color: #fafafa; font-size: 14px">
+
+  <!-- Sidebar (unchanged) -->
+  <div style="position: absolute; left: 0; top: 0; bottom: 0; width: 248px; background: #111111; padding: 12px 10px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; justify-content: space-between; padding: 0 8px; height: 24px; margin-bottom: 18px">
+      <span style="font-weight: 600">Files</span>
+      <span style="display: flex; gap: 14px; color: #a3a3a3">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5v14M5 12h14"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </span>
+    </div>
+    <div style="font-size: 13px; color: #a3a3a3; padding: 0 8px 6px">Places</div>
+    <div style="display: flex; flex-direction: column; gap: 2px; font-size: 13px">
+      <div style="padding: 6px 8px; border-radius: 6px; color: #d4d4d4">My Computer</div>
+      <div style="padding: 6px 8px; border-radius: 6px; color: #d4d4d4">Gallery</div>
+      <div style="padding: 6px 8px; border-radius: 6px; color: #d4d4d4">Home</div>
+      <div style="padding: 6px 8px; border-radius: 6px; color: #d4d4d4">Downloads</div>
+      <div style="padding: 6px 8px; border-radius: 6px; background: #262626">Projects</div>
+      <div style="padding: 6px 8px; border-radius: 6px; color: #d4d4d4">Trash</div>
+    </div>
+    <div style="font-size: 13px; color: #a3a3a3; padding: 18px 8px 6px">Devices</div>
+    <div style="display: flex; flex-direction: column; gap: 2px; font-size: 13px">
+      <div style="padding: 6px 8px; color: #d4d4d4">Root</div>
+      <div style="padding: 6px 8px; color: #d4d4d4">nvme</div>
+      <div style="padding: 6px 8px; color: #d4d4d4">raid6</div>
+    </div>
+  </div>
+
+  <!-- Main pane -->
+  <div style="position: absolute; left: 248px; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column">
+    <!-- Toolbar -->
+    <div style="height: 64px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; background: #0a0a0a">
+      <span style="display: flex; gap: 18px; color: #a3a3a3; margin-right: 18px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#525252" stroke-width="1.5"><path d="M15 18l-6-6 6-6"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#525252" stroke-width="1.5"><path d="M9 18l6-6-6-6"/></svg>
+      </span>
+      <!-- Breadcrumb of the active folder: the destination the panel prefills -->
+      <span style="display: flex; align-items: center; gap: 6px; font-weight: 500">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a3a3a3" stroke-width="1.5"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        xcalibur
+      </span>
+      <span style="flex: 1"></span>
+      <span style="display: flex; border: 1px solid #262626; border-radius: 8px; overflow: hidden">
+        <span style="padding: 6px 10px; background: #262626"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>
+        <span style="padding: 6px 10px; color: #a3a3a3"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></span>
+        <span style="padding: 6px 10px; color: #a3a3a3"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18"/></svg></span>
+      </span>
+      <span style="width: 200px; height: 30px; border: 1px solid #262626; border-radius: 8px; display: flex; align-items: center; gap: 8px; padding: 0 10px; color: #737373; font-size: 13px; box-sizing: border-box">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/></svg>
+        Search xcalibur
+      </span>
+      <span style="display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 13px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+        Split
+      </span>
+      <!-- DL-03.1: the Downloads button, pressed (panel open). The ring is the overall progress
+           (62%), drawn round the icon in text colour on the track colour. -->
+      <button aria-label="Downloads, 3 running, 62 percent" aria-expanded="true" style="width: 34px; height: 34px; border-radius: 8px; background: #262626; display: flex; align-items: center; justify-content: center; position: relative">
+        <svg width="26" height="26" viewBox="0 0 26 26" style="position: absolute">
+          <circle cx="13" cy="13" r="11.5" fill="none" stroke="#333333" stroke-width="1.5"/>
+          <circle cx="13" cy="13" r="11.5" fill="none" stroke="#d4d4d4" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="44.8 72.3" transform="rotate(-90 13 13)"/>
+        </svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+      </button>
+      <span style="padding: 6px 8px; color: #a3a3a3; letter-spacing: 2px">•••</span>
+      <span style="display: flex; gap: 8px; margin-left: 6px">
+        <span style="width: 24px; height: 24px; border-radius: 12px; background: #262626"></span>
+        <span style="width: 24px; height: 24px; border-radius: 12px; background: #262626"></span>
+        <span style="width: 24px; height: 24px; border-radius: 12px; background: #262626"></span>
+      </span>
+    </div>
+
+    <!-- The folder's listing (unchanged; behind the popover) -->
+    <div style="flex: 1; padding: 0 20px; color: #d4d4d4; font-size: 13px">
+      <div style="display: flex; height: 30px; align-items: center; color: #a3a3a3; border-bottom: 1px solid #1a1a1a">
+        <span style="flex: 1">Name ⌄</span><span style="width: 180px">Date modified</span><span style="width: 80px; text-align: right">Size</span><span style="width: 160px; padding-left: 24px">Kind</span>
+      </div>
+      <div style="display: flex; height: 30px; align-items: center"><span style="flex: 1">crates</span><span style="width: 180px; color: #a3a3a3">Today 15:14</span><span style="width: 80px; text-align: right; color: #a3a3a3">29 items</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">Folder</span></div>
+      <div style="display: flex; height: 30px; align-items: center"><span style="flex: 1">docs</span><span style="width: 180px; color: #a3a3a3">Yesterday 22:40</span><span style="width: 80px; text-align: right; color: #a3a3a3">61 items</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">Folder</span></div>
+      <div style="display: flex; height: 30px; align-items: center"><span style="flex: 1">xs</span><span style="width: 180px; color: #a3a3a3">Today 14:02</span><span style="width: 80px; text-align: right; color: #a3a3a3">44 items</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">Folder</span></div>
+      <div style="display: flex; height: 30px; align-items: center"><span style="flex: 1">xxplorer</span><span style="width: 180px; color: #a3a3a3">Today 16:51</span><span style="width: 80px; text-align: right; color: #a3a3a3">38 items</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">Folder</span></div>
+      <!-- DL-03.9: a file that just finished is highlighted in a pane showing its folder -->
+      <div style="display: flex; height: 30px; align-items: center; background: rgba(74,222,128,0.08); margin: 0 -8px; padding: 0 8px; border-radius: 6px"><span style="flex: 1">Xcalibur-Handbook.pdf</span><span style="width: 180px; color: #a3a3a3">Today 16:58</span><span style="width: 80px; text-align: right; color: #a3a3a3">2.4 MB</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">PDF document</span></div>
+      <div style="display: flex; height: 30px; align-items: center"><span style="flex: 1">Cargo.toml</span><span style="width: 180px; color: #a3a3a3">Today 15:09</span><span style="width: 80px; text-align: right; color: #a3a3a3">3 KB</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">TOML document</span></div>
+      <div style="display: flex; height: 30px; align-items: center"><span style="flex: 1">README.md</span><span style="width: 180px; color: #a3a3a3">2 Dec</span><span style="width: 80px; text-align: right; color: #a3a3a3">9 KB</span><span style="width: 160px; padding-left: 24px; color: #a3a3a3">Markdown document</span></div>
+    </div>
+    <div style="height: 28px; display: flex; align-items: center; padding: 0 20px; font-size: 12px; color: #a3a3a3; border-top: 1px solid #1a1a1a">
+      <span style="flex: 1">/ › home › sanjee › Projects › xcalibur</span><span>7 items · 16.7 GB free</span>
+    </div>
+  </div>
+
+  <!-- ============ The transfer panel (DL-03.2) ============
+       Calm by default: one field, one destination line, then the list. Each row is a name, a thin
+       bar with one segment per stream, and one muted line. Row actions appear on hover and focus;
+       a paused or failed row keeps its one action. Settings and per-batch options live in
+       Settings ▸ Downloads and the field's own menu, not here. -->
+  <div role="dialog" aria-label="Downloads" style="position: absolute; top: 56px; right: 64px; width: 440px; background: #171717; border: 1px solid #333333; border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,0.55); display: flex; flex-direction: column; overflow: hidden">
+
+    <!-- Header: the title; Clear only while finished rows exist -->
+    <div style="display: flex; align-items: baseline; padding: 14px 16px 0">
+      <span style="flex: 1; font-size: 15px; font-weight: 600">Downloads</span>
+      <button style="font-size: 12px; color: #737373">Clear</button>
+    </div>
+
+    <!-- Add (DL-03.3, DL-03.4): the field and its button on one line, the destination under it -->
+    <div style="padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; gap: 8px">
+        <div style="flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; padding: 0 10px; background: #0a0a0a; border: 1px solid #404040; border-radius: 8px; font-size: 13px; color: #e5e5e5; white-space: nowrap; overflow: hidden">
+          <span style="overflow: hidden; text-overflow: ellipsis">cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.4.tar.xz</span><span style="flex: none; width: 1px; height: 15px; background: #fafafa; margin-left: 1px"></span>
+        </div>
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; background: #fafafa; color: #0a0a0a; font-size: 13px; font-weight: 500; flex: none">Download</button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #737373; padding-left: 2px">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>To <span style="color: #d4d4d4">xcalibur</span></span>
+        <span>·</span>
+        <button style="color: #a3a3a3; font-size: 12px">Change</button>
+      </div>
+    </div>
+
+    <div style="height: 1px; background: #262626"></div>
+
+    <!-- The list (DL-03.5). Bars are 4 px, one segment per stream, 2 px apart, softer than text. -->
+    <div role="list" style="display: flex; flex-direction: column; padding: 6px">
+
+      <!-- Downloading, 4 streams -->
+      <div role="listitem" style="padding: 10px 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 7px">
+        <span style="font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">ubuntu-24.04.1-desktop-amd64.iso</span>
+        <div aria-label="4 streams, 73 percent" style="display: flex; gap: 2px; height: 4px">
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 81%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 69%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 77%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 65%; height: 100%; background: #d4d4d4"></div></div>
+        </div>
+        <span style="font-size: 12px; color: #a3a3a3">4.4 of 6.1 GB · 48 MB/s · 36 s left</span>
+      </div>
+
+      <!-- The same, hovered: raised fill, Pause and Cancel on the name's line -->
+      <div role="listitem" style="padding: 10px 10px; border-radius: 8px; background: #1f1f1f; display: flex; flex-direction: column; gap: 7px">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span style="flex: 1; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">llama-3.1-8b-q8.gguf</span>
+          <span style="display: flex; gap: 12px; color: #a3a3a3; height: 14px">
+            <svg aria-label="Pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            <svg aria-label="Cancel" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </span>
+        </div>
+        <div aria-label="4 streams, 41 percent" style="display: flex; gap: 2px; height: 4px">
+          <div style="flex: 1; background: #333333; border-radius: 2px; overflow: hidden"><div style="width: 48%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #333333; border-radius: 2px; overflow: hidden"><div style="width: 44%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #333333; border-radius: 2px; overflow: hidden"><div style="width: 31%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #333333; border-radius: 2px; overflow: hidden"><div style="width: 43%; height: 100%; background: #d4d4d4"></div></div>
+        </div>
+        <span style="font-size: 12px; color: #a3a3a3">3.5 of 8.5 GB · 14 MB/s · 6 min left</span>
+      </div>
+
+      <!-- Paused: dimmed name and bar; its one action stays -->
+      <div role="listitem" style="padding: 10px 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 7px">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span style="flex: 1; font-size: 13px; font-weight: 500; color: #a3a3a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">blender-4.3.2-linux-x64.tar.xz</span>
+          <svg aria-label="Resume" width="14" height="14" viewBox="0 0 24 24" fill="#a3a3a3"><path d="M7 5l12 7-12 7z"/></svg>
+        </div>
+        <div style="display: flex; gap: 2px; height: 4px">
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 66%; height: 100%; background: #525252"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 60%; height: 100%; background: #525252"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 64%; height: 100%; background: #525252"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 61%; height: 100%; background: #525252"></div></div>
+        </div>
+        <span style="font-size: 12px; color: #737373">Paused · 212 of 338 MB</span>
+      </div>
+
+      <!-- Done: no bar; Show in Folder appears on hover -->
+      <div role="listitem" style="padding: 10px 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Xcalibur-Handbook.pdf</span>
+        <span style="font-size: 12px; color: #737373">2.4 MB · Done</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ Frame 2: reference, not shown together (DL-03.1, DL-03.5) ============ -->
+<div style="width: 1280px; box-sizing: border-box; padding: 32px 40px 40px; background: #0a0a0a; font-family: Geist, system-ui, sans-serif; color: #fafafa; border-top: 1px solid #1a1a1a; display: flex; gap: 72px">
+
+  <!-- The button's three looks -->
+  <div style="display: flex; flex-direction: column; gap: 16px">
+    <span style="font-size: 13px; color: #737373">Button</span>
+    <div style="display: flex; gap: 40px; font-size: 12px; color: #a3a3a3">
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 10px">
+        <span style="width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; color: #a3a3a3">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        </span>
+        Idle
+      </div>
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 10px">
+        <span style="width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; position: relative; color: #fafafa">
+          <svg width="26" height="26" viewBox="0 0 26 26" style="position: absolute"><circle cx="13" cy="13" r="11.5" fill="none" stroke="#333333" stroke-width="1.5"/><circle cx="13" cy="13" r="11.5" fill="none" stroke="#d4d4d4" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="44.8 72.3" transform="rotate(-90 13 13)"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        </span>
+        Running
+      </div>
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 10px">
+        <span style="width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; position: relative; color: #fafafa">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+          <span style="position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 3px; background: #4ade80"></span>
+        </span>
+        Finished
+      </div>
+    </div>
+  </div>
+
+  <!-- The other row states, in the panel's style -->
+  <div style="display: flex; flex-direction: column; gap: 16px; width: 440px">
+    <span style="font-size: 13px; color: #737373">Other rows</span>
+    <div style="background: #171717; border: 1px solid #333333; border-radius: 12px; padding: 6px">
+      <div style="padding: 10px; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-size: 13px; font-weight: 500; color: #a3a3a3">europe-latest.osm.pbf</span>
+        <span style="font-size: 12px; color: #737373">Waiting for space · needs 31 GB</span>
+      </div>
+      <div style="padding: 10px; display: flex; flex-direction: column; gap: 7px">
+        <span style="font-size: 13px; font-weight: 500">census-2026-tables.csv.gz</span>
+        <div style="height: 4px; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 34%; height: 100%; background: #d4d4d4"></div></div>
+        <span style="font-size: 12px; color: #a3a3a3">98 of 288 MB · 2.3 MB/s · one stream</span>
+      </div>
+      <div style="padding: 10px; display: flex; flex-direction: column; gap: 7px">
+        <span style="font-size: 13px; font-weight: 500">debian-12.8.0-amd64-DVD-1.iso</span>
+        <div style="display: flex; gap: 2px; height: 4px">
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 58%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 55%; height: 100%; background: #d4d4d4"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 22%; height: 100%; background: #facc15"></div></div>
+          <div style="flex: 1; background: #262626; border-radius: 2px; overflow: hidden"><div style="width: 57%; height: 100%; background: #d4d4d4"></div></div>
+        </div>
+        <span style="font-size: 12px; color: #a3a3a3">2.0 of 3.7 GB · 31 MB/s · reconnecting one stream</span>
+      </div>
+      <div style="padding: 10px; display: flex; flex-direction: column; gap: 3px">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span style="flex: 1; font-size: 13px; font-weight: 500; color: #a3a3a3">q3-board-report.pdf</span>
+          <svg aria-label="Retry" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a3a3a3" stroke-width="1.75"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg>
+        </div>
+        <span style="font-size: 12px; color: #f87171">The server refused this link (403)</span>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

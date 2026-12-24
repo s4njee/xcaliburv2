@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxplorer — Flash to menu</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="blackbird-tokens.css">
+<link rel="stylesheet" href="ds/blackbird/components/bundle.css">
+<script src="ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#f8c777}a:hover{color:#f59e0b}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 880px; padding: 40px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums;">
+<div style="max-width: 1280px; margin: 0 auto; min-height: 800px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; box-shadow: var(--shadow-window); overflow: hidden;">
+
+<header style="min-height: 52px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; box-sizing: border-box; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default);">
+  <div style="display: flex; align-items: center; gap: 8px; flex: none;">
+    <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">xxplorer</span>
+  </div>
+  <div style="display: flex; gap: 4px; margin-left: 8px;">
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Back">‹</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Forward" disabled="{{yes}}">›</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" native="{{yes}}" label="Up">↑</x-import>
+  </div>
+  <nav aria-label="Location" style="display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 0 6px; min-width: 0; flex: 1 1 200px;">
+    <a href="#" style="color: var(--text-muted); text-decoration: none;">Home</a>
+    <span aria-hidden="true" style="color: var(--text-ghost); font-size: 10px;">▸</span>
+    <span aria-current="page" style="color: var(--text-primary); font-weight: 600;">Downloads</span>
+  </nav>
+  <x-import component-from-global-scope="Blackbird.SegmentedControl" native="{{yes}}" label="View" options="{{views}}" value="List"></x-import>
+  <x-import component-from-global-scope="Blackbird.TextField" glyph="⌕" placeholder="Search Downloads   Ctrl+F" style="width: 220px;"></x-import>
+  <div style="display: flex; gap: 4px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border-default);">
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Minimize">–</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Maximize">▢</x-import>
+    <x-import component-from-global-scope="Blackbird.IconButton" label="Close window">✕</x-import>
+  </div>
+</header>
+
+<div style="flex: 1; display: flex; flex-wrap: wrap; min-height: 0;">
+
+<aside aria-label="Places" style="flex: 1 1 228px; max-width: 100%; box-sizing: border-box; background: var(--bg-sidebar); border-right: 1px solid var(--border-default); padding: 10px 10px 16px; display: flex; flex-direction: column; gap: 2px;">
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 4px 8px;">Places</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="My Computer"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Gallery"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Home"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Downloads" active="{{yes}}"></x-import>
+  <div style="font-size: 11px; font-weight: 600; color: var(--text-dim); padding: 12px 8px 4px;">Devices</div>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="Root" count="337 GB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="raid6" count="8.5 TB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="SanDisk Ultra" count="9.6 GB free"></x-import>
+  <x-import component-from-global-scope="Blackbird.SidebarItem" native="{{yes}}" label="DataTraveler" count="7.4 GB free"></x-import>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; background: var(--bg-app); position: relative;">
+  <div style="flex: 1; overflow-x: auto;">
+    <div role="table" aria-label="Items in Downloads" style="min-width: 640px;">
+      <div role="row" style="height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: var(--bg-chrome); border-bottom: 1px solid var(--border-default); font-size: 11px; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-dim);">
+        <span role="columnheader" style="flex: 1; min-width: 0; padding-left: 24px;">Name</span>
+        <span role="columnheader" aria-sort="descending" style="width: 128px; flex: none;">Modified <span aria-hidden="true" style="color: var(--accent); font-size: 9px;">▾</span></span>
+        <span role="columnheader" style="width: 76px; flex: none; text-align: right;">Size</span>
+        <span role="columnheader" style="width: 150px; flex: none; padding-left: 12px;">Kind</span>
+      </div>
+      <sc-for list="{{rows}}" as="row" hint-placeholder-count="8">
+        <div role="row" aria-selected="{{row.selected}}" style="height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--border-row); font-size: 12px; background: {{row.bg}}; box-shadow: {{row.shadow}};">
+          <span role="cell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;">
+            <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" style="flex: none;"><path d="M4 0.8h5.5l3 3v9.4h-8.5z M9.5 0.8v3h3" fill="none" stroke="#8b9199" stroke-width="1.2" stroke-linejoin="round"></path></svg>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: {{row.nameColor}};">{{row.name}}</span>
+          </span>
+          <span role="cell" style="width: 128px; flex: none; color: var(--text-muted);">{{row.modified}}</span>
+          <span role="cell" style="width: 76px; flex: none; text-align: right; color: var(--text-muted);">{{row.sizeV}} <span style="color: var(--text-dim); font-size: 11px;">{{row.sizeU}}</span></span>
+          <span role="cell" style="width: 150px; flex: none; padding-left: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{row.kind}}</span>
+        </div>
+      </sc-for>
+    </div>
+  </div>
+
+  <x-import component-from-global-scope="Blackbird.ContextMenu" label="Actions on debian-13.2.0-amd64-netinst.iso" items="{{menu}}" style="position: absolute; left: 260px; top: 46px; width: 220px;"></x-import>
+  <x-import component-from-global-scope="Blackbird.ContextMenu" label="Flash to" items="{{drives}}" style="position: absolute; left: 484px; top: 106px; width: 236px;"></x-import>
+
+  <footer style="height: 26px; display: flex; align-items: center; gap: 18px; padding: 0 14px; background: var(--bg-sidebar); border-top: 1px solid var(--border-default); font-size: 11px; color: var(--text-dim);">
+    <span>8 items · 1 selected · 754 MB</span>
+    <span style="flex: 1;"></span>
+    <span>412.0 GB free of 931 GB</span>
+  </footer>
+</main>
+
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":880}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const items = [
+      ['debian-13.2.0-amd64-netinst.iso', 'Today 10:42', '754', 'MB', 'Disk image (ISO 9660)'],
+      ['SHA256SUMS', 'Today 10:41', '1', 'KB', 'Plain text'],
+      ['Fedora-Workstation-Live-43.iso', 'Yesterday 21:05', '2.4', 'GB', 'Disk image (ISO 9660)'],
+      ['raspios-bookworm-arm64-lite.img.xz', '28 Nov 2026', '463', 'MB', 'xz-compressed disk image'],
+      ['ventoy-1.1.07-linux.tar.gz', '27 Nov 2026', '24', 'MB', 'Tar archive (gzip)'],
+      ['invoice-0412.pdf', '25 Nov 2026', '210', 'KB', 'PDF document'],
+      ['Win11_25H2_English_x64.iso', '20 Nov 2026', '7.3', 'GB', 'Disk image (UDF)'],
+      ['photo-export.zip', '18 Nov 2026', '1.2', 'GB', 'Zip archive']
+    ];
+    const rows = items.map((r, i) => {
+      const on = i === 0;
+      return {
+        name: r[0], modified: r[1], sizeV: r[2], sizeU: r[3], kind: r[4],
+        selected: String(on),
+        bg: on ? 'rgba(245,158,11,0.13)' : (i % 2 ? '#111315' : 'var(--bg-app)'),
+        shadow: on ? 'inset 3px 0 0 var(--accent)' : 'none',
+        nameColor: on ? 'var(--text-primary)' : '#e0e3e6'
+      };
+    });
+    return {
+      yes: true,
+      rows,
+      views: ['Icons', 'List', 'Columns'],
+      menu: [
+        { label: 'Open with ▸' },
+        { label: 'Flash to ▸', active: true },
+        '-',
+        { label: 'Copy', hint: 'Ctrl+C' },
+        { label: 'Copy path', hint: 'Ctrl+Alt+C' },
+        { label: 'Rename…', hint: 'F2' },
+        { label: 'Compress…' },
+        { label: 'Pin to My Computer' },
+        '-',
+        { label: 'Move to Trash', hint: 'Del' }
+      ],
+      drives: [
+        { label: 'SanDisk Ultra · 32 GB', hint: 'USB 3' },
+        { label: 'DataTraveler · 8 GB', hint: 'USB 2' },
+        '-',
+        { label: 'Choose drive…' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

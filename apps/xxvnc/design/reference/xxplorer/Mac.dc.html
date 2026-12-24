@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>File browser — macOS, column view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#0a0a0a}a:hover{color:#737373}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:left}
+button:focus-visible,input:focus-visible{outline:3px solid rgba(115,115,115,0.5);outline-offset:1px}
+svg.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.sm{width:14px;height:14px}
+input::placeholder{color:#737373}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 800px; display: flex; flex-wrap: wrap; background: #ffffff; color: #0a0a0a; font-family: Geist, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px; line-height: 20px; box-sizing: border-box; padding: 8px; gap: 8px">
+
+  <!-- Inset sidebar -->
+  <nav aria-label="Sidebar" style="flex: 1 1 212px; max-width: 100%; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 8px; display: flex; flex-direction: column; box-sizing: border-box; padding: 0 8px 12px; box-shadow: 0 1px 2px rgba(0,0,0,0.071)">
+    <div aria-label="Window controls" role="group" style="height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 6px">
+      <button aria-label="Close window" style="width: 12px; height: 12px; border-radius: 999px; background: #ff5f57; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.2)"></button>
+      <button aria-label="Minimize window" style="width: 12px; height: 12px; border-radius: 999px; background: #febc2e; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.2)"></button>
+      <button aria-label="Enter full screen" style="width: 12px; height: 12px; border-radius: 999px; background: #28c840; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.2)"></button>
+    </div>
+
+    <div style="font-size: 12px; color: #737373; font-weight: 500; padding: 8px 8px 4px">Favorites</div>
+    <sc-for list="{{favorites}}" as="s" hint-placeholder-count="7">
+      <button style="{{s.style}}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="{{s.icon}}"/></svg>{{s.name}}</button>
+    </sc-for>
+
+    <div style="font-size: 12px; color: #737373; font-weight: 500; padding: 16px 8px 4px">Locations</div>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zM6 16h.01M10 16h.01"/></svg>Macintosh HD</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span style="flex: 1">media</span><svg class="ic sm" viewBox="0 0 24 24" role="img" aria-label="Eject media" style="color: #737373"><path d="M5 15h14L12 6zM5 19h14"/></svg></button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; color: #737373"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg>Network</button>
+
+    <div style="font-size: 12px; color: #737373; font-weight: 500; padding: 16px 8px 4px">Tags</div>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><span aria-hidden="true" style="width: 10px; height: 10px; margin: 0 3px; border-radius: 999px; background: #dc2626"></span>Urgent</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><span aria-hidden="true" style="width: 10px; height: 10px; margin: 0 3px; border-radius: 999px; background: #2563eb"></span>Rust</button>
+    <button style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px"><span aria-hidden="true" style="width: 10px; height: 10px; margin: 0 3px; border-radius: 999px; background: #a16207"></span>Media</button>
+  </nav>
+
+  <!-- Content -->
+  <main style="flex: 999 1 560px; min-width: 0; height: 784px; display: flex; flex-direction: column">
+    <header style="min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 4px 8px">
+      <div style="display: flex; gap: 2px">
+        <button aria-label="Back" title="Back (⌘[)" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+        <button aria-label="Forward" title="Forward (⌘])" disabled="" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #a3a3a3; cursor: default"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div>
+      <h1 style="margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; flex: 1 1 120px">xsync</h1>
+
+      <div role="group" aria-label="View" style="display: flex; gap: 2px; padding: 2px; background: #f5f5f5; border-radius: 6px">
+        <button aria-label="List view" title="as List (⌘2)" aria-pressed="false" style="width: 32px; height: 28px; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #737373"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button>
+        <button aria-label="Icon view" title="as Icons (⌘1)" aria-pressed="false" style="width: 32px; height: 28px; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #737373"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
+        <button aria-label="Column view" title="as Columns (⌘3)" aria-pressed="true" style="width: 32px; height: 28px; border-radius: 4px; display: flex; align-items: center; justify-content: center; background: #ffffff; color: #0a0a0a; box-shadow: 0 1px 2px rgba(0,0,0,0.071)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18"/></svg></button>
+      </div>
+      <button aria-label="Share" title="Share" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13M16 6l-4-4-4 4M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/></svg></button>
+      <button aria-label="Add tag" title="Add tag" style="width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.41l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5"/></svg></button>
+      <label style="height: 32px; width: 200px; max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #e5e5e5; border-radius: 6px; background: #ffffff; box-sizing: border-box; color: #737373; box-shadow: 0 1px 2px rgba(0,0,0,0.071)">
+        <svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Search</span>
+        <input type="search" placeholder="Search" style="flex: 1; min-width: 0; background: none; border: 0; outline: none; color: #0a0a0a; font: inherit; font-size: 14px">
+        <span style="font-size: 12px; color: #737373">⌘F</span>
+      </label>
+    </header>
+
+    <div style="flex: 1; min-height: 0; display: flex; overflow-x: auto; border: 1px solid #e5e5e5; border-radius: 8px">
+      <sc-for list="{{columns}}" as="c" hint-placeholder-count="3">
+        <div role="listbox" aria-label="{{c.label}}" style="flex: 0 0 190px; border-right: 1px solid #e5e5e5; padding: 4px; overflow-y: auto">
+          <sc-for list="{{c.rows}}" as="r" hint-placeholder-count="7">
+            <div role="option" aria-selected="{{r.selected}}" style="{{r.style}}">
+              <sc-if value="{{r.isFolder}}" hint-placeholder-val="{{ true }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #2563eb"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></sc-if>
+              <sc-if value="{{r.isFile}}" hint-placeholder-val="{{ false }}"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="color: #737373"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg></sc-if>
+              <span style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{r.name}}</span>
+              <sc-if value="{{r.isFolder}}" hint-placeholder-val="{{ true }}"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true" style="color: #737373"><path d="m9 18 6-6-6-6"/></svg></sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </sc-for>
+
+      <section aria-label="Preview of Cargo.toml" style="flex: 1 0 300px; display: flex; flex-direction: column; gap: 16px; padding: 24px; overflow-y: auto; background: #fafafa">
+        <pre style="margin: 0; padding: 16px; background: #ffffff; border: 1px solid #e5e5e5; border-radius: 8px; font-family: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 18px; color: #0a0a0a; white-space: pre; overflow: auto; box-shadow: 0 1px 2px rgba(0,0,0,0.071)">[package]
+name = "xsync"
+version = "0.4.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }</pre>
+        <div>
+          <div style="font-size: 16px; line-height: 24px; font-weight: 600">Cargo.toml</div>
+          <div style="font-size: 12px; color: #737373">TOML document · 612 bytes</div>
+        </div>
+        <dl style="margin: 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); row-gap: 8px; column-gap: 12px; font-size: 12px; line-height: 16px; padding-top: 16px; border-top: 1px solid #e5e5e5">
+          <dt style="color: #737373">Created</dt><dd style="margin: 0">Oct 4, 2026 at 10:21 AM</dd>
+          <dt style="color: #737373">Modified</dt><dd style="margin: 0">Nov 12, 2026 at 9:02 AM</dd>
+          <dt style="color: #737373">Where</dt><dd style="margin: 0; font-family: 'Geist Mono', ui-monospace, monospace">~/Projects/xsync</dd>
+          <dt style="color: #737373">Tags</dt><dd style="margin: 0; display: flex; align-items: center; gap: 6px"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 999px; background: #2563eb"></span>Rust</dd>
+        </dl>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <button style="height: 32px; padding: 0 12px; border-radius: 6px; background: #171717; color: #fafafa; font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,0.071)">Open</button>
+          <button style="height: 32px; padding: 0 12px; border-radius: 6px; background: #ffffff; border: 1px solid #e5e5e5; font-weight: 500; display: flex; align-items: center; gap: 6px"><svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>Quick Look<span style="font-size: 12px; color: #737373">Space</span></button>
+        </div>
+      </section>
+    </div>
+
+    <footer style="min-height: 28px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 0; font-size: 12px; line-height: 16px; color: #737373">
+      <nav aria-label="Path" style="display: flex; align-items: center; gap: 4px">
+        <span>Macintosh HD</span><span aria-hidden="true">›</span><span>Users</span><span aria-hidden="true">›</span><span>sanjee</span><span aria-hidden="true">›</span><span>Projects</span><span aria-hidden="true">›</span><span>xsync</span><span aria-hidden="true">›</span><span style="color: #0a0a0a">Cargo.toml</span>
+      </nav>
+      <span>1 of 6 selected · 248 GB available</span>
+    </footer>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+var ROW = 'height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 4px; ';
+var ACTIVE = 'background: #171717; color: #fafafa; font-weight: 500';
+var TRAIL = 'background: #f5f5f5; font-weight: 500';
+var ICONS = {
+  clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 6v6l4 2',
+  apps: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+  monitor: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h8M12 17v4',
+  doc: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M8 13h8M8 17h5',
+  down: 'M12 15V3M7 10l5 5 5-5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4',
+  folder: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'
+};
+function col(label, rows, active, trail) {
+  return {
+    label: label,
+    rows: rows.map(function (r) {
+      var isFolder = r.charAt(r.length - 1) === '/';
+      var name = isFolder ? r.slice(0, -1) : r;
+      var style = ROW + (name === active ? (trail ? TRAIL : ACTIVE) : '');
+      return { name: name, isFolder: isFolder, isFile: !isFolder, selected: name === active, style: style };
+    })
+  };
+}
+class Component extends DCLogic {
+  renderVals() {
+    var favs = [['Recents', 'clock'], ['Applications', 'apps'], ['sanjee', 'home'], ['Desktop', 'monitor'], ['Documents', 'doc'], ['Downloads', 'down'], ['Projects', 'folder']];
+    return {
+      favorites: favs.map(function (f) {
+        var on = f[0] === 'Projects';
+        return { name: f[0], icon: ICONS[f[1]], style: ROW + (on ? 'background: #f5f5f5; font-weight: 500; box-shadow: inset 2px 0 0 #171717' : '') };
+      }),
+      columns: [
+        col('sanjee', ['Applications/', 'Desktop/', 'Documents/', 'Downloads/', 'Movies/', 'Music/', 'Pictures/', 'Projects/'], 'Projects', true),
+        col('Projects', ['hearth/', 'k8s-study/', 'mkit/', 'rover-vlm/', 'xsync/', 'Cargo.toml', 'README.md'], 'xsync', true),
+        col('xsync', ['benches/', 'src/', 'tests/', 'Cargo.lock', 'Cargo.toml', 'README.md'], 'Cargo.toml', false)
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

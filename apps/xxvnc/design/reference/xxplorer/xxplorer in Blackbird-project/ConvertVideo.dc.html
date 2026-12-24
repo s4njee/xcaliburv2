@@ -1,0 +1,548 @@
+<!doctype html>
+<meta charset="utf-8"><style data-dc-design-system-vars>@layer{:root{--bg-canvas:#0b0c0d;--bg-app:#101214;--bg-row-alt:#121417;--bg-panel:#0e1012;--bg-chrome:#15181b;--bg-elevated:#1a1e22;--bg-control:#1b1f23;--bg-control-active:#1f2429;--bg-control-selected:#3a3f45;--bg-track:#1e2226;--bg-track-dim:#191c20;--bg-sidebar:#16191c;--bg-toolbar:#131619;--border-strong:#33383e;--border-default:#26292e;--border-control:#2c3035;--border-subtle:#1c1f23;--border-row:#191c20;--border-row-dim:#17191c;--border-window:#2e3237;--text-primary:#e8eaed;--text-body:#d6d9dd;--text-secondary:#b6bbc1;--text-muted:#9aa0a7;--text-dim:#8b9199;--text-faint:#7c828a;--text-fainter:#6b7178;--text-ghost:#5d6369;--state-disabled:#4b5158;--accent:#f59e0b;--accent-tint:#f59e0b1a;--accent-text:#f8c777;--on-accent:#0b0c0d;--rate-up:#22d3ee;--rate-up-tint:#22d3ee1f;--rate-up-text:#8ae4ef;--progress-active:#2f9dff;--progress-complete:#3fb950;--status-error:#e0705a;--status-warn:#c9a86a;--label-apps:#a78bfa;--label-apps-text:#c4b5fd;--accent-ink:#f59e0b;--focus-ring:#f59e0b;--accent-tint-strong:#f59e0b21;--text-name:#e0e3e6;--text-native:#c3c8ce;--bg-row-zebra:#111315;--bg-control-trough:#1b1f23;--bg-popover:#1c1f23f7;--bg-toast:#282b30f2;--scrim:#00000059;--border-check:#3a3f45;--border-menu-sep:#2a2e33;--chart-grid:#1e2226;--knob:#f2f3f5;--status-error-text:#e9907d;--status-error-tint:#e0705a24;--status-warn-tint:#d9af6a1f;--label-apps-tint:#a78bfa24;--status-ok:#3fb950;--status-ok-text:#8fd89a;--status-ok-tint:#3fb9501a;--shadow-window:0 24px 60px rgba(0,0,0,0.5);--shadow-modal:0 24px 60px rgba(0,0,0,0.6);--shadow-menu:0 18px 40px rgba(0,0,0,0.6);--space-4:4px;--space-6:6px;--space-8:8px;--space-10:10px;--space-12:12px;--space-14:14px;--space-16:16px;--space-18:18px;--space-20:20px;--radius-chip:2px;--radius-control:3px;--radius-card:4px;--radius-panel:6px;--radius-native:7px;--radius-native-window:11px;--radius-full:9999px;--h-topbar:44px;--h-toolbar:36px;--h-native-toolbar:52px;--h-row:30px;--h-row-compact:26px;--h-header:28px;--h-control:24px;--font-sans:"IBM Plex Sans", system-ui, sans-serif;--font-native:-apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;--font-mono:"IBM Plex Mono", ui-monospace, monospace;--text-stat-value:600 22px/1.1 var(--font-sans);--text-section-title:600 14px/20px var(--font-sans);--text-app-title:600 13px/18px var(--font-sans);--text-table:400 12.5px/18px var(--font-sans);--text-control:400 12px/16px var(--font-sans);--text-detail:400 11.5px/16px var(--font-sans);--text-column-header:500 11px/14px var(--font-sans);--text-meta:400 11px/14px var(--font-sans);--text-chip:400 10.5px/16px var(--font-sans);--text-caption:400 10px/14px var(--font-sans);--text-bar-label:400 9.5px/12px var(--font-sans);--text-native-title:600 13.5px/18px var(--font-native);--text-native-body:400 13px/18px var(--font-native);--text-native-row:400 12px/16px var(--font-native);--text-native-section:600 11px/14px var(--font-native);--text-path:400 12.5px/18px var(--font-mono);}}</style>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xxplorer — Convert video</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+<link rel="stylesheet" href="../blackbird-tokens.css">
+<link rel="stylesheet" href="../ds/blackbird/components/bundle.css">
+<script src="../ds/blackbird/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;background:#0b0c0d}
+a{color:#f8c777}a:hover{color:#f59e0b}
+.cv-sel{position:relative;display:inline-flex;min-width:0}
+.cv-sel::after{content:"▾";position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:9px;color:#8b9199;pointer-events:none}
+.cv-sel select{font:inherit;font-size:12px;height:26px;width:100%;padding:0 26px 0 10px;-webkit-appearance:none;appearance:none;border:1px solid #2c3035;border-radius:3px;background:#0e1012;color:#d6d9dd;cursor:pointer}
+.cv-sel select:focus-visible{outline:2px solid #f59e0b;outline-offset:1px}
+.cv-range{width:100%;accent-color:#f59e0b;margin:0;height:18px}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 1040px; padding: 40px; background: var(--bg-canvas); font-family: var(--font-sans); color: var(--text-body); font-variant-numeric: tabular-nums; position: relative;">
+
+<div aria-hidden="true" style="max-width: 1280px; margin: 0 auto; min-height: 960px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-window); border-radius: 11px; overflow: hidden;">
+  <div style="height: 52px; background: var(--bg-toolbar); border-bottom: 1px solid var(--border-default); display: flex; align-items: center; gap: 8px; padding: 0 12px;">
+    <span style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+    <span style="font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">xxplorer</span>
+    <span style="margin-left: 120px; font-size: 13px; color: var(--text-muted);">Gallery ▸ <span style="color: var(--text-primary); font-weight: 600;">Trip to Tofino</span></span>
+  </div>
+  <div style="flex: 1; display: flex;">
+    <div style="width: 228px; background: var(--bg-sidebar); border-right: 1px solid var(--border-default);"></div>
+    <div style="flex: 1; padding: 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 4px; align-content: start;">
+      <sc-for list="{{tiles}}" as="t" hint-placeholder-count="40">
+        <div style="aspect-ratio: 1; border-radius: 2px; background: {{t}};"></div>
+      </sc-for>
+    </div>
+  </div>
+</div>
+<div aria-hidden="true" style="position: absolute; inset: 0; background: rgba(5,6,7,0.66);"></div>
+
+<div role="dialog" aria-modal="true" aria-labelledby="cv-title" style="position: absolute; top: 56px; left: 50%; transform: translateX(-50%); width: calc(100% - 48px); max-width: 1040px; display: flex; flex-direction: column; background: var(--bg-app); border: 1px solid var(--border-strong); border-radius: 11px; box-shadow: var(--shadow-modal); overflow: hidden;">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default);">
+  <span aria-hidden="true" style="width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 2px; display: inline-block;"></span>
+  <h1 id="cv-title" style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-primary);">Convert video</h1>
+  <span style="font-size: 12px; color: var(--text-dim);">IMG_2207.MOV</span>
+  <span style="flex: 1;"></span>
+  <label for="cv-preset" style="font-size: 11px; color: var(--text-dim);">Preset</label>
+  <span class="cv-sel" style="width: 280px;">
+    <select id="cv-preset">
+      <option>Custom (from H.265 MKV 2160p60)</option>
+      <optgroup label="General">
+        <option>Fast 1080p30</option>
+        <option>HQ 1080p30 Surround</option>
+        <option>Super HQ 2160p60 4K HEVC Surround</option>
+      </optgroup>
+      <optgroup label="Web">
+        <option>Discord Small 2 Minutes 360p30</option>
+        <option>Creator 1080p60</option>
+      </optgroup>
+      <optgroup label="Matroska">
+        <option>H.265 MKV 2160p60</option>
+        <option>AV1 MKV 2160p60</option>
+      </optgroup>
+      <optgroup label="Hardware">
+        <option>H.265 hardware · 2160p60</option>
+        <option>H.264 hardware · 1080p60</option>
+      </optgroup>
+    </select>
+  </span>
+  <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Save preset…</x-import>
+  <x-import component-from-global-scope="Blackbird.IconButton" label="Close">✕</x-import>
+</header>
+
+<section aria-label="Source" style="display: flex; flex-wrap: wrap; gap: 16px; padding: 14px; border-bottom: 1px solid var(--border-default);">
+  <div aria-hidden="true" style="width: 168px; height: 94px; flex: none; border-radius: 4px; border: 1px solid var(--border-default); background: #1f2a33; display: flex; align-items: center; justify-content: center; position: relative;">
+    <svg width="34" height="23" viewBox="0 0 48 32"><rect x="1" y="1" width="46" height="30" rx="2" fill="none" stroke="rgba(232,234,237,0.22)"></rect><path d="M3 28l12-13 9 9 6-6 15 10" fill="none" stroke="rgba(232,234,237,0.32)" stroke-linejoin="round"></path></svg>
+    <span style="position: absolute; right: 5px; bottom: 5px; font-size: 10.5px; padding: 1px 5px; border-radius: 2px; background: rgba(11,12,13,0.78); color: var(--text-primary);"><span style="color: var(--accent); font-size: 8px;">▶</span> 0:17.50</span>
+  </div>
+  <div style="flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 8px;">
+    <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
+      <span style="font-size: 14px; font-weight: 600; color: var(--text-primary);">IMG_2207.MOV</span>
+      <span style="font-size: 12px; color: var(--text-dim); font-family: var(--font-mono);">~/Pictures/Trip to Tofino/Beach</span>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+      <x-import component-from-global-scope="Blackbird.LabelChip">3840 × 2160</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">59.94 fps</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">HEVC Main 10</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip" tone="warn">HDR · HLG</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">AAC · 48 kHz · stereo</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">1:14.32</x-import>
+      <x-import component-from-global-scope="Blackbird.LabelChip">612 MB · 65.9 Mb/s</x-import>
+    </div>
+    <div style="font-size: 11px; color: var(--text-dim);">Taken 14 Aug 2026 19:42 · iPhone 16 Pro · 49.15° N, 125.90° W</div>
+  </div>
+</section>
+
+<section aria-labelledby="cv-range" style="padding: 12px 14px 14px; border-bottom: 1px solid var(--border-default); display: flex; flex-direction: column; gap: 10px;">
+  <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px;">
+    <div style="display: flex; flex-direction: column; gap: 6px;">
+      <h2 id="cv-range" style="margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Range</h2>
+      <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Range by" options="{{rangeKinds}}" value="Time"></x-import>
+    </div>
+    <x-import component-from-global-scope="Blackbird.TextField" label="Start" mono="{{yes}}" default-value="00:00:08.250" style="width: 132px;"></x-import>
+    <x-import component-from-global-scope="Blackbird.TextField" label="End" mono="{{yes}}" default-value="00:00:41.000" style="width: 132px;"></x-import>
+    <div style="display: flex; flex-direction: column; gap: 6px;">
+      <span style="font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Duration</span>
+      <span style="height: 26px; display: flex; align-items: center; font-family: var(--font-mono); font-size: 12px; color: var(--text-primary);">00:00:32.750</span>
+    </div>
+    <span style="flex: 1;"></span>
+    <x-import component-from-global-scope="Blackbird.Button" glyph="[">Start at playhead  I</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" glyph="]">End at playhead  O</x-import>
+    <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Whole video</x-import>
+  </div>
+  <div style="position: relative; height: 46px; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-default); display: grid; grid-template-columns: repeat(14, minmax(0, 1fr));">
+    <sc-for list="{{strip}}" as="s" hint-placeholder-count="14">
+      <div aria-hidden="true" style="background: {{s}}; border-right: 1px solid rgba(11,12,13,0.6);"></div>
+    </sc-for>
+    <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: 0; width: 11.1%; background: rgba(11,12,13,0.72);"></div>
+    <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: 55.2%; right: 0; background: rgba(11,12,13,0.72);"></div>
+    <div aria-hidden="true" style="position: absolute; top: 0; bottom: 0; left: 11.1%; width: 44.1%; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 3px;"></div>
+    <button aria-label="Start handle, 8.25 seconds" style="position: absolute; top: 0; bottom: 0; left: calc(11.1% - 5px); width: 10px; padding: 0; border: none; border-radius: 2px; background: var(--accent); cursor: ew-resize;"></button>
+    <button aria-label="End handle, 41 seconds" style="position: absolute; top: 0; bottom: 0; left: calc(55.2% - 5px); width: 10px; padding: 0; border: none; border-radius: 2px; background: var(--accent); cursor: ew-resize;"></button>
+    <div aria-hidden="true" style="position: absolute; top: -2px; bottom: -2px; left: 23.5%; width: 2px; background: var(--text-primary); box-shadow: 0 0 0 1px rgba(11,12,13,0.6);"></div>
+  </div>
+  <div aria-hidden="true" style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-dim); margin-top: -4px;">
+    <span>0:00</span><span>0:15</span><span>0:30</span><span>0:45</span><span>1:00</span><span>1:14</span>
+  </div>
+</section>
+
+<div role="tablist" aria-label="Settings" style="display: flex; flex-wrap: wrap; padding: 0 8px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-default);">
+  <sc-for list="{{tabs}}" as="t" hint-placeholder-count="6">
+    <button role="tab" aria-selected="{{t.selected}}" onClick="{{t.pick}}" style="font: inherit; font-size: 12px; height: 34px; padding: 0 16px; border: none; background: {{t.bg}}; color: {{t.color}}; box-shadow: {{t.mark}}; cursor: pointer;">{{t.name}}</button>
+  </sc-for>
+</div>
+
+<div role="tabpanel" style="padding: 16px 18px; min-height: 300px; box-sizing: border-box;">
+
+<sc-if value="{{tabVideo}}" hint-placeholder-val="{{ true }}">
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px 32px;">
+    <div style="display: flex; flex-direction: column; gap: 12px;">
+      <h3 style="margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted);">Encoder</h3>
+      <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px 12px; align-items: center;">
+        <label for="cv-enc" style="font-size: 12.5px;">Video codec</label>
+        <span class="cv-sel">
+          <select id="cv-enc" value="{{encoder}}" onChange="{{setEncoder}}">
+            <optgroup label="Software">
+              <option value="x265">H.265 (x265)</option>
+              <option value="x265-10">H.265 10-bit (x265)</option>
+              <option value="x264">H.264 (x264)</option>
+              <option value="svtav1">AV1 (SVT-AV1)</option>
+              <option value="svtav1-10">AV1 10-bit (SVT-AV1)</option>
+              <option value="vp9">VP9 (libvpx)</option>
+              <option value="prores">ProRes 422 HQ</option>
+            </optgroup>
+            <optgroup label="Detected GPU · Video API">
+              <option value="nvenc265">H.265 (hardware)</option>
+              <option value="nvenc265-10">H.265 10-bit (hardware)</option>
+              <option value="nvenc264">H.264 (hardware)</option>
+            </optgroup>
+            <optgroup label="No re-encode">
+              <option value="copy">Passthru (copy stream)</option>
+            </optgroup>
+          </select>
+        </span>
+
+        <label for="cv-fps" style="font-size: 12.5px;">Framerate</label>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+          <span class="cv-sel" style="width: 150px;">
+            <select id="cv-fps">
+              <option>Same as source</option>
+              <option>60</option><option>59.94</option><option>50</option><option>30</option><option>29.97</option><option>25</option><option>24</option><option>23.976</option>
+            </select>
+          </span>
+          <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Framerate mode" options="{{fpsModes}}" value="Peak"></x-import>
+        </div>
+
+        <span style="font-size: 12.5px;">Encoder preset</span>
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <input class="cv-range" type="range" min="0" max="9" step="1" value="{{presetIdx}}" onChange="{{setPreset}}" aria-label="Encoder preset" aria-valuetext="{{presetName}}">
+            <span style="flex: none; width: 70px; font-family: var(--font-mono); font-size: 12px; color: var(--accent-text);">{{presetName}}</span>
+          </div>
+          <div aria-hidden="true" style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-dim); padding-right: 80px;"><span>Faster, larger</span><span>Slower, smaller</span></div>
+        </div>
+
+        <label for="cv-tune" style="font-size: 12.5px;">Tune</label>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+          <span class="cv-sel" style="width: 150px;">
+            <select id="cv-tune"><option>None</option><option>Grain</option><option>Animation</option><option>PSNR</option><option>SSIM</option><option>Fast decode</option><option>Zero latency</option></select>
+          </span>
+          <label for="cv-prof" style="font-size: 12px; color: var(--text-dim);">Profile</label>
+          <span class="cv-sel" style="width: 104px;">
+            <select id="cv-prof"><option>Main 10</option><option>Auto</option><option>Main</option><option>Main Still</option></select>
+          </span>
+          <label for="cv-lvl" style="font-size: 12px; color: var(--text-dim);">Level</label>
+          <span class="cv-sel" style="width: 80px;">
+            <select id="cv-lvl"><option>Auto</option><option>5.1</option><option>5.0</option><option>4.1</option></select>
+          </span>
+        </div>
+
+        <span style="font-size: 12.5px;">Extra options</span>
+        <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" placeholder="Extra encoder options, key=value:key=value" default-value="aq-mode=3:psy-rd=2.0:no-sao=1"></x-import>
+      </div>
+      <p style="margin: 0; font-size: 11px; color: var(--text-dim);">{{encoderNote}}</p>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 12px;">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <h3 style="margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted);">Quality</h3>
+        <span style="flex: 1;"></span>
+        <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Rate control" options="{{qModes}}" value="{{qMode}}" onChange="{{setQMode}}"></x-import>
+      </div>
+
+      <sc-if value="{{isCq}}" hint-placeholder-val="{{ true }}">
+        <div style="display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel);">
+          <div style="display: flex; align-items: baseline; gap: 8px;">
+            <span style="font-size: 12.5px;">Constant quality</span>
+            <span style="flex: 1;"></span>
+            <span style="font-family: var(--font-mono); font-size: 18px; color: var(--accent-text);">{{crfLabel}}</span>
+          </div>
+          <input class="cv-range" type="range" min="0" max="51" step="1" value="{{crf}}" onChange="{{setCrf}}" aria-label="Constant rate factor">
+          <div aria-hidden="true" style="display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-dim);"><span>0 · lossless</span><span>Lower number, higher quality</span><span>51</span></div>
+          <p style="margin: 4px 0 0; font-size: 11px; color: var(--text-dim);">For 2160p: 20–24. For 1080p: 18–22. Default for this codec: 28.</p>
+        </div>
+      </sc-if>
+      <sc-if value="{{isAbr}}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel);">
+          <div style="display: flex; align-items: flex-end; gap: 10px;">
+            <x-import component-from-global-scope="Blackbird.TextField" label="Average bitrate" mono="{{yes}}" default-value="20000" style="width: 140px;"></x-import>
+            <span style="height: 26px; display: flex; align-items: center; font-size: 12px; color: var(--text-dim);">kb/s</span>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 10px 20px;">
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Multi-pass encoding" default-checked="{{yes}}"></x-import>
+            <x-import component-from-global-scope="Blackbird.Checkbox" label="Turbo first pass" default-checked="{{yes}}"></x-import>
+          </div>
+        </div>
+      </sc-if>
+
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
+        <div style="padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 4px;">
+          <div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Estimated size</div>
+          <div style="font-size: 18px; color: var(--text-primary); margin-top: 4px;">{{estSize}}</div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">{{estRate}}</div>
+        </div>
+        <div style="padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 4px;">
+          <div style="font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Source, same range</div>
+          <div style="font-size: 18px; color: var(--text-primary); margin-top: 4px;">270 MB</div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">65.9 Mb/s video + audio</div>
+        </div>
+      </div>
+      <p style="margin: 0; font-size: 11px; color: var(--text-dim);">Estimate only; the real size depends on how busy the footage is.</p>
+    </div>
+  </div>
+</sc-if>
+
+<sc-if value="{{tabAudio}}" hint-placeholder-val="{{ false }}">
+  <div style="display: flex; flex-direction: column; gap: 12px;">
+    <div style="overflow-x: auto;">
+      <div role="table" aria-label="Audio tracks" style="min-width: 900px; border: 1px solid var(--border-default); border-radius: 4px; overflow: hidden;">
+        <div role="row" style="display: grid; grid-template-columns: 1.6fr 1.3fr 0.8fr 1fr 0.8fr 0.6fr 0.6fr 34px; gap: 10px; align-items: center; height: 28px; padding: 0 10px; background: var(--bg-chrome); border-bottom: 1px solid var(--border-default); font-size: 11px; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-dim);">
+          <span role="columnheader">Source track</span><span role="columnheader">Codec</span><span role="columnheader">Bitrate</span><span role="columnheader">Mixdown</span><span role="columnheader">Sample rate</span><span role="columnheader">Gain</span><span role="columnheader">DRC</span><span role="columnheader"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden;">Remove</span></span>
+        </div>
+        <div role="row" style="display: grid; grid-template-columns: 1.6fr 1.3fr 0.8fr 1fr 0.8fr 0.6fr 0.6fr 34px; gap: 10px; align-items: center; min-height: 40px; padding: 0 10px; font-size: 12px;">
+          <span role="cell" style="color: var(--text-primary);">1 · Stereo <span style="color: var(--text-dim);">AAC · 48 kHz · 256 kb/s</span></span>
+          <span role="cell" class="cv-sel"><select aria-label="Track 1 codec"><option>Opus</option><option>AAC (avcodec)</option><option>HE-AAC</option><option>AC3</option><option>E-AC3</option><option>FLAC 16-bit</option><option>FLAC 24-bit</option><option>MP3</option><option>Vorbis</option><option>Auto passthru</option><option>AAC passthru</option></select></span>
+          <span role="cell" class="cv-sel"><select aria-label="Track 1 bitrate"><option>160</option><option>64</option><option>96</option><option>128</option><option>192</option><option>256</option><option>320</option></select></span>
+          <span role="cell" class="cv-sel"><select aria-label="Track 1 mixdown"><option>Stereo</option><option>Mono</option><option>Dolby Surround</option><option>Dolby Pro Logic II</option><option>5.1 Channels</option></select></span>
+          <span role="cell" class="cv-sel"><select aria-label="Track 1 sample rate"><option>Auto</option><option>48 kHz</option><option>44.1 kHz</option><option>32 kHz</option></select></span>
+          <span role="cell" class="cv-sel"><select aria-label="Track 1 gain"><option>0 dB</option><option>+3 dB</option><option>+6 dB</option><option>−3 dB</option><option>−6 dB</option></select></span>
+          <span role="cell" class="cv-sel"><select aria-label="Track 1 dynamic range compression"><option>Off</option><option>1.5</option><option>2.0</option><option>2.5</option><option>3.0</option></select></span>
+          <span role="cell"><x-import component-from-global-scope="Blackbird.IconButton" label="Remove track 1">✕</x-import></span>
+        </div>
+      </div>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+      <x-import component-from-global-scope="Blackbird.Button" glyph="+">Add track</x-import>
+      <x-import component-from-global-scope="Blackbird.Button" variant="ghost">Add all remaining</x-import>
+      <span style="flex: 1;"></span>
+      <x-import component-from-global-scope="Blackbird.Toggle" label="No audio" label-after="{{yes}}"></x-import>
+    </div>
+    <div style="padding: 12px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel); display: flex; flex-direction: column; gap: 10px;">
+      <div style="font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted);">Auto passthru</div>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px 22px;">
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="AAC" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="AC3" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="E-AC3" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="DTS" default-checked="{{no}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="TrueHD" default-checked="{{no}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="FLAC" default-checked="{{yes}}"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Opus" default-checked="{{yes}}"></x-import>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <label for="cv-fallback" style="font-size: 12px; color: var(--text-dim);">If passthru isn’t possible, encode as</label>
+        <span class="cv-sel" style="width: 160px;"><select id="cv-fallback"><option>Opus</option><option>AAC (avcodec)</option><option>AC3</option></select></span>
+      </div>
+    </div>
+  </div>
+</sc-if>
+
+<sc-if value="{{tabDims}}" hint-placeholder-val="{{ false }}">
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px 32px;">
+    <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px 12px; align-items: center; align-content: start;">
+      <label for="cv-limit" style="font-size: 12.5px;">Resolution limit</label>
+      <span class="cv-sel"><select id="cv-limit"><option>4K 2160p</option><option>1440p</option><option>1080p</option><option>720p</option><option>576p</option><option>480p</option><option>Custom</option></select></span>
+      <span style="font-size: 12.5px;">Size</span>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" default-value="3840" placeholder="Width" style="width: 84px;"></x-import>
+        <span style="color: var(--text-dim);">×</span>
+        <x-import component-from-global-scope="Blackbird.TextField" mono="{{yes}}" default-value="2160" placeholder="Height" style="width: 84px;"></x-import>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Keep aspect" default-checked="{{yes}}"></x-import>
+      </div>
+      <label for="cv-ana" style="font-size: 12.5px;">Anamorphic</label>
+      <span class="cv-sel"><select id="cv-ana"><option>Off</option><option>Automatic</option><option>Custom</option></select></span>
+      <label for="cv-rot" style="font-size: 12.5px;">Rotate</label>
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span class="cv-sel" style="width: 110px;"><select id="cv-rot"><option>0°</option><option>90°</option><option>180°</option><option>270°</option></select></span>
+        <x-import component-from-global-scope="Blackbird.Checkbox" label="Flip horizontally" default-checked="{{no}}"></x-import>
+      </div>
+      <span style="font-size: 12.5px;">Output</span>
+      <span style="font-family: var(--font-mono); font-size: 12px; color: var(--text-primary);">3840 × 2160 · 16:9 · storage = display</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span style="font-size: 12.5px;">Cropping</span>
+        <span style="flex: 1;"></span>
+        <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Cropping" options="{{cropModes}}" value="Automatic"></x-import>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: center; justify-items: center; padding: 14px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-panel);">
+        <span></span>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Top" mono="{{yes}}" default-value="0" style="width: 70px;"></x-import>
+        <span></span>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Left" mono="{{yes}}" default-value="0" style="width: 70px;"></x-import>
+        <div aria-hidden="true" style="width: 112px; height: 63px; border: 1px dashed var(--border-strong); border-radius: 2px; background: #1f2a33;"></div>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Right" mono="{{yes}}" default-value="0" style="width: 70px;"></x-import>
+        <span></span>
+        <x-import component-from-global-scope="Blackbird.TextField" label="Bottom" mono="{{yes}}" default-value="0" style="width: 70px;"></x-import>
+        <span></span>
+      </div>
+      <p style="margin: 0; font-size: 11px; color: var(--text-dim);">Automatic found no black bars in 10 sampled frames.</p>
+    </div>
+  </div>
+</sc-if>
+
+<sc-if value="{{tabFilters}}" hint-placeholder-val="{{ false }}">
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 0 32px;">
+    <sc-for list="{{filters}}" as="f" hint-placeholder-count="8">
+      <div style="display: grid; grid-template-columns: 130px minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border-row-dim);">
+        <span style="font-size: 12.5px;">{{f.name}}</span>
+        <span class="cv-sel">
+          <select aria-label="{{f.name}}">
+            <sc-for list="{{f.options}}" as="o" hint-placeholder-count="3"><option>{{o}}</option></sc-for>
+          </select>
+        </span>
+        <span class="cv-sel">
+          <select aria-label="{{f.name}} strength">
+            <sc-for list="{{f.tunes}}" as="o" hint-placeholder-count="3"><option>{{o}}</option></sc-for>
+          </select>
+        </span>
+      </div>
+    </sc-for>
+  </div>
+  <div style="display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 14px;">
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Tone-map HDR to SDR (BT.709)" default-checked="{{no}}"></x-import>
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Grayscale" default-checked="{{no}}"></x-import>
+  </div>
+</sc-if>
+
+<sc-if value="{{tabSubs}}" hint-placeholder-val="{{ false }}">
+  <div style="display: flex; flex-direction: column; gap: 14px;">
+    <div style="padding: 28px; border: 1px dashed var(--border-strong); border-radius: 4px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;">
+      <span style="font-size: 13px; color: var(--text-primary);">This video has no subtitle tracks</span>
+      <span style="font-size: 12px; color: var(--text-dim);">Import a sidecar file, or drop .srt / .ass / .vtt onto this dialog.</span>
+      <div style="display: flex; gap: 8px; margin-top: 6px;">
+        <x-import component-from-global-scope="Blackbird.Button">Import subtitles…</x-import>
+      </div>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 10px 24px;">
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Burn in the first imported track" default-checked="{{no}}"></x-import>
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Foreign audio scan" default-checked="{{no}}"></x-import>
+      <x-import component-from-global-scope="Blackbird.Checkbox" label="Set as default track" default-checked="{{yes}}"></x-import>
+    </div>
+  </div>
+</sc-if>
+
+<sc-if value="{{tabChapters}}" hint-placeholder-val="{{ false }}">
+  <div style="display: flex; flex-direction: column; gap: 12px;">
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Add chapter markers" default-checked="{{no}}"></x-import>
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Keep date taken, camera and location in the new file" default-checked="{{yes}}"></x-import>
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Give the new file the original’s modified date (keeps Gallery order)" default-checked="{{yes}}"></x-import>
+    <div style="display: grid; grid-template-columns: 130px minmax(0, 360px); gap: 10px 12px; align-items: center; margin-top: 4px;">
+      <span style="font-size: 12.5px;">Title tag</span>
+      <x-import component-from-global-scope="Blackbird.TextField" placeholder="Title tag" default-value="Tofino — beach at sunset"></x-import>
+    </div>
+  </div>
+</sc-if>
+
+</div>
+
+<section aria-labelledby="cv-dest" style="padding: 12px 14px; border-top: 1px solid var(--border-default); background: var(--bg-row-alt); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px;">
+  <div style="display: flex; flex-direction: column; gap: 6px;">
+    <h2 id="cv-dest" style="margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim);">Container</h2>
+    <x-import component-from-global-scope="Blackbird.SegmentedControl" label="Container" options="{{containers}}" value="MKV"></x-import>
+  </div>
+  <x-import component-from-global-scope="Blackbird.TextField" label="Save as" mono="{{yes}}" default-value="IMG_2207 0m08-0m41 x265.mkv" style="width: 260px;"></x-import>
+  <x-import component-from-global-scope="Blackbird.TextField" label="Folder" mono="{{yes}}" default-value="~/Pictures/Trip to Tofino/Beach" style="width: 240px;"></x-import>
+  <x-import component-from-global-scope="Blackbird.Button">Browse…</x-import>
+  <span style="flex: 1;"></span>
+  <div style="display: flex; flex-direction: column; gap: 6px; padding-bottom: 4px;">
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Web optimized (MP4 only)" default-checked="{{no}}"></x-import>
+    <x-import component-from-global-scope="Blackbird.Checkbox" label="Align A/V start" default-checked="{{yes}}"></x-import>
+  </div>
+</section>
+
+<footer style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; background: var(--bg-sidebar); border-top: 1px solid var(--border-default);">
+  <span style="font-size: 12px; color: var(--text-muted);">{{summary}}</span>
+  <span style="flex: 1;"></span>
+  <x-import component-from-global-scope="Blackbird.Button" size="lg" variant="ghost">Cancel</x-import>
+  <x-import component-from-global-scope="Blackbird.Button" size="lg">Add to queue</x-import>
+  <x-import component-from-global-scope="Blackbird.Button" size="lg" variant="primary">Convert</x-import>
+</footer>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1040}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tab: 'Video', encoder: 'x265', qMode: 'Constant quality', crf: 22, presetIdx: 6 };
+  }
+  renderVals() {
+    const tones = ['#1f2a33', '#2a2420', '#22302a', '#2b2633', '#33302a', '#1e2630', '#2d2a24', '#24292e', '#202c2c', '#2f2527'];
+    const tiles = [];
+    for (let i = 0; i < 40; i++) tiles.push(tones[(i * 7 + 3) % tones.length]);
+    const strip = ['#1f2a33', '#22302a', '#202c2c', '#1f2a33', '#2d2a24', '#33302a', '#2a2420', '#2f2527', '#2a2420', '#2d2a24', '#33302a', '#24292e', '#1e2630', '#1f2a33'];
+
+    const enc = this.state.encoder;
+    const isNvenc = enc.startsWith('nvenc');
+    const isAv1 = enc.startsWith('svtav1');
+    const isCopy = enc === 'copy';
+    const presetSets = {
+      x26: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+      nvenc: ['p1', 'p1', 'p2', 'p3', 'p4', 'p4', 'p5', 'p6', 'p7', 'p7'],
+      av1: ['12', '11', '10', '9', '8', '7', '6', '5', '4', '2'],
+      other: ['realtime', 'realtime', 'good · 5', 'good · 4', 'good · 3', 'good · 2', 'good · 1', 'good · 0', 'best', 'best']
+    };
+    const set = isNvenc ? presetSets.nvenc : isAv1 ? presetSets.av1 : (enc.startsWith('x26') ? presetSets.x26 : presetSets.other);
+    const presetName = isCopy ? '—' : set[this.state.presetIdx];
+    const crfWord = isNvenc ? 'CQ' : (enc === 'vp9' ? 'CRF' : (isAv1 ? 'CRF' : 'RF'));
+    const isCq = this.state.qMode === 'Constant quality';
+
+    const dur = 32.75;
+    const audioKbps = 160;
+    let videoMbps;
+    if (isCopy) videoMbps = 65.5;
+    else if (isCq) {
+      const base = isAv1 ? 14 : (enc.startsWith('x264') || enc === 'nvenc264' ? 34 : 20);
+      videoMbps = base * Math.pow(2, (22 - this.state.crf) / 6) * (1 + (this.state.presetIdx < 4 ? 0.15 : 0));
+    } else videoMbps = 20;
+    const mb = (videoMbps * dur + audioKbps / 1000 * dur) / 8;
+    const estSize = (mb >= 1000 ? (mb / 1000).toFixed(2) + ' GB' : (mb < 10 ? mb.toFixed(1) : Math.round(mb)) + ' MB');
+
+    const notes = {
+      x265: 'Software encode on the CPU. Smallest files at a given quality; slowest.',
+      'x265-10': 'Keeps the source’s 10-bit HLG colour. Software encode.',
+      x264: 'Plays on almost anything. Files are about 40% larger than H.265 at the same quality.',
+      svtav1: 'Software AV1 encode on the CPU. A hardware option appears only if an encoder probe succeeds.',
+      'svtav1-10': 'Smallest files, keeps 10-bit colour. CPU encode.',
+      vp9: 'For WebM. Slow to encode.',
+      prores: 'Editing intermediate. Very large files; quality settings don’t apply.',
+      nvenc265: 'Encoded on the detected GPU: many times faster than x265, files somewhat larger.',
+      'nvenc265-10': 'Encoded on the detected GPU, keeps 10-bit colour.',
+      nvenc264: 'Encoded on the detected GPU. Fastest, most compatible.',
+      copy: 'Copies the video stream as-is. Cuts snap to the nearest keyframe.'
+    };
+
+    const tabNames = ['Dimensions', 'Filters', 'Video', 'Audio', 'Subtitles', 'Metadata'];
+    const tabs = tabNames.map((name) => {
+      const on = name === this.state.tab;
+      return {
+        name,
+        selected: String(on),
+        bg: on ? 'var(--bg-app)' : 'transparent',
+        color: on ? 'var(--text-primary)' : 'var(--text-dim)',
+        mark: on ? 'inset 0 2px 0 var(--accent)' : 'none',
+        pick: () => this.setState({ tab: name })
+      };
+    });
+
+    const filters = [
+      { name: 'Detelecine', options: ['Off', 'Default', 'Custom'], tunes: ['—'] },
+      { name: 'Interlace detection', options: ['Default', 'Off', 'Less sensitive', 'Custom'], tunes: ['—'] },
+      { name: 'Deinterlace', options: ['Off', 'Yadif', 'Bwdif', 'Decomb'], tunes: ['Default', 'Skip spatial check', 'Bob'] },
+      { name: 'Denoise', options: ['Off', 'NLMeans', 'HQDN3D'], tunes: ['Light', 'Ultralight', 'Medium', 'Strong'] },
+      { name: 'Chroma smooth', options: ['Off', 'On'], tunes: ['Light', 'Medium', 'Strong'] },
+      { name: 'Sharpen', options: ['Off', 'Unsharp', 'Lapsharp'], tunes: ['Light', 'Ultralight', 'Medium', 'Strong'] },
+      { name: 'Deblock', options: ['Off', 'Strong', 'Light', 'Medium'], tunes: ['Default'] },
+      { name: 'Colorspace', options: ['Off', 'BT.709', 'BT.2020'], tunes: ['—'] }
+    ];
+
+    return {
+      yes: true,
+      no: false,
+      tiles,
+      strip,
+      tabs,
+      tabVideo: this.state.tab === 'Video',
+      tabAudio: this.state.tab === 'Audio',
+      tabDims: this.state.tab === 'Dimensions',
+      tabFilters: this.state.tab === 'Filters',
+      tabSubs: this.state.tab === 'Subtitles',
+      tabChapters: this.state.tab === 'Metadata',
+      rangeKinds: ['Time', 'Frames', 'Chapters'],
+      fpsModes: ['Variable', 'Constant', 'Peak'],
+      qModes: ['Constant quality', 'Average bitrate'],
+      cropModes: ['Automatic', 'Conservative', 'None', 'Custom'],
+      containers: ['MP4', 'MKV', 'WebM'],
+      filters,
+      encoder: enc,
+      encoderNote: notes[enc],
+      setEncoder: (e) => this.setState({ encoder: e.target.value }),
+      presetIdx: this.state.presetIdx,
+      presetName,
+      setPreset: (e) => this.setState({ presetIdx: Number(e.target.value) }),
+      qMode: this.state.qMode,
+      setQMode: (v) => this.setState({ qMode: v }),
+      isCq,
+      isAbr: !isCq,
+      crf: this.state.crf,
+      crfLabel: crfWord + ' ' + this.state.crf,
+      setCrf: (e) => this.setState({ crf: Number(e.target.value) }),
+      estSize: '≈ ' + estSize,
+      estRate: '≈ ' + videoMbps.toFixed(1) + ' Mb/s video · Opus 160 kb/s',
+      summary: '00:00:08.250 → 00:00:41.000 · ' + (isCopy ? 'copy' : (isCq ? crfWord + ' ' + this.state.crf : '20,000 kb/s')) + ' · ' + presetName + ' · ≈ ' + estSize
+    };
+  }
+}
+</script>
+</body>
+</html>
