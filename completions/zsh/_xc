@@ -1063,6 +1063,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
 '--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--json[Print archive details as JSON instead of a human-readable report]' \
+'(--json)--first-entries[List the first entries too, as many as fit on the screen. This is what xc FILE does]' \
 '--no-pager[Do not page long terminal output]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
@@ -1091,6 +1092,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
 '--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
 '--json[Print archive details as JSON instead of a human-readable report]' \
+'(--json)--first-entries[List the first entries too, as many as fit on the screen. This is what xc FILE does]' \
 '--no-pager[Do not page long terminal output]' \
 '(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
 '(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \

@@ -908,6 +908,36 @@ also return 1, without a message, when nothing matched, and
 when the two are not the same.
 A second interrupt exits immediately.
 Bytes already delivered on stdout cannot be recalled after an error.
+.SH WITHOUT A COMMAND
+.TP
+.BI xc " FILE"
+Show the facts about an archive and the beginning of its listing, like
+.BR "xc info \-\-first\-entries" .
+.TP
+.BI "xc \-x" " FILE"
+Extract it, like
+.BR "xc extract" ,
+whose options can follow.
+.TP
+.BI "xc \-c" " PATH"
+Make
+.IR PATH .tar.zst
+from a folder, beside it, or
+.IR PATH .zst
+from a file. Options of
+.B xc create
+or
+.B xc compress
+can follow.
+.PP
+The flag can also come after the path. A file that is not an archive is refused, and nothing is written
+unless
+.B \-x
+or
+.B \-c
+says so. The name of a command always means the command; write
+.I ./list
+for a file of that name.
 .SH EXAMPLES
 .EX
 xc create backup.tar.zst project/

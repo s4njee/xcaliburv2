@@ -1028,7 +1028,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__info)
-            opts="-q -v -h --json --no-pager --password-file --password-fd --identity --identity-fd --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-q -v -h --json --first-entries --no-pager --password-file --password-fd --identity --identity-fd --encoding --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

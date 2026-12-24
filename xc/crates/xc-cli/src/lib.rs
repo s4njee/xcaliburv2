@@ -37,6 +37,7 @@ mod logs;
 mod manifest_args;
 mod pager;
 mod passwd;
+mod plain;
 mod progress;
 mod prompt;
 mod rekey;
@@ -634,6 +635,9 @@ enum Action {
         /// Print archive details as JSON instead of a human-readable report.
         #[arg(long)]
         json: bool,
+        /// List the first entries too, as many as fit on the screen. This is what xc FILE does.
+        #[arg(long, conflicts_with = "json")]
+        first_entries: bool,
         /// Do not page long terminal output.
         #[arg(long)]
         no_pager: bool,
@@ -1047,7 +1051,9 @@ pub fn main() {
     passwd::reject_argv();
     let _plugins = keys::plugin::allow();
     tar_habit::check();
-    let cli = Cli::try_parse().unwrap_or_else(|error| end_usage(&error));
+    let cli = plain::command_line(std::env::args_os().collect())
+        .and_then(Cli::try_parse_from)
+        .unwrap_or_else(|error| end_usage(&error));
     if matches!(cli.error_format, ErrorFormat::Json) {
         report::use_json_errors();
     }
@@ -1195,7 +1201,7 @@ fn wants_events(cli: &Cli) -> bool {
 /// The subcommand's name, for the `start` event.
 fn subcommand() -> Option<String> {
     Cli::command()
-        .try_get_matches_from(std::env::args_os())
+        .try_get_matches_from(plain::command_line(std::env::args_os().collect()).ok()?)
         .ok()
         .and_then(|matches| matches.subcommand_name().map(str::to_owned))
 }
@@ -1631,6 +1637,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Info {
             archive,
             json,
+            first_entries,
             no_pager,
             password,
             age,
@@ -1656,7 +1663,12 @@ fn run(cli: Cli) -> Result<()> {
                     kind: Kind::Inspection,
                 },
             );
-            let count = info::run(&archive, json, &display, no_pager)
+            let form = match (json, first_entries) {
+                (true, _) => info::Form::Json,
+                (_, true) => info::Form::FirstEntries,
+                _ => info::Form::Report,
+            };
+            let count = info::run(&archive, form, &display, no_pager)
                 .map_err(|error| diagnostics::archive_error(&archive, error))?;
             display.finish(Some(count));
             return Ok(());

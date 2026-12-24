@@ -25,6 +25,8 @@ pub const ROOT_EXAMPLES: &str = examples!(
     "xc info backup.tar.zst",
     "xc cat backup.tar.zst project/README.md",
     "xc compress input.log",
+    "xc -c project",
+    "xc project.tar.zst",
     "xc help formats",
 );
 pub const CREATE_EXAMPLES: &str = examples!(

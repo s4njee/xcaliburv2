@@ -25,6 +25,8 @@ These change what existing commands do.
 - **Formats that xc only reads.** `.tar.lzma` and `.tar.Z` open too. A single `.lzma`, `.Z` or `.lz` file is
   refused as no archive; before, it could look like a damaged list of files. The complete list is in
   [Formats](docs/formats.md#what-each-format-can-do).
+- **`xc FILE`** shows what an archive is and the beginning of its listing, `xc -x FILE` extracts it, and
+  `xc -c PATH` makes `PATH.tar.zst` from a folder or `PATH.zst` from a file. Anything unclear is refused.
 - **Tab completes paths in an archive**, in bash, zsh and fish: `xc cat backup.tar.zst pro<Tab>`.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
 - **`xc diff`** compares two archives in any formats, or an archive and a folder: what was added, removed,

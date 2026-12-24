@@ -904,6 +904,7 @@ never\t''"
 complete -c xc -n "__fish_xc_using_subcommand info" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand info" -l json -d 'Print archive details as JSON instead of a human-readable report'
+complete -c xc -n "__fish_xc_using_subcommand info" -l first-entries -d 'List the first entries too, as many as fit on the screen. This is what xc FILE does'
 complete -c xc -n "__fish_xc_using_subcommand info" -l no-pager -d 'Do not page long terminal output'
 complete -c xc -n "__fish_xc_using_subcommand info" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand info" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
@@ -931,6 +932,7 @@ never\t''"
 complete -c xc -n "__fish_xc_using_subcommand i" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand i" -l json -d 'Print archive details as JSON instead of a human-readable report'
+complete -c xc -n "__fish_xc_using_subcommand i" -l first-entries -d 'List the first entries too, as many as fit on the screen. This is what xc FILE does'
 complete -c xc -n "__fish_xc_using_subcommand i" -l no-pager -d 'Do not page long terminal output'
 complete -c xc -n "__fish_xc_using_subcommand i" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand i" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'

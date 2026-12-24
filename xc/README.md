@@ -157,6 +157,14 @@ Formats differ in what metadata they can hold. The [format matrix](docs/formats.
 
 ## Usage
 
+For the everyday cases there is no command to remember:
+
+```bash
+xc backup.tar.zst        # what is it, and what is in it?
+xc -x backup.tar.zst     # extract it
+xc -c project            # make project.tar.zst
+```
+
 ### Create
 
 ```bash

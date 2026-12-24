@@ -131,6 +131,8 @@ Examples:
   xc info backup.tar.zst
   xc cat backup.tar.zst project/README.md
   xc compress input.log
+  xc -c project
+  xc project.tar.zst
   xc help formats
 
 See also: man xc.
@@ -2205,18 +2207,19 @@ Arguments:
 Options:
       --json                   Print archive details as JSON instead of a human-readable report
   -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
-      --no-pager               Do not page long terminal output
+      --first-entries          List the first entries too, as many as fit on the screen. This is what xc FILE does
   -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
-      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --no-pager               Do not page long terminal output
       --strict                 Fail if the operation encounters any warnings
-      --password-fd <FD>       Read the password from an already-open descriptor
+      --password-file <FILE>   Read one password from a file. A final newline is optional
       --warnings-file <FILE>   Write every warning to a new file
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-fd <FD>       Read the password from an already-open descriptor
       --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
-      --identity-fd <FD>       Read age identities from an already-open descriptor
       --no-config              Ignore the configuration file. XC_* variables still apply
-      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                   Print help (see more with '--help')
 
@@ -2238,20 +2241,20 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --no-pager
-          Do not page long terminal output
+      --first-entries
+          List the first entries too, as many as fit on the screen. This is what xc FILE does
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --no-pager
+          Do not page long terminal output
 
       --strict
           Fail if the operation encounters any warnings
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -2261,14 +2264,22 @@ Options:
 
           [possible values: auto, always, never]
 
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
       --identity <NAME|FILE>
           Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
 
-      --identity-fd <FD>
-          Read age identities from an already-open descriptor
-
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
       --encoding <ENCODING>
           Read names in this encoding instead of guessing.
@@ -2276,11 +2287,6 @@ Options:
           For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
 
           [possible values: utf8, cp437, cp866, shift-jis, gbk]
-
-      --error-format <FORMAT>
-          Write the error that ends a command as text or as a line of JSON
-
-          [possible values: text, json]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
