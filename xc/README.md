@@ -8,7 +8,7 @@
 Create, list, browse and extract with one command, a live progress view, and extraction that stays inside its destination.<br>
 Ships with **`xct`**, a Rust port of the GNU tar command line.
 
-[![CI](https://github.com/s4njee/xcompress/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcompress/actions/workflows/ci.yml)
+[![CI](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
@@ -92,7 +92,7 @@ sudo apt install build-essential pkg-config libarchive-dev
 ```
 
 ```bash
-cargo install --git https://github.com/s4njee/xcompress --locked
+cargo install --git https://github.com/s4njee/xcaliburv2 --locked xc-cli
 ```
 
 ```bash
@@ -107,15 +107,15 @@ You need Rust 1.100 or newer, a C toolchain, `pkg-config`, and the libarchive de
 ZIP, 7z and RAR also need an installed UTF-8 locale at runtime.
 
 ```bash
-git clone https://github.com/s4njee/xcompress.git && cd xcompress
+git clone https://github.com/s4njee/xcaliburv2.git && cd xcaliburv2
 ```
 
 ```bash
-cargo build --release --locked
+cargo build --release --locked -p xc-cli
 ```
 
 ```bash
-cargo install --path crates/xc-cli --locked
+cargo install --path xc/crates/xc-cli --locked
 ```
 
 That installs both `xc` and `xct`. Man pages are in [`man/`](man).
@@ -610,7 +610,7 @@ faster.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets -- --nocapture
+cargo test --locked -p xc-core -p xc-cli -p xct
 ```
 
 333 tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
@@ -664,6 +664,7 @@ bench/            progress and streaming benchmarks
 - **[Installation](docs/install.md)**
 - **[Interoperability matrix](docs/interoperability.md)** and **[performance](docs/performance.md)**
 - **[GNU tar compatibility inventory](docs/xct-compatibility.md)** for `xct`
+- **[Working on xc](CONTRIBUTING.md)**: building, tests and conventions
 - `man xc` and `man xct`
 
 ## License

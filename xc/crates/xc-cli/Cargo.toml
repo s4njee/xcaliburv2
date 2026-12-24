@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/s4njee/xcompress"
+repository = "https://github.com/s4njee/xcaliburv2"
 description = "The xc archiver and the xct GNU tar compatibility tool"
 
 [[bin]]
