@@ -618,11 +618,12 @@ pub fn set_default_app(list: &Path, mime: &str, app_id: &str) -> std::io::Result
     }
     tmp.as_file().sync_all()?;
     tmp.persist(list).map_err(|e| e.error)?;
+    #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod set_default_tests {
     use super::*;
 
@@ -705,7 +706,7 @@ fn make_default_file_manager_in(config: &Path, desktops: &[String]) -> std::io::
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod file_manager_tests {
     use super::*;
 

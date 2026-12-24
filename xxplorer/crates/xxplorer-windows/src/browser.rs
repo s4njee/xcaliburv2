@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{
     App, AppContext, Context, FocusHandle, Focusable, MouseButton, MouseDownEvent,
@@ -31,6 +31,7 @@ use mkit::{
 use xx_core::history::{History, PaneView};
 use xx_core::windows_listing::{Row, enter_child, parent_folder, read_folder};
 use xx_core::windows_path::{display_folder, resolve_folder_argument};
+use xx_desktop::mime::MimeDb;
 use xx_ops::windows::{
     Dir, PinnedDir,
     templates::{TemplateCatalog, TemplateOrigin, discover_templates},
@@ -581,11 +582,9 @@ impl Browser {
         let palette = appearance::RowColors::new(&theme, selected);
         let name = row.name.to_string_lossy().into_owned();
         let kind = if row.is_link_or_reparse_point {
-            "Link or reparse point"
-        } else if row.is_directory {
-            "Folder"
+            "Link or reparse point".into()
         } else {
-            "File"
+            kind_of(row)
         };
         let editing = self.inline_editor(index, cx);
         let list_height = theme.controls.small * self.list_zoom.factor();
@@ -956,6 +955,13 @@ impl Render for Browser {
             .children(self.run_offer.as_ref().map(|offer| offer.dialog.clone()))
             .into_any_element()
     }
+}
+
+/// What the item is, by its name alone: nothing is read.
+fn kind_of(row: &Row) -> String {
+    static TYPES: LazyLock<MimeDb> = LazyLock::new(MimeDb::load);
+    let mime = TYPES.guess(&row.path, row.is_directory);
+    TYPES.describe(&mime, &row.name.to_string_lossy())
 }
 
 fn template_menu(catalog: &TemplateCatalog) -> Vec<MenuItem> {
