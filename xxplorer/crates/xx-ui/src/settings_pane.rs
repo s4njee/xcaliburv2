@@ -32,7 +32,7 @@ use xx_core::terminal::TerminalApp;
 
 use crate::theme::{Palette, palette};
 use crate::widgets::{content_panel, icon_button, sidebar_column, sidebar_row, tip};
-use crate::words::pick;
+use crate::words::{self, pick};
 
 /// On a Mac only the terminals that are there, and the one chosen (MAC-S14).
 fn offered(app: TerminalApp, cx: &gpui::App) -> bool {
@@ -199,7 +199,7 @@ impl MenuControls {
             services,
             show_delete: cx.new(|_| {
                 Switch::controlled(
-                    "Delete permanently next to Move to Trash",
+                    words::bin("Delete permanently next to Move to Trash"),
                     prefs.show_delete,
                 )
             }),
@@ -338,7 +338,7 @@ impl ArchiveControls {
             encoding: select("Zip filename encoding", &encodings, &encoding, cx),
             trash_after: cx.new(|_| {
                 Switch::controlled(
-                    "Then move the archive to the Trash",
+                    words::bin("Then move the archive to the Trash"),
                     prefs.trash_archive_after,
                 )
             }),
@@ -840,7 +840,10 @@ impl GeneralControls {
                 "Look in",
                 &[
                     ("here", "The folder that is open"),
-                    ("everywhere", pick("The home folder", "This Mac")),
+                    (
+                        "everywhere",
+                        words::on_windows("The home folder", pick("The home folder", "This Mac")),
+                    ),
                 ],
                 prefs.search_in.token(),
                 cx,
@@ -971,20 +974,25 @@ impl GeneralControls {
                 &[
                     ("decimal", "Decimal (1 KB = 1,000 bytes)"),
                     ("binary", "Binary (1 KiB = 1,024 bytes)"),
-                    ("plasma", pick("As Plasma", "")),
+                    ("plasma", words::on_linux("As Plasma", "Usual")),
                 ],
                 prefs.size_units.token(),
                 cx,
             ),
-            confirm_trash: cx
-                .new(|_| Switch::controlled("Moving to the Trash", prefs.confirm_trash)),
+            confirm_trash: cx.new(|_| {
+                Switch::controlled(words::bin("Moving to the Trash"), prefs.confirm_trash)
+            }),
             confirm_cloud_trash: cx.new(|_| {
-                Switch::controlled("Moving cloud items to the Trash", prefs.confirm_cloud_trash)
+                Switch::controlled(
+                    words::bin("Moving cloud items to the Trash"),
+                    prefs.confirm_cloud_trash,
+                )
             }),
             confirm_delete: cx
                 .new(|_| Switch::controlled("Deleting permanently", prefs.confirm_delete)),
-            confirm_empty_trash: cx
-                .new(|_| Switch::controlled("Emptying the Trash", prefs.confirm_empty_trash)),
+            confirm_empty_trash: cx.new(|_| {
+                Switch::controlled(words::bin("Emptying the Trash"), prefs.confirm_empty_trash)
+            }),
             confirm_close_tabs: cx.new(|_| {
                 Switch::controlled("Closing a window with tabs", prefs.confirm_close_tabs)
             }),
@@ -2488,7 +2496,7 @@ impl SettingsPane {
         let follows = crate::settings::get(cx).config.scale == Scale::Plasma;
         let follow_plasma = cx.new(|_| {
             Switch::controlled(
-                pick("Follow Plasma's font size", "Use the usual size"),
+                words::on_linux("Follow Plasma's font size", "Use the usual size"),
                 follows,
             )
         });
@@ -3368,16 +3376,22 @@ impl SettingsPane {
             crate::plasma::accent(cx),
         ) {
             // Short: FormLayout's helper text doesn't wrap, and a long line widens the form.
-            (Accent::Plasma, Some(_)) => pick(
+            (Accent::Plasma, Some(_)) => words::on_linux(
                 "Follows the accent colour set in Plasma.",
-                "Follows the accent colour in System Settings.",
+                words::on_windows(
+                    "Follows the accent colour in Windows' Settings.",
+                    "Follows the accent colour in System Settings.",
+                ),
             ),
-            (Accent::Plasma, None) => pick(
+            (Accent::Plasma, None) => words::on_linux(
                 "No Plasma accent found; using the theme's.",
-                "Multicolour in System Settings; using the theme's.",
+                words::on_windows(
+                    "No accent colour found; using the theme's.",
+                    "Multicolour in System Settings; using the theme's.",
+                ),
             ),
             (Accent::Theme, _) => "The theme's own accent colour.",
-            (Accent::Custom(_), _) => pick(
+            (Accent::Custom(_), _) => words::on_linux(
                 "Your own colour; Plasma's is ignored.",
                 "Your own colour; the system's is ignored.",
             ),
@@ -3391,14 +3405,14 @@ impl SettingsPane {
         ) {
             (Scale::Plasma, Some(points)) => format!(
                 "From {} {points} pt font.",
-                pick("Plasma's", "the system's")
+                words::on_linux("Plasma's", "the system's")
             ),
             (Scale::Plasma, None) => {
-                let at = pick(" at Plasma's default font size", ", the usual size");
+                let at = words::on_linux(" at Plasma's default font size", ", the usual size");
                 format!("{shown:.0} %{at}.")
             }
             (Scale::Percent(_), _) => {
-                pick("Set here; Plasma's font size is ignored.", "Set here.").to_owned()
+                words::on_linux("Set here; Plasma's font size is ignored.", "Set here.").to_owned()
             }
         };
         // A fixed id: FormLayout's default takes a new one per construction, i.e. per frame,
@@ -3426,9 +3440,12 @@ impl SettingsPane {
                         Some(style) if style.bundled_set().is_some() => {
                             "Colour icons for 86 kinds of file and folder."
                         }
-                        Some(xx_core::IconStyle::System) => pick(
-                            "Your desktop's icon theme, like Dolphin.",
-                            "The Mac's own icons, like Finder.",
+                        Some(xx_core::IconStyle::System) => words::on_windows(
+                            "Windows' own icons.",
+                            pick(
+                                "Your desktop's icon theme, like Dolphin.",
+                                "The Mac's own icons, like Finder.",
+                            ),
                         ),
                         _ => "The design's monochrome line icons.",
                     },
@@ -3540,7 +3557,10 @@ impl SettingsPane {
             "double"
         };
         let open = match crate::settings::get(cx).config.click {
-            Click::Plasma => format!("{} choice: a {plasma} click.", pick("Plasma's", "Finder's")),
+            Click::Plasma => format!(
+                "{} choice: a {plasma} click.",
+                words::on_linux("Plasma's", words::on_windows("Explorer's", "Finder's"))
+            ),
             Click::Single => "Hover an icon for its select toggle.".to_owned(),
             Click::Double => "A click selects; a double click opens.".to_owned(),
         };
@@ -3932,9 +3952,9 @@ impl SettingsPane {
             )
             .also(labels.join(" "));
             form = form.row(match group {
-                Group::Items => row.description(
+                Group::Items => row.description(words::bin(
                     "Open, Cut, Copy, Rename, Move to Trash and Properties are always there.",
-                ),
+                )),
                 Group::Space => row,
                 Group::Tools => row
                     .description("In both menus, under Tools when there are two or more of them."),
@@ -3977,7 +3997,7 @@ impl SettingsPane {
                     .collect::<Vec<_>>()
                     .join(" "),
             )
-            .description(pick(
+            .description(words::on_linux(
                 "KDE's service menus, Dolphin's too. Those turned off in Dolphin's Configure \
                  \u{25b8} Context Menu stay off here.",
                 "Actions installed as service menus.",
@@ -4310,7 +4330,7 @@ impl SettingsPane {
         };
         Row::new("Cache", div().text_color(p.text).child(control)).description(format!(
             "{} {shown}, and made again as needed.",
-            pick("Shared with Dolphin and GNOME, in", "In")
+            words::on_linux("Shared with Dolphin and GNOME, in", "In")
         ))
     }
 
@@ -4491,9 +4511,9 @@ impl SettingsPane {
                             .child(self.general.size_units.clone()),
                     )
                     .description(
-                        pick(
+                        words::on_linux(
                             "Everywhere sizes show: the list, status bar, Properties and jobs. Plasma\u{2019}s are binary unless set otherwise.",
-                            "",
+                            "Everywhere sizes show: the list, status bar, Properties and jobs.",
                         ),
                     ),
                 )

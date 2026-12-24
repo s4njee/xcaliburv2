@@ -576,7 +576,7 @@ pub(super) fn extract_menu(selected: &[&xx_core::Entry]) -> Vec<MenuItem> {
     }
     sub.push(MenuItem::new(
         "extract-here-trash",
-        "Extract Here, Then Move Archive to Trash",
+        crate::words::bin("Extract Here, Then Move Archive to Trash"),
     ));
     // Testing and browsing read through libarchive, which 7-Zip's formats are beyond (EXT-FMT).
     if archives.len() == 1

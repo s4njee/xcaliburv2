@@ -2,6 +2,7 @@
 //! was asked to open (WIN-S01). It has a pipe of its own and shows folders made for the test.
 #![cfg(windows)]
 
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
@@ -27,6 +28,25 @@ fn until<T>(what: &str, limit: u64, mut look: impl FnMut() -> Option<T>) -> T {
         assert!(start.elapsed() < Duration::from_secs(limit), "{what}");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A picture of the screen, into the folder `XXPLORER_TEST_SHOTS` names.
+fn picture(name: &str) {
+    let Some(folder) = std::env::var_os("XXPLORER_TEST_SHOTS") else {
+        return;
+    };
+    fs::create_dir_all(&folder).unwrap();
+    thread::sleep(Duration::from_secs(2));
+    let script = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+        $b = [Windows.Forms.SystemInformation]::VirtualScreen; \
+        $i = New-Object Drawing.Bitmap $b.Width, $b.Height; \
+        [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); \
+        $i.Save($env:SHOT)";
+    let taken = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .env("SHOT", Path::new(&folder).join(format!("{name}.png")))
+        .status();
+    println!("picture {name}: {taken:?}");
 }
 
 #[test]
@@ -70,6 +90,25 @@ fn a_second_start_shows_its_folder_in_the_first() {
     assert!(ended.success(), "{ended}");
     let chosen = format!("{}\t2\t{}", next.display(), file.display());
     until("Its folder in the first", 15, || shown(chosen.clone()));
+    picture("folder");
+    let home = xx_core::paths::home();
+    assert!(start().arg(&home).status().unwrap().success());
+    until("The home folder", 15, || {
+        let lines = pipe.locations().ok()?;
+        lines[0]
+            .starts_with(&format!("{}\t", home.display()))
+            .then_some(())
+    });
+    picture("home");
+    assert!(
+        start()
+            .arg("--select")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    until("The folder again", 15, || shown(chosen.clone()));
 
     let uri = url::Url::from_file_path(&file).unwrap();
     let new = start()

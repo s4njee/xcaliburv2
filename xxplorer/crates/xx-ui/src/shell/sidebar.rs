@@ -1107,7 +1107,7 @@ impl Shell {
                 }
                 if place.target == PlaceTarget::Trash {
                     top.push(
-                        MenuItem::new("sb-empty-trash", "Empty Trash")
+                        MenuItem::new("sb-empty-trash", crate::words::EMPTY_TRASH)
                             .icon("icons/trash.svg")
                             .destructive(true),
                     );

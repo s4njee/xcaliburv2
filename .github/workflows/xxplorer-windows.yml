@@ -68,8 +68,19 @@ jobs:
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
+        if: success() || failure()
+        env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
         run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
+      - name: Pictures
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Small window
-        if: always()
+        if: success() || failure()
         # The first window, until the app is known to work here.
         run: cargo test --locked -p xxplorer-windows --test activation -- --ignored --nocapture

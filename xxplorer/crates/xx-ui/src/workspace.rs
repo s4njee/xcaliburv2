@@ -1774,7 +1774,7 @@ impl Workspace {
         if active.read(cx).is_trash() || destination == xx_desktop::places::trash_files_dir() {
             active.update(cx, |pane, cx| {
                 pane.status_notice(
-                    "Use Move to Trash or Restore for items in the Trash".into(),
+                    crate::words::bin("Use Move to Trash or Restore for items in the Trash"),
                     cx,
                 )
             });

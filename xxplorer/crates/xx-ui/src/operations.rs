@@ -1312,7 +1312,10 @@ impl Operations {
                         d.child(div().text_color(text_muted).child(if in_use {
                             "The existing one is open. Quit it to replace it."
                         } else {
-                            "Replace moves the existing one to the Trash."
+                            crate::words::on_windows(
+                                "Replace moves the existing one to the Recycle Bin.",
+                                "Replace moves the existing one to the Trash.",
+                            )
                         }))
                     })
                     .when(overwrite.is_some(), |d| {
@@ -2396,7 +2399,9 @@ impl CardOperation {
             Self::Flash => "Writing to a drive",
             Self::SaveDrive => "Saving a drive",
             Self::Admin => "Working as administrator",
-            Self::Remove { trash: true } => "Moving to the Trash",
+            Self::Remove { trash: true } => {
+                crate::words::on_windows("Moving to the Recycle Bin", "Moving to the Trash")
+            }
             Self::Remove { trash: false } => "Deleting",
         }
     }
@@ -2513,8 +2518,11 @@ fn run_archive(
             let (_, errors) = history.trash(&trash, &[source]);
             if let Some(events) = extra.events {
                 let note = match errors.first() {
-                    None => "Moved the archive to the Trash".to_owned(),
-                    Some(e) => format!("warning: the archive wasn't moved to the Trash: {e:#}"),
+                    None => crate::words::bin("Moved the archive to the Trash"),
+                    Some(e) => format!(
+                        "warning: {}: {e:#}",
+                        crate::words::bin("the archive wasn't moved to the Trash")
+                    ),
                 };
                 let _ = events.send_blocking(archive::Progress::Note(note));
             }

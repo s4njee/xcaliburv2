@@ -498,7 +498,10 @@ impl Shell {
                     format!(
                         "{} isn't managed by {}; unmount it with umount {}",
                         v.label,
-                        crate::words::pick("udisks2", "Disk Utility"),
+                        crate::words::on_linux(
+                            "udisks2",
+                            crate::words::on_windows("Windows", "Disk Utility")
+                        ),
                         m.display()
                     ),
                     cx,

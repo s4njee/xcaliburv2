@@ -3448,7 +3448,7 @@ impl Shell {
                 items.push(MenuItem::new("uninstall", "Uninstall…"));
             }
             items.push(
-                MenuItem::new("trash-files", "Move to Trash")
+                MenuItem::new("trash-files", crate::words::MOVE_TO_TRASH)
                     .icon("icons/trash.svg")
                     .shortcut("Delete")
                     .destructive(true),
@@ -6469,7 +6469,7 @@ fn split_extension(name: &str, is_dir: bool) -> (&str, &str) {
 
 fn folder_label(p: &Path) -> String {
     if p == xx_desktop::places::trash_files_dir() {
-        return "Trash".into();
+        return crate::words::bin("Trash");
     }
     if p == xx_desktop::xdg::home() {
         return "Home".into();

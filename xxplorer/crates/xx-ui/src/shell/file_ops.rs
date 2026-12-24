@@ -82,7 +82,7 @@ pub(super) fn drop_hint(
     drop: DropAction,
 ) -> String {
     if target == xx_desktop::places::trash_files_dir() {
-        return "Move to Trash".into();
+        return crate::words::MOVE_TO_TRASH.into();
     }
     let name = folder_name(target);
     if makes_alias(keys) {
@@ -794,7 +794,7 @@ impl Shell {
         };
         if destination == xx_desktop::places::trash_files_dir() {
             self.status_notice(
-                "Drop files from Ark into a folder, not the Trash".into(),
+                crate::words::bin("Drop files from Ark into a folder, not the Trash"),
                 cx,
             );
             return;
@@ -895,7 +895,7 @@ mod drag_cursor_tests {
                 keys(false, false),
                 DropAction::Menu
             ),
-            "Move to Trash"
+            crate::words::MOVE_TO_TRASH
         );
     }
 

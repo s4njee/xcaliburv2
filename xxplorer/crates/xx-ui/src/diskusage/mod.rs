@@ -1562,12 +1562,12 @@ impl DiskUsageView {
                                 let folders = c.folders.clone();
                                 d.child(
                                     div().w(px(72.)).flex().justify_end().child(
-                                        Button::new("Trash")
+                                        Button::new(crate::words::on_windows("Recycle", "Trash"))
                                             .id(i)
-                                            .aria_label(format!(
+                                            .aria_label(crate::words::bin(format!(
                                                 "Move {} to the Trash",
                                                 c.what.label()
-                                            ))
+                                            )))
                                             .size(ButtonSize::Small)
                                             .variant(Variant::Outline)
                                             .on_activate(move |window, cx| {

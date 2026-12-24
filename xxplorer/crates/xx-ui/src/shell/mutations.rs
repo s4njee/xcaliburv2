@@ -221,9 +221,12 @@ fn dont_ask_again(
     .detach();
 }
 
-const TAGS_SHOWN: &str = crate::words::pick(
-    "Tags show in the sidebar and in Dolphin.",
-    "Tags show in the sidebar and in Finder.",
+const TAGS_SHOWN: &str = crate::words::on_windows(
+    "Tags show in the sidebar.",
+    crate::words::pick(
+        "Tags show in the sidebar and in Dolphin.",
+        "Tags show in the sidebar and in Finder.",
+    ),
 );
 
 impl Shell {
@@ -483,8 +486,11 @@ impl Shell {
         let total = self.listing.total_len();
         let selected = self.listing.selection_len();
         let summary = match (total, selected) {
-            (0, _) => "Trash is empty".to_string(),
-            (n, 0) => format!("{n} {} in Trash", if n == 1 { "item" } else { "items" }),
+            (0, _) => crate::words::bin("Trash is empty"),
+            (n, 0) => crate::words::bin(format!(
+                "{n} {} in Trash",
+                if n == 1 { "item" } else { "items" }
+            )),
             (n, s) => format!("{s} of {n} selected"),
         };
         Some(
@@ -517,7 +523,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    Button::new("Empty Trash…")
+                    Button::new(crate::words::bin("Empty Trash…"))
                         .id(2)
                         .size(ButtonSize::Small)
                         .variant(Variant::Destructive)
@@ -542,7 +548,7 @@ impl Shell {
             );
         }
         items.push(
-            MenuItem::new("empty-trash", "Empty Trash…")
+            MenuItem::new("empty-trash", crate::words::bin("Empty Trash…"))
                 .destructive(true)
                 .disabled(self.listing.total_len() == 0),
         );
@@ -739,7 +745,11 @@ impl Shell {
                 if let Some(paths) = paths {
                     entries.retain(|entry| paths.contains(&entry.path));
                 }
-                anyhow::ensure!(!entries.is_empty(), "There are no matching Trash items");
+                anyhow::ensure!(
+                    !entries.is_empty(),
+                    "{}",
+                    crate::words::bin("There are no matching Trash items")
+                );
                 let locked = trash.locked(&entries);
                 Ok(Intent::DeleteTrash {
                     entries,
@@ -1125,7 +1135,7 @@ impl Shell {
             } => {
                 let title = match then {
                     Then::Move(_) => "Move",
-                    Then::Trash => "Move to Trash",
+                    Then::Trash => crate::words::MOVE_TO_TRASH,
                 };
                 (
                     title,
@@ -1139,12 +1149,12 @@ impl Shell {
                 locked,
                 cloud,
             } => (
-                "Move to Trash",
+                crate::words::MOVE_TO_TRASH,
                 Some(
                     trash_question(paths.len(), locked)
                         + &cloud_note(cloud.as_deref(), paths.len()),
                 ),
-                "Move to Trash",
+                crate::words::MOVE_TO_TRASH,
                 Vec::new(),
             ),
             Intent::Delete {
@@ -1157,7 +1167,10 @@ impl Shell {
                 Some(format!(
                     "{}Permanently delete {} selected {}?{}{}",
                     if *no_trash {
-                        "This disk has no Trash. "
+                        crate::words::on_windows(
+                            "This disk has no Recycle Bin. ",
+                            "This disk has no Trash. ",
+                        )
                     } else {
                         ""
                     },
@@ -1175,17 +1188,21 @@ impl Shell {
                 locked,
             } => (
                 if *empty {
-                    "Empty Trash"
+                    crate::words::EMPTY_TRASH
                 } else {
                     "Delete permanently"
                 },
-                Some(format!(
+                Some(crate::words::bin(format!(
                     "Permanently delete {} {} from the Trash?{}",
                     entries.len(),
                     if entries.len() == 1 { "item" } else { "items" },
                     locked_note(*locked)
-                )),
-                if *empty { "Empty Trash" } else { "Delete" },
+                ))),
+                if *empty {
+                    crate::words::EMPTY_TRASH
+                } else {
+                    "Delete"
+                },
                 Vec::new(),
             ),
         };
@@ -2254,9 +2271,9 @@ impl Shell {
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &delete_question(paths),
-            Some(
+            Some(&crate::words::bin(
                 "It is deleted for good. It doesn't go to the Trash, and Undo can't bring it back.",
-            ),
+            )),
             &["Delete", "Cancel"],
             cx,
         );
@@ -2426,6 +2443,8 @@ fn delete_question(paths: &[PathBuf]) -> String {
     }
 }
 
+const TRASH: &str = crate::words::on_windows("Recycle Bin", "Trash");
+
 /// "Moved “notes.txt” to the Trash" for one item, "Moved 3 items to the Trash" for more (UI-32),
 /// given how many went.
 fn trashed_words(paths: &[PathBuf]) -> impl Fn(usize) -> String + Send + 'static {
@@ -2436,10 +2455,10 @@ fn trashed_words(paths: &[PathBuf]) -> impl Fn(usize) -> String + Send + 'static
         _ => None,
     };
     move |count| match (&name, count) {
-        (Some(name), 1) => format!("Moved “{name}” to the Trash"),
-        (_, 1) => "Moved 1 item to the Trash".into(),
+        (Some(name), 1) => format!("Moved “{name}” to the {TRASH}"),
+        (_, 1) => format!("Moved 1 item to the {TRASH}"),
         (_, n) => format!(
-            "Moved {} items to the Trash",
+            "Moved {} items to the {TRASH}",
             xx_core::format_count(n as u64)
         ),
     }
@@ -2497,21 +2516,21 @@ impl TrashCommand {
 fn trash_question(count: usize, locked: &[PathBuf]) -> String {
     let items = if count == 1 { "item" } else { "items" };
     match locked {
-        [] => format!("Move {count} selected {items} to the Trash?"),
+        [] => format!("Move {count} selected {items} to the {TRASH}?"),
         [path] => {
             let name = path.file_name().unwrap_or(path.as_os_str());
             let rest = if count == 1 {
-                "Move it to the Trash anyway?".to_owned()
+                format!("Move it to the {TRASH} anyway?")
             } else {
-                format!("Move all {count} selected items to the Trash anyway?")
+                format!("Move all {count} selected items to the {TRASH} anyway?")
             };
             format!("“{}” is locked. {rest}", name.to_string_lossy())
         }
         locked if locked.len() == count => {
-            format!("All {count} selected items are locked. Move them to the Trash anyway?")
+            format!("All {count} selected items are locked. Move them to the {TRASH} anyway?")
         }
         locked => format!(
-            "{} of the {count} selected items are locked. Move all of them to the Trash anyway?",
+            "{} of the {count} selected items are locked. Move all of them to the {TRASH} anyway?",
             locked.len()
         ),
     }
