@@ -239,8 +239,9 @@ fn what_is_left_out_is_counted() {
     }
 }
 
-/// libarchive starts `lz4` for such an archive. This one, found in `PATH`, stands for a decoder that
-/// was taken over: it isn't an installed program, so in a sandbox it can't even be started.
+/// libarchive starts `lz4` for such an archive, or `grzip` for what is in it when it decodes lz4
+/// itself. These, found in `PATH`, stand for a decoder that was taken over: they aren't installed
+/// programs, so in a sandbox they can't even be started.
 #[test]
 #[cfg(feature = "libarchive")]
 fn extraction_runs_in_a_sandbox() {
@@ -262,15 +263,19 @@ fn extraction_runs_in_a_sandbox() {
         fs::create_dir(root.join(folder)).unwrap();
     }
     let mark = root.join("reached");
-    let program = root.join("bin/lz4");
-    fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["lz4", "grzip"] {
+        let program = root.join("bin").join(name);
+        fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let archive = root.join("work/x.tar.lz4");
-    fs::write(
-        &archive,
-        b"\x04\x22\x4d\x18\x64\x40\xa7\0\0\0\0\x05\x5d\xcc\x02",
-    )
-    .unwrap();
+    let inside = [&b"GRZipII\0\x02\x04:)"[..], &[0; 32]].concat();
+    // One block that is not compressed.
+    let mut frame = b"\x04\x22\x4d\x18\x60\x40\x82".to_vec();
+    frame.extend_from_slice(&(1 << 31 | inside.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&inside);
+    frame.extend_from_slice(&[0; 4]);
+    fs::write(&archive, frame).unwrap();
     let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
     let temporary = root.join("tmp");
     let env = [
@@ -288,12 +293,7 @@ fn extraction_runs_in_a_sandbox() {
             .unwrap();
         fs::remove_file(&mark).is_ok()
     };
-    let starts_it = extract(false);
-    if cfg!(target_os = "linux") && !starts_it {
-        eprintln!("skipped: this libarchive decodes lz4 itself");
-        return;
-    }
-    assert!(starts_it);
+    assert!(extract(false));
     assert!(!extract(true));
 
     // The worker process gets its environment from the app, so a script sets it here.
