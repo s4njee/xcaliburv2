@@ -1396,10 +1396,8 @@ mod tests {
             tree.create_dir(name).unwrap();
             tree.write(format!("{name}/file"), name).unwrap();
         }
-        let folder = tree.open_dir("two").unwrap().into_std_file();
-        folder
-            .set_permissions(fs::Permissions::from_mode(0o500))
-            .unwrap();
+        let mode = cap_std::fs::Permissions::from_std(fs::Permissions::from_mode(0o500));
+        tree.set_permissions("two", mode).unwrap();
         if publish {
             transaction
                 .record(Undo::Publish { replace: false })

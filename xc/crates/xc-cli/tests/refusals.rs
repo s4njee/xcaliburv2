@@ -288,8 +288,13 @@ fn extraction_runs_in_a_sandbox() {
             .unwrap();
         fs::remove_file(&mark).is_ok()
     };
+    let starts_it = extract(false);
+    if cfg!(target_os = "linux") && !starts_it {
+        eprintln!("skipped: this libarchive decodes lz4 itself");
+        return;
+    }
+    assert!(starts_it);
     assert!(!extract(true));
-    assert!(extract(false));
 
     // The worker process gets its environment from the app, so a script sets it here.
     let wrapper = root.join("bin/worker");
@@ -321,4 +326,41 @@ fn extraction_runs_in_a_sandbox() {
     };
     assert!(!work(true));
     assert!(work(false));
+}
+
+/// The kernel says how many filters for system calls a process has.
+#[test]
+#[cfg(target_os = "linux")]
+fn extraction_filters_its_system_calls() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let filters = |process: &str| -> u32 {
+        let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+        let count = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Seccomp_filters:"));
+        count.map_or(0, |count| count.trim().parse().unwrap())
+    };
+    let here = filters("self");
+    let dir = tempfile::tempdir().unwrap();
+    for (option, added) in [(None, 1), (Some("--no-sandbox"), 0)] {
+        // It waits for the rest of its input.
+        let mut child = Command::new(env!("CARGO_BIN_EXE_xc"))
+            .current_dir(dir.path())
+            .args(["--no-config", "extract", "-", "-C", "out"])
+            .args(option)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(if added == 0 { 1 } else { 10 });
+        let process = child.id().to_string();
+        while filters(&process) == here && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let found = filters(&process) - here;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(found, added, "{option:?}");
+    }
 }
