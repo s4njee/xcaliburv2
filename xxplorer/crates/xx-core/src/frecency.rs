@@ -4,8 +4,14 @@
 //! per folder, paths as bytes.
 
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+use crate::windows_state;
+#[cfg(windows)]
+const WINDOWS_HEADER: &str = "xxplorer-frecency-windows-v1\n";
 
 /// When the ranks add up to more than this, every rank shrinks by a tenth and the faded ones
 /// are dropped, so old habits give way to new ones and the file stays small.
@@ -26,6 +32,7 @@ pub struct Frecency {
 }
 
 impl Frecency {
+    #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {
         let visits = std::fs::read(&file)
             .map(|bytes| {
@@ -43,6 +50,18 @@ impl Frecency {
             })
             .unwrap_or_default();
         Self { file, visits }
+    }
+
+    #[cfg(windows)]
+    pub fn open_in(state_dir: &Path) -> io::Result<Self> {
+        let file = state_dir.join("frecency.windows-v1");
+        let visits = read_windows(&file)?;
+        Ok(Self { file, visits })
+    }
+
+    #[cfg(windows)]
+    pub fn open_default() -> io::Result<Self> {
+        Self::open_in(&crate::dirs::windows::local_app_dir()?)
     }
 
     /// Count a visit to `path` at `now` (seconds since the epoch).
@@ -97,6 +116,7 @@ impl Frecency {
         self.visits.retain(|v| v.path != path);
     }
 
+    #[cfg(unix)]
     pub fn save(&self) -> io::Result<()> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -111,6 +131,54 @@ impl Frecency {
         std::fs::write(&tmp, out)?;
         std::fs::rename(&tmp, &self.file)
     }
+
+    #[cfg(windows)]
+    pub fn save(&self) -> io::Result<()> {
+        read_windows(&self.file)?;
+        let mut out = WINDOWS_HEADER.as_bytes().to_vec();
+        for visit in &self.visits {
+            if !visit.rank.is_finite() || visit.rank < 0.0 {
+                return Err(windows_state::invalid("Invalid frecency rank"));
+            }
+            writeln!(
+                out,
+                "{}\t{}\t{}",
+                visit.rank,
+                visit.last,
+                windows_state::encode_path(&visit.path)?
+            )?;
+        }
+        // All fields above are emitted as ASCII.
+        let out = std::str::from_utf8(&out).map_err(io::Error::other)?;
+        windows_state::replace(&self.file, out)
+    }
+}
+
+#[cfg(windows)]
+fn read_windows(file: &Path) -> io::Result<Vec<Visit>> {
+    let Some(text) = windows_state::read_text(file)? else {
+        return Ok(Vec::new());
+    };
+    let text = text
+        .strip_prefix(WINDOWS_HEADER)
+        .ok_or_else(|| windows_state::invalid("Unrecognized Windows frecency format"))?;
+    text.split_terminator('\n')
+        .map(|line| {
+            let bad_record = || windows_state::invalid("Invalid Windows frecency record");
+            let (rank, rest) = line.split_once('\t').ok_or_else(bad_record)?;
+            let (last, path) = rest.split_once('\t').ok_or_else(bad_record)?;
+            let rank = rank.parse::<f64>().map_err(|_| bad_record())?;
+            let last = last.parse().map_err(|_| bad_record())?;
+            if !rank.is_finite() || rank < 0.0 {
+                return Err(bad_record());
+            }
+            Ok(Visit {
+                path: windows_state::decode_path(path)?,
+                rank,
+                last,
+            })
+        })
+        .collect()
 }
 
 fn score(visit: &Visit, now: u64) -> f64 {
@@ -128,11 +196,12 @@ fn score(visit: &Visit, now: u64) -> f64 {
 }
 
 /// The default file: `$XDG_STATE_HOME/xxplorer/frecency`.
+#[cfg(unix)]
 pub fn default_file() -> PathBuf {
     crate::paths::state_home().join("xxplorer/frecency")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

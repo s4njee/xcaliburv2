@@ -261,7 +261,7 @@ fn coalesce_loop(
                     for p in &ev.paths {
                         #[cfg(target_os = "linux")]
                         let dir = p.parent().unwrap_or(p).to_path_buf();
-                        #[cfg(target_os = "macos")]
+                        #[cfg(not(target_os = "linux"))]
                         let dir = p.clone();
                         pending.insert(Change::Rescan(dir));
                     }

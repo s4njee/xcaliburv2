@@ -250,6 +250,7 @@ mod tests {
         assert_eq!(parse(&doc), [Library::new("ok", "/x".into())]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn what_could_not_be_read_or_written_is_left_alone() {
         use std::os::unix::ffi::OsStrExt;

@@ -1,57 +1,90 @@
 //! Headless file operations for xxplorer.
 
+#[cfg(unix)]
 mod acl;
+#[cfg(unix)]
 mod admin;
+#[cfg(unix)]
 #[cfg(feature = "archives")]
 pub mod archive;
+#[cfg(unix)]
 #[cfg(not(feature = "archives"))]
 #[path = "no_archives.rs"]
 mod archive;
+#[cfg(unix)]
 mod attributes;
+#[cfg(unix)]
 mod control;
+#[cfg(unix)]
 mod coordinate;
+#[cfg(unix)]
 pub mod downloads;
+#[cfg(unix)]
 pub mod draft;
+#[cfg(unix)]
 pub mod import;
+#[cfg(unix)]
 mod journal;
+#[cfg(unix)]
 mod lock;
+#[cfg(unix)]
 mod locked;
+#[cfg(unix)]
 mod mutations;
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(unix)]
 mod publish;
+#[cfg(unix)]
 mod quirks;
+#[cfg(unix)]
 mod redo;
+#[cfg(unix)]
 mod remove;
+#[cfg(unix)]
 #[cfg(test)]
 mod share_tests;
+#[cfg(unix)]
 mod trash;
+#[cfg(unix)]
 mod trash_limits;
+#[cfg(unix)]
 mod tree;
+#[cfg(unix)]
 mod undo;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn test_tempdir() -> tempfile::TempDir {
     // Trash opens each component without following links. macOS normally puts TMPDIR under /var.
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(unix)]
 pub use acl::{Acl, AclChange, AclEntry, AclLevel, AclLists, AclWho, acl_lists};
+#[cfg(unix)]
 pub use admin::{
     AdminItem, AdminName, AdminReport, AdminRequest, admin_available, admin_helper_main,
     run_as_admin,
 };
+#[cfg(unix)]
 pub use attributes::{
     AttributeFailure, AttributeJob, AttributeOutcome, PendingAttributeJob, pending_attribute_jobs,
 };
+#[cfg(unix)]
 pub use control::JobControl;
+#[cfg(unix)]
 pub use journal::{
     Conflict, EntryDetails, Job, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
     OverwritePermit, PendingJob, UnlockPermit, pending_jobs,
 };
+#[cfg(unix)]
 pub use locked::{Locked, locked_items};
 #[cfg(target_os = "macos")]
 pub use mutations::repair_alias;
+#[cfg(unix)]
 pub use mutations::{
     AttributeEdit as AttributeChange, AttributeReport, EntryAttributes, ErasePlan, make_file,
     make_folder,
@@ -60,14 +93,23 @@ pub use mutations::{
 pub use native::rules::{
     AccessLevel, AccessRule, RuleChange, RuleReport, access_rules, change_rules, set_locked,
 };
+#[cfg(unix)]
 pub use publish::{finish_publications, publish_complete, publish_noreplace};
+#[cfg(unix)]
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
+#[cfg(unix)]
 pub use trash::{NoTrash, Trash, TrashEntry, TrashHidden, without_trash};
+#[cfg(unix)]
 pub use trash_limits::{Expired, TrashLimits, WhenFull, expire_trash};
+#[cfg(unix)]
 pub use tree::without_companions;
+#[cfg(unix)]
 pub use undo::{
     AclReport, ConversionUndo, EditBatch, LastOperation, OperationKind, TrashSnapshot, UndoHistory,
 };
+
+#[cfg(windows)]
+pub use windows::trash::{Trash, TrashEntry};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Transfer {

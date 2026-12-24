@@ -1,0 +1,59 @@
+name: xxplorer (Windows)
+
+# The Windows port of xxplorer (WIN-B02). It isn't an app yet: this checks the headless crates that
+# work on Windows. Add each crate to PACKAGES when its tests pass there. ci.yml checks Linux and
+# the Mac.
+
+on:
+  push:
+    branches: [main, claude/xxplorer-windows]
+    paths:
+      - 'xxplorer/crates/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/xxplorer-windows.yml'
+  pull_request:
+    paths:
+      - 'xxplorer/crates/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/xxplorer-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xxplorer-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  PACKAGES: >-
+    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys
+
+jobs:
+  test:
+    name: Headless crates
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows
+      - name: Clippy
+        # Examples are for Linux and the Mac.
+        run: cargo clippy --locked $PACKAGES --lib --tests -- -D warnings
+      - name: Test
+        # With the real permission and killed-process tests. Those that need a disk of their own
+        # are ignored.
+        run: cargo test --locked $PACKAGES --lib --tests --no-fail-fast

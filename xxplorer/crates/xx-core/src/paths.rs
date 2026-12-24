@@ -1,17 +1,63 @@
 //! Per-user storage locations shared by the headless crates and the GUI.
 
+#[cfg(unix)]
 use std::path::PathBuf;
 
+#[cfg(unix)]
 fn from_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
 
+#[cfg(windows)]
+pub use known_folders::{cache_home, config_home, data_home, home, state_home};
+
+/// The same places on Windows (WIN-C02): settings and lists of the user's own roam with their
+/// account, the rest stays on this computer. Nothing here makes a folder.
+#[cfg(windows)]
+mod known_folders {
+    use std::path::PathBuf;
+
+    use xx_winapi::known_folders::KnownFolder;
+
+    /// Every account has these folders. Without them nothing kept would last, so the temporary
+    /// folder does.
+    fn folder(known: KnownFolder) -> PathBuf {
+        known.path().unwrap_or_else(|_| std::env::temp_dir())
+    }
+
+    pub fn home() -> PathBuf {
+        folder(KnownFolder::Profile)
+    }
+
+    pub fn config_home() -> PathBuf {
+        folder(KnownFolder::RoamingAppData)
+    }
+
+    pub fn data_home() -> PathBuf {
+        folder(KnownFolder::RoamingAppData)
+    }
+
+    pub fn state_home() -> PathBuf {
+        folder(KnownFolder::LocalAppData)
+    }
+
+    /// Beside the state, so clearing the cache can't take that with it. The app adds its name
+    /// once more.
+    pub fn cache_home() -> PathBuf {
+        folder(KnownFolder::LocalAppData)
+            .join("xxplorer")
+            .join("cache")
+    }
+}
+
+#[cfg(unix)]
 pub fn home() -> PathBuf {
     from_env("HOME").unwrap_or_else(|| "/".into())
 }
 
+#[cfg(unix)]
 pub fn config_home() -> PathBuf {
     from_env("XDG_CONFIG_HOME").unwrap_or_else(|| {
         home().join(if cfg!(target_os = "macos") {
@@ -22,6 +68,7 @@ pub fn config_home() -> PathBuf {
     })
 }
 
+#[cfg(unix)]
 pub fn data_home() -> PathBuf {
     from_env("XDG_DATA_HOME").unwrap_or_else(|| {
         if cfg!(target_os = "macos") {
@@ -32,6 +79,7 @@ pub fn data_home() -> PathBuf {
     })
 }
 
+#[cfg(unix)]
 pub fn cache_home() -> PathBuf {
     from_env("XDG_CACHE_HOME").unwrap_or_else(|| {
         home().join(if cfg!(target_os = "macos") {
@@ -42,6 +90,7 @@ pub fn cache_home() -> PathBuf {
     })
 }
 
+#[cfg(unix)]
 pub fn state_home() -> PathBuf {
     from_env("XDG_STATE_HOME").unwrap_or_else(|| {
         home().join(if cfg!(target_os = "macos") {

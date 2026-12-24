@@ -171,6 +171,40 @@ impl Problem {
 
 /// Sort a listing error into a kind. `network` is whether the folder is on a network share,
 /// where I/O and timeout errors mean the connection is gone.
+#[cfg(windows)]
+pub fn classify(error: &io::Error, network: bool) -> Kind {
+    // System error codes of a server or share that is gone, from winerror.h.
+    const DROPPED: [i32; 14] = [
+        51,   // ERROR_REM_NOT_LIST
+        53,   // ERROR_BAD_NETPATH
+        54,   // ERROR_NETWORK_BUSY
+        55,   // ERROR_DEV_NOT_EXIST
+        59,   // ERROR_UNEXP_NET_ERR
+        64,   // ERROR_NETNAME_DELETED
+        67,   // ERROR_BAD_NET_NAME
+        121,  // ERROR_SEM_TIMEOUT
+        1167, // ERROR_DEVICE_NOT_CONNECTED
+        1222, // ERROR_NO_NETWORK
+        1231, // ERROR_NETWORK_UNREACHABLE
+        1232, // ERROR_HOST_UNREACHABLE
+        1236, // ERROR_CONNECTION_ABORTED
+        1256, // ERROR_HOST_DOWN
+    ];
+    match error.raw_os_error() {
+        Some(code) if network && DROPPED.contains(&code) => Kind::Disconnected {
+            server: String::new(),
+        },
+        // ERROR_DIRECTORY: the path is there, but not as a folder.
+        Some(267) => Kind::Missing,
+        _ if error.kind() == io::ErrorKind::PermissionDenied => Kind::Denied,
+        _ if error.kind() == io::ErrorKind::NotFound => Kind::Missing,
+        _ => Kind::Failed(plain(error)),
+    }
+}
+
+/// Sort a listing error into a kind. `network` is whether the folder is on a network share,
+/// where I/O and timeout errors mean the connection is gone.
+#[cfg(unix)]
 pub fn classify(error: &io::Error, network: bool) -> Kind {
     use rustix::io::Errno;
     let errno = error.raw_os_error().map(Errno::from_raw_os_error);
@@ -203,7 +237,8 @@ pub fn classify(error: &io::Error, network: bool) -> Kind {
 /// (plain permissions say EACCES), and which page of System Settings lifts it depends on where
 /// the folder is.
 pub fn classify_at(error: &io::Error, network: bool, path: &Path, home: &Path) -> Kind {
-    if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM) {
+    // EPERM, whose number is 1.
+    if cfg!(target_os = "macos") && error.raw_os_error() == Some(1) {
         return Kind::Protected {
             full_disk: needs_full_disk_access(path, home),
         };
@@ -268,6 +303,19 @@ mod tests {
         io::Error::from_raw_os_error(code)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_errors_map_to_what_the_user_can_do() {
+        assert_eq!(classify(&os(5), false), Kind::Denied);
+        for missing in [2, 3, 267] {
+            assert_eq!(classify(&os(missing), true), Kind::Missing);
+        }
+        // ERROR_NETNAME_DELETED: a share that went away, or a fault of a disk here.
+        assert!(matches!(classify(&os(64), true), Kind::Disconnected { .. }));
+        assert!(matches!(classify(&os(64), false), Kind::Failed(_)));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn errors_map_to_what_the_user_can_do() {
         assert_eq!(classify(&os(13), false), Kind::Denied);
@@ -284,6 +332,7 @@ mod tests {
         assert_eq!(classify(&os(5), false), Kind::Failed(plain(&os(libc::EIO))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_protected_folder_opens_the_right_settings_page() {
         let home = Path::new("/Users/me");

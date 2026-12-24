@@ -1,4 +1,5 @@
 //! Redo (V15): the last undone operation, done again if nothing it touches has changed.
+#![cfg(unix)]
 
 use std::ffi::OsStr;
 use std::fs;

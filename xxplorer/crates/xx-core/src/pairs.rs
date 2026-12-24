@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,7 +18,7 @@ const RAW: [&str; 14] = [
 ];
 
 fn part(name: &OsStr) -> Option<(&[u8], Part)> {
-    let name = name.as_bytes();
+    let name = name.as_encoded_bytes();
     let dot = name.iter().rposition(|b| *b == b'.')?;
     let (stem, extension) = (&name[..dot], &name[dot + 1..]);
     if stem.is_empty() || stem[0] == b'.' {
@@ -78,7 +77,7 @@ mod tests {
     #[test]
     fn halves_find_each_other() {
         let temp = tempfile::tempdir().unwrap();
-        let at = |name: &[u8]| temp.path().join(OsStr::from_bytes(name));
+        let at = |name: &[u8]| temp.path().join(std::str::from_utf8(name).unwrap());
         for name in [
             &b"IMG_1.HEIC"[..],
             b"IMG_1.MOV",
@@ -109,6 +108,11 @@ mod tests {
         for alone in [&b"clip.mov"[..], b"same.jpg", b"IMG_1.txt", b"DSC3.jpg"] {
             assert!(others(&[alone]).is_empty(), "{alone:?}");
         }
-        assert!(others(&[b"a-\xff.jpg"]).is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = temp.path().join(OsStr::from_bytes(b"a-\xff.jpg"));
+            assert!(other_halves(&[odd]).is_empty());
+        }
     }
 }

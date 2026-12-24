@@ -15664,6 +15664,7 @@ name = "xx-core"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "glob",
  "jiff 0.2.46",
  "libc",
@@ -15680,6 +15681,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
  "unicode-normalization",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -15788,6 +15790,7 @@ dependencies = [
  "xs-download",
  "xx-archive",
  "xx-core",
+ "xx-winapi",
  "zip",
  "zstd 0.13.6",
 ]
@@ -15881,6 +15884,7 @@ dependencies = [
  "russh-sftp",
  "rustix 1.1.6",
  "security-framework",
+ "serde",
  "serde_json",
  "ssh2-config",
  "tempfile",
@@ -15896,6 +15900,7 @@ dependencies = [
  "xx-core",
  "xx-image",
  "xx-ops",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 

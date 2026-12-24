@@ -1,5 +1,6 @@
 //! Mounting disk images (V9) against a fake udisks2 on a private connection: what is asked of
 //! it, in what order, and that nothing stays attached when it shouldn't. No device is touched.
+#![cfg(unix)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
