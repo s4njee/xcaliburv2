@@ -151,7 +151,7 @@ struct Encoded {
 }
 
 /// Decodes on several threads, reading a few blocks ahead.
-pub(super) struct Reader<R> {
+pub(crate) struct Reader<R> {
     input: R,
     block_size: usize,
     /// The block read last, until it is known whether it is the last one.
