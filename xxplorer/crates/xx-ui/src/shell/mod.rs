@@ -84,11 +84,13 @@ pub(crate) fn watch_wakes(cx: &mut App) {
 }
 mod sidebar;
 mod tags_ui;
+mod terms;
+mod tree_rows;
 mod views;
 #[cfg(target_os = "linux")]
 mod wallpaper_print;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -177,6 +179,7 @@ actions!(
         ConfirmLocation,
         CancelLocation,
         CompleteLocation,
+        CompleteSearch,
         OpenTerminalHere,
         CopyPath,
         CopyFiles,
@@ -305,6 +308,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // Enter with a query searches below the folder (M7); with an empty field it goes to the
         // list, as Down does.
         KeyBinding::new("enter", SubmitSearch, search),
+        KeyBinding::new("tab", CompleteSearch, search),
         KeyBinding::new("enter", ConfirmLocation, loc),
         KeyBinding::new("escape", CancelLocation, loc),
         KeyBinding::new("tab", CompleteLocation, loc),
@@ -564,6 +568,9 @@ pub struct Shell {
     rename_note: Option<(PathBuf, String)>,
     /// Items that appeared or changed while shown, glowing for a moment (UI-25).
     fresh: fresh::Fresh,
+    /// Folders opened in place (PLAN-TREE), and whether they are watched.
+    tree: tree_rows::Tree,
+    watches_tree: bool,
     fresh_serial: u64,
     /// Set by an item on mouse-down so the view's own handler doesn't start a rubber band.
     item_pressed: bool,
@@ -724,6 +731,8 @@ impl Shell {
             notice_undo: None,
             rename_note: None,
             fresh: Default::default(),
+            tree: Default::default(),
+            watches_tree: false,
             fresh_serial: 0,
             item_pressed: false,
             view_bounds: Bounds::default(),
@@ -1078,6 +1087,8 @@ impl Shell {
                 if ev.query.is_empty() {
                     this.end_search(cx);
                 }
+                // The chips follow what is typed.
+                cx.notify();
                 return;
             }
             this.listing.set_filter(&ev.query);
@@ -1207,6 +1218,9 @@ impl Shell {
         let generation = self.generation;
         let same_place = location == self.location && self.generation > 1;
         crate::thumbnails::forget_pending(cx);
+        let open = self.tree_to_keep();
+        self.tree.again = if same_place { open } else { Vec::new() };
+        self.watches_tree = false;
         self.listing.clear();
         self.draft_marks.clear();
         self.forget_cloud();
@@ -1392,7 +1406,9 @@ impl Shell {
                     Err(e) => this.listing_failed(&e, cx),
                 }
                 this.apply_pending_select();
-                this.pending_select.clear();
+                if !this.open_again(cx) {
+                    this.pending_select.clear();
+                }
                 this.apply_pending_scroll();
                 let updates = std::mem::take(&mut this.pending_updates);
                 this.apply_updates(updates, cx);
@@ -1642,7 +1658,8 @@ impl Shell {
         }
         let mut folders_moved = false;
         let mut dirs = Vec::new();
-        let mut changes = Vec::new();
+        // By folder: the one on show first, then those open in place.
+        let mut changes: BTreeMap<PathBuf, Vec<(PathBuf, Option<Entry>)>> = BTreeMap::new();
         for u in updates {
             match u {
                 Update::Rescan(dir) if dir == self.location => {
@@ -1650,14 +1667,21 @@ impl Shell {
                     self.load(self.location.clone(), keep, cx);
                     return;
                 }
-                Update::Rescan(_) => {}
+                Update::Rescan(dir) => {
+                    if self.listing.is_open(&dir) || self.changed_while_listing(&dir) {
+                        self.open_in_place(dir, cx);
+                    }
+                }
                 Update::Entry(path, entry) => {
                     if path == self.location && entry.is_none() {
                         // The folder we show was deleted, moved away or unmounted.
                         self.location_gone(cx);
                         return;
                     }
-                    if path.parent() != Some(self.location.as_path()) {
+                    let Some(folder) = path.parent().map(Path::to_owned) else {
+                        continue;
+                    };
+                    if self.changed_while_listing(&folder) || !self.lists_folder(&folder) {
                         continue;
                     }
                     let name = path
@@ -1669,13 +1693,8 @@ impl Shell {
                     self.cloud_item_changed(&path);
                     self.git_item_changed();
                     let shown = entry.and_then(|mut e| {
-                        let (hidden, shown) = hidden_entry_state(
-                            &self.location,
-                            &name,
-                            e.is_dir,
-                            e.hidden,
-                            &self.opts(),
-                        );
+                        let (hidden, shown) =
+                            hidden_entry_state(&folder, &name, e.is_dir, e.hidden, &self.opts());
                         // Shown hidden items are drawn translucent (B10): dotfiles are
                         // marked already, `.hidden` names and patterns here.
                         e.hidden = hidden;
@@ -1686,25 +1705,36 @@ impl Shell {
                     {
                         dirs.push(e.path.clone());
                     }
-                    changes.push((path, shown));
+                    changes.entry(folder).or_default().push((path, shown));
                 }
             }
         }
         if !changes.is_empty() {
             // UI-25: a new or changed item glows, once it is listed at all. When very many
             // change at once it would point at nothing.
-            let glow = self.visible && changes.len() <= fresh::MOST;
+            let count = changes.values().map(Vec::len).sum::<usize>();
+            let glow = self.visible && count <= fresh::MOST;
             let mut glowing = Vec::new();
-            self.listing.apply(&self.location, changes, |e, old| {
-                // Keep the badge until it has been asked about again.
-                if let Some(old) = old {
-                    e.cloud = old.cloud.clone();
+            for (folder, changes) in changes {
+                // Its own folder's news can have closed it.
+                if !self.lists_folder(&folder) {
+                    continue;
                 }
-                let before = old.map(|old| (old.modified, old.size));
-                if glow && let Some(new) = fresh::news(before, (e.modified, e.size)) {
-                    glowing.push((e.path.clone(), new));
+                if folder != self.location {
+                    // Its row says how much is in it.
+                    dirs.push(folder.clone());
                 }
-            });
+                self.listing.apply(&folder, changes, |e, old| {
+                    // Keep the badge until it has been asked about again.
+                    if let Some(old) = old {
+                        e.cloud = old.cloud.clone();
+                    }
+                    let before = old.map(|old| (old.modified, old.size));
+                    if glow && let Some(new) = fresh::news(before, (e.modified, e.size)) {
+                        glowing.push((e.path.clone(), new));
+                    }
+                });
+            }
             for (path, new) in glowing {
                 self.mark_fresh(path, new, cx);
             }
@@ -1736,11 +1766,7 @@ impl Shell {
         if self.covered() {
             return Vec::new();
         }
-        self.listing
-            .selected_entries()
-            .iter()
-            .map(|e| e.path.clone())
-            .collect()
+        self.outermost_selected()
     }
 
     /// Publish this window's location and selection for the D-Bus `Locations` call.
@@ -2634,7 +2660,12 @@ impl Shell {
                 }
                 return;
             }
-            (Move::Left | Move::Right, ViewMode::List) => return,
+            (Move::Left | Move::Right, ViewMode::List) => {
+                if !extend {
+                    self.tree_row_key(matches!(m, Move::Right), cx);
+                }
+                return;
+            }
             (Move::Left, _) => self.listing.step(-1, extend),
             (Move::Right, _) => self.listing.step(1, extend),
             (Move::Up, _) => self.listing.step(-cols, extend),
@@ -2768,6 +2799,9 @@ impl Shell {
             MenuItem::new("view:gallery", "Gallery")
                 .shortcut(pick("Ctrl+4", ""))
                 .checked(m == ViewMode::Gallery),
+            MenuItem::new("view:thumbnails", "Thumbnails")
+                .checked(self.shows_thumbnails())
+                .disabled(m == ViewMode::Gallery),
             MenuItem::new("zoom-in", "Zoom in").shortcut(pick("Ctrl+=", "")),
             MenuItem::new("zoom-out", "Zoom out").shortcut(pick("Ctrl+−", "")),
             MenuItem::new("zoom-reset", "Reset zoom").shortcut(pick("Ctrl+0", "")),
@@ -3433,12 +3467,10 @@ impl Shell {
             }
             "extract-here" | "extract-here-trash" | "extract-folder" => {
                 let prefs = crate::settings::archives(cx);
-                let placement = if id == "extract-folder"
-                    || prefs.extract_here == xx_core::config::ExtractHere::Folder
-                {
-                    xx_ops::archive::Placement::Unique
+                let placement = if id == "extract-folder" {
+                    Some(xx_ops::archive::Placement::Unique)
                 } else {
-                    xx_ops::archive::Placement::Smart
+                    archives::extract_here(prefs.extract_here)
                 };
                 // `trash_archive_after` makes plain Extract Here move the archive too.
                 let trash = id == "extract-here-trash"
@@ -3546,6 +3578,7 @@ impl Shell {
             sorted_by: sort_id(sort.key),
             grouped_by: self.settings.group,
             can_group: matches!(self.settings.mode, ViewMode::List | ViewMode::Icons),
+            thumbnails: self.shows_thumbnails(),
             descending: sort.descending,
             folders_first: (sort.key.allows_folders_first()).then_some(sort.folders_first),
             hidden: self.show_hidden,
@@ -3963,6 +3996,14 @@ impl Shell {
             "view:icons" => self.set_view_mode(ViewMode::Icons, cx),
             "view:columns" => self.set_view_mode(ViewMode::Columns, cx),
             "view:gallery" => self.set_view_mode(ViewMode::Gallery, cx),
+            "view:thumbnails" if self.settings.mode != ViewMode::Gallery => {
+                self.settings.thumbnails ^= true;
+                if !self.settings.thumbnails {
+                    // Those not made yet aren't needed.
+                    crate::thumbnails::forget_pending(cx);
+                }
+                self.save_settings(cx);
+            }
             "view:global" => {
                 if cx.has_global::<Views>() {
                     let current = self.settings.clone();
@@ -4338,7 +4379,7 @@ impl Shell {
                         .into_any_element(),
                 ),
                 Tool::Search => Some(
-                    self.render_search(fit.search == header_fit::Search::Full, p, cx)
+                    self.render_search(fit.search == header_fit::Search::Full, focused, p, cx)
                         .w(px(fit.search.width(fit.icon_button_width)))
                         .into_any_element(),
                 ),
@@ -4504,7 +4545,7 @@ impl Shell {
                     .flex()
                     // The rest of the slot stays free for dragging the window.
                     .child(
-                        self.render_search(true, p, cx)
+                        self.render_search(true, focused, p, cx)
                             .flex_1()
                             // The search button isn't drawn meanwhile; its slot goes to the field.
                             .max_w(px(fit.breadcrumb
@@ -5071,12 +5112,30 @@ impl Shell {
 
     /// The search field with its trailing key hint (`SEARCH_HINT_INSET` keeps text clear of it).
     /// `hint`: room for the "Ctrl+F" hint beside the placeholder (the narrow field has none).
-    fn render_search(&self, hint: bool, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_search(
+        &self,
+        hint: bool,
+        focused: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let completions = focused.then(|| self.render_completions(p, cx)).flatten();
+        let field = self.render_search_field(hint, p, cx);
+        div()
+            .min_w_0()
+            .relative()
+            .child(field)
+            // Outside the field, whose round ends would cut it off.
+            .children(completions)
+    }
+
+    fn render_search_field(&self, hint: bool, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .min_w_0()
             // macOS: Finder's round-ended field.
             .when(p.mac, |d| d.rounded(p.corner(17.)).overflow_hidden())
             .on_mouse_down(MouseButton::Left, stop)
+            .on_action(cx.listener(Self::complete_search))
             .on_action(cx.listener(|this, _: &SubmitSearch, window, cx| {
                 let text = this.search.read(cx).query().to_owned();
                 if text.trim().is_empty() {
@@ -5265,7 +5324,9 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let trash_bar = trash_bar.or_else(|| self.render_search_bar(p, cx));
         let trash_bar = self.render_draft_bar(p, cx).or(trash_bar);
-        let body = if old_trash.is_some() || trash_bar.is_some() {
+        // V12: the terms of what is typed or searched for.
+        let terms = self.render_terms(p, cx);
+        let body = if old_trash.is_some() || trash_bar.is_some() || terms.is_some() {
             div()
                 .flex()
                 .flex_col()
@@ -5273,6 +5334,7 @@ impl Shell {
                 .min_h_0()
                 .children(old_trash)
                 .children(trash_bar)
+                .children(terms)
                 .child(div().flex().flex_col().flex_1().min_h_0().child(body))
                 .into_any_element()
         } else {
@@ -5380,8 +5442,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| this.toggle_draft(cx)))
             .on_action(cx.listener(|this, _: &DuplicateFiles, _, cx| {
                 if !this.is_trash() && !this.held_by_draft("Duplicate", cx) {
-                    let here = this.location.clone();
-                    crate::operations::duplicate(this.selected_paths(), here, cx)
+                    let paths = this.selected_paths();
+                    let here = this.folder_of(paths.iter().map(PathBuf::as_path));
+                    crate::operations::duplicate(paths, here, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyFiles, _, cx| {

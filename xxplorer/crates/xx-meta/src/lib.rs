@@ -14,9 +14,11 @@
 //! Every reader is best effort: a file it can't read gives an empty [`Media`]. [`Cache`]
 //! keeps results by (device, inode, mtime, size), so a file is read again only once it changes.
 
+mod edit;
 mod image;
 mod office;
 mod sound;
+mod taken;
 mod tool;
 mod video;
 
@@ -27,6 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use xx_core::cloud;
 
+pub use edit::{Change, Details, Song, SongChange, apply, details};
 pub use xx_core::Media;
 
 /// Which reader a file goes to.

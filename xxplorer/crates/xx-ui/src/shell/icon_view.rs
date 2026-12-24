@@ -35,7 +35,11 @@ impl Shell {
                 let ahead = range.end..(range.end + range.len()).min(rows);
                 let start = ahead.start * g.cols;
                 let end = (ahead.end * g.cols).min(this.listing.len());
-                for e in &this.listing.entries()[start.min(end)..end] {
+                let ahead = start.min(end)..end;
+                for e in this.listing.entries()[ahead]
+                    .iter()
+                    .filter(|_| this.shows_thumbnails())
+                {
                     crate::thumbnails::prefetch(e, g.icon, cx);
                 }
                 range
@@ -101,7 +105,7 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let shown = lines.place_range(&range);
         let ahead = shown.end..(shown.end + shown.len()).min(self.listing.len());
-        for e in &self.listing.entries()[ahead] {
+        for e in (self.listing.entries()[ahead].iter()).filter(|_| self.shows_thumbnails()) {
             crate::thumbnails::prefetch(e, g.icon, cx);
         }
         self.cloud.on_screen = shown;

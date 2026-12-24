@@ -16,6 +16,7 @@ use mkit::select::{OptionItem, Select};
 use mkit::text_field::TextField;
 use xx_ops::archive::{self, Probe};
 
+use crate::operations::Existing;
 use crate::theme::palette;
 
 /// What the user chose.
@@ -23,8 +24,10 @@ use crate::theme::palette;
 pub struct Choice {
     pub destination: PathBuf,
     /// A new folder of this name (never an existing one: a taken name gets "(2)"), or `None`
-    /// to put the contents straight into the destination as Extract Here does.
+    /// to put the contents straight into the destination, with the files there.
     pub subfolder: Option<OsString>,
+    /// Without a folder of their own: what to do about files that are already there.
+    pub(crate) existing: Existing,
     pub password: Option<Vec<u8>>,
     pub zip_charset: Option<String>,
     pub open_after: bool,
@@ -45,6 +48,7 @@ pub enum OptionsEvent {
 struct Remembered {
     recent: Vec<PathBuf>,
     subfolder: bool,
+    existing: Existing,
     open_after: bool,
     trash_after: bool,
 }
@@ -54,6 +58,7 @@ impl Default for Remembered {
         Self {
             recent: Vec::new(),
             subfolder: true,
+            existing: Existing::Ask,
             open_after: false,
             trash_after: false,
         }
@@ -101,6 +106,7 @@ pub struct ExtractOptions {
     subfolder: Entity<Checkbox>,
     name: Entity<TextField>,
     initial_name: OsString,
+    existing: Entity<Select>,
     password: Entity<TextField>,
     encoding: Entity<Select>,
     open_after: Entity<Checkbox>,
@@ -162,6 +168,11 @@ impl ExtractOptions {
         let close_remembered = settings.close_when_done;
         let subfolder =
             cx.new(|_| Checkbox::new("Create a folder for the contents", remembered.subfolder));
+        let existing = cx.new(|_| {
+            let choices = Existing::ALL.map(|(_, token, label)| OptionItem::new(token, label));
+            let chosen = Some(remembered.existing.token().into());
+            Select::new("Existing files", choices.to_vec(), chosen)
+        });
         let open_after =
             cx.new(|_| Checkbox::new("Open the destination when done", remembered.open_after));
         let trash_after =
@@ -187,6 +198,7 @@ impl ExtractOptions {
             subfolder,
             name,
             initial_name,
+            existing,
             password,
             encoding,
             open_after,
@@ -234,11 +246,14 @@ impl ExtractOptions {
         } else {
             None
         };
+        let existing = self.existing.read(cx).value();
+        let existing = existing.and_then(Existing::from_token).unwrap_or_default();
         let password = self.password.read(cx).text();
         let charset = self.encoding.read(cx).value().unwrap_or_default();
         Ok(Choice {
             destination,
             subfolder,
+            existing,
             password: (self.encrypted() && !password.is_empty())
                 .then(|| password.as_bytes().to_vec()),
             zip_charset: (self.is_zip() && !charset.is_empty()).then(|| charset.to_owned()),
@@ -259,6 +274,7 @@ impl ExtractOptions {
                 cx.set_global(Remembered {
                     recent,
                     subfolder: choice.subfolder.is_some(),
+                    existing: choice.existing,
                     open_after: choice.open_after,
                     trash_after: choice.trash_after,
                 });
@@ -391,6 +407,10 @@ impl Render for ExtractOptions {
             })
             .child(self.subfolder.clone())
             .when(subfolder, |d| d.child(self.name.clone()))
+            .when(!subfolder, |d| {
+                d.child(caption("Files with the same name in the destination"))
+                    .child(self.existing.clone())
+            })
             .when(self.encrypted(), |d| {
                 d.child(caption("This archive is encrypted. Password:"))
                     .child(self.password.clone())

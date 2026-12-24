@@ -788,10 +788,10 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
     other classes (a video tile 64,100,139 → 22,30,40); Age recolours; Largest files lists
     film.mkv first.
 - **Not done in D3:**
-  - **Animation:** the 120 ms cross-fade on scan updates (GPUI's image painting has no
-    opacity), and a zoom-out animation; the zoom-in animation is only exercised by the e2e
+  - **Animation:** the 120 ms cross-fade on scan updates and the zoom-out animation came
+    2026-12-23 (DU-ANIM); the zoom-in animation is only exercised by the e2e
     (no crash, correct result), not inspected frame by frame.
-  - **Accessibility:** no keyboard access to the legend yet.
+  - **Accessibility:** the legend had no keyboard access. Done 2026-12-23 (DU-KEYS).
 
 - File-type colours and the age scheme.
 - Cushion rendering (headless renderer plus the image path) and header strips.
@@ -849,8 +849,7 @@ trait, mount rules, classes, ncdu JSON) and a headless `xxdu` in `crates/xxplore
   - `xx-du/tests/cache.rs`: round trip, keyed by root, a damaged file is ignored.
   - `xx-core`: `diskusage_table_reads_and_saves`.
 - **Different from §8 and not done:**
-  - Trash and delete run directly, as the file view's Delete does, not as job cards. There's
-    no progress card or Plasma notification for them yet.
+  - Trash and delete ran directly, not as job cards. Done 2026-12-23 (DU-JOBS).
   - Trash doesn't ask first (S8, which would decide that, doesn't exist yet: S46).
   - On a mount without a Trash, the menu still offers Move to Trash, as file tabs do today; it
     fails with xx-ops' message.

@@ -673,6 +673,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .children(self.tree_arrow(e, selected, p, cx))
                     .child(glyph)
                     .child(
                         match self.is_renaming(&e.path) {
@@ -739,6 +740,11 @@ impl Shell {
                     .unwrap_or_else(|| cell_text(e, *c, &dates)),
                 _ => cell_text(e, *c, &dates),
             };
+            // An archive found for what is in it (S35).
+            let text = match self.found_inside(&e.path).filter(|_| *c == Column::Path) {
+                Some(inside) => found_text(&text, inside),
+                None => text,
+            };
             row = row.child(
                 div()
                     .id(c.token())
@@ -764,9 +770,37 @@ impl Shell {
     }
 }
 
+/// `docs/2026 · has q3.pdf and 2 more`: where it is in the archive shows on opening it.
+fn found_text(folder: &str, inside: &xx_search::Inside) -> String {
+    let first = inside.first.file_name().unwrap_or_default();
+    let first = first.to_string_lossy();
+    let more = match inside.more {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    match folder {
+        "." => format!("has {first}{more}"),
+        folder => format!("{folder} · has {first}{more}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_found_in_an_archive() {
+        let inside = |more| xx_search::Inside {
+            first: "a/q3.pdf".into(),
+            more,
+        };
+        assert_eq!(found_text(".", &inside(0)), "has q3.pdf");
+        assert_eq!(
+            found_text("docs", &inside(2)),
+            "docs · has q3.pdf and 2 more"
+        );
+    }
+
     use gpui::{Bounds, point, size};
 
     /// UI-4: Kind takes its fitted width while Name keeps room, never less than its default,

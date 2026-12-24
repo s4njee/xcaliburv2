@@ -190,3 +190,51 @@ fn mixed_answers_survive_an_interruption() {
     assert_eq!(merged.unwrap().sources.len(), 3);
     assert!(f.src.join("photos/a.jpg").exists());
 }
+
+/// The emptied folder of a merged move is removed; Undo makes it again, also after an earlier
+/// Undo stopped right after making it, and never puts anything into another folder there.
+#[test]
+fn undo_puts_moved_items_back_into_a_folder_made_again() {
+    for there in ["nothing", "an empty folder", "someone's folder"] {
+        let f = fixture();
+        let photos = f.src.join("photos");
+        let sources = ["a.jpg", "2026"].map(|name| photos.join(name));
+        fs::remove_file(photos.join("same.jpg")).unwrap();
+        let into = f.dst.join("photos");
+        let mut job = Job::create(&f.jobs, &sources, &into, Transfer::Move, quiet).unwrap();
+        assert!(job.run(quiet).unwrap().errors.is_empty());
+        assert_eq!(job.item_source(0).as_deref(), Some(sources[0].as_path()));
+        drop(job);
+        // Made while the old folder is still there: Linux gives a new folder the number of one
+        // that has just gone, which would make it the same folder to Undo.
+        let someones = f._root.path().join("someone's");
+        fs::create_dir_all(someones.join("photos")).unwrap();
+        fs::remove_dir(&photos).unwrap();
+        fs::remove_dir(&f.src).unwrap();
+        let history = xx_ops::UndoHistory::new(f.jobs.clone());
+        let trash = xx_ops::Trash::new(&f._root.path().join("data"));
+        match there {
+            "an empty folder" => fs::create_dir_all(&photos).unwrap(),
+            "someone's folder" => {
+                fs::rename(&someones, &f.src).unwrap();
+                fs::write(photos.join("mine"), "mine").unwrap();
+                assert!(history.undo(&trash).is_err());
+                assert_eq!(tree(&f.src), ["photos/", "photos/mine=mine"]);
+                assert!(into.join("a.jpg").exists() && into.join("2026/b.jpg").exists());
+                continue;
+            }
+            _ => {}
+        }
+        assert_eq!(history.undo(&trash).unwrap(), Some(2), "{there}");
+        assert_eq!(
+            tree(&f.src),
+            [
+                "photos/",
+                "photos/2026/",
+                "photos/2026/b.jpg=b",
+                "photos/a.jpg=new a"
+            ]
+        );
+        assert_eq!(history.undo(&trash).unwrap(), None);
+    }
+}

@@ -174,6 +174,10 @@ has a test (plan §6.5).
 
 **DL-02.7 done 2026-12-23**, tested on macOS; the Linux keyring only against a fake Secret Service.
 
+**DL-02.8 done 2026-12-23**, tested on macOS. A connection waits in turns of 0.2 s and looks at its
+download's pause and cancel between them (`xs-download/src/waiting.rs`). Ctrl+C with a stalled server
+took 24.6 s and now takes 0.2 s. Looking up a name and connecting still run to their 15 s timeout.
+
 - Settings ▸ Downloads ▸ Sign-in headers saves a header for a site. The value is in the Keychain or
   the Secret Service; `download-headers` in the settings folder lists the sites and header names.
 - A header goes to its own site only, over HTTPS (or to this computer), never after a redirect

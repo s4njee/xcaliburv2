@@ -17,7 +17,11 @@ struct State {
     ranges: Mutex<Vec<(String, usize)>>,
     /// Trickle bodies out, so a test can act in the middle of one.
     slow: AtomicBool,
+    /// How much of a body to send before falling silent; `SILENT` for not even an answer.
+    stall: Mutex<Option<usize>>,
 }
+
+const SILENT: usize = usize::MAX;
 
 struct Server {
     url: String,
@@ -65,8 +69,16 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.state.slow.store(false, SeqCst);
+        *self.state.stall.lock().unwrap() = None;
         self.stop.store(true, SeqCst);
         self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+/// Sends nothing until the test says so.
+fn hold(state: &State) {
+    while state.stall.lock().unwrap().is_some() {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -96,11 +108,18 @@ fn serve(mut connection: TcpStream, state: &State, bytes: &[u8]) {
     // /whole is served as if the server knew nothing of ranges.
     let Some((first, last)) = range.filter(|_| !path.starts_with("/whole")) else {
         let _ = write!(connection, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
-        let _ = connection.write_all(bytes);
+        let stall = *state.stall.lock().unwrap();
+        let (now, later) = bytes.split_at(stall.unwrap_or(0).min(bytes.len()));
+        let _ = connection.write_all(now);
+        hold(state);
+        let _ = connection.write_all(later);
         return;
     };
     if (first, last) != (0, 0) {
         state.ranges.lock().unwrap().push((path, first));
+        if *state.stall.lock().unwrap() == Some(SILENT) {
+            return hold(state);
+        }
     }
     let head = format!(
         "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{}\r\nETag: \"same\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -110,7 +129,12 @@ fn serve(mut connection: TcpStream, state: &State, bytes: &[u8]) {
     if connection.write_all(head.as_bytes()).is_err() {
         return;
     }
+    let mut sent = 0;
     for chunk in bytes[first..=last].chunks(16 << 10) {
+        if first != last && state.stall.lock().unwrap().is_some_and(|stall| sent >= stall) {
+            return hold(state);
+        }
+        sent += chunk.len();
         if state.slow.load(SeqCst) {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -268,4 +292,64 @@ fn two_downloads_share_one_speed_limit_until_it_is_lifted() {
     let took = run(["two", "three"]);
     lift.join().unwrap();
     assert!((Duration::from_millis(250)..Duration::from_secs(20)).contains(&took), "{took:?}");
+}
+
+/// Stopping while the server is silent doesn't wait for the 30-second read timeout (DL-02.8).
+#[test]
+fn a_silent_server_cannot_hold_up_a_pause_or_a_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = fixture();
+    for (name, stall) in [("part.bin", 64 << 10), ("silent.bin", SILENT), ("whole.bin", 64 << 10)] {
+        let server = Server::new(bytes.clone());
+        *server.state.stall.lock().unwrap() = Some(stall);
+        let (client, path) = (client(), dir.path().join(name));
+        let download = Arc::new(Download::new(server.request(name, dir.path())));
+        let running = start(&download, &client);
+        until("the server to fall silent", || {
+            let progress = download.progress();
+            match stall {
+                SILENT => server.starts(name).len() == 4,
+                _ if name == "whole.bin" => progress.done() >= stall as u64,
+                _ => progress.done() >= 4 * stall as u64,
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+
+        let asked = Instant::now();
+        download.control().pause();
+        until("every stream to pause", || {
+            download.progress().snapshot().streams.iter().all(|stream| stream.state == StreamState::Paused)
+        });
+        assert!(asked.elapsed() < Duration::from_secs(2), "{name}: paused after {:?}", asked.elapsed());
+
+        // Resumed at once, with the server still silent, then cancelled.
+        download.control().resume();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!running.is_finished(), "{name}");
+        let asked = Instant::now();
+        download.control().cancel();
+        assert!(matches!(running.join().unwrap(), Err(Error::Cancelled)), "{name}");
+        assert!(asked.elapsed() < Duration::from_secs(2), "{name}: cancelled after {:?}", asked.elapsed());
+        assert!(!path.exists(), "{name}: a part must not pass for the file");
+
+        // And the next run ends with the right bytes.
+        *server.state.stall.lock().unwrap() = None;
+        let again = Arc::new(Download::new(server.request(name, dir.path())));
+        assert_eq!(start(&again, &client).join().unwrap().unwrap(), SIZE as u64, "{name}");
+        assert!(std::fs::read(&path).unwrap() == bytes, "{name}");
+    }
+}
+
+/// Waiting in turns still ends at the timeout.
+#[test]
+fn a_silent_server_still_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new(fixture());
+    *server.state.stall.lock().unwrap() = Some(64 << 10);
+    let timeout = Duration::from_millis(700);
+    let client = Arc::new(Client::new(Settings { timeout, tries: 1, ..Settings::default() }));
+    let started = Instant::now();
+    let result = start(&Arc::new(Download::new(server.request("a.bin", dir.path()))), &client).join().unwrap();
+    assert!(result.is_err());
+    assert!(started.elapsed() >= timeout && started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }

@@ -379,6 +379,13 @@ pub fn plan(
     if setting == SearchIndex::Walk {
         return Plan::Walk { why: None };
     }
+    if options.archives.is_some() && query.suits_archives() {
+        // Not worth a word unless that index was asked for.
+        let why = "indexes don't know what is in archives".to_owned();
+        return Plan::Walk {
+            why: (setting != SearchIndex::Auto).then_some(why),
+        };
+    }
     let Ok(real_root) = std::fs::canonicalize(root) else {
         return Plan::Walk { why: None };
     };
@@ -539,7 +546,7 @@ pub fn plocate_patterns(query: &Query) -> Vec<OsString> {
     let mut out: Vec<String> = Vec::new();
     for term in query.terms.iter().filter(|term| !term.negated) {
         match &term.test {
-            Test::Name(text) | Test::Path(text) => out.push(text.clone()),
+            Test::Name(text) | Test::Path(text) | Test::InNamed(text) => out.push(text.clone()),
             Test::Glob(glob) => out.extend(literal_runs(glob.glob().glob())),
             Test::Ext(list) if list.len() == 1 => out.push(format!(".{}", list[0])),
             _ => {}
@@ -704,7 +711,7 @@ pub fn spotlight_query(query: &Query) -> Option<String> {
                     parts.push(any.join(" || "));
                 }
             }
-            Test::Path(_) | Test::Hidden(_) => {}
+            Test::Path(_) | Test::InNamed(_) | Test::Below(_) | Test::Hidden(_) => {}
         }
     }
     (!parts.is_empty()).then(|| {
@@ -1060,6 +1067,7 @@ impl<'a> Keep<'a> {
             size: candidate.size,
             modified: candidate.modified,
             path,
+            inside: None,
         };
         self.found.push(hit);
         if self.found.len() >= self.options.batch.max(1)

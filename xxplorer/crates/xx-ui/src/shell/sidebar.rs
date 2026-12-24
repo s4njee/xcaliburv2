@@ -818,9 +818,16 @@ impl Shell {
         let spring_path = path.clone();
         let drop_path = path.clone().filter(|_| place.target != PlaceTarget::Trash);
         let menu_place = place.clone();
-        let row = sidebar_row(
-            ("place", i),
+        let picture = crate::folder_looks::glyph(
+            path.as_deref(),
             place_icon(&place.icon),
+            crate::theme::sidebar_icons().0,
+            crate::widgets::sidebar_icon_color(active, path.is_none(), p),
+            cx,
+        );
+        let row = sidebar_row_with(
+            ("place", i),
+            picture,
             crate::places::label(place),
             active,
             path.is_none(),

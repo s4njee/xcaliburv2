@@ -353,6 +353,22 @@ mod tests {
     use std::process::{Command, Output};
 
     #[test]
+    fn the_man_page_has_every_option() {
+        let page = include_str!("../../../docs/man/xxplorer.1").replace('\\', "");
+        let source = include_str!("main.rs").split("mod tests").next().unwrap();
+        let options: std::collections::BTreeSet<&str> = source
+            .split("Some(")
+            .filter_map(|rest| rest.split_once(')'))
+            .flat_map(|(pattern, _)| pattern.split('"'))
+            .filter(|word| word.starts_with("--") && word.len() > 2)
+            .collect();
+        assert!(options.len() > 7, "{options:?}");
+        for option in options {
+            assert!(page.contains(option), "{option} isn't in the man page");
+        }
+    }
+
+    #[test]
     fn download_arguments_name_links_and_a_folder() {
         let dir = std::env::temp_dir();
         let read = |args: &[&str]| {

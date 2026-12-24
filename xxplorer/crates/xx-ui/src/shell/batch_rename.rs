@@ -256,7 +256,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let folder = self.location.clone();
+        let folder = self.folder_of(paths.iter().map(PathBuf::as_path));
         let count = paths.len();
         let form = cx.new(|cx| BatchRename::new(folder, paths, cx));
         let first = form.read(cx).find.clone();

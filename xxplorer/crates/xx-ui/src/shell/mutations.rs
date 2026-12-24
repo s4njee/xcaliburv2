@@ -260,6 +260,7 @@ impl Shell {
         };
         name.push(".");
         name.push(format.extension());
+        let directory = self.folder_of(sources.iter().map(PathBuf::as_path));
         self.prompt(
             Intent::Archive {
                 action: xx_ops::archive::Action::Compress {
@@ -267,7 +268,7 @@ impl Shell {
                     format,
                     mac,
                 },
-                directory: self.location.clone(),
+                directory,
                 name,
             },
             window,
@@ -569,7 +570,7 @@ impl Shell {
     /// for them here, which is then named.
     pub(super) fn folder_with_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.selected_paths();
-        let here = self.location.clone();
+        let here = self.folder_of(items.iter().map(PathBuf::as_path));
         if !items.is_empty() && !self.is_trash() && self.drafting(cx) {
             self.draft_folder_with_selection(items, cx);
             return;
@@ -647,12 +648,18 @@ impl Shell {
         match paths.as_slice() {
             [] => {}
             [path] => self.start_rename(path.clone(), window, cx),
+            // One job renames in one folder.
+            _ if self.listing.has_open()
+                && !(paths.iter()).all(|p| p.parent() == paths[0].parent()) =>
+            {
+                self.status_notice("Rename items from one folder at a time".into(), cx)
+            }
             #[cfg(target_os = "macos")]
             _ => self.prompt_batch_rename(paths, window, cx),
             #[cfg(target_os = "linux")]
             _ => self.prompt(
                 Intent::BatchRename {
-                    directory: self.location.clone(),
+                    directory: self.folder_of(paths.iter().map(PathBuf::as_path)),
                     paths,
                 },
                 window,
@@ -675,7 +682,7 @@ impl Shell {
         }
         self.prompt(
             Intent::Rename {
-                directory: self.location.clone(),
+                directory: self.folder_of([path.as_path()]),
                 path,
             },
             window,
