@@ -396,6 +396,25 @@ fn a_drive_is_opened_for_an_image_once_nothing_on_it_is_in_use() {
     );
 }
 
+/// IMG-I5: saved as an image, a drive is opened for reading only, and mounted again after.
+#[test]
+fn a_drive_is_opened_for_reading_only_and_mounted_again() {
+    let (snapshot, target) = stick();
+    let (u, log, _server) = fake(false);
+    u.open_for_reading(&snapshot, &target).unwrap();
+    u.mount_again(&snapshot, &target);
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "unmount DATA",
+            "unmount vault",
+            "lock vault",
+            "open r direct",
+            "mount DATA quietly"
+        ]
+    );
+}
+
 #[test]
 fn a_drive_that_takes_no_direct_writes_is_opened_without() {
     let (snapshot, target) = stick();

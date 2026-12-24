@@ -8,6 +8,9 @@ pub use about::{COMMIT, VERSION};
 pub use blackbird::csd;
 #[cfg(target_os = "macos")]
 mod cli_tools;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod default_app;
 pub mod diskusage;
 mod doctor;
 mod downloads;
@@ -25,6 +28,8 @@ pub mod mac_frame;
 pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
+#[cfg(target_os = "macos")]
+mod menu_bar_item;
 mod menu_choices;
 pub mod menubar;
 pub mod motion;
@@ -56,6 +61,7 @@ pub mod test_socket;
 pub mod text_keys;
 pub mod theme;
 pub mod thumbnails;
+mod trash_limits;
 pub mod visits;
 pub mod volumes;
 pub mod welcome;
@@ -323,6 +329,7 @@ pub fn init(cx: &mut App) {
     notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);
+    trash_limits::apply(cx);
     plugged::init(cx);
     volumes::init(cx);
     imager::init(cx);
@@ -332,7 +339,10 @@ pub fn init(cx: &mut App) {
     preview_width::init(cx);
     send_to::init(cx);
     #[cfg(target_os = "macos")]
-    mac_services::init(cx);
+    {
+        mac_services::init(cx);
+        menu_bar_item::init(cx);
+    }
     recents::quick(cx);
     shell::service_menus::init(cx);
     let style = std::env::var("XXPLORER_ICONS")

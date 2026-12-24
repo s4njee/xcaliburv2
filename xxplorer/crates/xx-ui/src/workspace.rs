@@ -1129,6 +1129,13 @@ impl Workspace {
                             .map_or(path.clone(), std::path::Path::to_path_buf);
                         this.add_tab(folder, vec![path.clone()], true, window, cx);
                     }
+                    FlashEvent::OneMore(image) => {
+                        let start = crate::imager::Start {
+                            image: Some(image.clone()),
+                            drive: None,
+                        };
+                        this.add_flash_tab(start, window, cx);
+                    }
                 })
             }
         };

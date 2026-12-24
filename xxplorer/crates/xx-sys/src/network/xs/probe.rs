@@ -91,7 +91,7 @@ impl Probe {
                 rsh: ssh.rsh_os(),
                 host: ssh.host,
             },
-            browses: false,
+            read_only: false,
         });
         Ok(())
     }

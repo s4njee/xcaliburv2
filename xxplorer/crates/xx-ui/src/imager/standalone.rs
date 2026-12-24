@@ -48,6 +48,8 @@ impl FlashWindow {
         let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
             FlashEvent::Changed => this.changed(view.clone(), window, cx),
             FlashEvent::ShowInFolder(path) => app_window::show(vec![path.clone()], false, cx),
+            // Only offered where there are tabs.
+            FlashEvent::OneMore(_) => {}
         });
         // The compositor's close (Alt+F4, the task bar) asks too.
         let this = cx.weak_entity();

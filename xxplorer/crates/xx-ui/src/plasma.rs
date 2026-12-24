@@ -9,6 +9,14 @@ use gpui::{App, Global};
 use xx_desktop::kde::KdeGlobals;
 use xx_desktop::kde::Rgb;
 
+/// Whether the desktop is Plasma.
+pub fn is_session() -> bool {
+    cfg!(target_os = "linux")
+        && xx_desktop::xdg::current_desktops()
+            .iter()
+            .any(|name| name == "kde")
+}
+
 #[derive(Default, Clone, PartialEq)]
 pub struct Plasma {
     pub accent: Option<Rgb>,
