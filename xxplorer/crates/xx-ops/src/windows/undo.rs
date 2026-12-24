@@ -406,7 +406,7 @@ impl UndoHistory {
         if let (true, [item]) = (batch.for_items, batch.items.as_mut_slice())
             && let Inverse::Created { parent, name, .. } = &item.inverse
             && let name = decode(name)?
-            && PinnedDir::resolve(&parent.path.join(&name))? == *emptied
+            && parent.open()?.open_dir(&name)?.pin()? == *emptied
         {
             // This refuses a folder with anything in it.
             fs::remove_dir(&emptied.path)?;

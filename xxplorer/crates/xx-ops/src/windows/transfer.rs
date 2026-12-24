@@ -81,6 +81,8 @@ struct Plan {
     version: u8,
     operation: Transfer,
     target: PinnedDir,
+    /// Its path as the caller had it, for messages and for jobs that follow from this one.
+    folder: String,
     items: Vec<Item>,
     /// Part of an undo, so not something to take back itself.
     internal: bool,
@@ -90,6 +92,8 @@ struct Plan {
 #[serde(deny_unknown_fields)]
 struct Item {
     source: PinnedDir,
+    /// The source's path as the caller had it.
+    folder: String,
     name: String,
     /// Its name in the target, if not its own.
     requested: Option<String>,
@@ -97,6 +101,23 @@ struct Item {
     bytes: u64,
     /// What a copy takes on the target, in whole clusters.
     space: u64,
+}
+
+/// A path from the plan, for people and for new jobs.
+fn shown(path: &str) -> PathBuf {
+    decode(path).unwrap_or_else(|_| path.into()).into()
+}
+
+impl Plan {
+    fn folder(&self) -> PathBuf {
+        shown(&self.folder)
+    }
+}
+
+impl Item {
+    fn folder(&self) -> PathBuf {
+        shown(&self.folder)
+    }
 }
 
 /// What a copy left out.
@@ -297,6 +318,7 @@ impl Job {
         );
         let to =
             Dir::open_absolute(target).with_context(|| format!("Opening {}", target.display()))?;
+        let folder = encode(target.as_os_str())?;
         let target = to.pin()?;
         let case = to.name_case()?;
         let unit = to.0.volume_space()?.allocation_unit.max(1);
@@ -349,6 +371,7 @@ impl Job {
             }
             items.push(Item {
                 source,
+                folder: encode(parent.as_os_str())?,
                 name: encode(name)?,
                 requested: requested.as_deref().map(encode).transpose()?,
                 original,
@@ -376,6 +399,7 @@ impl Job {
                 version: VERSION,
                 operation,
                 target,
+                folder,
                 items,
                 internal,
             },
@@ -457,14 +481,14 @@ impl Job {
     /// Where item `index` comes from.
     pub fn item_source(&self, index: usize) -> Option<PathBuf> {
         let item = self.plan.items.get(index)?;
-        Some(item.source.path.join(decode(&item.name).ok()?))
+        Some(item.folder().join(decode(&item.name).ok()?))
     }
 
     fn summary(&self) -> PendingJob {
         PendingJob {
             journal: self.path.clone(),
             operation: self.plan.operation,
-            destination: self.plan.target.path.clone(),
+            destination: self.plan.folder(),
             completed: self.states.iter().filter(|state| state.done).count(),
             items: self.plan.items.len(),
         }
@@ -652,7 +676,7 @@ impl Job {
                     outcome.errors.push(JobError {
                         index,
                         source: self.item_source(index).unwrap_or_default(),
-                        destination: self.plan.target.path.join(self.target_name(index)?),
+                        destination: self.plan.folder().join(self.target_name(index)?),
                         conflict,
                         conflict_details,
                         unlock: None,
@@ -720,7 +744,7 @@ impl Job {
         let available = target.0.volume_space()?.available_to_caller;
         if needed > available {
             return Err(NoSpace {
-                destination: self.plan.target.path.clone(),
+                destination: self.plan.folder(),
                 needed,
                 available,
             }
@@ -1111,12 +1135,12 @@ impl Job {
     fn stage_path(&self, index: usize, side: Side) -> PathBuf {
         let state = &self.states[index];
         let (parent, stage) = match side {
-            Side::Source => (&self.plan.items[index].source, &state.source_stage),
-            Side::Target => (&self.plan.target, &state.target_stage),
+            Side::Source => (self.plan.items[index].folder(), &state.source_stage),
+            Side::Target => (self.plan.folder(), &state.target_stage),
         };
         match stage {
-            Some(stage) => parent.path.join(&stage.name),
-            None => parent.path.clone(),
+            Some(stage) => parent.join(&stage.name),
+            None => parent,
         }
     }
 
@@ -1224,7 +1248,7 @@ impl Job {
             "Source and destination are the same folder"
         );
         let name = decode(&item.name)?;
-        let source_path = item.source.path.join(&name);
+        let source_path = item.folder().join(&name);
         let sources = listing(&item.source.open()?, &name, item.original)
             .context("Source changed since planning")?
             .0
@@ -1236,7 +1260,7 @@ impl Job {
         Ok(MergeRequest {
             operation: self.plan.operation,
             sources,
-            destination: self.plan.target.path.join(existing),
+            destination: self.plan.folder().join(existing),
             emptied_source: (self.plan.operation == Transfer::Move).then_some(source_path),
         })
     }
@@ -1408,7 +1432,7 @@ impl Job {
             let name = decode(&item.name)?;
             let to = self.target_name(index)?;
             let target = self.plan.target.open()?;
-            let there = self.plan.target.path.join(&to);
+            let there = self.plan.folder().join(&to);
             let live = look(&target, &to)?;
             let source = item.source.open().ok();
             if live.is_none()
@@ -1435,7 +1459,7 @@ impl Job {
                 let mut back = Self::create_named(
                     jobs,
                     vec![(there, Some(name))],
-                    &item.source.path,
+                    &item.folder(),
                     Transfer::Move,
                     true,
                     |_| Ok(()),
@@ -1527,7 +1551,8 @@ fn folders_above(target: &PinnedDir) -> io::Result<HashSet<(u64, [u8; 16])>> {
     let mut above = HashSet::new();
     for path in target.path.ancestors() {
         if path.file_name().is_some() {
-            let identity = PinnedDir::resolve(path)?.identity;
+            let dir = xx_winapi::directory::Directory::open_verbatim(path)?;
+            let identity = DirectoryIdentity::checked(dir.stamp()?)?;
             above.insert((identity.volume_serial, identity.file_id));
         }
     }

@@ -246,6 +246,10 @@ fn a_taken_name_is_a_question_with_three_answers() -> Result {
         let outcome = run(&mut job)?;
         let error = &outcome.errors[0];
         assert!(error.conflict && error.unlock.is_none());
+        assert_eq!(
+            (&error.source, &error.destination),
+            (&note, &fixture.to.join("note.TXT"))
+        );
         let details = error.conflict_details.unwrap();
         assert_eq!(
             (details.source.size, details.destination.size),
