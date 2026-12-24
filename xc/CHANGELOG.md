@@ -29,6 +29,8 @@ These change what existing commands do.
   `xc -c PATH` makes `PATH.tar.zst` from a folder or `PATH.zst` from a file. Anything unclear is refused.
 - **Tab completes paths in an archive**, in bash, zsh and fish: `xc cat backup.tar.zst pro<Tab>`.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
+- `xct` refuses `-C ''` and `--clamp-mtime` without `--mtime`, as GNU tar does, and more of its messages
+  name the option and the value that are wrong.
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
 - A sound 7z is no longer called truncated when one of its files is taken out, or when it is listed and has

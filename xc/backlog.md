@@ -302,7 +302,7 @@ Aim: scripts can swap GNU tar 1.35 for `xct`. Of 167 rows in the [option matrix]
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
-| XCT-2 | Finish argument parsing and messages. | Parser tests and reference runs agree on what is accepted, the exit status and the stream. | — | — | partial: some diagnostics and the full date grammar are left | [plan XCT-2](plan.md#epic-4--xct-as-a-gnu-tar-port) |
+| XCT-2 | Finish argument parsing and messages. | Parser tests and reference runs agree on what is accepted, the exit status and the stream. | — | — | done 2026-12-24, on macOS against GNU tar 1.35: 4,705 command lines (every option with good, bad and missing values) and 342 dates. What differs is wording, and values that xct refuses on purpose, such as a negative `--level` | [plan XCT-2](plan.md#epic-4--xct-as-a-gnu-tar-port) |
 | XCT-3 | Finish the daily workflows. | Scripts for create, list, extract and compare swap in without changes. | — | — | partial: they work and have fixtures. The matrix's preview rows are left | [plan XCT-3](plan.md#epic-4--xct-as-a-gnu-tar-port) |
 | XCT-4 | Finish records and metadata. | Both tools read each other's archives with the same structure and metadata. | — | — | partial: block positions in PAX multi-volume sets are left | [plan XCT-4](plan.md#epic-4--xct-as-a-gnu-tar-port) |
 | XCT-5 | Finish incremental, multi-volume and tape modes. | Every matrix row is verified or has a published limit. | — | — | partial: left are harder incremental multi-volume cases, and a real remote tape | [plan XCT-5](plan.md#epic-4--xct-as-a-gnu-tar-port) |
