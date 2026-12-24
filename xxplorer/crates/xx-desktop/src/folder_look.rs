@@ -3,7 +3,6 @@
 //! colour is one of the theme's coloured folders, `folder-red` and the like.
 
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 const FILE: &str = ".directory";
@@ -163,12 +162,15 @@ pub fn write(dir: &Path, look: Option<&FolderLook>) -> io::Result<()> {
         .prefix(".directory.")
         .tempfile_in(dir)?;
     temp.write_all(&new)?;
-    let permissions = match std::fs::metadata(&file) {
-        Ok(meta) => meta.permissions(),
-        // As a file made the usual way: others who can open the folder see its look.
-        Err(_) => std::os::unix::fs::PermissionsExt::from_mode(0o644),
-    };
-    temp.as_file().set_permissions(permissions)?;
+    #[cfg(unix)]
+    {
+        let permissions = match std::fs::metadata(&file) {
+            Ok(meta) => meta.permissions(),
+            // As a file made the usual way: others who can open the folder see its look.
+            Err(_) => std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        };
+        temp.as_file().set_permissions(permissions)?;
+    }
     temp.as_file().sync_all()?;
     if old.is_none() {
         // One made in the meantime stays.
@@ -222,13 +224,20 @@ fn with_icon(text: &[u8], value: Option<&str>) -> Vec<u8> {
     lines.concat()
 }
 
+/// Not on Windows, where a folder's look is in its `desktop.ini`.
+#[cfg(windows)]
+pub fn writable(_: &Path) -> bool {
+    false
+}
+
 /// Whether `dir` could be written to by this user. Blocking.
+#[cfg(unix)]
 pub fn writable(dir: &Path) -> bool {
-    std::ffi::CString::new(dir.as_os_str().as_bytes())
+    std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())
         .is_ok_and(|dir| rustix::fs::access(&dir, rustix::fs::Access::WRITE_OK).is_ok())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

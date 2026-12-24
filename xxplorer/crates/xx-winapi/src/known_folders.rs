@@ -5,14 +5,21 @@ use windows::core::{Error, HRESULT};
 use windows_sys::Win32::{
     System::Com::CoTaskMemFree,
     UI::Shell::{
-        FOLDERID_CommonTemplates, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData,
-        FOLDERID_Templates, FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        FOLDERID_CommonTemplates, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
+        FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_RoamingAppData,
+        FOLDERID_Templates, FOLDERID_Videos, FOLDERID_Windows, KF_FLAG_DONT_VERIFY,
+        SHGetKnownFolderPath,
     },
 };
 
 #[derive(Clone, Copy, Debug)]
 pub enum KnownFolder {
     Profile,
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Videos,
     RoamingAppData,
     LocalAppData,
     Templates,
@@ -24,6 +31,11 @@ impl KnownFolder {
     pub fn path(self) -> io::Result<PathBuf> {
         let id = match self {
             Self::Profile => &FOLDERID_Profile,
+            Self::Desktop => &FOLDERID_Desktop,
+            Self::Documents => &FOLDERID_Documents,
+            Self::Downloads => &FOLDERID_Downloads,
+            Self::Pictures => &FOLDERID_Pictures,
+            Self::Videos => &FOLDERID_Videos,
             Self::RoamingAppData => &FOLDERID_RoamingAppData,
             Self::LocalAppData => &FOLDERID_LocalAppData,
             Self::Templates => &FOLDERID_Templates,

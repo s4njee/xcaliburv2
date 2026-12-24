@@ -267,7 +267,7 @@ fn timestamp(text: &str) -> Option<SystemTime> {
     Some(SystemTime::from(ts))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

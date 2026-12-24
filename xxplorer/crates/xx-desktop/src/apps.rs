@@ -131,11 +131,7 @@ fn xview_exec_valid(entry: &DesktopEntry) -> bool {
 }
 
 fn executable(program: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = |path: &Path| {
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
+    let executable = |path: &Path| path.metadata().is_ok_and(|meta| crate::runnable(&meta));
     if program.contains('/') {
         executable(Path::new(program))
     } else {
@@ -369,7 +365,7 @@ fn walk(root: &Path, dir: &Path, f: &mut dyn FnMut(String, &Path)) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

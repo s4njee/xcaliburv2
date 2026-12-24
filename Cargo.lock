@@ -15698,6 +15698,7 @@ dependencies = [
  "tempfile",
  "url",
  "xx-core",
+ "xx-winapi",
 ]
 
 [[package]]
