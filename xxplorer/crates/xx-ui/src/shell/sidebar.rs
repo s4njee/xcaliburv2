@@ -1173,7 +1173,7 @@ impl Shell {
                 if self.attached
                     && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
-                    && !volume.image
+                    && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
                 {
                     bottom.push(MenuItem::new("sb-format", "Format…").icon("icons/drive.svg"));
                 }

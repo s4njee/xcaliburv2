@@ -3196,6 +3196,7 @@ impl Shell {
                     .icon("icons/grid.svg")
                     .submenu(apps),
             );
+            items.extend(self.mount_menu(&targets));
             items.extend(self.flash_menu(&targets, cx));
             items.push(MenuItem::new("terminal", "Open Terminal Here").icon("icons/terminal.svg"));
             let mut tools = Self::assistant_items(cx);
@@ -3735,6 +3736,12 @@ impl Shell {
                 image: targets.first().cloned(),
                 drive: (!drive.is_empty()).then(|| drive.to_owned()),
             }));
+            return;
+        }
+        if id == "mount-image" {
+            if let Some(image) = targets.first() {
+                self.open_disk_image(image.clone(), None, window, cx);
+            }
             return;
         }
         if id == "flash-drive" {
