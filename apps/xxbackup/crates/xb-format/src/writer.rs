@@ -29,7 +29,7 @@ pub struct PartWriter<F> {
     content_key: Option<ContentKey>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Digests {
     b3: String,
     id: String,
@@ -139,18 +139,20 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         self.add(None, Metadata::default(), data)
     }
 
-    /// The same for a chunk in memory whose content ID the caller has just
-    /// computed with [`crate::snapshot::Repository::id_hasher`].
-    pub fn append_known_chunk(&mut self, data: &[u8], id: &blake3::Hash) -> io::Result<Record> {
-        let id = id.to_string();
-        debug_assert_eq!(id, digest_bytes(data, self.content_key.as_deref()).id);
+    /// The same for a chunk in memory whose digests the caller has just
+    /// computed: the content ID with [`crate::snapshot::Repository::id_hasher`]
+    /// and the plain BLAKE3.
+    pub fn append_known_chunk(
+        &mut self,
+        data: &[u8],
+        id: &blake3::Hash,
+        b3: &blake3::Hash,
+    ) -> io::Result<Record> {
         let digest = Digests {
-            b3: match self.content_key {
-                Some(_) => hash_bytes(blake3::Hasher::new(), data),
-                None => id.clone(),
-            },
-            id,
+            b3: b3.to_string(),
+            id: id.to_string(),
         };
+        debug_assert_eq!(digest, digest_bytes(data, self.content_key.as_deref()));
         let length = data.len() as u64;
         self.place(None, &Metadata::default(), digest, length, &mut { data })
     }

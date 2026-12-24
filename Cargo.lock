@@ -14510,6 +14510,7 @@ dependencies = [
  "libc",
  "nix 0.32.0",
  "proptest",
+ "rayon",
  "regex",
  "rusqlite",
  "rustix 1.1.6",

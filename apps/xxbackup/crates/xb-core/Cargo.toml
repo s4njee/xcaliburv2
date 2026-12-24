@@ -18,6 +18,7 @@ hex.workspace = true
 ignore.workspace = true
 jiff.workspace = true
 nix = { workspace = true, features = ["user", "fs"] }
+rayon.workspace = true
 regex.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }

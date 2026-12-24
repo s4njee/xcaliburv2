@@ -12,11 +12,13 @@ use crate::dedup::{DedupIndex, MemberKey, Span};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
 use crate::job::{self, EntryOutcome, Error, Event, Phase, Reporter};
 use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
+use rayon::prelude::*;
 use read::{BUDGET, Chunk, Content, Done, Hashed, Pool, Reader, Task, WINDOW, cost};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
+use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Cursor};
 use std::ops::{ControlFlow, Range};
@@ -335,6 +337,8 @@ struct Waiting {
 
 /// Threads that encode and publish parts. More need more temporary space.
 const PUBLISHERS: usize = 4;
+/// Bytes of chunks that are read at the same time.
+const BATCH: usize = 32 << 20;
 /// Entries that may wait before the next part has to wait too.
 const MAX_WAITING: usize = 50_000;
 
@@ -747,11 +751,11 @@ impl<S: Store> Run<'_, S> {
     /// bytes no longer match the hash taken earlier, so the file changed.
     fn chunks(&mut self, path: &Path, content: Content, chunks: &[Chunk]) -> io::Result<bool> {
         let mut file = None;
+        let mut batch: Vec<&Chunk> = Vec::new();
+        let mut size = 0;
         for chunk in chunks {
-            if self
-                .unnamed()
-                .any(|filled| filled.chunks.contains_key(&chunk.id))
-            {
+            let known = |filled: &Filling| filled.chunks.contains_key(&chunk.id);
+            if batch.iter().any(|other| other.id == chunk.id) || self.unnamed().any(known) {
                 self.counters.reused_chunks += 1;
                 continue;
             }
@@ -770,23 +774,47 @@ impl<S: Store> Run<'_, S> {
                 self.current.chunks.insert(chunk.id.clone(), span);
                 continue;
             }
-            let file = match &file {
-                Some(file) => file,
-                None => match open_for_backup(path, content.special) {
-                    Ok(opened) => file.insert(opened),
+            if file.is_none() {
+                match open_for_backup(path, content.special) {
+                    Ok(opened) => file = Some(opened),
                     Err(_) => return Ok(false),
-                },
-            };
+                }
+            }
+            size += chunk.len;
+            batch.push(chunk);
+            if size >= BATCH {
+                if !self.store_chunks(file.as_ref().expect("it is open"), &batch)? {
+                    return Ok(false);
+                }
+                batch.clear();
+                size = 0;
+            }
+        }
+        match &file {
+            Some(file) => self.store_chunks(file, &batch),
+            None => Ok(true),
+        }
+    }
+
+    /// Read chunks again on several threads, and write those that still have
+    /// their ID.
+    fn store_chunks(&mut self, file: &File, chunks: &[&Chunk]) -> io::Result<bool> {
+        let hasher = self.repo.id_hasher();
+        let keyed = self.reader.keyed;
+        let read = |chunk: &&Chunk| {
             let mut data = vec![0; chunk.len];
-            if file.read_exact_at(&mut data, chunk.offset).is_err() {
+            file.read_exact_at(&mut data, chunk.offset).ok()?;
+            let id = hasher.clone().update(&data).finalize();
+            let b3 = if keyed { blake3::hash(&data) } else { id };
+            (hex(id) == chunk.id).then_some((data, id, b3))
+        };
+        let batch: Vec<_> = chunks.par_iter().map(read).collect();
+        for chunk in batch {
+            let Some((data, id, b3)) = chunk else {
                 return Ok(false);
-            }
-            let id = self.repo.id_hasher().update_rayon(&data).finalize();
-            if hex(id) != chunk.id {
-                return Ok(false);
-            }
-            let writer = self.writer.as_mut().expect("checked above");
-            let record = writer.append_known_chunk(&data, &id)?;
+            };
+            let writer = self.writer.as_mut().expect("a dry run stores nothing");
+            let record = writer.append_known_chunk(&data, &id, &b3)?;
             self.drain()?;
             let span = Span {
                 offset: record.data_offset,

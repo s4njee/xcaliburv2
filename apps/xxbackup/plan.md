@@ -1179,6 +1179,16 @@ throughput budget met.
   or close to it. A dry run remembers all content it would store, and the
   first `sync` with a snapshot of another host its member names.
 
+**Status report · 2026-12-24 · New chunks are read and hashed on several threads**
+
+- The job thread read and hashed each new chunk again by itself. It now does this
+  32 MiB at a time on several threads.
+- **Measured** on the same Mac with the 5.6 GB of large files: 9.2 s without encryption
+  or compression (10.5 s before), and 12 to 17 s with age and zstd (13.6 s before). That is about
+  0.4 GiB/s encrypted. The job thread now waits for the threads that publish.
+  Eight of those were not faster than four.
+- **Open:** the 1.0 GiB/s budget needs a run on the reference machine (QA-1).
+
 **BAK-3 — Dedup index** · M1 · M · FMT-2
 On-disk index of id → (part, offset, length), loaded lazily, rebuilt from `.idx` objects;
 concurrent writers from different hosts merge safely (index is a cache; parts are truth).
