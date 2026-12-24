@@ -36,6 +36,7 @@ Only the python3 standard library is used.
 import argparse
 import calendar
 import concurrent.futures
+import ctypes
 import hashlib
 import os
 import random
@@ -679,7 +680,28 @@ def _hash_file(path, mode):
     return h.hexdigest()
 
 
-def snapshot(root):
+def mac_extras(path, st):
+    """A Mac's creation time, and its ACL as text."""
+    if sys.platform != "darwin":
+        return {}
+    libc = mac_extras.__dict__.get("libc")
+    if libc is None:
+        libc = mac_extras.libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_get_link_np.restype = libc.acl_to_text.restype = ctypes.c_void_p
+        libc.acl_to_text.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        libc.acl_free.argtypes = [ctypes.c_void_p]
+    acl = libc.acl_get_link_np(os.fsencode(path), 0x100)
+    text = ""
+    if acl:
+        found = libc.acl_to_text(acl, None)
+        if found:
+            text = ctypes.string_at(found).decode("utf-8", "replace")
+            libc.acl_free(found)
+        libc.acl_free(acl)
+    return {"crtime": int(st.st_birthtime) * 10**9, "acl": text}
+
+
+def snapshot(root, crtimes=False):
     """rel path -> dict(type, mode, mtime, [size, hash | target | links])."""
     snap = {}
     inodes = {}
@@ -708,6 +730,10 @@ def snapshot(root):
                            "mode": 0, "mtime": 0}
                 continue
             e = {"mode": st.st_mode & 0o7777, "mtime": st.st_mtime_ns}
+            e.update(mac_extras(p, st))
+            if not crtimes:
+                # Without -N no program says what it will be.
+                e.pop("crtime", None)
             snap[r] = e
             if stat.S_ISDIR(st.st_mode):
                 e["type"] = "dir"
@@ -890,6 +916,11 @@ def compare(ref, got, skip=(), window=None, ignore=(),
         if mode_attr not in skip and a["mode"] != b["mode"]:
             diffs.append(_d(mode_attr, "%s: %s %s=%04o %s=%04o" % (
                 q(p), mode_attr, E, a["mode"], G, b["mode"])))
+        if a.get("acl") != b.get("acl"):
+            diffs.append(_d("acl", "%s: acl %s=%r %s=%r" % (q(p), E, a["acl"], G, b["acl"])))
+        if "crtime" not in skip and norm(a.get("crtime", 0)) != norm(b.get("crtime", 0)):
+            diffs.append(_d("crtime", "%s: crtime %s=%s %s=%s" % (
+                q(p), E, fmt_time(norm(a["crtime"])), G, fmt_time(norm(b["crtime"])))))
         time_attr = {"symlink": "symlink-mtime", "dir": "dir-mtime"}.get(kind, "mtime")
         if time_attr not in skip:
             ma, mb = norm(a["mtime"]), norm(b["mtime"])
@@ -2098,7 +2129,8 @@ def run_side(c, cfg, side_name, binary):
         if not cfg.keep:
             wipe(root)
         return side
-    side.snaps.append(snapshot(root))
+    crtimes = any(re.match(r"-[A-Za-z]*N", arg) for step in c.steps for arg in step)
+    side.snaps.append(snapshot(root, crtimes))
     subst = {"{BIN}": binary, "{SSH}": cfg.ssh, "{ROOT}": root}
     for step in c.steps:
         if side_name == "got" and cfg.xsh_peer:
@@ -2114,7 +2146,7 @@ def run_side(c, cfg, side_name, binary):
         rc, out, err = run_tool(argv, root, cfg.env, cfg.timeout)
         side.rcs.append(rc)
         side.outputs.append((argv, out, err))
-        side.snaps.append(snapshot(root))
+        side.snaps.append(snapshot(root, crtimes))
     if not cfg.keep:
         wipe(root)
     return side
@@ -2259,6 +2291,33 @@ def resolve_binary(path, what, hint):
     if not os.access(cand, os.X_OK):
         die("%s binary is not executable: %s" % (what, cand))
     return cand
+
+
+def mac_attributes(t):
+    """Creation times and ACLs, which only a Mac has."""
+    for top, when in (("src", T1), ("dst", T2)):
+        t.f(top + "/f", b"f\n", mtime=T1)
+        t.f(top + "/same", b"same\n", mtime=T1)
+        t.f(top + "/d/g", b"g\n", mtime=when)
+        t.ln(top + "/l", "f", mtime=T1)
+        # An mtime before the creation time takes that back with it; the later one is set last.
+        for rel in ("/f", "/d/g", "/l"):
+            os.utime(t._p(top + rel), ns=(when - 10**17, when - 10**17), follow_symlinks=False)
+    acl = lambda rule, rel: subprocess.run(["chmod", "+a", rule, t._p(rel)], check=True)
+    acl("nobody deny execute", "src/f")
+    acl("everyone allow read,readattr", "src/f")
+    acl("staff allow read,write,file_inherit,directory_inherit", "src/d")
+    acl("everyone allow read", "dst/same")
+    acl("everyone allow read,file_inherit", "dst/d")
+    os.chmod(t._p("src/l"), 0o700, follow_symlinks=False)
+
+
+if sys.platform == "darwin":
+    for flags in ("-a", "-aN", "-aA", "-aAN", "-aNO", "-aNJ", "-aNU", "-rN", "-rlA", "-aAN --inplace", "-aANc", "-aN --size-only",
+                  "-aAN --delete", "-aANH", "-aN --link-dest=../src", "-aA --link-dest=../src", "-aANn"):
+        for how, command in (("local", "src/ dst/"), ("push", R + " src/ fakehost:{ROOT}/dst/"), ("pull", R + " fakehost:{ROOT}/src/ dst/")):
+            case("mac" + re.sub(r"\W+", "_", flags) + "_" + how, mac_attributes, "%s -i %s" % (flags, command))
+        case("mac" + re.sub(r"\W+", "_", flags) + "_new", mac_attributes, "%s -i src/ new/" % flags)
 
 
 def without_spaces(path, tmp, name):

@@ -311,6 +311,7 @@ impl Cli {
     }
 }
 
+const NO_CRTIMES: &str = "-N/--crtimes is not supported on this platform";
 /// The start of an argument error that is rsync's "error in file IO" (11), not a syntax error.
 pub const OPEN_FAILED: &str = "failed to open ";
 
@@ -1472,10 +1473,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 continue;
             }
             if matches!(name, "crtimes" | "no-crtimes" | "N") {
-                if name == "no-crtimes" {
-                    continue;
+                if name != "no-crtimes" && !crate::ffi::HAS_CRTIMES {
+                    return Err(NO_CRTIMES.into());
                 }
-                return Err("-N/--crtimes is not supported on this platform".into());
+                cli.options.crtimes = name != "no-crtimes";
+                continue;
             }
             let (base, on) = match name.strip_prefix("no-") {
                 Some(base) => (base, false),
@@ -1645,7 +1647,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                     'u' => cli.options.update = true,
                     'E' => cli.options.executability = true,
                     'U' => cli.set_long("atimes", true),
-                    'N' => return Err("-N/--crtimes is not supported on this platform".into()),
+                    'N' if crate::ffi::HAS_CRTIMES => cli.options.crtimes = true,
+                    'N' => return Err(NO_CRTIMES.into()),
                     'c' => cli.options.checksum = true,
                     'x' => cli.options.one_fs = cli.options.one_fs.saturating_add(1),
                     'O' => cli.options.omit_dir_times = true,
@@ -1869,6 +1872,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         || options.list_only
         || as_rsync());
     cli.options.device_numbers = cli.options.devices;
+    cli.options.want_mac_acls = cli.options.acls && cfg!(target_os = "macos");
     // `xs mirror` stops at a wrong path rather than make it.
     cli.options.fit_disk = !as_rsync();
     cli.options.make_parents = !(cli.mkpath_given || cli.mirror || as_rsync());

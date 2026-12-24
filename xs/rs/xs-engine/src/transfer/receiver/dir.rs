@@ -34,11 +34,12 @@ use crate::scan;
 use crate::xattr;
 
 use crate::transfer::event::{
-    atime_differs, directory_event, link_code, metadata_code, metadata_differs, taken_event, transferred_code, wanted_perms,
+    atime_differs, crtime_differs, directory_event, link_code, metadata_code, metadata_differs, taken_event, transferred_code,
+    wanted_perms,
 };
 use crate::transfer::file::{
-    destination_listing, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode, set_dir_working_mode_with,
-    write_error, DestDir, MetadataDiffers, Stat,
+    chmod_link, destination_listing, keep_acls, keep_crtime, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode,
+    set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
 };
 use crate::transfer::hardlink::{hardlink_member, HLinkMember, HardLinks};
 use crate::transfer::restart;
@@ -475,12 +476,11 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
             times_set(&final_dir.path, set);
         }
     }
+    keep_crtime(&final_dir.path, &final_dir.path, T_DIR, &final_dir.attrs, opts);
     if opts.xattrs != 0 {
         let _ = xattr::apply(&final_dir.attrs.xattrs, &final_dir.path, T_DIR, &opts.filters, opts);
     }
-    if opts.acls {
-        let _ = acls::apply(&final_dir.attrs.acls, &final_dir.path, T_DIR, final_dir.attrs.mode, opts);
-    }
+    keep_acls(&final_dir.path, &final_dir.path, T_DIR, &final_dir.attrs, opts);
 }
 
 /// Clear `target`, which holds `existing`, for a new entry of another type (`what`, as
@@ -684,7 +684,8 @@ fn skip_listing(
 /// A directory's metadata only needs writing back when one of the attributes
 /// the transfer preserves differs. An unchanged directory costs no syscalls.
 fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
-    (opts.preserve_mtime(T_DIR) && !same_secs(opts, before.mtime(), attrs.mtime))
+    crtime_differs(opts, T_DIR, before, attrs)
+        || (opts.preserve_mtime(T_DIR) && !same_secs(opts, before.mtime(), attrs.mtime))
         || (opts.perms && before.mode() & 0o7777 != attrs.mode & 0o7777)
         || (opts.sets_owner() && before.uid() != attrs.uid)
         || (opts.sets_group() && before.gid() != attrs.gid)
@@ -1115,6 +1116,7 @@ fn alternate(opts: &Options, digest: FileDigest, rel: &[u8], name: &[u8], entry:
             note_metadata(opts, &mut stat, &path, entry.kind, &entry.attrs, None);
             let same = wanted_perms(opts, entry.kind, &stat, entry.attrs.mode).is_none_or(|mode| mode == stat.mode() & 0o7777)
                 && (!opts.preserve_mtime(entry.kind) || same_time(opts, &stat, entry))
+                && !(opts.times && crtime_differs(opts, entry.kind, &stat, &entry.attrs))
                 && uid.is_none_or(|id| id == stat.uid())
                 && gid.is_none_or(|id| id == stat.gid())
                 && !(stat.differs().acl || stat.differs().xattr);
@@ -1788,12 +1790,13 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         if mtime.is_some() || atime.is_some() {
                             times_set(&target, ffi::set_times(&target, atime, mtime, false));
                         }
+                        keep_crtime(&target, &target, T_REG, &entry.attrs, opts);
                     }
                     if opts.xattrs != 0 && !opts.dry_run && existing.is_some_and(|m| m.differs().xattr) {
                         xattr::apply(&entry.attrs.xattrs, &target, T_REG, &opts.filters, opts)?;
                     }
-                    if opts.acls && !opts.dry_run {
-                        acls::apply(&entry.attrs.acls, &target, T_REG, entry.attrs.mode, opts)?;
+                    if !opts.dry_run {
+                        keep_acls(&target, &target, T_REG, &entry.attrs, opts);
                     }
                     if let Some(key) = link_key.clone() {
                         r.hardlinks
@@ -1961,6 +1964,17 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                         times_set(&target, ffi::set_mtime(&target, entry.attrs.mtime, entry.attrs.mtime_ns as i64, true));
                     }
                 }
+                keep_crtime(&target, &target, T_LNK, &entry.attrs, opts);
+                if ffi::LINK_MODES && !opts.fake_super && (opts.perms || !same) {
+                    // As a file's: without -p it has the mode of what was there.
+                    let before = existing.filter(|m| !m.is_dir() && !opts.perms).map(|m| m.mode() & 0o7777);
+                    let mode = match (opts.perms, before) {
+                        (true, _) => entry.attrs.mode & 0o7777,
+                        (false, Some(own)) => own,
+                        (false, None) => entry.attrs.mode & 0o777 & !ffi::current_umask(),
+                    };
+                    chmod_link(&target, mode);
+                }
                 chown_changed(&target, opts, &entry.attrs, true, if same { existing } else { None });
                 if opts.xattrs != 0 {
                     xattr::apply(&entry.attrs.xattrs, &target, T_LNK, &opts.filters, opts)?;
@@ -2065,15 +2079,14 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                 if mtime.is_some() || atime.is_some() {
                     times_set(&target, ffi::set_times(&target, atime, mtime, false));
                 }
+                keep_crtime(&target, &target, entry.kind, &entry.attrs, opts);
                 if !same {
                     chown_changed(&target, opts, &entry.attrs, false, None);
                 }
                 if opts.xattrs != 0 && (!same || existing.is_some_and(|m| m.differs().xattr)) {
                     xattr::apply(&entry.attrs.xattrs, &target, entry.kind, &opts.filters, opts)?;
                 }
-                if opts.acls {
-                    acls::apply(&entry.attrs.acls, &target, entry.kind, entry.attrs.mode, opts)?;
-                }
+                keep_acls(&target, &target, entry.kind, &entry.attrs, opts);
                 placed.push(index as u32);
             }
             _ => {}

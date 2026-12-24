@@ -13,11 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::acls;
-use crate::errors::{perms_set, times_set};
+use crate::errors::{acls_set, crtime_set, perms_set, times_set};
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{Attrs, EntryMeta, HardlinkKey, Options};
 use crate::xattr;
+
+use super::receiver::dir::same_secs;
 
 /// The receiver maps file I/O errors with this prefix to rsync's exit code 11.
 pub(super) const WRITE_FAILED: &str = "write failed on ";
@@ -48,6 +50,7 @@ pub(super) struct Stat {
     dev: u64,
     ino: u64,
     atime: i64,
+    crtime: i64,
     /// What `-A`/`-X` found differing from the source before anything was written: the
     /// `IF_ACL`/`IF_XATTR` item flags of fs.cpp (see `note_metadata`).
     differs: MetadataDiffers,
@@ -125,6 +128,9 @@ impl Stat {
     pub(super) fn atime(&self) -> i64 {
         self.atime
     }
+    pub(super) fn crtime(&self) -> i64 {
+        self.crtime
+    }
 
     /// `--dest-index`'s copy (receiver/index.rs). `differs` is the source's, not kept.
     pub(super) fn put(&self, e: &mut xs_wire::Encoder) {
@@ -145,6 +151,8 @@ impl Stat {
             dev: d.var()?,
             ino: d.var()?,
             atime: d.svar()?,
+            // Not kept: -N does not go with an index.
+            crtime: 0,
             differs: MetadataDiffers::default(),
         })
     }
@@ -179,6 +187,7 @@ impl From<&fs::Metadata> for Stat {
             dev: metadata.dev(),
             ino: metadata.ino(),
             atime: metadata.atime(),
+            crtime: ffi::crtime(metadata),
             differs: MetadataDiffers::default(),
         }
     }
@@ -686,6 +695,8 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
     let attrs = infile.attrs.clone().unwrap_or_default();
     set_temp_attrs(&infile.file, &infile.temp, &infile.final_path, &attrs, opts);
     if infile.direct {
+        // It has its name already.
+        acls_late(&infile.final_path, &attrs, opts);
         return Ok(true);
     }
     match publish(&infile.temp, &infile.final_path, &attrs, opts) {
@@ -714,8 +725,48 @@ pub(super) fn set_temp_attrs(file: &File, temp: &Path, final_path: &Path, attrs:
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, temp, crate::protocol::T_REG, &opts.filters, opts);
     }
+    keep_crtime(temp, final_path, crate::protocol::T_REG, attrs, opts);
+    acls_early(temp, final_path, attrs, opts);
+}
+
+/// `-A`: give `path` the source's ACLs; `named` is what an error calls it.
+pub(super) fn keep_acls(path: &Path, named: &Path, kind: u8, attrs: &Attrs, opts: &Options) {
     if opts.acls {
-        let _ = acls::apply(&attrs.acls, temp, crate::protocol::T_REG, attrs.mode, opts);
+        acls_set(named, acls::apply(&attrs.acls, path, kind, attrs.mode, opts));
+    }
+}
+
+/// `-A` for a file that has yet to be renamed into place. A Mac's ACL can deny that very
+/// rename, so there it is [`acls_late`]'s.
+fn acls_early(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) {
+    if !cfg!(target_os = "macos") {
+        keep_acls(temp, final_path, crate::protocol::T_REG, attrs, opts);
+    }
+}
+
+fn acls_late(final_path: &Path, attrs: &Attrs, opts: &Options) {
+    if cfg!(target_os = "macos") {
+        keep_acls(final_path, final_path, crate::protocol::T_REG, attrs, opts);
+    }
+}
+
+/// `-N`: the source's creation time, after the mtime, which when older takes it back too.
+pub(super) fn keep_crtime(path: &Path, named: &Path, kind: u8, attrs: &Attrs, opts: &Options) {
+    if !opts.preserve_crtime(kind) {
+        return;
+    }
+    let Ok(now) = fs::symlink_metadata(path) else { return };
+    // A volume's root (inode 2) keeps its own.
+    if same_secs(opts, ffi::crtime(&now), attrs.crtime) || (now.is_dir() && now.ino() == 2) {
+        return;
+    }
+    crtime_set(named, ffi::set_crtime(path, attrs.crtime));
+}
+
+/// A symlink's own permissions, where it has any.
+pub(super) fn chmod_link(path: &Path, mode: u32) {
+    if fs::symlink_metadata(path).is_ok_and(|now| now.mode() & 0o7777 != mode) {
+        perms_set(path, ffi::set_link_mode(path, mode));
     }
 }
 
@@ -847,7 +898,7 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
     if !backup(opts, final_path, false)? {
         note_added(opts, final_path, false)?;
     }
-    match fs::rename(temp, final_path) {
+    let placed = match fs::rename(temp, final_path) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
@@ -871,7 +922,11 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
             }
         }
         other => other,
+    };
+    if placed.is_ok() {
+        acls_late(final_path, attrs, opts);
     }
+    placed
 }
 
 /// `--delay-updates`' end: every finished file put in place, in the order they finished.
@@ -986,12 +1041,11 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts);
     }
-    if opts.acls {
-        let _ = acls::apply(&attrs.acls, path, crate::protocol::T_REG, attrs.mode, opts);
-    }
+    keep_acls(path, path, crate::protocol::T_REG, attrs, opts);
     if let Some((atime, mtime)) = file_times(opts, attrs) {
         times_set(path, ffi::set_file_times(file, atime, mtime));
     }
+    keep_crtime(path, path, crate::protocol::T_REG, attrs, opts);
     if opts.fsync {
         file.sync_all()?;
     }
@@ -1054,8 +1108,11 @@ pub(super) fn write_whole(
                 // A signal removes the half-written file, as it would a temporary one.
                 let _guard = TempGuard::new(final_path, final_path);
                 let result = fill(dir, name, final_path, file, created, attrs, bytes, opts);
-                if result.is_err() {
-                    let _ = ffi::unlink_at(fd, name);
+                match result {
+                    Ok(()) => acls_late(final_path, attrs, opts),
+                    Err(_) => {
+                        let _ = ffi::unlink_at(fd, name);
+                    }
                 }
                 return result;
             }
@@ -1086,8 +1143,11 @@ pub(super) fn write_whole(
     };
     let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)));
     let result = fill(dir, &temp, final_path, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
-    if result.is_err() {
-        let _ = ffi::unlink_at(fd, &temp);
+    match result {
+        Ok(()) => acls_late(final_path, attrs, opts),
+        Err(_) => {
+            let _ = ffi::unlink_at(fd, &temp);
+        }
     }
     result
 }
@@ -1120,12 +1180,13 @@ fn fill(
         if opts.xattrs != 0 {
             let _ = xattr::apply(&attrs.xattrs, &path, crate::protocol::T_REG, &opts.filters, opts);
         }
-        if opts.acls {
-            let _ = acls::apply(&attrs.acls, &path, crate::protocol::T_REG, attrs.mode, opts);
-        }
+        acls_early(&path, final_path, attrs, opts);
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
         times_set(final_path, ffi::set_file_times(&file, atime, mtime));
+    }
+    if opts.crtimes {
+        keep_crtime(&dir.path.join(OsStr::from_bytes(written)), final_path, crate::protocol::T_REG, attrs, opts);
     }
     Ok(())
 }
@@ -1150,9 +1211,8 @@ fn write_whole_by_path(
         if opts.xattrs != 0 {
             let _ = xattr::apply(&attrs.xattrs, &temp, crate::protocol::T_REG, &opts.filters, opts);
         }
-        if opts.acls {
-            let _ = acls::apply(&attrs.acls, &temp, crate::protocol::T_REG, attrs.mode, opts);
-        }
+        keep_crtime(&temp, final_path, crate::protocol::T_REG, attrs, opts);
+        acls_early(&temp, final_path, attrs, opts);
         drop(file);
         publish(&temp, final_path, attrs, opts)
     })();
@@ -1225,8 +1285,8 @@ fn bulk_listing(path: &Path) -> Option<BTreeMap<Vec<u8>, Stat>> {
                 gid: entry.gid,
                 dev: entry.dev,
                 ino: entry.ino,
-                // The bulk listing carries no access time; -U compares against 0.
-                atime: 0,
+                atime: entry.atime,
+                crtime: entry.crtime,
                 differs: MetadataDiffers::default(),
             }
         } else {

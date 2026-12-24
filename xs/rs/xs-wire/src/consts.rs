@@ -312,6 +312,8 @@ pub mod extended {
     /// `--detect-renames` (UX-U9): a push's receiver compares a new file with one of the same
     /// size and time anywhere in the destination.
     pub const RENAMES: u64 = 1 << 20;
+    /// `-A` between two Macs: the ACL records are a Mac's (`acls_darwin.rs`), not POSIX ones.
+    pub const MAC_ACLS: u64 = 1 << 21;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

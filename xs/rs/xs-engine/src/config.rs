@@ -111,6 +111,7 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
+        options.foreign_acls = (word ^ crate::EXTENDED_SUPPORTED) & extended::MAC_ACLS != 0;
         options.memory = memory.unwrap_or(0);
         options.age = age;
         options.fuzzy = options.extended & extended::FUZZY != 0;

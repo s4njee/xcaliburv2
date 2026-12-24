@@ -168,6 +168,8 @@ pub struct Attrs {
     pub mtime_ns: u32,
     #[allow(dead_code)]
     pub atime: i64,
+    /// When it was made (a Mac's), sent with `PF_CRTIMES`.
+    pub crtime: i64,
     /// `st_size`, sent for directories and non-regular entries with `PF_OUTPUT`.
     pub size: i64,
     /// The source inode fields `PF_HLINK` carries, in `put_file_attrs` order.
@@ -292,6 +294,9 @@ pub fn put_dir_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     if features & feature::ATIMES != 0 {
         e.svar(a.atime);
     }
+    if features & feature::CRTIMES != 0 {
+        e.svar(a.crtime);
+    }
 }
 
 pub fn get_dir_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
@@ -301,7 +306,8 @@ pub fn get_dir_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     let uid = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory uid"))?;
     let gid = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory gid"))?;
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    Ok(Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() })
+    let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
+    Ok(Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() })
 }
 
 /// `source` is the entry's source path, sent as its output and filter source when those are
@@ -316,6 +322,9 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
     }
     if features & feature::ATIMES != 0 {
         e.svar(entry.attrs.atime);
+    }
+    if features & feature::CRTIMES != 0 {
+        e.svar(entry.attrs.crtime);
     }
     match entry.kind {
         T_REG => {
@@ -374,7 +383,8 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
         0
     };
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() };
+    let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
+    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() };
     let mut size = 0i64;
     let mut link = Vec::new();
     let mut rdev = 0u64;
@@ -440,6 +450,9 @@ pub fn put_file_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     if features & feature::ATIMES != 0 {
         e.svar(a.atime);
     }
+    if features & feature::CRTIMES != 0 {
+        e.svar(a.crtime);
+    }
     if features & feature::HLINK != 0 {
         put_hlink(e, a);
     }
@@ -452,7 +465,8 @@ pub fn get_file_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     let mtime = d.svar().map_err(decode_err)?;
     let mtime_ns = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("file mtime nanoseconds"))?;
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, size: 0, ..Attrs::default() };
+    let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
+    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() };
     if features & feature::HLINK != 0 {
         (attrs.hdev, attrs.ino, attrs.nlink, attrs.ctime, attrs.ctime_ns) = get_hlink(d)?;
     }
@@ -650,6 +664,12 @@ pub struct Options {
     pub hard_links: bool,
     /// `-X` once, twice to include the rsync internal namespace.
     pub xattrs: u8,
+    /// `-N/--crtimes`, on a Mac.
+    pub crtimes: bool,
+    /// The client wants a Mac's ACLs of another Mac; agreed in `extended`.
+    pub want_mac_acls: bool,
+    /// The other end keeps ACLs of another sort, so those here are left alone.
+    pub foreign_acls: bool,
     /// `-A/--acls`, negotiated with `PF_ACL_POSIX`.
     pub acls: bool,
     /// `--chmod`: applied by the client where it stands, never sent (see `perms`).
@@ -851,6 +871,9 @@ impl Default for Options {
             chmod_rules: Vec::new(),
             executability: false,
             atimes: 0,
+            crtimes: false,
+            want_mac_acls: false,
+            foreign_acls: false,
             open_noatime: false,
             sparse: false,
             fsync: false,
@@ -1000,6 +1023,16 @@ impl Options {
 
     pub(crate) fn preserve_mtime(&self, kind: u8) -> bool {
         self.times && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
+    }
+
+    /// Whether an entry of this kind gets its source's creation time.
+    pub(crate) fn preserve_crtime(&self, kind: u8) -> bool {
+        self.crtimes && !(kind == T_DIR && self.omit_dir_times || kind == T_LNK && self.omit_link_times)
+    }
+
+    /// Whether the ACL records are a Mac's: both ends are Macs that know of it.
+    pub(crate) fn mac_acls(&self) -> bool {
+        self.extended & xs_wire::consts::extended::MAC_ACLS != 0
     }
 
     /// `--newer-than` and `--older-than`.

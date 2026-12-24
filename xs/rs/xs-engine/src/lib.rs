@@ -290,7 +290,8 @@ pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS
     | extended::NO_SUPER
     | extended::FAKE_SUPER
     | extended::TRASH
-    | extended::VERIFY;
+    | extended::VERIFY
+    | if cfg!(target_os = "macos") { extended::MAC_ACLS } else { 0 };
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
@@ -367,6 +368,10 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     if cli.options.verify.is_some() {
         wanted |= extended::VERIFY;
     }
+    if cli.options.want_mac_acls {
+        // The other end tells from this which sort of ACL it is sent.
+        wanted |= extended::MAC_ACLS;
+    }
     wanted
 }
 
@@ -418,6 +423,7 @@ const SUPPORTED: u64 = feature::CORE
     | feature::DELETE_AFTER
     | feature::EXECUTABILITY
     | feature::ATIMES
+    | if ffi::HAS_CRTIMES { feature::CRTIMES } else { 0 }
     | feature::OPEN_NOATIME
     | feature::SPARSE
     | feature::FSYNC
@@ -535,6 +541,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     if options.atimes == 0 {
         features &= !feature::ATIMES;
+    }
+    if !options.crtimes {
+        features &= !feature::CRTIMES;
     }
     if !options.open_noatime {
         features &= !feature::OPEN_NOATIME;
@@ -676,6 +685,8 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--executability")
     } else if options.atimes > 0 && features & feature::ATIMES == 0 {
         Some("--atimes")
+    } else if options.crtimes && features & feature::CRTIMES == 0 {
+        Some("--crtimes")
     } else if options.open_noatime && features & feature::OPEN_NOATIME == 0 {
         Some("--open-noatime")
     } else if options.sparse && role == b'R' && features & feature::SPARSE == 0 {
@@ -1057,6 +1068,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     hello.options.hard_links = features & feature::HLINK != 0;
     hello.options.executability = features & feature::EXECUTABILITY != 0;
     hello.options.atimes = u8::from(features & feature::ATIMES != 0);
+    hello.options.crtimes = features & feature::CRTIMES != 0;
     hello.options.open_noatime = features & feature::OPEN_NOATIME != 0;
     hello.options.fsync = features & feature::FSYNC != 0;
     hello.options.preallocate = features & feature::PREALLOCATE != 0;
@@ -2044,10 +2056,16 @@ fn open_peer(
         let _ = child.wait();
         return Ok(Err(4));
     }
-    if cfg!(target_os = "macos") && !list_only && cli.options.acls && cli.verbose >= 0 {
-        crate::progress::eprint("xs: warning: macOS ACLs are not copied yet (-A carries POSIX ACLs only)");
-    }
     Ok(Ok(Peer { extended, remote_version, local, child, control, watchdog: _watchdog, input, output, features }))
+}
+
+/// `-A` between two ends that keep ACLs of different kinds copies none, and says so.
+fn warn_other_acls(cli: &cli::Cli) {
+    if cli.options.acls && cli.verbose >= 0 {
+        crate::progress::eprint(
+            "xs: warning: ACLs are not copied: a Mac's go only to a Mac, and need a recent xs on every computer in the copy",
+        );
+    }
 }
 
 /// Send the server the configuration frames `features` calls for, as the client with
@@ -2109,7 +2127,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         control.note_write(true);
     }
     if features & feature::EXTENDED != 0 {
-        let wanted = client_extended(cli, local, push) & EXTENDED_SUPPORTED;
+        // Of a Mac's ACLs, a client that is none passes on what one Mac has for another.
+        let wanted = client_extended(cli, local, push) & (EXTENDED_SUPPORTED | extended::MAC_ACLS);
+        cli.options.foreign_acls = (*server_extended ^ EXTENDED_SUPPORTED) & extended::MAC_ACLS != 0;
         cli.options.extended = wanted & *server_extended;
         // From here on, what this peer agreed to.
         *server_extended = cli.options.extended;
@@ -2566,8 +2586,8 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             eprintln!("xs: --journal and --watch run on the source's host: run them there, as a push");
             return Ok(1);
         }
-        if cli.options.dest_index && cli.options.atimes > 0 {
-            eprintln!("xs: --dest-index does not work with -U (--atimes)");
+        if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) {
+            eprintln!("xs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
             return Ok(1);
         }
         if cli.options.direct && iroh {
@@ -2606,9 +2626,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             progress::stderr_line(&warning);
         }
     }
-    if cli.options.dest_index && cli.options.atimes > 0 && !list_only {
+    if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) && !list_only {
         // Access times change whenever a file is read: an index cannot keep them.
-        eprintln!("xs: --dest-index does not work with -U (--atimes)");
+        eprintln!("xs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
         return Ok(1);
     }
     if cli.options.journal && !list_only {
@@ -2687,6 +2707,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         Err(code) => return Ok(code),
     };
     cli.options.delta_seed = delta::session_seed(peer.features).inspect_err(|_| peer.stop())?;
+    if !list_only && (peer.extended ^ EXTENDED_SUPPORTED) & extended::MAC_ACLS != 0 {
+        warn_other_acls(cli);
+    }
     if let Err(code) = configure_peer(&mut peer, cli, role, &files_content)? {
         return Ok(code);
     }

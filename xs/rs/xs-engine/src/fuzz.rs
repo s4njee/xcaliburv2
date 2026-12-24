@@ -105,6 +105,8 @@ fn options(features: u64, bits: u16) -> Options {
         hard_links: has(feature::HLINK),
         xattrs: u8::from(has(feature::XATTRS)),
         acls: has(acls::NATIVE_ACL),
+        // The sort of ACL this system has.
+        extended: crate::EXTENDED_SUPPORTED & xs_wire::consts::extended::MAC_ACLS,
         sparse: has(feature::SPARSE),
         prune_empty: has(feature::PRUNE_EMPTY),
         atimes: u8::from(has(feature::ATIMES)),
@@ -265,7 +267,7 @@ pub fn payload(input: &[u8]) {
             for kind in [T_REG, T_DIR] {
                 if let Ok(set) = acls::get_acls(&mut d.clone(), kind, &opts) {
                     let mut e = Encoder::new();
-                    acls::put_acls(&mut e, &set, true);
+                    acls::put_acls(&mut e, &set, &opts);
                     assert_eq!(acls::get_acls(&mut Decoder::new(&e.bytes), kind, &opts).unwrap(), set);
                 }
             }

@@ -127,8 +127,18 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let both = receiver.extended & sender.extended;
     cli.options.keep_large &= both & xs_wire::consts::extended::KEEP_LARGE != 0;
     cli.options.device_numbers &= both & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
+    let mac = xs_wire::consts::extended::MAC_ACLS;
+    let (to_mac, from_mac) = (receiver.extended & mac != 0, sender.extended & mac != 0);
+    if to_mac != from_mac {
+        crate::warn_other_acls(cli);
+    }
+    // Each end hears which sort of ACL the other has.
+    cli.options.want_mac_acls = cli.options.acls && from_mac;
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
-        Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
+        Ok(()) => {
+            cli.options.want_mac_acls = cli.options.acls && to_mac;
+            crate::configure_peer(&mut sender, cli, b'S', files_content)?
+        }
         refused => refused,
     };
     if let Err(code) = configured {

@@ -120,7 +120,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Devices and specials | `-D`, `--devices`, `--specials` | Available | Devices as root. What is left out is reported as rsync's `skipping non-regular file` |
 | A device's contents as a file | `--copy-devices`, `--write-devices` | Available | |
 | Hard links | `-H` | Available | |
-| POSIX ACLs | `-A` | Available | macOS's own ACLs are not copied, with a warning (P2-6) |
+| ACLs | `-A` | Available | POSIX ones, and from one Mac to another a Mac's own. Between a Mac and anything else none are copied, with a warning, and those there stay |
 | Extended attributes | `-X`, `-XX` | Available | |
 | Change incoming modes | `--chmod=RULES` | Available | Each side applies its own; never sent |
 | Executability without `-p` | `-E` | Available | |
@@ -132,7 +132,8 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Omit directory or link times | `-O`, `-J` | Available | |
 | User and group maps | `--usermap`, `--groupmap` | Available | |
 | Super and fake-super | `--super`, `--fake-super` | Available | rsync's own attribute, so either can restore the other's copy. Not with `-A` |
-| Creation times | `-N` | Planned (P2-6) | macOS |
+| Creation times | `-N` | Available | Between two Macs. Not with `--dest-index` |
+| Permissions of symlinks | `-p` | Available | Where a system has them: a Mac |
 | macOS file flags | `--fileflags` | Planned (P2-6) | |
 
 ## 6. Safety and integrity
@@ -253,7 +254,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Linux x86-64 and ARM64 | static musl binaries | Available | Raspberry Pi included |
-| macOS | universal binary, macOS 11+ | Available | The tests run on macOS in CI. Creation times (`-N`), file flags and macOS ACLs are left (P2-6) |
+| macOS | universal binary, macOS 11+ | Available | The tests run on macOS in CI. File flags are left (P2-6) |
 | Releases | GitHub releases with `SHA256SUMS` | Available | |
 | Build from source | `cargo build --release -p xs` | Available | zstd and xxHash through FFI |
 | Version names its commit | `xs --version` | Available | |

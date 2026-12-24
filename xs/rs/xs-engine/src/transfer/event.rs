@@ -78,7 +78,10 @@ pub(super) fn taken_event(code: &[u8], path: &[u8], source: &[u8], kind: u8, siz
 /// them: the source's with `-p`; with `-E` alone, a regular file's own bits following the
 /// source's executability.
 pub(super) fn wanted_perms(opts: &Options, kind: u8, before: &file::Stat, source_mode: u32) -> Option<u32> {
-    if opts.perms {
+    if kind == T_LNK && !crate::ffi::LINK_MODES {
+        // A symlink has none to change here.
+        None
+    } else if opts.perms {
         Some(source_mode & 0o7777)
     } else if opts.executability && kind == T_REG && before.is_file() {
         Some(crate::perms::execution_mode(source_mode, before.mode()) & 0o7777)
@@ -118,6 +121,24 @@ pub(super) fn atime_differs(opts: &Options, kind: u8, before: &file::Stat, attrs
     opts.atimes > 0 && kind != T_DIR && kind != T_LNK && before.atime() != attrs.atime
 }
 
+/// `-N`: the creation time.
+pub(super) fn crtime_differs(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> bool {
+    opts.preserve_crtime(kind) && !same_secs(opts, before.crtime(), attrs.crtime)
+}
+
+/// The access and creation time column: `u`, `n`, or `b` for both.
+fn time_column(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> u8 {
+    // As rsync, which tells of a link's even when -J has it left alone.
+    let made = crtime_differs(opts, kind, before, attrs)
+        || kind == T_LNK && opts.crtimes && !same_secs(opts, before.crtime(), attrs.crtime);
+    match (atime_differs(opts, kind, before, attrs), made) {
+        (true, true) => b'b',
+        (true, false) => b'u',
+        (false, true) => b'n',
+        (false, false) => b'.',
+    }
+}
+
 /// The event for a directory, if the output asks for one.
 pub(super) fn directory_event(
     opts: &Options,
@@ -148,6 +169,8 @@ pub(super) fn directory_event(
             code[7] = b'g';
             changed = true;
         }
+        code[8] = time_column(opts, T_DIR, before, attrs);
+        changed |= code[8] != b'.';
         changed |= metadata_columns(&mut code, before);
     }
     if !changed && !opts.output_unchanged {
@@ -191,9 +214,7 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
         if opts.sets_group() && before.gid() != entry.attrs.gid {
             code[7] = b'g';
         }
-        if atime_differs(opts, T_REG, before, &entry.attrs) {
-            code[8] = b'u';
-        }
+        code[8] = time_column(opts, T_REG, before, &entry.attrs);
         metadata_columns(&mut code, before);
     }
     code.to_vec()
@@ -214,6 +235,10 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
     if opts.sets_group() && before.gid() != entry.attrs.gid {
         code[7] = b'g';
     }
+    if perms_differ(opts, T_LNK, before, entry.attrs.mode) {
+        code[5] = b'p';
+    }
+    code[8] = time_column(opts, T_LNK, before, &entry.attrs);
     if before.differs().xattr {
         code[10] = b'x';
     }
@@ -248,10 +273,8 @@ fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &Entry
         code[7] = b'g';
         changed = true;
     }
-    if atime_differs(opts, kind, before, &entry.attrs) {
-        code[8] = b'u';
-        changed = true;
-    }
+    code[8] = time_column(opts, kind, before, &entry.attrs);
+    changed |= code[8] != b'.';
     changed |= metadata_columns(&mut code, before);
     (code, changed)
 }

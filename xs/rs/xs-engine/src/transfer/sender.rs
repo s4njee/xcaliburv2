@@ -667,7 +667,7 @@ fn send_part(
         s.streams.put(&mut body, &attrs.xattrs, features, &s.tx)?;
     }
     if features & acls::NATIVE_ACL != 0 {
-        acls::put_acls(&mut body, &attrs.acls, opts.numeric_ids);
+        acls::put_acls(&mut body, &attrs.acls, opts);
     }
     if features & feature::DIR_CHILDREN != 0 {
         let count = if opts.recursive || selection.is_some() { child_indices.len() as u64 } else { 0 };
@@ -681,7 +681,7 @@ fn send_part(
             s.streams.put(&mut body, &entry.meta.attrs.xattrs, features, &s.tx)?;
         }
         if features & acls::NATIVE_ACL != 0 {
-            acls::put_acls(&mut body, &entry.meta.attrs.acls, opts.numeric_ids);
+            acls::put_acls(&mut body, &entry.meta.attrs.acls, opts);
         }
     }
     let id = s.next_dir.fetch_add(1, Ordering::Relaxed);
@@ -852,7 +852,7 @@ fn put_record_attrs(s: &Sending, e: &mut Encoder, attrs: &Attrs) -> io::Result<(
         s.streams.put(e, &attrs.xattrs, s.features, &s.tx)?;
     }
     if s.features & acls::NATIVE_ACL != 0 {
-        acls::put_acls(e, &attrs.acls, s.opts.numeric_ids);
+        acls::put_acls(e, &attrs.acls, s.opts);
     }
     Ok(())
 }
@@ -1198,7 +1198,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                             s.streams.put(e, &entry.meta.attrs.xattrs, features, &s.tx)?;
                         }
                         if features & acls::NATIVE_ACL != 0 {
-                            acls::put_acls(e, &entry.meta.attrs.acls, opts.numeric_ids);
+                            acls::put_acls(e, &entry.meta.attrs.acls, opts);
                         }
                         e.str(&contents[..]);
                         Ok(())
