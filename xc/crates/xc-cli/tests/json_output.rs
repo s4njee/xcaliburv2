@@ -18,6 +18,7 @@ static SCHEMAS: LazyLock<HashMap<&str, jsonschema::Validator>> = LazyLock::new(|
         ("report", include_str!("../../../docs/report.schema.json")),
         ("list", include_str!("../../../docs/list.schema.json")),
         ("diff", include_str!("../../../docs/diff.schema.json")),
+        ("catalog", include_str!("../../../docs/catalog.schema.json")),
         ("find", include_str!("../../../docs/find.schema.json")),
         ("info", include_str!("../../../docs/info.schema.json")),
         ("key", include_str!("../../../docs/key.schema.json")),

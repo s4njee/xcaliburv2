@@ -58,6 +58,7 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "grep" -d 'Search the contents
 complete -c xc -n "__fish_xc_needs_command" -f -a "sum" -d 'Write checksums of the files in an archive, as sha256sum and its like do'
 complete -c xc -n "__fish_xc_needs_command" -f -a "diff" -d 'Show what changed between two archives, or between an archive and a folder'
 complete -c xc -n "__fish_xc_needs_command" -f -a "find" -d 'Find which archives hold a file, by its contents or its name'
+complete -c xc -n "__fish_xc_needs_command" -f -a "catalog" -d 'Show the archives in a folder: their size, age, contents and who signed them'
 complete -c xc -n "__fish_xc_needs_command" -f -a "list" -d 'List entries in an archive, detecting the format from its contents'
 complete -c xc -n "__fish_xc_needs_command" -f -a "l" -d 'List entries in an archive, detecting the format from its contents'
 complete -c xc -n "__fish_xc_needs_command" -f -a "ls" -d 'List entries in an archive, detecting the format from its contents'
@@ -790,6 +791,18 @@ complete -c xc -n "__fish_xc_using_subcommand find" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand find" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand find" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand find" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l json -d 'Write one JSON document on stdout'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand list" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F

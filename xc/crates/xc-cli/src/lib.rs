@@ -14,6 +14,7 @@ mod age_args;
 mod backup;
 mod browser;
 mod cat;
+mod catalog;
 mod complete;
 mod config;
 mod config_view;
@@ -620,6 +621,19 @@ enum Action {
         places: Vec<PathBuf>,
         #[command(flatten)]
         options: find::Options,
+    },
+    /// Show the archives in a folder: their size, age, contents and who signed them.
+    ///
+    /// What is in an archive comes from its manifest. One without a manifest is listed, with - for
+    /// what is not known. No archive is read, so `xc verify` is what tells whether one is intact.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::CATALOG_EXAMPLES)]
+    Catalog {
+        /// Folders to look in, with everything below them, and archives or .manifest files.
+        #[arg(default_value = ".")]
+        places: Vec<PathBuf>,
+        /// Write one JSON document on stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// List entries in an archive, detecting the format from its contents.
     ///
@@ -1520,6 +1534,7 @@ fn run(cli: Cli) -> Result<()> {
             places,
             options,
         } => return find::run(&wanted, &places, &options),
+        Action::Catalog { places, json } => return catalog::run(&places, json),
         Action::Sum {
             archive,
             members,

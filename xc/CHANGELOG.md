@@ -31,6 +31,7 @@ These change what existing commands do.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
 - `xc list --json` of an archive that cannot be read no longer leaves an array without an end, and the error
   names the file.
+- **`xc catalog`** lists the archives in a folder: date, size, number of files, and who signed them.
 - **`xc sum`** writes SHA-256, SHA-512, SHA3-256, BLAKE3 or CRC-32 checksums of the files in an archive, or of
   some of them, in the form that `sha256sum -c` and its like check.
 - **`xc diff`** compares two archives in any formats, or an archive and a folder: what was added, removed,

@@ -9,6 +9,7 @@ What xc writes for people can change. What it writes for programs has a version 
 | `info` | `--json` | [info](info.schema.json) |
 | `diff` | `--json` | [diff](diff.schema.json) |
 | `find` | `--json` | [find](find.schema.json) |
+| `catalog` | `--json` | [catalog](catalog.schema.json) |
 | `verify` | `--json` | [verify](verify.schema.json), [verify --tree](verify-tree.schema.json) |
 | `key` | `--json` | [key](key.schema.json) |
 | `config` | `--json` | [config](config.schema.json) |

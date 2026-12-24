@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "diff",
     "find",
     "sum",
+    "catalog",
     "list",
     "info",
     "cat",

@@ -83,6 +83,7 @@ pub const GREP_EXAMPLES: &str = examples!(
     "xc grep readme backup.tar.zst",
     "xc grep -in 'fn main' backup.tar.gz"
 );
+pub const CATALOG_EXAMPLES: &str = examples!("xc catalog .", "xc catalog project --json",);
 pub const SUM_EXAMPLES: &str = examples!(
     "xc sum backup.tar.zst",
     "xc sum backup.tar.zst project/README.md --hash sha512",
@@ -170,6 +171,7 @@ pub enum Topic {
     Diff,
     Find,
     Sum,
+    Catalog,
     #[value(aliases = ["l", "ls"])]
     List,
     #[value(alias = "i")]

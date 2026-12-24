@@ -31,6 +31,9 @@ _xc() {
             xc,cat)
                 cmd="xc__subcmd__cat"
                 ;;
+            xc,catalog)
+                cmd="xc__subcmd__catalog"
+                ;;
             xc,compress)
                 cmd="xc__subcmd__compress"
                 ;;
@@ -155,7 +158,7 @@ _xc() {
 
     case "${cmd}" in
         xc)
-            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --error-format --progress --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep sum diff find list l ls info i cat view browse extract x compress decompress test t worker config doctor help"
+            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --error-format --progress --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep sum diff find catalog list l ls info i cat view browse extract x compress decompress test t worker config doctor help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -361,6 +364,32 @@ _xc() {
                     COMPREPLY=($(compgen -W "auto always plain never json" -- "${cur}"))
                     return 0
                     ;;
+                --warnings-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                --error-format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xc__subcmd__catalog)
+            opts="-q -v -h --json --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --warnings-file)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -1005,7 +1034,7 @@ _xc() {
             return 0
             ;;
         xc__subcmd__help)
-            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum list info cat view browse extract compress decompress test worker config doctor help formats levels presets"
+            opts="-q -v -h --quiet --verbose --strict --warnings-file --color --no-config --error-format --help create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum catalog list info cat view browse extract compress decompress test worker config doctor help formats levels presets"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

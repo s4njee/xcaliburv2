@@ -106,7 +106,9 @@ pub(crate) fn run(wanted: &Wanted, places: &[PathBuf], options: &Options) -> Res
         .transpose()?;
     let mut out = crate::stdout::stdout();
     let archives: Vec<_> = archives(places)?.into_iter().collect();
-    let read = search(&archives, name.as_ref(), contents.as_ref())?;
+    let read = on_threads(&archives, |archive| {
+        search_one(archive, name.as_ref(), contents.as_ref())
+    })?;
     let (mut found, mut unread, mut any) = (Vec::new(), Vec::new(), false);
     for (archive, read) in archives.iter().zip(read) {
         let here = match read {
@@ -187,12 +189,11 @@ pub(crate) fn run(wanted: &Wanted, places: &[PathBuf], options: &Options) -> Res
     }
 }
 
-/// What each of `archives` has, on several threads. None for one without a manifest.
-fn search(
+/// What `read` returns for each of `archives`, in their order.
+pub(crate) fn on_threads<T: Send>(
     archives: &[PathBuf],
-    name: Option<&(GlobMatcher, bool)>,
-    contents: Option<&Contents>,
-) -> Result<Vec<CoreResult<Option<Vec<Found>>>>> {
+    read: impl Fn(&Path) -> CoreResult<T> + Sync,
+) -> CoreResult<Vec<CoreResult<T>>> {
     // Small reads from many files; more threads than this only wait for each other.
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -206,7 +207,7 @@ fn search(
             archives.get(at).map(|archive| (at, archive))
         } {
             xc_core::check_interrupt()?;
-            done.push((at, search_one(archive, name, contents)));
+            done.push((at, read(archive)));
         }
         Ok(done)
     };
@@ -221,15 +222,20 @@ fn search(
     Ok(done.into_iter().map(|(_, found)| found).collect())
 }
 
+/// The name of an archive. A manifest on its own stands for its archive.
+pub(crate) fn shown(archive: &Path) -> String {
+    let shown = archive.as_os_str().as_bytes();
+    let shown = shown.strip_suffix(b".manifest").unwrap_or(shown);
+    manifest::encode_path(OsStr::from_bytes(shown))
+}
+
+/// The members of `archive` with this name and these contents. None without a manifest.
 fn search_one(
     archive: &Path,
     name: Option<&(GlobMatcher, bool)>,
     contents: Option<&Contents>,
 ) -> CoreResult<Option<Vec<Found>>> {
-    // A manifest on its own stands for its archive.
-    let shown = archive.as_os_str().as_bytes();
-    let shown = shown.strip_suffix(b".manifest").unwrap_or(shown);
-    let shown = manifest::encode_path(OsStr::from_bytes(shown));
+    let shown = shown(archive);
     let mut found = Vec::new();
     let read = manifest::stored_members(archive, |_, member| {
         if let Some((glob, whole)) = name {
@@ -269,7 +275,7 @@ fn pattern(text: &str, ignore_case: bool) -> Result<(GlobMatcher, bool)> {
 }
 
 /// The archives in `places`, and manifests whose archive is not beside them, in order.
-fn archives(places: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+pub(crate) fn archives(places: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
     let mut found = BTreeSet::new();
     let mut folders = Vec::new();
     for place in places {

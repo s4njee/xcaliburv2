@@ -52,6 +52,24 @@ over because they have no manifest is said on stderr. An archive inside age is s
 its members is beside it. The exit status is 1 when nothing was found, and `--json` writes
 [one document](find.schema.json).
 
+## An overview of many archives
+
+`xc catalog` lists the archives in a folder and below it:
+
+```bash
+xc catalog ~/backups
+```
+
+For each one it says when it was written, its size, how many files it has, their size, and who signed it. The
+last three come from its manifest and signature, so they are `-` for an archive without them. A manifest
+without its archive is listed too, as `not here`. No archive is read: a signer is named when the signature of
+the manifest is good and the key is [trusted](manifest.md), and `xc verify` tells whether the archive is still
+what was signed. `unknown key` and `BAD SIGNATURE` stand for the other cases, and a bad signature is an error with
+its [exit status](errors.md#exit-status). `--json` writes [one document](catalog.schema.json).
+
+There is no stored index to keep up to date: the manifests of 1,000 archives are read in a fraction of a
+second.
+
 ## Checksums
 
 `xc sum ARCHIVE [MEMBER...]` writes a checksum for each file, or for each one that is named or below a folder

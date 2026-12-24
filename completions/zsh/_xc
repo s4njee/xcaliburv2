@@ -944,6 +944,23 @@ _arguments "${_arguments_options[@]}" : \
 '*::places -- Folders to look in, with everything below them, and archives or .manifest files:_files' \
 && ret=0
 ;;
+(catalog)
+_arguments "${_arguments_options[@]}" : \
+'--warnings-file=[Write every warning to a new file]:FILE:_files' \
+'--color=[Control terminal color (default\: auto)]:WHEN:(auto always never)' \
+'--error-format=[Write the error that ends a command as text or as a line of JSON]:FORMAT:(text json)' \
+'--json[Write one JSON document on stdout]' \
+'(-v --verbose)-q[Hide progress and routine messages. Errors and warning summaries still print]' \
+'(-v --verbose)--quiet[Hide progress and routine messages. Errors and warning summaries still print]' \
+'*-v[Print processed entries to stderr. Repeat to explain decisions]' \
+'*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
+'--strict[Fail if the operation encounters any warnings]' \
+'--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::places -- Folders to look in, with everything below them, and archives or .manifest files:_files' \
+&& ret=0
+;;
 (list)
 _arguments "${_arguments_options[@]}" : \
 '*--glob=[Match a glob against archive paths. May be repeated]:PATTERN:_default' \
@@ -1582,7 +1599,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
+'::topic -- Command or topic to explain. Omit to show top-level help:(create verify sign key rekey manifest convert recompress append add rm mv grep diff find sum catalog list info cat view browse extract compress decompress test worker config doctor help formats levels presets)' \
 && ret=0
 ;;
         esac
@@ -1610,6 +1627,7 @@ _xc_commands() {
 'sum:Write checksums of the files in an archive, as sha256sum and its like do' \
 'diff:Show what changed between two archives, or between an archive and a folder' \
 'find:Find which archives hold a file, by its contents or its name' \
+'catalog:Show the archives in a folder\: their size, age, contents and who signed them' \
 'list:List entries in an archive, detecting the format from its contents' \
 'l:List entries in an archive, detecting the format from its contents' \
 'ls:List entries in an archive, detecting the format from its contents' \
@@ -1650,6 +1668,11 @@ _xc__subcmd__browse_commands() {
 _xc__subcmd__cat_commands() {
     local commands; commands=()
     _describe -t commands 'xc cat commands' commands "$@"
+}
+(( $+functions[_xc__subcmd__catalog_commands] )) ||
+_xc__subcmd__catalog_commands() {
+    local commands; commands=()
+    _describe -t commands 'xc catalog commands' commands "$@"
 }
 (( $+functions[_xc__subcmd__compress_commands] )) ||
 _xc__subcmd__compress_commands() {
