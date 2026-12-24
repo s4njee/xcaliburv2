@@ -408,10 +408,17 @@ mod tests {
         // Something typed, then a command running.
         terminal.text("echo half");
         assert!(!terminal.go_to(&dir));
+        let row = |terminal: &Terminal| terminal.screen().cursor.unwrap().row;
+        let before = row(&terminal);
         terminal.key(Key::Char('c'), Modifiers::CONTROL);
-        until("the shell again", || terminal.is_idle());
-        enter(&mut terminal, "sleep 60");
-        until("the command", || !terminal.is_idle());
+        // dash drops what is typed before its new prompt.
+        until("a new prompt", || {
+            row(&terminal) > before && terminal.screen().cursor.unwrap().column > 0
+        });
+        enter(&mut terminal, "sh -c 'echo $((40+3)); exec sleep 60'");
+        until("the command", || {
+            !terminal.is_idle() && shown(&terminal).lines().any(|l| l.trim_end() == "43")
+        });
         assert!(!terminal.go_to(&dir));
         assert_eq!(terminal.folder().unwrap(), odd);
         terminal.key(Key::Char('c'), Modifiers::CONTROL);
