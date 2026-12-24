@@ -182,7 +182,6 @@ fn folder(url: &str, home: &Path) -> Option<PathBuf> {
 
 /// `%20` and the like, as bytes (names are bytes; a broken escape stays as it is).
 fn percent_decode(text: &str) -> std::ffi::OsString {
-    use std::os::unix::ffi::OsStringExt;
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -201,7 +200,10 @@ fn percent_decode(text: &str) -> std::ffi::OsString {
             i += 1;
         }
     }
-    std::ffi::OsString::from_vec(out)
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(out);
+    #[cfg(not(unix))]
+    String::from_utf8_lossy(&out).into_owned().into()
 }
 
 /// The thumbnail sizes the settings pane offers, in MB.
@@ -550,7 +552,7 @@ pub fn import(dolphin: &Dolphin, config: &mut Config, home: &Path) -> Report {
     report
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

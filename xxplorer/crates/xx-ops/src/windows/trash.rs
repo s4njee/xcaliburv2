@@ -1,0 +1,377 @@
+//! WIN-T01. Send a checked local item to the Windows Recycle Bin and undo
+//! without allowing Shell conflict handling to overwrite an original path.
+
+pub mod bin;
+pub mod delete_route;
+
+use super::{Dir, PinnedDir, invalid_name};
+use std::{
+    ffi::{OsStr, OsString},
+    fmt, io,
+    path::{Path, PathBuf},
+};
+use xx_core::windows_path::validate_new_name;
+use xx_winapi::directory::{
+    disk_usage::open_delete_parent,
+    rename::RenameStamp,
+    trash::{Recycled, preserved},
+};
+use xx_winapi::file_identity::Stamp;
+
+/// Target-specific Recycle Bin backend. This interface cannot permanently erase files.
+#[derive(Default)]
+pub struct Trash;
+
+/// Observation from the selected row, made before committing the operation.
+#[derive(Clone, Debug)]
+pub struct PreparedTrash {
+    parent: PinnedDir,
+    display_folder: PathBuf,
+    name: OsString,
+    stamp: RenameStamp,
+    disk_usage: bool,
+}
+
+/// Session undo record. Persistent undo belongs to WIN-T04.
+#[derive(Clone, Debug)]
+pub struct TrashEntry {
+    original: PreparedTrash,
+    recycled: Recycled,
+    restored_stage: Option<PinnedDir>,
+    restored: bool,
+}
+
+impl TrashEntry {
+    pub fn has_pending_restore(&self) -> bool {
+        self.restored_stage.is_some() && !self.restored
+    }
+
+    pub fn name(&self) -> &OsStr {
+        &self.original.name
+    }
+}
+
+/// The source was restored if possible. On an interrupted handoff, the only
+/// remaining copy can be in the indicated same-volume stage or the system bin.
+#[derive(Debug)]
+pub struct TrashFailure {
+    pub source: io::Error,
+    pub staged: Option<PathBuf>,
+    pub check_recycle_bin: bool,
+}
+
+impl fmt::Display for TrashFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Could not move the selection to the Recycle Bin. {}",
+            self.source
+        )?;
+        if let Some(path) = &self.staged {
+            write!(f, " The item remains in {}.", path.display())?;
+        } else if self.check_recycle_bin {
+            f.write_str(" Check the Windows Recycle Bin before trying again.")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for TrashFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Final publication succeeded, even if NTFS metadata repair or empty stage cleanup failed.
+#[derive(Debug, Default)]
+pub struct RestoreOutcome {
+    pub metadata_error: Option<io::Error>,
+    pub cleanup_error: Option<io::Error>,
+}
+
+impl Dir {
+    pub fn prepare_trash(&self, name: &OsStr) -> io::Result<PreparedTrash> {
+        // If a name cannot be safely restored, do not recycle it under this backend.
+        validate_new_name(name).map_err(invalid_name)?;
+        self.0.check_recycle_support(name)?;
+        let stamp = self.0.inspect_batch_rename(name)?;
+        if stamp.reparse_tag.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This Windows reparse point cannot be recycled safely",
+            ));
+        }
+        Ok(PreparedTrash {
+            parent: self.pin()?,
+            display_folder: self.0.recycle_display_folder()?,
+            name: name.to_owned(),
+            stamp,
+            disk_usage: false,
+        })
+    }
+    /// Recycle the exact Disk Usage selection previously verified against the scan.
+    pub fn prepare_disk_usage_trash(path: &Path, expected: Stamp) -> io::Result<PreparedTrash> {
+        let path = xx_core::windows_path::resolve_folder_argument(path)?;
+        let (parent, name) = path.parent().zip(path.file_name()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot recycle a volume root",
+            )
+        })?;
+        let dir = Self(open_delete_parent(parent)?);
+        let mut prepared = dir.prepare_trash(name)?;
+        if dir.0.inspect_disk_usage_delete(name)? != expected || prepared.stamp.stamp != expected {
+            return Err(io::Error::other(
+                "The item changed since the scan. Rescan first.",
+            ));
+        }
+        prepared.disk_usage = true;
+        Ok(prepared)
+    }
+}
+
+impl Trash {
+    /// Recycle a prepared selection in order, stopping at the first failure.
+    /// Return every completed receipt for undo. There is no permanent-delete fallback.
+    pub fn put_batch(
+        &self,
+        originals: Vec<PreparedTrash>,
+    ) -> (Vec<TrashEntry>, Option<TrashFailure>) {
+        let mut completed = Vec::with_capacity(originals.len());
+        for original in originals {
+            match self.put(original) {
+                Ok(entry) => completed.push(entry),
+                Err(error) => return (completed, Some(error)),
+            }
+        }
+        (completed, None)
+    }
+
+    pub fn put(&self, original: PreparedTrash) -> Result<TrashEntry, TrashFailure> {
+        let unchanged = |source| TrashFailure {
+            source,
+            staged: None,
+            check_recycle_bin: false,
+        };
+        let parent = if original.disk_usage {
+            let parent = original
+                .parent
+                .open_with(open_delete_parent)
+                .map_err(unchanged)?;
+            let seen = parent
+                .0
+                .inspect_disk_usage_delete(&original.name)
+                .map_err(unchanged)?;
+            if seen != original.stamp.stamp {
+                return Err(unchanged(io::Error::other(
+                    "The item changed since the scan. Rescan first.",
+                )));
+            }
+            parent
+        } else {
+            original.parent.open().map_err(unchanged)?
+        };
+        let (stage_name, stage) = parent.0.create_recycle_stage(false).map_err(unchanged)?;
+        let stage = Dir(stage);
+        let pin = stage.pin().map_err(unchanged)?;
+        if let Err(error) = stage.0.check_recycle_support(&original.name) {
+            let _ = clean_stage(&parent, stage, &stage_name);
+            return Err(unchanged(error));
+        }
+        if let Err(error) = stage.0.rename_item_from(
+            &parent.0,
+            &original.name,
+            original.stamp,
+            &original.name,
+            true,
+        ) {
+            let _ = clean_stage(&parent, stage, &stage_name);
+            return Err(unchanged(error));
+        }
+        let handoff = (|| {
+            let staged = stage.0.inspect_batch_rename(&original.name)?;
+            preserved(original.stamp, staged, false)?;
+            // The stage basename and its parent preserve the original path even if
+            // the process stops before the Shell can create its session receipt.
+            parent.flush_namespace()?;
+            stage.flush_namespace()?;
+            stage.0.recycle_staged(&original.name, staged)
+        })();
+        match handoff {
+            Ok(recycled) => {
+                let _ = clean_stage(&parent, stage, &stage_name);
+                Ok(TrashEntry {
+                    original,
+                    recycled,
+                    restored_stage: None,
+                    restored: false,
+                })
+            }
+            Err(source) => match stage.0.inspect_batch_rename(&original.name) {
+                Ok(staged) if preserved(original.stamp, staged, false).is_ok() => {
+                    if publish(&parent, &stage, &original, staged).is_ok() {
+                        let _ = clean_stage(&parent, stage, &stage_name);
+                        Err(unchanged(source))
+                    } else {
+                        Err(TrashFailure {
+                            source,
+                            staged: Some(pin.path.join(&original.name)),
+                            check_recycle_bin: false,
+                        })
+                    }
+                }
+                _ => {
+                    // Never guess another Recycle Bin item by its name, and never
+                    // remove a nonempty stage.
+                    let _ = clean_stage(&parent, stage, &stage_name);
+                    Err(TrashFailure {
+                        source,
+                        staged: None,
+                        check_recycle_bin: true,
+                    })
+                }
+            },
+        }
+    }
+
+    /// Retry with the same record after resolving a destination collision. The
+    /// Recycle Bin's own dialog and overwrite rules are never used.
+    pub fn restore(&self, entry: &mut TrashEntry) -> io::Result<RestoreOutcome> {
+        self.restore_inner(entry, || Ok(()))
+    }
+
+    fn restore_inner(
+        &self,
+        entry: &mut TrashEntry,
+        before_publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<RestoreOutcome> {
+        if entry.restored {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "This recycle action was already undone",
+            ));
+        }
+        let original = &entry.original;
+        let parent = original.parent.open()?;
+        if parent
+            .0
+            .rename_name_occupied(&original.name, parent.name_case()?)?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "The original location is occupied",
+            ));
+        }
+        if entry.restored_stage.is_none() {
+            let (stage_name, stage) = parent.0.create_recycle_stage(true)?;
+            let stage = Dir(stage);
+            let pin = stage.pin()?;
+            let result = stage.0.pull_recycled(&entry.recycled, &original.name);
+            match stage.0.inspect_batch_rename(&original.name) {
+                Ok(current) => {
+                    // Keep the stage in the receipt even on a late Shell failure.
+                    // If it moved the item, only the checked original may publish.
+                    entry.restored_stage = Some(pin);
+                    preserved(original.stamp, current, false)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let _ = clean_stage(&parent, stage, &stage_name);
+                    return result.and(Err(error));
+                }
+                Err(error) => {
+                    entry.restored_stage = Some(pin);
+                    return result.and(Err(error));
+                }
+            }
+        }
+        let stage_pin = entry
+            .restored_stage
+            .as_ref()
+            .expect("stage saved before publication");
+        let stage = stage_pin.open()?;
+        let current = stage.0.inspect_batch_rename(&original.name)?;
+        preserved(original.stamp, current, false)?;
+        before_publish()?;
+        let metadata_error = publish(&parent, &stage, original, current)?;
+        entry.restored = true;
+        let stage_name = stage_pin
+            .path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| io::Error::other("Missing Windows restore stage name"))?;
+        let cleanup_error = clean_stage(&parent, stage, stage_name).err();
+        entry.restored_stage = None;
+        Ok(RestoreOutcome {
+            metadata_error,
+            cleanup_error,
+        })
+    }
+}
+
+fn publish(
+    parent: &Dir,
+    stage: &Dir,
+    original: &PreparedTrash,
+    current: RenameStamp,
+) -> io::Result<Option<io::Error>> {
+    parent
+        .0
+        .rename_item_from(&stage.0, &original.name, current, &original.name, true)?;
+    let metadata = (|| {
+        let seen = parent.0.inspect_batch_rename(&original.name)?;
+        preserved(original.stamp, seen, true)?;
+        if seen.stamp.created != original.stamp.stamp.created {
+            let repaired = parent.0.restore_rename_creation(
+                &original.name,
+                seen,
+                original.stamp.stamp.created,
+            )?;
+            preserved(original.stamp, repaired, false)?;
+        }
+        parent.flush_namespace()?;
+        Ok(())
+    })();
+    Ok(metadata.err())
+}
+
+/// Only unlink the same owned, empty stage. Removal never touches its descendants.
+fn clean_stage(parent: &Dir, stage: Dir, name: &str) -> io::Result<()> {
+    let stamp = stage.stamp()?;
+    drop(stage);
+    parent.0.remove_empty_stage(name, stamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn late_restore_collision_leaves_the_original_in_the_private_stage_for_retry() -> io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path();
+        let dir = Dir::open_absolute(path)?;
+        let name = "original.txt";
+        fs::write(path.join(name), b"original payload")?;
+        let mut entry = Trash
+            .put(dir.prepare_trash(OsStr::new(name))?)
+            .map_err(io::Error::other)?;
+        let error = Trash
+            .restore_inner(&mut entry, || fs::write(path.join(name), b"late arrival"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(path.join(name))?, b"late arrival");
+        assert!(entry.restored_stage.is_some());
+        fs::rename(path.join(name), path.join("preserved.txt"))?;
+        let outcome = Trash.restore(&mut entry)?;
+        assert!(
+            outcome.metadata_error.is_none() && outcome.cleanup_error.is_none(),
+            "{outcome:?}"
+        );
+        assert_eq!(fs::read(path.join(name))?, b"original payload");
+        assert_eq!(fs::read(path.join("preserved.txt"))?, b"late arrival");
+        assert_eq!(fs::read_dir(path)?.count(), 2);
+        Ok(())
+    }
+}

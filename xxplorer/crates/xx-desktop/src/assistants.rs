@@ -141,6 +141,25 @@ pub fn installed(_: &crate::apps::AppIndex, assistant: Assistant) -> bool {
     mac_bundle(assistant).is_some()
 }
 
+/// Not looked for on Windows yet.
+#[cfg(windows)]
+pub fn installed(_: &crate::apps::AppIndex, _: Assistant) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn open(
+    _: &crate::apps::AppIndex,
+    assistant: Assistant,
+    _: &Path,
+    _: Option<String>,
+) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{} isn't installed", assistant.name()),
+    ))
+}
+
 /// Start the app on `dir`.
 #[cfg(target_os = "linux")]
 pub fn open(
@@ -203,7 +222,7 @@ pub fn open(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

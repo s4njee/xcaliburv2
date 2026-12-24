@@ -2,9 +2,7 @@
 //! `~/.local/state/xxplorer/destinations`: one path a line, the last first. A name with a line
 //! break in it is not kept.
 
-use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How many are kept.
@@ -15,9 +13,9 @@ pub fn load(file: &Path) -> Vec<PathBuf> {
     let text = std::fs::read(file).unwrap_or_default();
     let mut out: Vec<PathBuf> = Vec::new();
     for line in text.split(|byte| *byte == b'\n') {
-        let path = Path::new(OsStr::from_bytes(line));
-        if path.is_absolute() && !out.iter().any(|kept| kept == path) {
-            out.push(path.to_owned());
+        let Some(path) = parse(line) else { continue };
+        if path.is_absolute() && !out.contains(&path) {
+            out.push(path);
         }
     }
     out.truncate(KEPT);
@@ -26,7 +24,7 @@ pub fn load(file: &Path) -> Vec<PathBuf> {
 
 /// Put `folder` first.
 pub fn remember(file: &Path, folder: &Path) -> io::Result<()> {
-    if folder.as_os_str().as_bytes().contains(&b'\n') {
+    if text(folder).is_none() {
         return Ok(());
     }
     let mut list = load(file);
@@ -51,18 +49,58 @@ fn save(file: &Path, list: &[PathBuf]) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut text = Vec::new();
-    for path in list {
-        text.extend_from_slice(path.as_os_str().as_bytes());
-        text.push(b'\n');
+    let mut out = Vec::new();
+    for line in list.iter().filter_map(|path| text(path)) {
+        out.extend_from_slice(&line);
+        out.push(b'\n');
     }
-    std::fs::write(file, text)
+    std::fs::write(file, out)
+}
+
+/// A folder's line: its bytes, or on Windows the tagged form that keeps any name.
+#[cfg(unix)]
+fn text(folder: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = folder.as_os_str().as_bytes();
+    (!bytes.contains(&b'\n')).then(|| bytes.to_vec())
+}
+
+#[cfg(unix)]
+fn parse(line: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+}
+
+#[cfg(windows)]
+fn text(folder: &Path) -> Option<Vec<u8>> {
+    let text = crate::windows_state::encode_path(folder).ok()?;
+    Some(text.into_bytes())
+}
+
+#[cfg(windows)]
+fn parse(line: &[u8]) -> Option<PathBuf> {
+    crate::windows_state::decode_path(std::str::from_utf8(line).ok()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(windows)]
+    fn folders_come_back_and_relative_ones_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state/destinations");
+        for name in [r"C:\a", r"\\server\share\b", r"C:\c", "relative"] {
+            remember(&file, Path::new(name)).unwrap();
+        }
+        assert_eq!(
+            load(&file),
+            [r"C:\c", r"\\server\share\b", r"C:\a"].map(PathBuf::from)
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_last_five_are_kept_the_last_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -80,7 +118,8 @@ mod tests {
         forget(&file, Path::new("/f")).unwrap();
         assert_eq!(load(&file), paths(&["/c", "/e", "/d", "/b"]));
         // Names that aren't UTF-8 come back as they were.
-        let odd = Path::new(OsStr::from_bytes(b"/od\xffd"));
+        let odd =
+            Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/od\xffd"));
         remember(&file, odd).unwrap();
         assert_eq!(load(&file)[0], odd);
     }

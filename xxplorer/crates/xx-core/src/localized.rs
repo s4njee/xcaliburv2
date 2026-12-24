@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// The name to show for a folder, if it isn't its real one. A few file lookups at most, and none on
 /// other disks and shares: they rarely have such folders, and asking a server takes long.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn folder_name(_: &Path) -> Option<String> {
     None
 }
@@ -33,7 +33,7 @@ pub fn folder_name(folder: &Path) -> Option<String> {
 /// [`folder_name`] for drawing: an answer is good for a few seconds, so it can be asked for with
 /// every frame.
 pub fn shown_folder_name(folder: &Path) -> Option<String> {
-    if cfg!(target_os = "linux") {
+    if !cfg!(target_os = "macos") {
         return None;
     }
     use std::collections::HashMap;

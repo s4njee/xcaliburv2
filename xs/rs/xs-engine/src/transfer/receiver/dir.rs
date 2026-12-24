@@ -2278,7 +2278,16 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             // The destination itself was made with no regard to its mode.
             None if parent_plus1 == 0 => (false, false, uid.is_none() && gid.is_none()),
             // Made by make_dir with mode | 0700 under the umask; its times changed as it filled.
-            None => (mode & 0o7000 == 0 && (mode | 0o700) & !ffi::current_umask() == mode, false, uid.is_none() && gid.is_none()),
+            // On Linux a folder that has the set-group-ID bit, or a default ACL, passes it on.
+            None => {
+                let passed_on = || {
+                    opts.perms
+                        && !cfg!(target_os = "macos")
+                        && !fs::metadata(&dir_path).is_ok_and(|now| now.mode() & 0o7777 == mode)
+                };
+                let as_made = mode & 0o7000 == 0 && (mode | 0o700) & !ffi::current_umask() == mode;
+                (as_made && !passed_on(), false, uid.is_none() && gid.is_none())
+            }
         };
         // -K: a directory kept as a symlink keeps the time its files left it, as rsync's does.
         let time_ok = time_ok || (opts.keep_dirlinks && fs::symlink_metadata(&dir_path).is_ok_and(|m| m.is_symlink()));

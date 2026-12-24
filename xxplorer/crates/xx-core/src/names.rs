@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -73,12 +74,22 @@ impl Rules {
         }
     }
 
+    /// Windows' own disks ignore case and keep accents apart. A folder can be made to tell case
+    /// apart, as WSL does (WIN-P02), which isn't looked up yet.
+    #[cfg(windows)]
+    pub fn of(_: &Path) -> Rules {
+        Rules {
+            case_sensitive: false,
+            form_sensitive: true,
+        }
+    }
+
     /// Two names are the same on this volume when their keys are equal. Capitals are folded a
     /// little further than some formats do ("ß" and "SS"), so equal keys mean "don't count on
     /// both fitting", never "the same file".
     pub fn key(self, name: &OsStr) -> Vec<u8> {
         let Some(text) = name.to_str() else {
-            return name.as_bytes().to_vec();
+            return name.as_encoded_bytes().to_vec();
         };
         let text = if self.form_sensitive {
             Cow::Borrowed(text)
@@ -119,7 +130,7 @@ impl Rules {
 /// How a name can come back from a volume it was written to: macOS may respell its accents.
 pub const STORED: Rules = Rules {
     case_sensitive: true,
-    form_sensitive: cfg!(target_os = "linux"),
+    form_sensitive: !cfg!(target_os = "macos"),
 };
 
 /// The widest idea of one name that any volume has.
@@ -153,7 +164,7 @@ pub fn on_disk(path: &Path) -> PathBuf {
     out
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn on_disk(path: &Path) -> PathBuf {
     path.to_owned()
 }
@@ -166,6 +177,14 @@ pub fn respelled(path: &Path) -> Option<PathBuf> {
     let name = stored_name(path)?;
     // See `on_disk` about hard links.
     (name != given && FOLDED.same(&name, given)).then(|| path.with_file_name(name))
+}
+
+/// The last part of `path` as its folder has it, if that isn't how `path` spells it: in another
+/// case, or by its short name.
+#[cfg(windows)]
+pub fn respelled(path: &Path) -> Option<PathBuf> {
+    let name = xx_winapi::names::on_disk(path).ok()?;
+    (name != path.file_name()?).then(|| path.with_file_name(name))
 }
 
 #[cfg(target_os = "linux")]
@@ -244,8 +263,12 @@ mod tests {
         assert!(same(MAC, "CAF\u{c9}", DECOMPOSED));
         assert!(same(MAC, "\u{3a3}", "\u{3c2}"), "the two small sigmas");
         // Not text: only the same bytes are the same name.
-        let (a, b) = (OsStr::from_bytes(b"A\xff"), OsStr::from_bytes(b"a\xff"));
-        assert!(MAC.same(a, a) && !MAC.same(a, b));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let (a, b) = (OsStr::from_bytes(b"A\xff"), OsStr::from_bytes(b"a\xff"));
+            assert!(MAC.same(a, a) && !MAC.same(a, b));
+        }
     }
 
     #[test]
@@ -265,6 +288,7 @@ mod tests {
         assert_eq!(composed("\u{fb01}"), "\u{fb01}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn missing_parts_keep_their_spelling() {
         let dir = tempfile::tempdir().unwrap();

@@ -7,7 +7,9 @@
 //! **Measured on macOS 26.6:** neither a thread nor a program started from a guarded thread
 //! inherits the guard. Worker threads take their own, and programs need [`pass_on`].
 //!
-//! Linux has no such files: there the guard only counts, so tests can check it.
+//! Linux has no such files: there the guard only counts, so tests can check it. Windows marks
+//! them, but its guard only counts so far as well: what reads by itself must ask [`local`] first
+//! (WIN-P06).
 
 use std::cell::Cell;
 use std::io;
@@ -166,14 +168,23 @@ pub fn is_online_only(path: &Path, meta: &std::fs::Metadata) -> bool {
             return true;
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS: OneDrive's
+        // placeholders have the last one.
+        if meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+            return true;
+        }
+    }
+    #[cfg(target_os = "linux")]
     let _ = meta;
     pretended(path)
 }
 
 /// Whether the file or folder at `path` (or what it links to) has no contents on this computer.
 pub fn online_only(path: &Path) -> bool {
-    if !cfg!(target_os = "macos") && !PRETENDING.load(Ordering::Acquire) {
+    if cfg!(target_os = "linux") && !PRETENDING.load(Ordering::Acquire) {
         return false;
     }
     // A link may lead through a folder that isn't here either.
@@ -196,7 +207,10 @@ pub fn local(path: &Path) -> io::Result<()> {
 /// Whether `error` means that the contents aren't here.
 pub fn is_refusal(error: &io::Error) -> bool {
     match error.raw_os_error() {
-        Some(code) => cfg!(target_os = "macos") && code == libc::EDEADLK,
+        #[cfg(target_os = "macos")]
+        Some(code) => code == libc::EDEADLK,
+        #[cfg(not(target_os = "macos"))]
+        Some(_) => false,
         None => error
             .get_ref()
             .is_some_and(|inner| inner.to_string() == ONLINE_ONLY),
@@ -547,7 +561,7 @@ mod tests {
         assert!(is_refusal(&error));
         drop(pretend);
         assert!(!online_only(&file));
-        assert!(!is_refusal(&io::Error::from_raw_os_error(libc::ENOENT)));
+        assert!(!is_refusal(&io::Error::from_raw_os_error(2)));
         assert!(!is_refusal(&io::Error::other("something else")));
     }
 

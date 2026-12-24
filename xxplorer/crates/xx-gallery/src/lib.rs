@@ -10,17 +10,28 @@
 //!   skipped everywhere, so no photo shows twice.
 //! - A cache keyed by (path, size, mtime) means only new or changed files are opened again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::io::{self, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::Mutex;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
 use std::time::UNIX_EPOCH;
 
 use jiff::tz::TimeZone;
+#[cfg(unix)]
 use xx_core::cloud;
+
+#[cfg(windows)]
+mod cache_windows;
 
 /// One photo or video.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,13 +57,34 @@ const VIDEOS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "mts", "m2ts", "wmv", "mpg", "mpeg",
 ];
 /// Containers `kamadak-exif` reads: JPEG, HEIF, PNG, WebP and TIFF-based raws.
+#[cfg(unix)]
 const EXIF: &[&str] = &[
     "jpg", "jpeg", "jpe", "heic", "heif", "avif", "png", "webp", "tif", "tiff", "dng", "nef",
     "cr2", "arw", "pef", "srw",
 ];
 
 fn extension(path: &Path) -> Option<String> {
-    Some(path.extension()?.to_str()?.to_ascii_lowercase())
+    #[cfg(unix)]
+    {
+        Some(path.extension()?.to_str()?.to_ascii_lowercase())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        // Classify a verbatim legacy name even if it ends in a dot or space.
+        // Only inspect the suffix. Keep every unit of the actual path unchanged.
+        let name: Vec<_> = path.file_name()?.encode_wide().collect();
+        let end = name.iter().rposition(|unit| !matches!(unit, 32 | 46))? + 1;
+        let dot = name[..end].iter().rposition(|&unit| unit == 46)?;
+        if dot == 0 {
+            return None;
+        }
+        Some(
+            String::from_utf16(&name[dot + 1..end])
+                .ok()?
+                .to_ascii_lowercase(),
+        )
+    }
 }
 
 /// `Some(false)` for a photo, `Some(true)` for a video, by extension.
@@ -135,6 +167,7 @@ fn parse_offset(text: &str) -> Option<jiff::tz::Offset> {
 }
 
 /// A photo's date taken from its EXIF, if it has one and is on this computer.
+#[cfg(unix)]
 pub fn exif_taken(path: &Path, tz: &TimeZone) -> Option<i64> {
     let _local = cloud::no_downloads();
     cloud::local(path).ok()?;
@@ -179,8 +212,10 @@ pub struct Cache {
     map: HashMap<PathBuf, Cached>,
 }
 
+#[cfg(unix)]
 const MAGIC: &[u8] = b"xxgallery1\n";
 
+#[cfg(unix)]
 impl Cache {
     /// Read `file`; a missing or damaged one is an empty cache.
     pub fn load(file: &Path) -> Self {
@@ -247,7 +282,9 @@ impl Cache {
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         std::fs::rename(&tmp, file)
     }
+}
 
+impl Cache {
     /// The cached items under `roots` (shown at once, before a scan confirms them), newest
     /// first.
     pub fn items(&self, roots: &[PathBuf]) -> Vec<Item> {
@@ -286,6 +323,7 @@ pub fn sort(items: &mut [Item]) {
 }
 
 /// The default cache file: `$XDG_CACHE_HOME/xxplorer/gallery.idx`.
+#[cfg(unix)]
 pub fn default_cache() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -303,6 +341,7 @@ pub fn default_cache() -> PathBuf {
 }
 
 /// `roots` without any inside another (that one's walk covers it), in their order.
+#[cfg(unix)]
 fn outermost(roots: &[PathBuf]) -> Vec<PathBuf> {
     roots
         .iter()
@@ -322,6 +361,7 @@ fn outermost(roots: &[PathBuf]) -> Vec<PathBuf> {
         })
 }
 
+#[cfg(unix)]
 fn seconds(time: std::io::Result<std::time::SystemTime>) -> i64 {
     time.ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -332,6 +372,7 @@ fn seconds(time: std::io::Result<std::time::SystemTime>) -> i64 {
 /// doesn't know at this size and time. Nothing is downloaded: online-only photos go by their
 /// file's date, and online-only folders are skipped. `progress` gets the running count now and
 /// then.
+#[cfg(unix)]
 pub fn scan(
     roots: &[PathBuf],
     cache: &Cache,
@@ -491,5 +532,5 @@ pub fn months(items: &[Item], shown: &[usize], tz: &TimeZone) -> Vec<Month> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -181,6 +181,33 @@ fn the_cache_round_trips_and_spares_unchanged_files() {
 }
 
 #[test]
+fn linux_gallery_index_retains_the_v1_raw_byte_layout() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("gallery.idx");
+    let raw = b"/photos/xxp:\xff.jpg";
+    let legacy = Item {
+        path: std::ffi::OsString::from_vec(raw.to_vec()).into(),
+        taken: 41,
+        size: 12,
+        mtime: 29,
+        video: false,
+        dated: true,
+        online_only: false,
+    };
+    Cache::save(&file, std::slice::from_ref(&legacy))?;
+    let mut bytes = b"xxgallery1\n".to_vec();
+    bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(raw);
+    bytes.extend_from_slice(&12u64.to_le_bytes());
+    bytes.extend_from_slice(&29i64.to_le_bytes());
+    bytes.extend_from_slice(&41i64.to_le_bytes());
+    bytes.push(1);
+    assert_eq!(std::fs::read(&file)?, bytes);
+    assert_eq!(Cache::load(&file).items(&["/photos".into()]), [legacy]);
+    Ok(())
+}
+
+#[test]
 fn nested_roots_are_walked_once() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Pictures");

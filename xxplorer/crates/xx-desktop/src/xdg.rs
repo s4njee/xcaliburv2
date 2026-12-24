@@ -5,6 +5,9 @@ use std::path::PathBuf;
 pub use xx_core::paths::{cache_home, config_home, data_home, home, state_home};
 
 fn split(var: &str, default: &str) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return Vec::new();
+    }
     std::env::var(var)
         .ok()
         .filter(|v| !v.is_empty())

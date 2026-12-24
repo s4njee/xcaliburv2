@@ -1,4 +1,5 @@
 //! The scan cache round-trips a scan, is keyed by its root, and survives a damaged file.
+#![cfg(unix)]
 
 use std::path::Path;
 use std::sync::Arc;

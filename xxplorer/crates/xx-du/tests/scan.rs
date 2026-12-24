@@ -1,4 +1,5 @@
 //! The scanner against real temporary trees and against injected faults (plan-ncdu.md §3.7).
+#![cfg(unix)]
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
