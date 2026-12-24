@@ -64,8 +64,8 @@ $ cat > sizes.py <<'END'
 >     print(total, path)
 > END
 $ xdu -o - project | python3 sizes.py
-12288 /work/project
-8192 /work/project/src
+... /work/project
+... /work/project/src
 ```
 
 ## What you need to know

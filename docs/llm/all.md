@@ -325,7 +325,7 @@ The archive comes first, then the files. The name's ending picks the format:
 
 ```console
 $ xc create backup.tar.zst project
-$ xc list backup.tar.zst
+$ xc list backup.tar.zst | sort
 project/
 project/README.md
 project/src/
@@ -341,11 +341,14 @@ README.md
 src
 ```
 
+`xc list` prints members in the order in which they are stored, which is the order of the disk, not of
+their names. So sort before you compare.
+
 Take some members, or search in an archive without extracting it:
 
 ```console
 $ xc extract backup.tar.zst project/src -C part
-$ xc list backup.tar.zst --glob '**/*.rs'
+$ xc list backup.tar.zst --glob '**/*.rs' | sort
 project/src/lib.rs
 project/src/main.rs
 $ xc grep small backup.tar.zst
@@ -544,8 +547,8 @@ $ cat > sizes.py <<'END'
 >     print(total, path)
 > END
 $ xdu -o - project | python3 sizes.py
-12288 /work/project
-8192 /work/project/src
+... /work/project
+... /work/project/src
 ```
 
 ## What you need to know
@@ -873,6 +876,7 @@ $ xs -ani --delete project/ copy/
 *deleting   old.txt
 ...
 would transfer 0 files (0B), delete 1
+...
 $ xs -ai --delete --trash project/ copy/
 *deleting   old.txt
 ...
