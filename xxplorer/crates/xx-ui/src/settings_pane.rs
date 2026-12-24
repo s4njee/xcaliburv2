@@ -2165,6 +2165,14 @@ const KEYWORDS: &[(&str, &str)] = &[
         "diagnostics bug log warnings crash version save",
     ),
     ("Reset", "defaults restore factory backup"),
+    (
+        pick("Trash limits", ""),
+        "ktrashrc days old size percent delete automatically",
+    ),
+    (
+        pick("Default file manager", ""),
+        "open folders other apps show in folder mimeapps",
+    ),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
 
@@ -2354,6 +2362,11 @@ pub struct SettingsPane {
     dolphin: Option<Result<xx_desktop::dolphin::Report, String>>,
     #[cfg(target_os = "linux")]
     importing: bool,
+    /// Dolphin's Trash limits as they were when the pane opened (S9).
+    #[cfg(target_os = "linux")]
+    trash_limits: Vec<String>,
+    #[cfg(target_os = "linux")]
+    default_app: Entity<crate::default_app::DefaultApp>,
     _subs: Vec<Subscription>,
 }
 
@@ -2870,6 +2883,10 @@ impl SettingsPane {
             dolphin: None,
             #[cfg(target_os = "linux")]
             importing: false,
+            #[cfg(target_os = "linux")]
+            trash_limits: crate::trash_limits::lines(),
+            #[cfg(target_os = "linux")]
+            default_app: cx.new(crate::default_app::DefaultApp::new),
             _subs: subs,
         }
     }
@@ -3998,6 +4015,30 @@ impl SettingsPane {
                 )
                 .description("Each dialog's \u{201c}Don't ask again\u{201d} turns its switch off. Undo works either way."),
             )
+            .when(cfg!(target_os = "linux"), |form| {
+                #[cfg(target_os = "linux")]
+                let lines = self.trash_limits.clone();
+                #[cfg(not(target_os = "linux"))]
+                let lines = Vec::<String>::new();
+                let none = lines.is_empty();
+                form.row(
+                    Row::new(
+                        pick("Trash limits", ""),
+                        div()
+                            .debug_selector(|| "settings-trash-limits".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .whitespace_normal()
+                            .when(none, |d| d.child("None"))
+                            .children(lines),
+                    )
+                    .description(pick(
+                        "Set in Dolphin, under Configure \u{25b8} Trash. xxplorer follows them: it deletes items past a limit for good when it starts and after you trash something. It never makes room by deleting something trashed in the last day.",
+                        "",
+                    )),
+                )
+            })
     }
 
     fn render_previews(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5489,6 +5530,13 @@ impl SettingsPane {
             )
             .when(cfg!(target_os = "linux"), |form| {
                 #[cfg(target_os = "linux")]
+                let control = self.default_app.clone();
+                #[cfg(not(target_os = "linux"))]
+                let control = div();
+                form.row(Row::new(pick("Default file manager", ""), control))
+            })
+            .when(cfg!(target_os = "linux"), |form| {
+                #[cfg(target_os = "linux")]
                 let control = self.render_dolphin(p, cx);
                 #[cfg(not(target_os = "linux"))]
                 let control = div().into_any_element();
@@ -6084,7 +6132,8 @@ mod tests {
             found(&search_words(""), &["anything"]),
             "no words, every row"
         );
-        for (label, _) in KEYWORDS {
+        // Rows only Linux has are nameless on a Mac.
+        for (label, _) in KEYWORDS.iter().filter(|(label, _)| !label.is_empty()) {
             assert!(
                 KEYWORDS.iter().filter(|(l, _)| l == label).count() == 1,
                 "{label} is listed once"

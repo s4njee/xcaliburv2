@@ -16019,6 +16019,7 @@ dependencies = [
  "url",
  "xx-core",
  "xx-du",
+ "xx-ops",
  "xx-sys",
  "xx-thumb",
  "xx-ui",

@@ -1,5 +1,6 @@
 //! Window-independent operation progress and recovery. Worker threads own file I/O.
 
+pub(crate) mod admin;
 mod after;
 mod cloud_fetch;
 mod compare;
@@ -624,6 +625,8 @@ pub(crate) enum CardOperation {
     Flash,
     /// A drive saved as an image (IMG-I5).
     SaveDrive,
+    /// A refused operation tried again as administrator (PLAN-ADMIN).
+    Admin,
     /// Items moved to the Trash, or deleted for good (DU-JOBS).
     Remove {
         trash: bool,
@@ -812,6 +815,8 @@ enum Work {
     DiskImage(Box<xx_sys::images::Create>),
     Flash(Box<FlashRequest>),
     SaveDrive(Box<crate::imager::save::SaveRequest>),
+    /// And where to say that all of it was done.
+    Admin(Box<admin::Again>, async_channel::Sender<bool>),
     /// And where to send what it did.
     Remove(Box<RemoveRequest>, async_channel::Sender<xx_ops::Removed>),
     Attributes {
@@ -1144,6 +1149,7 @@ impl Operations {
             | CardOperation::DiskImage
             | CardOperation::Remove { .. }
             | CardOperation::SaveDrive
+            | CardOperation::Admin
             | CardOperation::Flash => return,
             CardOperation::Attributes => Work::ExistingAttributes {
                 journal,
@@ -1992,6 +1998,7 @@ impl Operations {
                             card.operation,
                             CardOperation::Flash
                                 | CardOperation::SaveDrive
+                                | CardOperation::Admin
                                 | CardOperation::Remove { .. }
                         ) =>
                     {
@@ -2032,6 +2039,7 @@ impl Operations {
                                     | CardOperation::DiskImage
                                     | CardOperation::Remove { .. }
                                     | CardOperation::SaveDrive
+                                    | CardOperation::Admin
                                     | CardOperation::Flash => unreachable!(),
                                 },
                                 if count == 1 { "item" } else { "items" },
@@ -2387,6 +2395,7 @@ impl CardOperation {
             Self::DiskImage => "Making disk image",
             Self::Flash => "Writing to a drive",
             Self::SaveDrive => "Saving a drive",
+            Self::Admin => "Working as administrator",
             Self::Remove { trash: true } => "Moving to the Trash",
             Self::Remove { trash: false } => "Deleting",
         }
@@ -2592,6 +2601,7 @@ fn run(
         Work::Xs(_) => unreachable!("run above"),
         Work::Refused(why) => anyhow::bail!(why),
         Work::Remove(request, done) => return remove::run(*request, done, root, control, tx),
+        Work::Admin(again, done) => return admin::run(&again, &done, control, tx),
         Work::Flash(request) => {
             return crate::imager::run(*request, control, |text, fraction| {
                 let _ = tx.try_send(Message::Status(text, fraction));
@@ -2871,11 +2881,7 @@ fn open_now(path: &Path) -> bool {
 
 /// Whether a job error is about permissions (the card then offers Why?, the doctor).
 fn refused(error: &JobError) -> bool {
-    error
-        .error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
-        .any(xx_core::access::is_permission_error)
+    admin::refused(&error.error)
 }
 
 /// What the doctor checks for a failed item, most likely cause first: writing where it goes,
@@ -3217,13 +3223,15 @@ impl Render for Operations {
                                     } else {
                                         progress
                                     }))
-                                    .child(button(
-                                        0,
-                                        if is_paused { "Continue" } else { "Pause" },
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_paused(id, !is_paused, cx)
-                                        }),
-                                    ))
+                                    .when(!matches!(card.operation, CardOperation::Admin), |d| {
+                                        d.child(button(
+                                            0,
+                                            if is_paused { "Continue" } else { "Pause" },
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_paused(id, !is_paused, cx)
+                                            }),
+                                        ))
+                                    })
                                     .child(button(1, "Cancel", move |_, _, _| control.cancel()));
                                 (
                                     if is_paused {
@@ -3286,6 +3294,19 @@ impl Render for Operations {
                                             ))
                                         })
                                     })
+                                    .when(
+                                        admin::Again::of(card.operation, errors).is_some()
+                                            && admin::available(),
+                                        |d| {
+                                            d.child(button(
+                                                10,
+                                                "Try as Administrator",
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.card_as_admin(id, cx)
+                                                }),
+                                            ))
+                                        },
+                                    )
                                     .when_some(
                                         first.filter(|err| {
                                             !err.conflict

@@ -281,7 +281,7 @@ impl AppIndex {
         self.apps.get(id)
     }
 
-    fn usable(&self, id: &str) -> Option<&DesktopEntry> {
+    pub fn usable(&self, id: &str) -> Option<&DesktopEntry> {
         self.apps
             .get(id)
             .filter(|e| !e.hidden && e.exec.is_some())
@@ -683,5 +683,69 @@ mod set_default_tests {
             user_default_file(dir.path(), &desks, "image/png"),
             dir.path().join("mimeapps.list")
         );
+    }
+}
+
+/// xxplorer's desktop entry.
+pub const XXPLORER_DESKTOP_ID: &str = "dev.xxplorer.Xxplorer.desktop";
+/// What the default file manager opens: folders, and `smb:` and `nfs:` links. The same as
+/// `scripts/install-local.sh --default`.
+pub const FILE_MANAGER_TYPES: [&str; 3] = [
+    crate::mime::DIRECTORY,
+    "x-scheme-handler/smb",
+    "x-scheme-handler/nfs",
+];
+
+/// Make xxplorer the user's default file manager (S38). Other apps then open folders with it.
+pub fn make_default_file_manager() -> std::io::Result<()> {
+    make_default_file_manager_in(&crate::xdg::config_home(), &crate::xdg::current_desktops())
+}
+
+fn make_default_file_manager_in(config: &Path, desktops: &[String]) -> std::io::Result<()> {
+    for mime in FILE_MANAGER_TYPES {
+        let list = user_default_file(config, desktops, mime);
+        set_default_app(&list, mime, XXPLORER_DESKTOP_ID)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod file_manager_tests {
+    use super::*;
+
+    #[test]
+    fn xxplorer_becomes_the_default_for_folders_and_shares_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("mimeapps.list");
+        let kde = dir.path().join("kde-mimeapps.list");
+        std::fs::write(
+            &plain,
+            "# mine\n[Default Applications]\ntext/plain=kate.desktop;\n",
+        )
+        .unwrap();
+        // The desktop's own list wins over the plain one, so that is where folders go.
+        std::fs::write(
+            &kde,
+            "[Default Applications]\ninode/directory=org.kde.dolphin.desktop;\n",
+        )
+        .unwrap();
+        make_default_file_manager_in(dir.path(), &["kde".into()]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&kde).unwrap(),
+            "[Default Applications]\ninode/directory=dev.xxplorer.Xxplorer.desktop;\n"
+        );
+        let text = std::fs::read_to_string(&plain).unwrap();
+        assert!(
+            text.starts_with("# mine\n[Default Applications]\n"),
+            "{text}"
+        );
+        for line in [
+            "text/plain=kate.desktop;",
+            "x-scheme-handler/smb=dev.xxplorer.Xxplorer.desktop;",
+            "x-scheme-handler/nfs=dev.xxplorer.Xxplorer.desktop;",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+        assert!(!text.contains("inode/directory"), "{text}");
     }
 }

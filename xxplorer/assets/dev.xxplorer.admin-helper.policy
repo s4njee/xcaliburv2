@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- xxplorer's administrator helper (PLAN-ADMIN): a refused file operation tried again as root.
+     Installed by scripts/install-admin-helper.sh. It asks for the password every time
+     (auth_admin, not auth_admin_keep): it can change any file, so a password given for one
+     change must not let another program make the next. -->
+<policyconfig>
+  <vendor>xxplorer</vendor>
+  <action id="dev.xxplorer.admin-helper">
+    <description>Change files as administrator</description>
+    <message>Authentication is required to change files as administrator</message>
+    <icon_name>system-file-manager</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/xxplorer/xxplorer-admin-helper</annotate>
+  </action>
+</policyconfig>
