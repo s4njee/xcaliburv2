@@ -106,6 +106,7 @@ jobs:
             'assign letter=V') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+          $env:XXPLORER_TEST_EJECT_IMAGE = $image
           cargo test --locked -p xx-sys --test windows_eject -- --ignored
       - name: Network
         if: success() || failure()

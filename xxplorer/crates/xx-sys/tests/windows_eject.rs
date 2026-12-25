@@ -5,8 +5,9 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use xx_sys::mounts::{Volume, current_volumes};
+use xx_sys::mounts::{Volume, current_volumes, wait_for_change};
 
 fn volume(root: &str) -> Option<Volume> {
     (current_volumes().into_iter())
@@ -69,4 +70,33 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
 
     xx_sys::drives::eject(&block, Some(first.as_ref())).unwrap();
     assert!(volume(first).is_none() && volume(second).is_none());
+
+    // Plugged in again, it is noticed soon and has its letters.
+    let Ok(image) = std::env::var("XXPLORER_TEST_EJECT_IMAGE") else {
+        return;
+    };
+    let script = tempfile::NamedTempFile::new().unwrap();
+    let lines = format!("select vdisk file=\"{image}\"\r\nattach vdisk\r\n");
+    std::fs::write(script.path(), lines).unwrap();
+    let waiting = std::thread::spawn(|| {
+        let noticed = wait_for_change(Duration::from_secs(60));
+        (noticed, Instant::now())
+    });
+    let attached = Command::new("diskpart")
+        .arg("/s")
+        .arg(script.path())
+        .output()
+        .unwrap();
+    let there = Instant::now();
+    assert!(attached.status.success(), "{attached:?}");
+    let (noticed, when) = waiting.join().unwrap();
+    let late = when.saturating_duration_since(there);
+    println!("the drive was noticed {late:?} after it was attached");
+    assert!(noticed && late < Duration::from_secs(2), "{late:?}");
+    let again = Instant::now();
+    while volume(first).is_none() || volume(second).is_none() {
+        assert!(again.elapsed() < Duration::from_secs(2), "its letters");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(volume(first).unwrap().name(), "Other name");
 }
