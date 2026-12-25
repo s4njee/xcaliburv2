@@ -227,7 +227,14 @@ mod tests {
         place.publish(crash).unwrap_err();
         // Another program is still at it.
         let note = File::open(place.stage().join(NOTE)).unwrap();
-        flock(&note, FlockOperation::NonBlockingLockExclusive).unwrap();
+        // Another test starting a program can hold a copy of the note's lock for a moment.
+        let locked = (0..200).any(|_| {
+            flock(&note, FlockOperation::NonBlockingLockExclusive).is_ok() || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(locked);
         assert_eq!(place.finish(), 0);
         drop(note);
         // An empty file from some other day.

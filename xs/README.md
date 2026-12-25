@@ -92,6 +92,8 @@ root. They check that xs still talks to hosts that have not been upgraded.
 - **[Commands](docs/commands.md)**: how to copy, mirror, back up, move, undo and more, with examples
 - **[Features](docs/features.md)**: what xs does today and what is planned, by topic
 - **[Architecture](ARCHITECTURE.md)**: how the Rust engine moves a tree, what each file costs, and why
+- **[Differences from rsync](docs/differences.md)**: where the same command does something else
+- **[The wire protocol](docs/protocol.md)**: what two copies of xs say to each other
 - **[Transports](docs/transports.md)** and **[cryptography](docs/crypto.md)**: what protects a transfer
 - **[Folders for media players](docs/media-source.md)**: `xs-helper serve`
 - **[The engine as a library](rs/README.md#xs-engine-as-a-library)**: running transfers in-process
