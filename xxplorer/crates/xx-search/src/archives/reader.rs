@@ -1,10 +1,8 @@
 //! Reading archives' headers with libarchive.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fs::File;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -34,10 +32,49 @@ impl Probe for Unknown {
 
 /// The member's path without `.`, `..` or a leading `/`.
 fn plain(stored: &[u8]) -> PathBuf {
-    Path::new(OsStr::from_bytes(stored))
+    #[cfg(unix)]
+    let stored = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(stored))
+    };
+    // The reader gives UTF-8 there.
+    #[cfg(windows)]
+    let stored = String::from_utf8_lossy(stored);
+    #[cfg(windows)]
+    let stored = Path::new(&*stored);
+    stored
         .components()
         .filter(|part| matches!(part, Component::Normal(_)))
         .collect()
+}
+
+/// Open the file at `path` for reading: no link, and not a pipe that took the file's place, which
+/// would block.
+#[cfg(unix)]
+fn open(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    Ok(rustix::fs::open(path, flags, Mode::empty())?.into())
+}
+
+#[cfg(windows)]
+fn open(path: &Path) -> io::Result<File> {
+    if path.symlink_metadata()?.is_symlink() {
+        return Err(io::Error::other("It is a link"));
+    }
+    File::open(path)
+}
+
+#[cfg(unix)]
+fn read(file: &File, options: &OpenOptions) -> Result<Reader, Error> {
+    use std::os::fd::AsRawFd;
+    Reader::open_fd(file.as_raw_fd(), options)
+}
+
+#[cfg(windows)]
+fn read(file: &File, options: &OpenOptions) -> Result<Reader, Error> {
+    let file = file.try_clone();
+    Reader::open_file(file.map_err(|e| Error::Corrupt(e.to_string()))?, options)
 }
 
 /// What in the archive at `path` matches. `Err` if it couldn't all be read. A file that is no
@@ -50,17 +87,12 @@ pub(crate) fn look(
     cancel: &AtomicBool,
 ) -> Result<Option<Inside>, Error> {
     let _local = xx_core::cloud::no_downloads();
-    // No link, and not a pipe that took the file's place, which would block.
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let unreadable = |error: std::io::Error| Error::Corrupt(error.to_string());
-    let file = rustix::fs::open(path, flags, Mode::empty())
-        .map(File::from)
-        .map_err(|error| unreadable(error.into()))?;
+    let unreadable = |error: io::Error| Error::Corrupt(error.to_string());
+    let file = open(path).map_err(unreadable)?;
     if !file.metadata().map_err(unreadable)?.is_file() {
         return Ok(None);
     }
-    let open = OpenOptions {
+    let as_asked = OpenOptions {
         password: None,
         zip_charset: archives.zip_charset.clone(),
     };
@@ -69,7 +101,7 @@ pub(crate) fn look(
     let mut folders = HashSet::<PathBuf>::new();
     let mut unpacked = 0u64;
     let mut buffer = vec![0u8; 256 * 1024];
-    let mut reader = match Reader::open_fd(file.as_raw_fd(), &open) {
+    let mut reader = match read(&file, &as_asked) {
         Ok(reader) => reader,
         Err(Error::NotAnArchive(_)) => return Ok(None),
         Err(error) => return Err(error),
@@ -104,9 +136,9 @@ pub(crate) fn look(
         for (inner, is_dir) in looked {
             let passed_over = inner.iter().any(|name| {
                 // What Macs keep about the other members is no file of the user's.
-                name.as_bytes().starts_with(b"._")
+                name.as_encoded_bytes().starts_with(b"._")
                     || name == "__MACOSX"
-                    || !options.hidden && name.as_bytes().starts_with(b".")
+                    || !options.hidden && name.as_encoded_bytes().starts_with(b".")
                     || options.exclude.matches(name)
             });
             let whole = path.join(inner);

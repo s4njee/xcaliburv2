@@ -1052,7 +1052,12 @@ fn extract_external(
     };
     let Some(tool) = xx_archive::external::Tool::for_archive(&archive) else {
         return Err(xx_archive::Error::Unsupported(format!(
-            "{reason}. Install 7-Zip (the 7zip package) to extract it"
+            "{reason}. Install 7-Zip{} to extract it",
+            if cfg!(target_os = "linux") {
+                " (the 7zip package)"
+            } else {
+                ""
+            }
         ))
         .into());
     };
