@@ -21,7 +21,7 @@ impl Drop for Item {
 }
 
 /// `paths`, spelled as people do (`C:\…`, `\\server\…`), as Explorer would offer them.
-fn data(paths: &[impl AsRef<Path>]) -> windows::core::Result<IDataObject> {
+pub(crate) fn data(paths: &[impl AsRef<Path>]) -> windows::core::Result<IDataObject> {
     let mut items = Vec::new();
     for path in paths {
         let path: Vec<u16> = path.as_ref().as_os_str().encode_wide().chain([0]).collect();

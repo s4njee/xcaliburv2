@@ -331,7 +331,7 @@ impl Drop for Sta {
     }
 }
 
-fn pump() -> io::Result<()> {
+pub(crate) fn pump() -> io::Result<()> {
     let mut message = MSG::default();
     // SAFETY: the writable MSG and this STA's message queue stay live through dispatch.
     unsafe {

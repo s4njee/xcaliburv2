@@ -634,7 +634,8 @@ impl PropertiesView {
             .filter(|app| seen.insert(app.id.clone()))
             .map(|app| OptionItem::new(app.id, app.name))
             .collect();
-        if options.is_empty() {
+        // Windows lets nobody but its own Settings choose the default.
+        if options.is_empty() || cfg!(windows) {
             return;
         }
         let select = cx.new(|_| Select::new("Open with", options, default.clone()));
@@ -668,7 +669,6 @@ impl PropertiesView {
                 .variant(Variant::Outline)
                 .disabled(self.saving || !differs),
         ];
-        // Windows lets nobody but its own Settings choose the default.
         #[cfg(windows)]
         {
             let _ = (differs, cx);

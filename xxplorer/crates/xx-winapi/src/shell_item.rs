@@ -104,7 +104,7 @@ pub fn show(path: &Path, properties: bool) -> io::Result<()> {
 
 /// `path` as the Shell takes it, on a drive or a share. Names it would read as another item's (a dot
 /// or space at the end) are refused.
-fn ordinary(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn ordinary(path: &Path) -> io::Result<PathBuf> {
     let refused = || io::Error::new(io::ErrorKind::Unsupported, "Windows can't open this name");
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
@@ -254,7 +254,7 @@ pub fn choose_app(path: &Path) -> io::Result<()> {
     .map_err(|_| io::Error::other("Windows Shell worker panicked"))?
 }
 
-fn checked(status: i32) -> io::Result<()> {
+pub(crate) fn checked(status: i32) -> io::Result<()> {
     if status < 0 {
         let code = status as u32;
         if code >> 16 == 0x8007 {
