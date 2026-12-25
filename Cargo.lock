@@ -14848,6 +14848,12 @@ dependencies = [
 [[package]]
 name = "xb-proto"
 version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "xb-store"
@@ -16364,6 +16370,7 @@ dependencies = [
  "xb-core",
  "xb-format",
  "xb-fuse",
+ "xb-proto",
  "xc-core",
  "zstd 0.13.6",
 ]
@@ -16381,7 +16388,16 @@ dependencies = [
 name = "xxbackupd"
 version = "0.0.1"
 dependencies = [
+ "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
  "xb-core",
+ "xb-format",
  "xb-proto",
 ]
 

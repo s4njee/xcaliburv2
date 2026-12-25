@@ -318,6 +318,56 @@ pub struct Key {
     pub command: KeyCommand,
 }
 
+#[derive(Args)]
+pub struct Daemon {
+    /// Speak to the daemon of the whole computer, not to that of this user
+    #[arg(long)]
+    pub system: bool,
+    #[command(subcommand)]
+    pub command: DaemonCommand,
+}
+
+#[derive(Subcommand)]
+pub enum DaemonCommand {
+    /// Show whether the daemon runs and what it does
+    Status,
+    /// List the repositories that the daemon knows
+    Repositories,
+    /// Save the repository of --repo and its password options under NAME
+    Add {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Forget a repository. Nothing in it changes
+    Remove {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Start a backup that goes on without this command
+    Backup {
+        /// The name of a repository that the daemon knows
+        #[arg(value_name = "REPOSITORY")]
+        repository: String,
+        #[arg(value_name = "PATH", required = true, value_hint = ValueHint::AnyPath)]
+        paths: Vec<PathBuf>,
+        /// Show what the backup does until it ends
+        #[arg(long)]
+        follow: bool,
+    },
+    /// List the jobs that run and the last that ended
+    Jobs,
+    /// Show what jobs do. With JOB until that one ends
+    Watch {
+        #[arg(value_name = "JOB")]
+        job: Option<u64>,
+    },
+    /// Stop a job. A backup goes on from there the next time
+    Cancel {
+        #[arg(value_name = "JOB")]
+        job: u64,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum KeyCommand {
     /// List the keys that open the repository
@@ -761,7 +811,6 @@ const STUBS: &[(&str, &str)] = &[
         "Create a revised snapshot with selected paths removed",
     ),
     ("drill", "Run a verification restore"),
-    ("daemon", "Control the backup daemon"),
     ("plan", "Validate, import, export or compare backup plans"),
 ];
 
@@ -829,6 +878,9 @@ pub fn command() -> Command {
         .subcommand(Stats::augment_args(Command::new("stats").about(
             "Show what snapshots take, save and add",
         )))
+        .subcommand(Daemon::augment_args(
+            Command::new("daemon").about("Run backups in the background with xxbackupd"),
+        ))
         .subcommand(Unlock::augment_args(Command::new("unlock").about(
             "Remove stale repository locks",
         )))

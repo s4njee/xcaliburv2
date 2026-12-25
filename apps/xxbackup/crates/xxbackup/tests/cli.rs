@@ -36,7 +36,6 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "replicate",
         "rewrite",
         "drill",
-        "daemon",
         "plan",
     ] {
         let line = help
@@ -50,6 +49,7 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
     }
     for name in [
         "init",
+        "daemon",
         "backup",
         "export",
         "import-tar",

@@ -1,0 +1,401 @@
+//! The real daemon, with a client on its socket (DMN-1, DMN-2).
+
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+use xb_core::job::Secret;
+use xb_format::snapshot::Compression;
+use xb_proto::{
+    Call, Client, Error, FailureKind, Job, Line, Push, Repository, State, Status, read_line,
+};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+struct Daemon {
+    child: Child,
+    root: PathBuf,
+}
+
+fn command(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxbackupd"));
+    command
+        .arg("--config")
+        .arg(root.join("config"))
+        .arg("--socket")
+        .arg(root.join("run/daemon.sock"))
+        .env_remove("NOTIFY_SOCKET")
+        .env_remove("WATCHDOG_USEC")
+        .stdin(Stdio::null());
+    command
+}
+
+impl Daemon {
+    fn start(root: &Path) -> Self {
+        Self::with(root, &mut command(root))
+    }
+
+    fn with(root: &Path, command: &mut Command) -> Self {
+        let daemon = Self {
+            child: command.spawn().unwrap(),
+            root: root.into(),
+        };
+        let started = Instant::now();
+        while UnixStream::connect(root.join("run/daemon.sock")).is_err() {
+            assert!(started.elapsed() < PATIENCE, "the daemon does not listen");
+            thread::sleep(Duration::from_millis(10));
+        }
+        daemon
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(&self.root.join("run/daemon.sock"), "test").unwrap()
+    }
+
+    /// What `systemctl stop` does.
+    fn stop(mut self) -> ExitStatus {
+        let pid = Pid::from_raw(self.child.id().try_into().unwrap());
+        kill(pid, Signal::SIGTERM).unwrap();
+        self.child.wait().unwrap()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn settings(root: &Path) -> Repository {
+    let text = |name| root.join(name).to_str().unwrap().to_owned();
+    Repository {
+        name: "local".into(),
+        url: text("repo"),
+        cache_dir: Some(text("cache")),
+        ..Repository::default()
+    }
+}
+
+/// A repository without a password that the daemon calls `local`.
+fn repository(root: &Path, client: &mut Client, limit: Option<u64>) {
+    xb_core::repository::create(&root.join("repo"), Compression::Auto, None, None).unwrap();
+    client
+        .call::<Value>(Call::PutRepository(Repository {
+            limit_upload: limit,
+            ..settings(root)
+        }))
+        .unwrap();
+}
+
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed;
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.extend(state.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+fn start(client: &mut Client, request: Value) -> Result<Job, Error> {
+    client.call(Call::Start { request })
+}
+
+fn backup(client: &mut Client, source: &Path) -> Job {
+    let request = json!({"op": "backup", "repo": "local", "sources": [source]});
+    start(client, request).unwrap()
+}
+
+fn subscribe(client: &mut Client) -> Vec<Job> {
+    client.call(Call::Subscribe).unwrap()
+}
+
+fn wait(client: &mut Client, id: u64) -> Job {
+    loop {
+        if let Push::Job(job) = client.push().unwrap()
+            && job.id == id
+            && job.state != State::Running
+        {
+            return *job;
+        }
+    }
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> FailureKind {
+    match result.unwrap_err() {
+        Error::Refused(failure) => failure.kind,
+        Error::Io(error) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn a_job_goes_on_when_its_client_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a"), noise(1, 30 << 20)).unwrap();
+    let daemon = Daemon::start(&root);
+    let mode = |path: &str| fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("run"), mode("run/daemon.sock")), (0o700, 0o600));
+
+    let mut first = daemon.client();
+    repository(&root, &mut first, Some(20 << 20));
+    let mut watcher = daemon.client();
+    assert!(subscribe(&mut watcher).is_empty());
+    let job = backup(&mut first, &source);
+    assert_eq!((job.kind.as_str(), job.state), ("backup", State::Running));
+    drop(first);
+
+    let ended = wait(&mut watcher, job.id);
+    assert_eq!(ended.state, State::Succeeded, "{ended:?}");
+    assert!(ended.snapshot.is_some());
+    assert_eq!(ended.progress.read, 30 << 20);
+    let jobs: Vec<Job> = watcher.call(Call::Jobs).unwrap();
+    assert_eq!(jobs, [ended]);
+    let status: Status = watcher.call(Call::Status).unwrap();
+    assert_eq!((status.running, status.repositories), (0, 1));
+    assert!(daemon.stop().success());
+    assert!(!root.join("run/daemon.sock").exists());
+}
+
+#[test]
+fn a_stop_leaves_a_checkpoint_to_go_on_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("src");
+    fs::create_dir(&source).unwrap();
+    for i in 0..4 {
+        fs::write(source.join(i.to_string()), noise(i + 1, 150 << 20)).unwrap();
+    }
+    let daemon = Daemon::start(&root);
+    let mut client = daemon.client();
+    repository(&root, &mut client, Some(100 << 20));
+    subscribe(&mut client);
+    let job = backup(&mut client, &source);
+    loop {
+        if let Push::Job(job) = client.push().unwrap() {
+            assert_eq!(job.state, State::Running, "{job:?}");
+            if job.progress.uploaded > 0 {
+                break;
+            }
+        }
+    }
+    assert!(daemon.stop().success());
+    let ended = wait(&mut client, job.id);
+    assert_eq!(ended.state, State::Cancelled, "{ended:?}");
+    let names = fs::read_dir(root.join("repo/snapshots")).unwrap();
+    let mut names = names.map(|entry| entry.unwrap().file_name());
+    assert!(names.any(|name| name.to_string_lossy().contains(".checkpoint")));
+
+    let daemon = Daemon::start(&root);
+    let mut client = daemon.client();
+    subscribe(&mut client);
+    let job = backup(&mut client, &source);
+    let ended = wait(&mut client, job.id);
+    assert_eq!(ended.state, State::Succeeded, "{ended:?}");
+    assert!(ended.progress.uploaded < 600 << 20, "{ended:?}");
+}
+
+#[test]
+fn an_upload_that_takes_minutes_does_not_hold_up_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a"), noise(1, 150 << 20)).unwrap();
+    let daemon = Daemon::start(&root);
+    let mut client = daemon.client();
+    repository(&root, &mut client, Some(1 << 20));
+    subscribe(&mut client);
+    let job = backup(&mut client, &source);
+    let mut steps = std::collections::BTreeSet::new();
+    loop {
+        if let Push::Job(job) = client.push().unwrap() {
+            assert_eq!(job.state, State::Running);
+            steps.insert(job.progress.read);
+            if job.progress.read == 150 << 20 {
+                break;
+            }
+        }
+    }
+    assert!(steps.len() > 2, "{steps:?}");
+    thread::sleep(Duration::from_secs(1));
+    let asked = Instant::now();
+    client.call::<Value>(Call::Cancel { job: job.id }).unwrap();
+    assert_eq!(wait(&mut client, job.id).state, State::Cancelled);
+    assert!(asked.elapsed() < Duration::from_secs(5), "{asked:?}");
+}
+
+#[test]
+fn a_cancelled_job_and_requests_that_make_no_sense() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let daemon = Daemon::start(&root);
+    let mut client = daemon.client();
+    repository(&root, &mut client, None);
+    subscribe(&mut client);
+    let slow = json!({"op": "backup", "repo": "local", "sources": [], "options":
+        {"input": {"name": "slow", "command": ["sleep", "1000"]}}});
+    let job = start(&mut client, slow).unwrap();
+    client.call::<Value>(Call::Cancel { job: job.id }).unwrap();
+    assert_eq!(wait(&mut client, job.id).state, State::Cancelled);
+    let mut cancel = |job| refused(client.call::<Value>(Call::Cancel { job }));
+    assert_eq!(cancel(job.id), FailureKind::Invalid);
+    assert_eq!(cancel(99), FailureKind::NotFound);
+    for request in [
+        json!(null),
+        json!([]),
+        json!({"op": "backup", "sources": ["/"]}),
+        json!({"op": "backup", "repo": "local", "sources": ["relative"]}),
+        json!({"op": "backup", "repo": "local", "sources": []}),
+        json!({"op": "backup", "repo": "local", "sources": [], "options": {"input": {"name": "x"}}}),
+        json!({"op": "init", "repo": "local"}),
+        json!({"op": "restore", "repo": "local", "snapshot": "latest", "target": "here"}),
+    ] {
+        let kind = refused(start(&mut client, request.clone()));
+        assert_eq!(kind, FailureKind::Invalid, "{request}");
+    }
+    let elsewhere = json!({"op": "check", "repo": "elsewhere"});
+    assert_eq!(
+        refused(start(&mut client, elsewhere)),
+        FailureKind::NotFound
+    );
+    let call = Call::Answer {
+        job: job.id,
+        question: 1,
+        answer: json!({"answer": "password", "password": "secret"}),
+    };
+    assert_eq!(refused(client.call::<Value>(call)), FailureKind::Invalid);
+}
+
+#[test]
+fn without_a_password_an_encrypted_repository_fails_and_nothing_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let password = Secret::new("bench");
+    xb_core::repository::create(&root.join("repo"), Compression::Auto, Some(&password), None)
+        .unwrap();
+    let daemon = Daemon::start(&root);
+    let mut client = daemon.client();
+    let mut put = |repository| {
+        client
+            .call::<Value>(Call::PutRepository(repository))
+            .unwrap();
+        subscribe(&mut client);
+        let job = start(&mut client, json!({"op": "check", "repo": "local"})).unwrap();
+        wait(&mut client, job.id)
+    };
+    let ended = put(settings(&root));
+    assert_eq!(ended.state, State::Failed);
+    assert!(ended.error.unwrap().contains("password"));
+
+    let file = root.join("password");
+    fs::write(&file, "bench\n").unwrap();
+    let ended = put(Repository {
+        password_file: Some(file.to_str().unwrap().into()),
+        ..settings(&root)
+    });
+    assert_eq!(ended.state, State::Succeeded, "{ended:?}");
+}
+
+#[test]
+fn lines_that_are_no_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let socket = dir.path().join("run/daemon.sock");
+    let talk = |text: &[u8]| {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        let mut input = BufReader::new(stream.try_clone().unwrap());
+        let _ = stream.write_all(text);
+        let mut kinds = Vec::new();
+        // The last call always gets an answer, and only then the end comes.
+        let lines = text.iter().filter(|&&byte| byte == b'\n').count();
+        for _ in 0..lines {
+            let Ok(Some(Ok(Line::Reply(reply)))) = read_line::<Line>(&mut input) else {
+                break;
+            };
+            kinds.push(reply.error.map(|error| error.kind));
+        }
+        kinds
+    };
+    let hello = r#"{"id":1,"call":"hello","with":{"version":1,"client":"x"}}"#;
+    let old = r#"{"id":1,"call":"hello","with":{"version":9,"client":"x"}}"#;
+    let status = r#"{"id":2,"call":"status"}"#;
+    let invalid = Some(FailureKind::Invalid);
+    assert_eq!(talk(b"\xff\n"), []);
+    assert_eq!(talk(format!("{status}\n").as_bytes()), [invalid]);
+    assert_eq!(
+        talk(format!("{old}\n").as_bytes()),
+        [Some(FailureKind::Version)]
+    );
+    let mixed = format!("{hello}\nnonsense\n{{\"id\":3,\"call\":\"fly\"}}\n{status}\n");
+    assert_eq!(talk(mixed.as_bytes()), [None, invalid, invalid, None]);
+    let mut long = format!("{hello}\n").into_bytes();
+    long.resize(3 << 20, b'x');
+    assert_eq!(talk(&long), [None]);
+    daemon.client();
+}
+
+#[test]
+fn one_daemon_for_each_socket_and_a_dead_one_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut daemon = Daemon::start(dir.path());
+    let second = command(dir.path()).output().unwrap();
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("another daemon"));
+    daemon.client();
+    daemon.child.kill().unwrap();
+    daemon.child.wait().unwrap();
+    assert!(dir.path().join("run/daemon.sock").exists());
+    Daemon::start(dir.path()).client();
+}
+
+#[test]
+fn a_folder_that_others_can_change_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    fs::create_dir(&run).unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o777)).unwrap();
+    let out = command(dir.path()).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("others can change"));
+}
+
+#[test]
+fn systemd_hears_that_it_is_ready_alive_and_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notify");
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket.set_read_timeout(Some(PATIENCE)).unwrap();
+    let daemon = Daemon::with(
+        dir.path(),
+        command(dir.path())
+            .env("NOTIFY_SOCKET", &path)
+            .env("WATCHDOG_USEC", "300000"),
+    );
+    let next = || {
+        let mut buffer = [0; 200];
+        let len = socket.recv(&mut buffer).unwrap();
+        String::from_utf8(buffer[..len].to_vec()).unwrap()
+    };
+    assert_eq!(next(), "READY=1");
+    let started = Instant::now();
+    for _ in 0..3 {
+        assert!(next().starts_with("WATCHDOG=1"));
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(daemon.stop().success());
+    while !next().starts_with("STOPPING=1") {}
+}

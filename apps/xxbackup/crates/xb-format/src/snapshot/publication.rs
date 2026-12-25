@@ -302,7 +302,7 @@ impl<S: Store> Repository<S> {
             idx_size: sidecar.size,
         };
         check_part(&info)?;
-        stored.put(&self.store, &info.tar_key_for(&self.config)?)?;
+        stored.upload(&self.store, &info.tar_key_for(&self.config)?)?;
         Ok(NewPart(Part {
             info,
             records: rows,
@@ -1360,6 +1360,26 @@ impl Stored {
 
     fn put(&mut self, store: &impl Store, key: &str) -> io::Result<()> {
         put_reusable(store, key, &mut self.bytes, self.size, &self.hash)
+    }
+
+    /// The same, but it ends when the job of this thread is cancelled.
+    fn upload(&mut self, store: &impl Store, key: &str) -> io::Result<()> {
+        put_reusable(
+            store,
+            key,
+            &mut Cancellable(&mut self.bytes),
+            self.size,
+            &self.hash,
+        )
+    }
+}
+
+struct Cancellable<'a>(&'a mut SpooledTempFile);
+
+impl Read for Cancellable<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        xc_core::cancel::check()?;
+        self.0.read(buffer)
     }
 }
 

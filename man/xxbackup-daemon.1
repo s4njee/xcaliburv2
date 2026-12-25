@@ -4,18 +4,21 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-daemon \- Control the backup daemon (not yet implemented)
+xxbackup\-daemon \- Run backups in the background with xxbackupd
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup daemon\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup daemon\fR [\fB\-\-system\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Control the backup daemon (not yet implemented)
+Run backups in the background with xxbackupd
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-system\fR
+Speak to the daemon of the whole computer, not to that of this user
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
 Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
@@ -49,8 +52,32 @@ Show job phases (\-vv also shows individual entries)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
 .TP
-[\fIOPERAND\fR]
-Reserved command arguments
+xxbackup\-daemon\-status(1)
+Show whether the daemon runs and what it does
+.TP
+xxbackup\-daemon\-repositories(1)
+List the repositories that the daemon knows
+.TP
+xxbackup\-daemon\-add(1)
+Save the repository of \-\-repo and its password options under NAME
+.TP
+xxbackup\-daemon\-remove(1)
+Forget a repository. Nothing in it changes
+.TP
+xxbackup\-daemon\-backup(1)
+Start a backup that goes on without this command
+.TP
+xxbackup\-daemon\-jobs(1)
+List the jobs that run and the last that ended
+.TP
+xxbackup\-daemon\-watch(1)
+Show what jobs do. With JOB until that one ends
+.TP
+xxbackup\-daemon\-cancel(1)
+Stop a job. A backup goes on from there the next time
 .SH "SEE ALSO"
 .BR xxbackup (1)

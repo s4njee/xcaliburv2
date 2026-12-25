@@ -2,6 +2,7 @@
 
 mod browse;
 mod cli;
+mod daemon;
 mod fake;
 mod output;
 
@@ -100,6 +101,10 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "prune" => prune(&parsed(args), options),
         "key" => key(&parsed(args), options),
         "serve" => serve(parsed(args)),
+        "daemon" => {
+            let args: cli::Daemon = parsed(args);
+            daemon::run(args.system, &args.command, options)
+        }
         "role" => role(&parsed(args), options),
         "stats" => stats(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),

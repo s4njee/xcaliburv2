@@ -4206,6 +4206,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xb-proto"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "xb-store"
 version = "0.0.1"
 dependencies = [
@@ -4276,6 +4284,7 @@ dependencies = [
  "serde_json",
  "xb-core",
  "xb-format",
+ "xb-proto",
  "xb-store",
  "zstd",
 ]

@@ -1932,10 +1932,35 @@ sleep inhibitor during jobs, graceful stop that checkpoints.
 **Done when:** `systemctl stop` during a backup leaves a resumable checkpoint; `systemd-analyze
 security` exposure ≤ 3.0.
 
+**Status report · 2026-12-25 · Implemented**
+
+- `xxbackupd` serves its user, and with `--system` the whole computer. It runs on threads. The units
+  are in [assets/systemd](assets/systemd/xxbackupd.service). It speaks `sd_notify` and the watchdog, and holds a
+  sleep lock through `systemd-inhibit` (`caffeinate` on a Mac) while jobs run.
+- A stop cancels all jobs, and backups write a checkpoint. For this a cancelled backup no longer waits for
+  parts on their way, nor for a large file to be read or stored to its end. That holds for `xxbackup backup` too.
+- [`test-systemd.sh`](scripts/test-systemd.sh) runs the service under systemd 257 in a container (Linux arm64):
+  the exposure is 2.4, a password comes from a systemd credential, a stop during a backup of 700 MB took up
+  to 3 s and the next backup went on from there, the sleep lock is there, and a hung service is started again.
+- **Open:** the unit does not allow snapshots of file systems, which need `CAP_SYS_ADMIN`. A comment
+  in it says what to add, which is not tested. `xxbackupd` has no man page yet.
+
 **DMN-2 — IPC protocol** · M3 · M · DMN-1
 JSON Lines over the Unix socket (`xb-proto`), versioned HELLO, subscribe to events, start/cancel
 jobs, CRUD plans/repositories, answer questions; polkit actions for system-level changes.
 **Done when:** the CLI's `xxbackup daemon …` subcommands and the GUI both use it; protocol fuzzed.
+
+**Status report · 2026-12-25 · Implemented for the CLI; plans come with DMN-3, the GUI with GUI-1**
+
+- [`xb-proto`](crates/xb-proto/src/lib.rs) has the messages and a blocking client, without the engine. A client
+  reads fields and states that it does not know, so a newer daemon can add some.
+- `xxbackup daemon status|repositories|add|remove|backup|jobs|watch|cancel`. `add` saves the repository of
+  `--repo` and where its password comes from. A password itself never goes over the socket.
+- The socket of a user is for that user and root. On that of the computer polkit decides for others, with one
+  action to read and one to manage ([policy](assets/polkit/dev.xxbackup.daemon.policy)). Both need an administrator
+  unless a rule says otherwise, because jobs name files of all users and can run commands as root.
+- A client that does not read is disconnected and can ask for the state again. Progress comes ten times a second.
+- **Open:** jobs that ended are kept in memory only (DMN-4).
 
 **DMN-3 — Plans and scheduler** · M3 · M · DMN-2
 Plan TOML: sources, excludes, destinations (with role: primary/offsite/immutable), schedule (cron
@@ -2108,7 +2133,7 @@ cargo-fuzz targets (§9.2) with corpora; OSS-Fuzz-style nightly runs.
 **Done when:** each target runs 1 h nightly without crashes.
 **Status report · 2026-12-24 · Implemented; the first nightly run is outstanding**
 
-- [Ten targets](fuzz/README.md) read parts, indexes, records, manifests, checkpoints, both sides of the
+- [Eleven targets](fuzz/README.md) (ten at first, `ipc` came with DMN-2) read parts, indexes, records, manifests, checkpoints, both sides of the
   server protocol, imported tars and typed keys. Two more things are checked than crashes: an entry means
   the same when it is written again, and neither restore nor the server writes beside its directory.
 - `fuzz/fuzz.sh` needs only the pinned toolchain. Starting inputs come from a real repository.
@@ -2299,3 +2324,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | XS-2: xxbackup's protocol has no LOCK. Leases stay objects, so locks work the same on all storage. |
 | 2026-12-24 | STO-5: the server accepts no ledger from an append-only client. Forgetting needs the maintenance role. |
 | 2026-12-24 | SEC-5: roles are printed, not installed. The S3 policies deny every PutObject that could replace an object. |
+| 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |

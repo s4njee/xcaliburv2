@@ -1,1 +1,310 @@
-//! Protocol types shared by clients and services for xxbackup.
+//! What xxbackupd and its clients say to each other: JSON Lines over a Unix
+//! socket (DMN-2). This crate never links the engine.
+//!
+//! A client sends a [`Message`] on each line, [`Call::Hello`] first. The daemon
+//! answers each with a [`Reply`] of the same ID, and sends [`Push`] lines in
+//! between to those who subscribed. Neither side has to know all fields that
+//! the other sends.
+
+mod client;
+mod line;
+
+pub use client::{Client, Error, Result, socket};
+pub use line::{MAX_LINE, read_line, write_line};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Changes when a client of the version before cannot go on.
+pub const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: u64,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "call", content = "with", rename_all = "snake_case")]
+pub enum Call {
+    /// Answered with [`Welcome`].
+    Hello {
+        version: u32,
+        client: String,
+    },
+    /// Answered with [`Status`].
+    Status,
+    /// Answered with a list of [`Repository`].
+    Repositories,
+    /// Add a repository, or change the one of this name.
+    PutRepository(Repository),
+    /// Forget where the repository is. Nothing in it changes.
+    RemoveRepository {
+        name: String,
+    },
+    /// Start a job. `request` is what `xb_core::job::Request` reads, with the
+    /// name of a repository as its `repo`. Answered with the [`Job`].
+    Start {
+        request: Value,
+    },
+    /// The jobs that run, and the last that ended, as a list of [`Job`].
+    Jobs,
+    Cancel {
+        job: u64,
+    },
+    /// `answer` is what `xb_core::job::Answer` reads. A password is refused.
+    Answer {
+        job: u64,
+        question: u64,
+        answer: Value,
+    },
+    /// Get [`Push`] lines from now on. Answered with the same list as `Jobs`.
+    Subscribe,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "line", rename_all = "snake_case")]
+pub enum Line {
+    Reply(Reply),
+    Push(Push),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reply {
+    /// Zero when the line of the client could not be read.
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Failure>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub result: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The other side speaks another version.
+    Version,
+    /// The user may not do this.
+    Denied,
+    /// There is no such job or repository.
+    NotFound,
+    Invalid,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "push", content = "data", rename_all = "snake_case")]
+pub enum Push {
+    /// A job started, went on or ended. At most ten each second for progress.
+    Job(Box<Job>),
+    Log {
+        job: u64,
+        level: Level,
+        message: String,
+    },
+    Question {
+        job: u64,
+        question: Value,
+    },
+    /// The daemon ends. Its jobs go on from their checkpoints next time.
+    Stopping,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Warning,
+    #[serde(other)]
+    Info,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub version: u32,
+    /// Name and version of the program.
+    pub server: String,
+    /// Whether this is the daemon of the whole computer.
+    pub system: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub server: String,
+    pub system: bool,
+    /// RFC 3339.
+    pub since: String,
+    pub running: usize,
+    pub repositories: usize,
+}
+
+/// Where a repository is and how to open it. A secret is never in here, only
+/// the place it comes from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Repository {
+    /// Also the name of the file that keeps this, which does not repeat it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// A directory, or an address as in `xxbackup --repo`.
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_dir: Option<String>,
+    /// Bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_upload: Option<u64>,
+}
+
+/// Whether this can name a repository or a plan, and so a file.
+pub fn valid_name(name: &str) -> bool {
+    let first = name.bytes().next();
+    first.is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: u64,
+    /// `backup`, `restore`, `check`, `prune` or `import_tar`.
+    pub kind: String,
+    /// The name of the repository.
+    pub repository: String,
+    pub state: State,
+    /// RFC 3339.
+    pub started: String,
+    #[serde(default)]
+    pub finished: Option<String>,
+    #[serde(default)]
+    pub progress: Progress,
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub warnings: u64,
+    /// Files and folders that failed.
+    #[serde(default)]
+    pub failed: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Running,
+    Succeeded,
+    /// It ended, and some entries failed.
+    Partial,
+    Failed,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Counters since the start of the job. Bytes unless the name says otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    pub phase: Option<String>,
+    /// What there is to do, as far as the scan has come.
+    pub total_files: u64,
+    pub total_bytes: u64,
+    pub entries: u64,
+    pub read: u64,
+    pub written: u64,
+    pub parts: u64,
+    pub uploaded: u64,
+    /// What the repository had already.
+    pub saved: u64,
+    /// The entry at work, for people.
+    pub current: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// These lines are the protocol. A change here needs a new `VERSION`,
+    /// unless it only adds something.
+    #[test]
+    fn the_lines_of_version_1() {
+        let lines = [
+            (
+                Call::Hello {
+                    version: 1,
+                    client: "test".into(),
+                },
+                json!({"id": 7, "call": "hello", "with": {"version": 1, "client": "test"}}),
+            ),
+            (Call::Status, json!({"id": 7, "call": "status"})),
+            (
+                Call::Cancel { job: 3 },
+                json!({"id": 7, "call": "cancel", "with": {"job": 3}}),
+            ),
+            (
+                Call::RemoveRepository { name: "nas".into() },
+                json!({"id": 7, "call": "remove_repository", "with": {"name": "nas"}}),
+            ),
+        ];
+        for (call, line) in lines {
+            let message = Message { id: 7, call };
+            assert_eq!(serde_json::to_value(&message).unwrap(), line);
+            assert_eq!(serde_json::from_value::<Message>(line).unwrap(), message);
+        }
+        let reply = Line::Reply(Reply {
+            id: 7,
+            error: None,
+            result: json!([1]),
+        });
+        let line = json!({"line": "reply", "id": 7, "result": [1]});
+        assert_eq!(serde_json::to_value(&reply).unwrap(), line);
+        assert_eq!(serde_json::from_value::<Line>(line).unwrap(), reply);
+        let line = json!({"line": "push", "push": "stopping"});
+        assert_eq!(
+            serde_json::to_value(Line::Push(Push::Stopping)).unwrap(),
+            line
+        );
+    }
+
+    #[test]
+    fn what_a_newer_daemon_says_can_be_read() {
+        let line = json!({"line": "push", "push": "job", "data": {
+            "id": 1, "kind": "backup", "repository": "nas", "state": "paused",
+            "started": "2026-12-25T00:00:00Z", "colour": "red"}});
+        let Line::Push(Push::Job(job)) = serde_json::from_value(line).unwrap() else {
+            panic!("not a job");
+        };
+        assert_eq!(job.state, State::Unknown);
+    }
+
+    #[test]
+    fn names_cannot_leave_their_folder() {
+        for good in ["nas", "NAS-2", "a.b_c", "0"] {
+            assert!(valid_name(good), "{good}");
+        }
+        let long = "a".repeat(65);
+        for bad in [
+            "", ".", "..", ".hidden", "-x", "a/b", "a b", "ä", "a\0", &long,
+        ] {
+            assert!(!valid_name(bad), "{bad:?}");
+        }
+    }
+}
