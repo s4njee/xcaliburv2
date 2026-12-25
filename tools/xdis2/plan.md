@@ -392,14 +392,14 @@ coordinator_scratch = "/mnt/nvme/xdis"
 weight = 3
 open = 2                    # xq slots for the group: the current episode and one lookahead
 prepare_ahead = 1
-profile = "ken-burns"
+profile = "documentary"
 
 [queue.tv]
 weight = 1
 hosts = ["workstation1", "workstation2"]
 profile = "tv-1080p"
 
-[profile.ken-burns]
+[profile.documentary]
 video = { deinterlace = "auto", crf = 23, preset = 4, lp = 3, chunk_seconds = 100 }
 audio = { mode = "opus", tracks = [0], surround_kbps = 512 }
 subtitles = { mode = "tesseract" }

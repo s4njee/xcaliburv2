@@ -68,14 +68,17 @@ systemd starts; `xdis2 service install` writes the paths that count at that mome
 | Code | Meaning | For example |
 |---|---|---|
 | 0 | Everything was done | |
-| 1 | Something failed; the message says what | `doctor` found a fault, `verify` a changed file, or an encode failed |
+| 1 | Something failed; the message says what | `doctor` found a fault, `verify` a changed file, `plan` a file that cannot be encoded, or an encode failed |
 | 2 | The command line is wrong | An option that does not exist |
 | 3 | Refused, so that nothing is lost | The output has a file that xdis2 did not make |
 | 20 | Interrupted | You pressed Ctrl-C |
-| 65 | A source cannot be encoded | `plan` or `add` refused a file. Nothing was queued |
-| 66 | Not found | A job number that does not exist, or a folder without videos |
+| 65 | A source cannot be encoded | `add` refused a file. Nothing was queued |
+| 66 | Not found | A file, folder or job number that does not exist, or a folder without videos |
 | 69 | A tool is not the right one | `job run --local` with another FFmpeg than the episode was planned with |
 | 75 | Try again later | The coordinator does not answer |
+
+`queue` still lists what the ledger knows when xq does not run, and exits with 0. It says so on standard error, and
+`queue --json` has `"xq_available": false`.
 
 ---
 
