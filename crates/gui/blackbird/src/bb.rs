@@ -277,7 +277,6 @@ pub fn stat_card(
         .role(Role::Group)
         .aria_label(label.clone())
         .aria_description(format!("{value}, {subtitle}"))
-        .flex_1()
         .min_w(px(160.))
         .p(px(p.space_12))
         .flex()

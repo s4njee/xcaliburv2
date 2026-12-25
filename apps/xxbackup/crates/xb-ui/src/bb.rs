@@ -59,8 +59,9 @@ pub fn stat_card(
     rate: Rate,
     p: Palette,
 ) -> impl IntoElement {
+    // A grid gives the card all of the room.
     div()
-        .flex()
+        .grid()
         .min_h(px(100.))
         .child(kit::stat_card(id, label, value, subtitle, rate, p))
 }
