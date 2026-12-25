@@ -97,6 +97,15 @@ impl Display {
         }
     }
 
+    /// A line of the command's own output.
+    pub fn say(&mut self, line: &str) {
+        if let Some(live) = &mut self.live {
+            let _ = live.print_above(line);
+        } else {
+            println!("{line}");
+        }
+    }
+
     pub fn error(&mut self, path: &str, error: &str) {
         if let Some(events) = &mut self.events {
             let _ = events.error("transfer", error, &[("path", path.into())]);

@@ -60,6 +60,10 @@ pub enum WeakIdentity {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Reliability {
     Strong,
+    /// On FAT and exFAT the ID tells where the entry is in its folder, so a rename changes it.
+    /// It tells two entries apart while both stay where they are. A network share is taken the
+    /// same way: its server says what the ID is, and may be anything.
+    InPlace,
     Weak(WeakIdentity),
 }
 
@@ -86,6 +90,14 @@ pub struct Stamp {
     pub changed: i64,
 }
 
+impl Reliability {
+    /// The entry is on a volume or share that can be told from all others, and can be compared
+    /// with a later look at the same place.
+    pub fn is_tracked(self) -> bool {
+        matches!(self, Self::Strong | Self::InPlace)
+    }
+}
+
 impl Stamp {
     pub fn is_reparse_point(self) -> bool {
         self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -96,7 +108,7 @@ impl Stamp {
     }
 
     /// Compare a fresh observation with a previously recorded stamp for an unchanged object.
-    /// A self-match on FAT, a redirector, or any other weak identity is not authorization.
+    /// A self-match on a redirector, or with any other weak identity, is not authorization.
     pub fn require_unchanged(self, live: Self) -> Result<(), RecheckError> {
         if self.is_reparse_point() || live.is_reparse_point() {
             return Err(RecheckError::ReparsePoint);
@@ -104,7 +116,7 @@ impl Stamp {
         if self.delete_pending || live.delete_pending {
             return Err(RecheckError::DeletePending);
         }
-        if self.reliability != Reliability::Strong || live.reliability != Reliability::Strong {
+        if !self.reliability.is_tracked() || !live.reliability.is_tracked() {
             return Err(RecheckError::WeakIdentity);
         }
         if self != live {
@@ -198,17 +210,22 @@ impl MetadataHandle {
         // info uses our byte-based representation for the Win32 BOOLEAN fields.
         let basic = self.basic_info()?;
         let standard: StandardInfo = unsafe { self.query(FileStandardInfo)? };
-        let file_id = self.file_id()?;
-        let volume_guid = self
+        let local = self
             .volume_path()
             .ok()
             .and_then(|path| guid_from_path(&path));
-        let reliability = reliability(
-            file_id,
-            volume_guid,
-            matches!(self.file_system(), Ok(FileSystem::Ntfs | FileSystem::Refs)),
-            basic.ChangeTime,
-        );
+        let volume_guid = local.or_else(|| self.share());
+        let share = local.is_none() && volume_guid.is_some();
+        let system = self.file_system();
+        let (file_id, reliability) = if share
+            || local.is_some() && matches!(system, Ok(FileSystem::Fat | FileSystem::Exfat))
+        {
+            (self.place_id()?, Reliability::InPlace)
+        } else {
+            let id = self.file_id()?;
+            let known = matches!(system, Ok(FileSystem::Ntfs | FileSystem::Refs));
+            (id, reliability(id, volume_guid, known, basic.ChangeTime))
+        };
         Ok(Stamp {
             file_id,
             volume_guid,
@@ -273,6 +290,22 @@ impl MetadataHandle {
         }
     }
 
+    /// What stands for the volume when this is on a network share: the share's address.
+    fn share(&self) -> Option<VolumeGuid> {
+        let path = self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED).ok()?;
+        share_key(&path)
+    }
+
+    /// Where to find this again: by volume GUID, or on a network share by its address.
+    pub(crate) fn locator(&self) -> io::Result<PathBuf> {
+        self.volume_path().or_else(|error| {
+            self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED)
+                .ok()
+                .filter(|path| share_key(path).is_some())
+                .ok_or(error)
+        })
+    }
+
     pub(crate) fn diagnostic_drive_path(&self) -> io::Result<PathBuf> {
         let path = self.final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)?;
         if path.is_absolute()
@@ -291,8 +324,15 @@ impl MetadataHandle {
     }
 
     pub(crate) fn normalized_name(&self) -> io::Result<OsString> {
-        self.normalized_volume_path()?
-            .file_name()
+        let path = match self.normalized_volume_path() {
+            Ok(path) => path,
+            Err(error) => self
+                .final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+                .ok()
+                .filter(|path| share_key(path).is_some())
+                .ok_or(error)?,
+        };
+        path.file_name()
             .map(OsStr::to_os_string)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing native entry name"))
     }
@@ -351,15 +391,31 @@ impl MetadataHandle {
             Err(error) if id_not_supported(&error) => (),
             Err(error) => return Err(error),
         }
+        let (serial, id) = self.legacy_id()?;
+        Ok(FileId::Legacy { serial, id })
+    }
+
+    /// The ID of an entry on FAT or exFAT, always from the one call that both answer.
+    fn place_id(&self) -> io::Result<FileId> {
+        let (serial, place) = self.legacy_id()?;
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&place.to_ne_bytes());
+        Ok(FileId::Full {
+            serial: u64::from(serial),
+            id,
+        })
+    }
+
+    fn legacy_id(&self) -> io::Result<(u32, u64)> {
         let mut legacy = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: the Rust file keeps the handle live, and legacy is writable with the exact layout.
         if unsafe { GetFileInformationByHandle(self.0.as_raw_handle(), &mut legacy) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(FileId::Legacy {
-            serial: legacy.dwVolumeSerialNumber,
-            id: (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow),
-        })
+        Ok((
+            legacy.dwVolumeSerialNumber,
+            (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow),
+        ))
     }
 
     pub(crate) fn file_system(&self) -> io::Result<FileSystem> {
@@ -452,7 +508,7 @@ const _: () = {
     );
 };
 
-fn id_not_supported(error: &io::Error) -> bool {
+pub(crate) fn id_not_supported(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error().map(|code| code as u32),
         Some(
@@ -532,6 +588,43 @@ pub(crate) fn validate_path(path: &Path) -> io::Result<()> {
     }
 }
 
+/// An ID made from the server and the share in a `\\?\UNC\` path, the same in either case.
+fn share_key(path: &Path) -> Option<VolumeGuid> {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    let Prefix::VerbatimUNC(server, share) = prefix.kind() else {
+        return None;
+    };
+    if server.is_empty() || share.is_empty() {
+        return None;
+    }
+    let half = |seed: u64| {
+        // FNV-1a: it only has to be the same in the next run.
+        let mut hash = 0xcbf2_9ce4_8422_2325 ^ seed;
+        let units = server
+            .encode_wide()
+            .chain([0x5c])
+            .chain(share.encode_wide());
+        for unit in units {
+            let unit = u8::try_from(unit).map_or(unit, |byte| byte.to_ascii_lowercase().into());
+            for byte in unit.to_le_bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    };
+    let mut key = [0; 16];
+    key[..8].copy_from_slice(&half(0).to_le_bytes());
+    key[8..].copy_from_slice(&half(0x9e37_79b9_7f4a_7c15).to_le_bytes());
+    Some(VolumeGuid(key))
+}
+
+/// The volume or share that a locator path names.
+pub(crate) fn volume_key(path: &Path) -> Option<VolumeGuid> {
+    guid_from_path(path).or_else(|| share_key(path))
+}
+
 pub(crate) fn guid_from_path(path: &Path) -> Option<VolumeGuid> {
     // The slash after the closing brace is required. A bare volume device is not a file path.
     let units = path.as_os_str().encode_wide().take(49).collect::<Vec<_>>();
@@ -558,6 +651,17 @@ pub(crate) fn guid_from_path(path: &Path) -> Option<VolumeGuid> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_share_is_known_by_its_address_in_any_case() {
+        let key = |path: &str| super::share_key(std::path::Path::new(path));
+        let share = key(r"\\?\UNC\Nas\Photos\2020");
+        assert!(share.is_some());
+        assert_eq!(share, key(r"\\?\UNC\nas\PHOTOS\"));
+        assert_ne!(share, key(r"\\?\UNC\nas\Photo\s"));
+        assert_ne!(share, key(r"\\?\UNC\other\Photos\"));
+        assert_eq!(key(r"\\?\C:\Photos"), None);
+    }
+
     use super::*;
 
     #[test]

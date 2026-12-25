@@ -62,7 +62,7 @@ impl PermanentOffer {
 #[derive(Debug)]
 pub enum DeleteRoute {
     Recycled(Box<Receipt>),
-    Ask(PermanentOffer),
+    Ask(Box<PermanentOffer>),
 }
 
 impl Dir {
@@ -74,10 +74,10 @@ impl Dir {
     /// refusal, with the exact original still in place, can offer permanent erase.
     pub fn route_delete(&self, name: &OsStr) -> io::Result<DeleteRoute> {
         if self.0.is_remote_delete_location()? {
-            return Ok(DeleteRoute::Ask(PermanentOffer {
+            return Ok(DeleteRoute::Ask(Box::new(PermanentOffer {
                 reason: NoRecycle::NetworkShare,
                 prepared: VerifiedDelete::Remote(self.0.hold_remote_delete(name)?),
-            }));
+            })));
         }
 
         let source = self.prepare_trash(name)?;
@@ -114,10 +114,10 @@ impl Dir {
                         "The original file changed while preparing confirmation",
                     ));
                 }
-                Ok(DeleteRoute::Ask(PermanentOffer {
+                Ok(DeleteRoute::Ask(Box::new(PermanentOffer {
                     reason: NoRecycle::Shell(reason),
                     prepared: VerifiedDelete::Local(selection),
-                }))
+                })))
             }
         }
     }

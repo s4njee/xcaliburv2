@@ -5,11 +5,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use xc_core::browse::{ArchiveIndex, EntryKind, ListOptions, NodeId, OpenOptions, TempArea};
+use xc_core::browse::{
+    ArchiveIndex, EntryKind, IndexCache, ListOptions, NodeId, OpenOptions, TempArea,
+};
 use xc_core::job::{
     Convert, CreateEncoding, CreateMapped, Edit, Engine, Extract, ExtractSelected, JobHandle,
     JobResult, Limits, MemberSelector, OverwritePolicy, Renaming, Request, SourceMapping,
-    SpecialPermissions, Test,
+    SpecialPermissions, Status, Test,
 };
 use xc_core::messages::{self, Catalogued, Message};
 use xc_core::progress::{Event, Meter};
@@ -32,6 +34,8 @@ pub struct Preferences {
     pub patience: Option<Duration>,
     /// Where copies for "open with" go.
     pub temporary: PathBuf,
+    /// Where the lists of files stay, to open an archive again quickly.
+    pub cache: Option<IndexCache>,
 }
 
 impl Default for Preferences {
@@ -46,6 +50,7 @@ impl Default for Preferences {
             idle: Duration::from_secs(120),
             patience: None,
             temporary: TempArea::default_location(),
+            cache: IndexCache::default_location().map(IndexCache::new),
         }
     }
 }
@@ -254,7 +259,15 @@ impl<S: FnMut(Value)> Client<S> {
             }
             Step::Test => {
                 let archive = self.archive()?.path().to_owned();
-                self.run(Request::Test(Test { archive }), Vec::new(), false)
+                let cache = self.preferences.cache.as_ref();
+                let testing = cache.and_then(|cache| cache.testing(&archive));
+                self.run(Request::Test(Test { archive }), Vec::new(), false)?;
+                if let (Some(testing), Some((_, result))) = (testing, &self.last)
+                    && result.status == Status::Succeeded
+                {
+                    testing.passed();
+                }
+                Ok(())
             }
             Step::Convert { output } => {
                 let request = Convert {
@@ -281,14 +294,20 @@ impl<S: FnMut(Value)> Client<S> {
         self.open = None;
         let support = capabilities::of_archive(&archive)?.support;
         let mut options = OpenOptions::new();
+        if let Some(cache) = &self.preferences.cache {
+            options = options.cache(cache.clone());
+        }
         if let Some(password) = &self.password {
             options = options.password(password.clone())?;
         }
         let index = ArchiveIndex::open_with(&archive, &options)?;
+        let info = index.info();
         (self.show)(json!({
             "show": "archive",
             "entries": index.len(),
-            "comment": index.info().comment,
+            "comment": info.comment,
+            // Or show when, which is the number.
+            "tested": info.tested.is_some(),
             "menu": {
                 "extract": support.extract.is_available(),
                 "test": support.test.is_available(),

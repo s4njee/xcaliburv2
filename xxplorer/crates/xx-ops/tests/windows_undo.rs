@@ -39,6 +39,13 @@ impl Fixture {
             .map_err(|error| format!("{error:#}"))?)
     }
 
+    fn redo(&self) -> Result<Option<usize>> {
+        Ok(self
+            .history()
+            .redo(&Trash)
+            .map_err(|error| format!("{error:#}"))?)
+    }
+
     fn names(&self) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for entry in fs::read_dir(&self.root)? {
@@ -173,5 +180,174 @@ fn a_new_item_never_replaces_one() -> Result {
         history.last_operation()?.unwrap().name,
         link.file_name().unwrap()
     );
+    Ok(())
+}
+
+#[test]
+fn what_undo_took_back_can_be_done_again() -> Result {
+    let fixture = Fixture::new()?;
+    let (root, history) = (&fixture.root, fixture.history());
+    assert_eq!(fixture.redo()?, None);
+
+    // A new file, there and back twice.
+    let file = history.make_file(root, OsStr::new("a.txt"), None)?;
+    fs::write(&file, b"text")?;
+    for _ in 0..2 {
+        assert_eq!(fixture.undo()?, Some(1));
+        assert!(!file.try_exists()?);
+        let again = history.redo_operation()?.unwrap();
+        assert_eq!((again.kind, again.count), (OperationKind::Create, 1));
+        assert_eq!(again.name, "a.txt");
+        assert_eq!(fixture.redo()?, Some(1));
+        assert_eq!(fs::read(&file)?, b"text");
+        assert_eq!(history.redo_operation()?, None);
+        assert_eq!(fixture.redo()?, None);
+    }
+
+    // The Recycle Bin.
+    let other = root.join("b");
+    fs::create_dir(&other)?;
+    fs::write(other.join("inside"), b"inside")?;
+    let paths = [file.clone(), other.clone()];
+    assert_eq!(history.trash(&Trash, &paths).0, 2);
+    for _ in 0..2 {
+        assert_eq!(fixture.undo()?, Some(2));
+        assert_eq!(fs::read(other.join("inside"))?, b"inside");
+        assert_eq!(fixture.redo()?, Some(2));
+        assert_eq!(fixture.names()?, [""; 0]);
+        let last = history.last_operation()?.unwrap();
+        assert_eq!((last.kind, last.count), (OperationKind::Trash, 2));
+    }
+    assert_eq!(fixture.undo()?, Some(2));
+
+    // A copy, and a move.
+    let there = history.make_folder(root, OsStr::new("there"))?;
+    for operation in [Transfer::Copy, Transfer::Move] {
+        let mut job = Job::create(&fixture.jobs, &paths, &there, operation, |_| Ok(()))?;
+        assert!(job.run(|_| Ok(()))?.errors.is_empty());
+        drop(job);
+        for _ in 0..2 {
+            assert_eq!(fixture.undo()?, Some(2));
+            assert_eq!(fs::read_dir(&there)?.count(), 0);
+            assert_eq!(fixture.names()?, ["a.txt", "b", "there"]);
+            assert_eq!(fixture.redo()?, Some(2));
+            assert_eq!(fs::read(there.join("a.txt"))?, b"text");
+            assert_eq!(fs::read(there.join("b").join("inside"))?, b"inside");
+            assert_eq!(file.try_exists()?, operation == Transfer::Copy);
+        }
+        assert_eq!(fixture.undo()?, Some(2));
+    }
+    Ok(())
+}
+
+#[test]
+fn redo_makes_the_folder_for_the_items_again() -> Result {
+    let fixture = Fixture::new()?;
+    let (root, history) = (&fixture.root, fixture.history());
+    let item = root.join("item");
+    fs::write(&item, b"x")?;
+    let folder = history.make_folder_for_items(root, OsStr::new("New"))?;
+    let mut job = Job::create(&fixture.jobs, &[item], &folder, Transfer::Move, |_| Ok(()))?;
+    assert!(job.run(|_| Ok(()))?.errors.is_empty());
+    drop(job);
+    for _ in 0..2 {
+        assert_eq!(fixture.undo()?, Some(1));
+        assert_eq!(fixture.names()?, ["item"]);
+        assert_eq!(fixture.redo()?, Some(1));
+        assert_eq!(fixture.names()?, ["New"]);
+        assert_eq!(fs::read(folder.join("item"))?, b"x");
+    }
+    assert_eq!(fixture.undo()?, Some(1));
+    // Someone else's folder of that name isn't used.
+    fs::create_dir(&folder)?;
+    let error = fixture.redo().unwrap_err().to_string();
+    assert!(error.contains("is now in"), "{error}");
+    assert_eq!(fixture.names()?, ["New", "item"]);
+    Ok(())
+}
+
+#[test]
+fn redo_changes_nothing_if_something_else_changed() -> Result {
+    let fixture = Fixture::new()?;
+    let (root, history) = (&fixture.root, fixture.history());
+    let (one, two) = (root.join("one"), root.join("two"));
+    fs::write(&one, b"1")?;
+    fs::write(&two, b"2")?;
+    let paths = [one.clone(), two.clone()];
+
+    // To the Recycle Bin again: one of them was written to.
+    assert_eq!(history.trash(&Trash, &paths).0, 2);
+    assert_eq!(fixture.undo()?, Some(2));
+    fs::write(&one, b"changed")?;
+    let error = fixture.redo().unwrap_err().to_string();
+    assert!(error.contains("changed or moved"), "{error}");
+    assert_eq!(fixture.names()?, ["one", "two"]);
+
+    // Copied again: one name is taken by now.
+    let there = root.join("there");
+    fs::create_dir(&there)?;
+    for operation in [Transfer::Copy, Transfer::Move] {
+        let mut job = Job::create(&fixture.jobs, &paths, &there, operation, |_| Ok(()))?;
+        assert!(job.run(|_| Ok(()))?.errors.is_empty());
+        drop(job);
+        assert_eq!(fixture.undo()?, Some(2));
+        fs::write(there.join("two"), b"mine")?;
+        let error = fixture.redo().unwrap_err().to_string();
+        assert!(error.contains("is now in"), "{error}");
+        assert!(!there.join("one").try_exists()?);
+        assert_eq!(fs::read(there.join("two"))?, b"mine");
+        // With the name free again it goes on.
+        fs::remove_file(there.join("two"))?;
+        assert_eq!(fixture.redo()?, Some(2));
+        assert_eq!(fs::read(there.join("two"))?, b"2");
+        assert_eq!(fixture.undo()?, Some(2));
+    }
+
+    // Something newer ends it.
+    history.make_folder(root, OsStr::new("newer"))?;
+    assert_eq!(history.redo_operation()?, None);
+    assert_eq!(fixture.redo()?, None);
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_was_redone_and_then_changed_stays() -> Result {
+    let fixture = Fixture::new()?;
+    let (from, there) = (fixture.root.join("a"), fixture.root.join("there"));
+    fs::write(&from, b"a")?;
+    fs::create_dir(&there)?;
+    let mut job = Job::create(&fixture.jobs, &[from], &there, Transfer::Copy, |_| Ok(()))?;
+    assert!(job.run(|_| Ok(()))?.errors.is_empty());
+    drop(job);
+    assert_eq!(fixture.undo()?, Some(1));
+    assert_eq!(fixture.redo()?, Some(1));
+    fs::write(there.join("a"), b"worked on")?;
+    assert!(fixture.undo().is_err());
+    assert_eq!(fs::read(there.join("a"))?, b"worked on");
+    Ok(())
+}
+
+#[test]
+fn redo_goes_on_after_an_error_halfway() -> Result {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::new()?;
+    let (one, two) = (fixture.root.join("one"), fixture.root.join("two"));
+    fs::write(&one, b"1")?;
+    fs::write(&two, b"2")?;
+    let paths = [one, two.clone()];
+    assert_eq!(fixture.history().trash(&Trash, &paths).0, 2);
+    assert_eq!(fixture.undo()?, Some(2));
+    // A program that has it open and won't let it go.
+    let held = fs::OpenOptions::new().read(true).share_mode(3).open(&two)?;
+    assert!(fixture.redo().is_err());
+    assert_eq!(fixture.names()?, ["two"]);
+    drop(held);
+    assert_eq!(fixture.history().redo_operation()?.unwrap().count, 1);
+    assert_eq!(fixture.redo()?, Some(1));
+    assert_eq!(fixture.names()?, [""; 0]);
+    // Two steps for Undo, and nothing is lost.
+    assert_eq!(fixture.undo()?, Some(1));
+    assert_eq!(fixture.undo()?, Some(1));
+    assert_eq!(fixture.names()?, ["one", "two"]);
     Ok(())
 }

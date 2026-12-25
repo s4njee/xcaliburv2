@@ -9,7 +9,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_OFFLINE, FILE_DISPOSITION_FLAG_DELETE,
         FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-        FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx,
+        FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FileDispositionInfo,
+        FileDispositionInfoEx,
     },
     System::SystemServices::FILE_NAMED_STREAMS,
 };
@@ -34,7 +35,7 @@ pub struct CheckedFile<'a> {
 
 impl Directory {
     pub fn is_cross_volume_with(&self, target: &Directory) -> io::Result<bool> {
-        Ok(self.publication_volume()? != target.publication_volume()?)
+        Ok(self.rename_volume()? != target.rename_volume()?)
     }
 
     pub fn volume_space(&self) -> io::Result<VolumeSpace> {
@@ -77,7 +78,7 @@ impl Directory {
     /// at unlink time. No traversal or recursive deletion is possible here.
     pub fn remove_empty_stage(&self, name: &str, observed: Stamp) -> io::Result<()> {
         validate_stage_name(name)?;
-        self.publication_volume()?;
+        self.rename_volume()?;
         if !observed.directory {
             return Err(invalid("Expected a Windows staging directory"));
         }
@@ -169,7 +170,31 @@ impl CheckedFile<'_> {
     }
 }
 
+/// The one kind of deletion that FAT, exFAT and shares know. The name goes when the handle is
+/// closed.
+pub(super) fn unlink_plain(file: &MetadataHandle) -> io::Result<()> {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: a synchronous call on the held handle, which has DELETE access, with the exact
+    // layout of FileDispositionInfo.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.0.as_raw_handle(),
+            FileDispositionInfo,
+            ptr::from_ref(&disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub(super) fn unlink(file: &MetadataHandle) -> io::Result<()> {
+    if file.stamp()?.reliability == Reliability::InPlace {
+        return unlink_plain(file);
+    }
     let disposition = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS

@@ -779,6 +779,126 @@ pub(super) fn contents_match(disk: &Path, data: &[u8], mode: atime::Mode) -> Res
     Ok(names.is_empty())
 }
 
+/// Dump directories whose names change on their way into or out of an archive.
+///
+/// A dump directory lists the names in one folder, and a restore deletes what it doesn't list. So a
+/// change that takes a file to another folder, or joins two folders, can't be used with it.
+#[derive(Default)]
+pub(super) struct Renamed {
+    /// The stored name of each folder, by its new one.
+    folders: BTreeMap<PathBuf, PathBuf>,
+}
+
+/// `path` without its `.` parts.
+fn plain(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| !matches!(part, std::path::Component::CurDir))
+        .collect()
+}
+
+impl Renamed {
+    /// The records `data` of the folder `stored`, with the names that `map` gives. `map` returns
+    /// None for a name of which nothing is left.
+    pub(super) fn records(
+        &mut self,
+        stored: &Path,
+        data: &[u8],
+        map: &dyn Fn(&Path) -> Result<Option<PathBuf>>,
+    ) -> Result<Vec<u8>> {
+        let folder = map(stored)?.map(|name| plain(&name));
+        if let Some(folder) = &folder {
+            self.add(plain(stored), folder.clone())?;
+        }
+        let mut children = Entries::new();
+        let mut moves = Vec::new();
+        let mut records = DumpRecords(Some(data));
+        while let Some(record) = records.next() {
+            let (code, value) = record?;
+            match code {
+                b'D' | b'N' | b'Y' => {
+                    let child = stored.join(child_name(value)?);
+                    let Some(folder) = &folder else { continue };
+                    let name = map(&child)?.map(|name| plain(&name));
+                    let name = name
+                        .as_deref()
+                        .filter(|name| name.parent() == Some(folder.as_path()))
+                        .and_then(Path::file_name);
+                    ensure!(
+                        name.is_some_and(|name| children.insert(name.to_owned(), code).is_none()),
+                        "the changed names take {} out of its directory or join it with another \
+                         file, which an incremental archive cannot record",
+                        child.display()
+                    );
+                }
+                b'X' => {
+                    let parent = map(path(value))?.unwrap_or_default();
+                    add_record(&mut moves, code, bytes(&parent));
+                }
+                b'R' => {
+                    let Some((b'T', target)) = records.next().transpose()? else {
+                        bail!("GNU dumpdir rename is missing its target");
+                    };
+                    // An empty name stands for the temporary directory.
+                    let end = |value: &[u8]| -> Result<Option<PathBuf>> {
+                        if value.is_empty() {
+                            Ok(Some(PathBuf::new()))
+                        } else {
+                            map(path(value))
+                        }
+                    };
+                    match (end(value)?, end(target)?) {
+                        (Some(from), Some(to)) if from != to => {
+                            add_record(&mut moves, b'R', bytes(&from));
+                            add_record(&mut moves, b'T', bytes(&to));
+                        }
+                        (None, None) | (Some(_), Some(_)) => {}
+                        _ => bail!(
+                            "the changed names leave nothing of one end of the move from {} to {}",
+                            path(value).display(),
+                            path(target).display()
+                        ),
+                    }
+                }
+                _ => bail!("unrecognized GNU dumpdir code"),
+            }
+        }
+        let mut data = encode_children(&children);
+        data.pop();
+        data.extend(moves);
+        data.push(0);
+        Ok(data)
+    }
+
+    fn add(&mut self, stored: PathBuf, folder: PathBuf) -> Result<()> {
+        let above = folder
+            .ancestors()
+            .filter_map(|name| self.folders.get_key_value(name));
+        let below = self
+            .folders
+            .range::<Path, _>((
+                std::ops::Bound::Excluded(folder.as_path()),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(name, _)| name.starts_with(&folder));
+        let other = above
+            .filter(|(name, other)| {
+                !stored.starts_with(other) || (**name == folder) != (**other == stored)
+            })
+            .chain(below.filter(|(_, other)| !other.starts_with(&stored) || **other == stored))
+            .next();
+        if let Some((_, other)) = other {
+            bail!(
+                "the changed names join the directories {} and {}, which an incremental archive \
+                 cannot record",
+                other.display(),
+                stored.display()
+            );
+        }
+        self.folders.insert(folder, stored);
+        Ok(())
+    }
+}
+
 enum RestoreStep {
     Temp(PathBuf),
     Rename(Option<PathBuf>, Option<PathBuf>),
@@ -842,10 +962,14 @@ fn tempdir(parent: &Dir) -> Result<OsString> {
     }
 }
 
-pub(super) fn restore(root: &Destination, name: &Path, strip: usize, data: &[u8]) -> Result<()> {
-    let Some(dir_name) = restore_name(root, name, strip)? else {
-        return Ok(());
-    };
+/// Move and delete what the dump directory `data` says, before the folder `name` is extracted. With
+/// no name, only move.
+pub(super) fn restore(root: &Destination, name: Option<&Path>, data: &[u8]) -> Result<()> {
+    let strip = 0; // The names have been changed before.
+    let dir_name = name
+        .map(|name| restore_name(root, name, strip))
+        .transpose()?
+        .flatten();
     let restore_path = |name: &[u8], strip| {
         restore_name(root, path(name), strip)?.context("incremental rename path was stripped")
     };
@@ -864,10 +988,7 @@ pub(super) fn restore(root: &Destination, name: &Path, strip: usize, data: &[u8]
                 );
             }
             b'X' => {
-                ensure!(
-                    state.is_none() && !value.is_empty(),
-                    "invalid GNU dumpdir temporary path"
-                );
+                ensure!(state.is_none(), "invalid GNU dumpdir temporary path");
                 steps.push(RestoreStep::Temp(restore_path(value, strip)?));
                 state = Some(false);
             }
@@ -899,7 +1020,11 @@ pub(super) fn restore(root: &Destination, name: &Path, strip: usize, data: &[u8]
     ensure!(state.is_none(), "incomplete GNU dumpdir temporary rename");
 
     // A missing directory on first restore will be created by the normal extractor.
-    match restore_dir(root, &dir_name) {
+    match dir_name
+        .as_ref()
+        .map(|name| restore_dir(root, name))
+        .transpose()
+    {
         Ok(_) => {}
         Err(error)
             if matches!(
@@ -943,6 +1068,9 @@ pub(super) fn restore(root: &Destination, name: &Path, strip: usize, data: &[u8]
             }
         }
     }
+    let Some(dir_name) = dir_name else {
+        return Ok(());
+    };
     let dir = restore_dir(root, &dir_name)?;
     for child in dir.entries()? {
         xc_core::check_interrupt()?;

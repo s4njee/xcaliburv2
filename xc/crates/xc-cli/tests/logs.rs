@@ -56,3 +56,45 @@ fn append_keeps_earlier_frames_and_cat_seeks_to_the_tail() {
     assert!(!failure.status.success());
     assert_eq!(fs::read(root.join("plain.tar.gz")).unwrap(), before);
 }
+
+/// What describes an archive still does after an append, so that `verify` doesn't call it damaged.
+#[test]
+fn append_brings_the_manifest_and_the_checksum_up_to_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["one", "two", "three"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let members = |archive: &str| {
+        let manifest = run(root, &["manifest", archive]).stdout;
+        // The header is a line too.
+        String::from_utf8(manifest).unwrap().lines().count() - 1
+    };
+    let checksum = || {
+        let bytes = fs::read(root.join("a.tar.zst")).unwrap();
+        let line = fs::read_to_string(root.join("a.tar.zst.sha256")).unwrap();
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
+        assert!(line.starts_with(&hex::encode(digest)));
+    };
+    run(
+        root,
+        &["create", "a.tar.zst", "one", "--manifest", "--checksum"],
+    );
+    run(root, &["append", "a.tar.zst", "two"]);
+    run(root, &["verify", "a.tar.zst"]);
+    assert_eq!(members("a.tar.zst"), 2);
+    checksum();
+
+    // The manifest inside is enough.
+    fs::remove_file(root.join("a.tar.zst.manifest")).unwrap();
+    run(root, &["append", "a.tar.zst", "three"]);
+    run(root, &["verify", "a.tar.zst"]);
+    assert_eq!(members("a.tar.zst"), 3);
+    checksum();
+
+    // Without either, nothing appears beside the archive.
+    run(root, &["create", "b.tar.zst", "one"]);
+    run(root, &["append", "b.tar.zst", "two"]);
+    assert!(!root.join("b.tar.zst.manifest").exists());
+    assert!(!root.join("b.tar.zst.sha256").exists());
+}

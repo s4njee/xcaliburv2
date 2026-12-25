@@ -443,6 +443,17 @@ fn trash_options(cli: &mut Cli) -> Result<(), String> {
         cli.log_file = None;
         return Ok(());
     }
+    let refused = [
+        (options.inplace || options.append != 0, "--inplace or --append"),
+        (options.sparse || options.preallocate, "--sparse or --preallocate"),
+        (options.delay_updates, "--delay-updates"),
+        (options.write_devices || options.copy_devices, "--write-devices or --copy-devices"),
+        (options.no_clone, "--no-clone"),
+        (options.object_store, "an s3:// address"),
+    ];
+    if let Some((_, what)) = refused.iter().find(|(refused, _)| options.dedup && *refused) {
+        return Err(format!("--dedup does not work with {what}"));
+    }
     if !cli.trash || cli.server {
         return Ok(());
     }
@@ -1065,6 +1076,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             if !as_rsync() && inline.is_none() && matches!(name, "detect-renames" | "no-detect-renames") {
                 cli.options.detect_renames = name == "detect-renames";
+                continue;
+            }
+            if !as_rsync() && inline.is_none() && matches!(name, "dedup" | "no-dedup") {
+                cli.options.dedup = name == "dedup";
                 continue;
             }
             if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {

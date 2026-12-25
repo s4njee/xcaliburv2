@@ -179,16 +179,26 @@ fn one_slow_connection_barely_slows_the_file() {
         eprintln!("{name}: {took:.2} s in {} pieces", streams.len());
         took
     };
-    // Side by side, so whatever else the machine is doing weighs on all of them alike.
-    let (three, fours) = std::thread::scope(|s| {
-        let time = &time;
-        let three = s.spawn(move || time("three", 3, FAST));
-        let fours = [FAST / 4, FAST / 40].map(|slow| (slow, s.spawn(move || time(&format!("four-{slow}"), 4, slow))));
-        (three.join().unwrap(), fours.map(|(slow, run)| (slow, run.join().unwrap())))
-    });
-    for (slow, four) in fours {
-        assert!(four <= three * 1.1, "{four:.2} s with a slow connection at {slow}, {three:.2} s with three fast ones");
+    // Side by side, so whatever else the machine is doing weighs on all of them alike. A busy one
+    // still tips a round now and then; a download that is really slower fails every round.
+    let mut missed = Vec::new();
+    for round in 0..3 {
+        let (three, fours) = std::thread::scope(|s| {
+            let time = &time;
+            let three = s.spawn(move || time(&format!("{round}-three"), 3, FAST));
+            let fours = [FAST / 4, FAST / 40].map(|slow| (slow, s.spawn(move || time(&format!("{round}-four-{slow}"), 4, slow))));
+            (three.join().unwrap(), fours.map(|(slow, run)| (slow, run.join().unwrap())))
+        });
+        let slower = fours.into_iter().filter(|(_, four)| *four > three * 1.1);
+        let slower: Vec<_> = slower
+            .map(|(slow, four)| format!("{four:.2} s with a slow connection at {slow}, {three:.2} s with three fast ones"))
+            .collect();
+        if slower.is_empty() {
+            return;
+        }
+        missed.extend(slower);
     }
+    panic!("{missed:#?}");
 }
 
 /// A download stopped after its pieces were split asks only for what is missing.

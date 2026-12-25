@@ -9,6 +9,7 @@ its own `--help`, and `man xs` lists the options.
 | make one folder the same as another | [`xs mirror SRC/ DST/`](#mirror) |
 | keep a dated backup | [`xs backup SRC... DST`](#backup) |
 | move files | [`xs mv SRC... DST`](#move) |
+| empty a camera or phone into folders by date | [`xs import SRC... DST`](#import) |
 | keep what a copy replaces or deletes | [`--trash`](#trash), then [`xs trash`](#look-in-the-trash) |
 | take back the last copy | [`xs undo DST`](#undo) |
 | see what a copy would do first | [`-n`, `--plan` and `--apply`](#look-first) |
@@ -114,6 +115,29 @@ with `--exclude`, `--max-size` and the like stay too.
   finds it, and the source stays. `xs mv -c` replaces it.
 - It works to or from another computer, not between two others, and both need this version of xs.
 - `xs undo` does not take back a move, because the source is gone. Move the files back instead.
+
+## Import
+
+```sh
+xs import /Volumes/CARD/DCIM photos/                 # photos/2026/12/08/IMG_0001.JPG
+xs import -n /Volumes/CARD/DCIM photos/              # say what would go where
+xs import --then-delete --by=month /media/card/DCIM photos/
+```
+
+Each file goes to the folder of the day it was taken. A photo's EXIF says which day that is; videos,
+and raw files that xs cannot read, such as Canon's CR3, go by the time of the file. Files that belong
+together, such as `IMG_0001.CR3`, `IMG_0001.JPG` and `IMG_0001.xmp`, go to the same day.
+
+- A file that is anywhere in the destination already, under any name, is not copied again. xs compares
+  the contents of files of the same size, so the second import of a card is quick.
+- Nothing in the destination is replaced. If another photo has the name already, the new one becomes
+  `IMG_0001-1.JPG`.
+- `--then-delete` removes a file from the card once its copy is written to the disk, read back and the
+  same. That includes the files that were there already. The card's folders stay, and so does every
+  file that could not be copied, which xs names.
+- Hidden files and links stay where they are, and xs says how many.
+- It works between folders on this computer, a card or a mounted phone included. Neither may be
+  inside the other.
 
 ## Trash
 

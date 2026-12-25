@@ -47,6 +47,7 @@ pub mod fuzz;
 mod help;
 mod hints;
 mod idmap;
+mod import;
 pub mod inbox;
 mod job_display;
 mod journal;
@@ -300,6 +301,7 @@ pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS
     | extended::ICONV
     | extended::BACKGROUND
     | extended::RATE_SCHEDULE
+    | extended::DEDUP
     | if cfg!(target_os = "macos") { extended::MAC_ACLS } else { 0 };
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
@@ -399,6 +401,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if cli.options.nice {
         wanted |= extended::BACKGROUND;
+    }
+    if cli.options.dedup {
+        wanted |= extended::DEDUP;
     }
     if !push && cli.options.rates.is_some() {
         // A receiver sends next to nothing.
@@ -2185,6 +2190,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if push && cli.options.fuzzy && peer.extended & extended::FUZZY == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --fuzzy, so new files are sent whole");
     }
+    if cli.options.dedup && peer.extended & extended::DEDUP == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --dedup, so files that are the same are each sent");
+    }
     if push && cli.options.detect_renames && peer.extended & extended::RENAMES == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --detect-renames, so moved files are sent again");
     }
@@ -3011,6 +3019,7 @@ pub fn main() {
     let command = args.first().and_then(|arg| arg.to_str()).filter(|_| !cli::as_rsync());
     let run: Option<fn(&[OsString]) -> i32> = match command {
         Some("mv") => Some(mv::run),
+        Some("import") => Some(import::run),
         Some("trash") => Some(trash::run),
         Some("undo") => Some(trash::undo),
         Some("help") => Some(help::run),
@@ -3256,6 +3265,7 @@ usage: xs [options] SRC... DEST
        xs mirror [options] SRC/ DST/
        xs backup [options] SRC... DST (xs backup --help)
        xs mv [options] SRC... DST (xs mv --help)
+       xs import [options] SRC... DST (xs import --help)
        xs trash list|restore|empty DST (xs trash --help)
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
@@ -3293,6 +3303,8 @@ usage: xs [options] SRC... DEST
   -y, --fuzzy               compare a new file with one of a similar name in its folder
       --detect-renames      do not send large files (over 1M) again that were only moved:
                             compare each with one of the same size and time elsewhere in DST
+      --dedup               send large files (over 512K) with the same contents once; the
+                            others are made from it in DST, sharing its space where possible
       --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
   -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
       --port=PORT           the port of the remote ssh server
@@ -3430,6 +3442,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "only", "PATH,...", "copy only these paths inside the source, in their places"),
     x_docs::Opt::value(Some('B'), "block-size", "SIZE", "compare changed files in blocks of SIZE, 1K to 256K"),
     x_docs::Opt::flag(Some('y'), "fuzzy", "compare a new file with one of a similar name in its folder"),
+    x_docs::Opt::flag(None, "dedup", "send large files (over 512K) with the same contents once, and make the others from it there"),
     x_docs::Opt::flag(None, "detect-renames", "do not send large files (over 1M) again that were only moved in the source"),
     x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
     x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
@@ -3603,7 +3616,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

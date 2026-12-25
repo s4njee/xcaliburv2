@@ -222,6 +222,21 @@ Rename an archive member or directory
 xc\-grep(1)
 Search the contents of archived files
 .TP
+xc\-sum(1)
+Write checksums of the files in an archive, as sha256sum and its like do
+.TP
+xc\-diff(1)
+Show what changed between two archives, or between an archive and a folder
+.TP
+xc\-find(1)
+Find which archives hold a file, by its contents or its name
+.TP
+xc\-catalog(1)
+Show the archives in a folder: their size, age, contents and who signed them
+.TP
+xc\-desktop(1)
+Extract and compress from the menus of Finder, Dolphin and GNOME Files
+.TP
 xc\-list(1)
 List entries in an archive, detecting the format from its contents
 .TP
@@ -254,6 +269,9 @@ Run one job for a GUI using the JSON worker protocol
 .TP
 xc\-config(1)
 Show the settings in effect and where each one comes from
+.TP
+xc\-doctor(1)
+Show what this xc can do on this computer, and what is missing
 .TP
 xc\-help(1)
 Show help for a command or a topic such as formats, levels, or presets
@@ -892,9 +910,43 @@ The signature given with \-\-sig is missing or not good.
 Interrupted.
 .PP
 .B xc grep
-also returns 1, without a message, when nothing matched.
+and
+.B xc find
+also return 1, without a message, when nothing matched, and
+.B xc diff
+when the two are not the same.
 A second interrupt exits immediately.
 Bytes already delivered on stdout cannot be recalled after an error.
+.SH WITHOUT A COMMAND
+.TP
+.BI xc " FILE"
+Show the facts about an archive and the beginning of its listing, like
+.BR "xc info \-\-first\-entries" .
+.TP
+.BI "xc \-x" " FILE"
+Extract it, like
+.BR "xc extract" ,
+whose options can follow.
+.TP
+.BI "xc \-c" " PATH"
+Make
+.IR PATH .tar.zst
+from a folder, beside it, or
+.IR PATH .zst
+from a file. Options of
+.B xc create
+or
+.B xc compress
+can follow.
+.PP
+The flag can also come after the path. A file that is not an archive is refused, and nothing is written
+unless
+.B \-x
+or
+.B \-c
+says so. The name of a command always means the command; write
+.I ./list
+for a file of that name.
 .SH EXAMPLES
 .EX
 xc create backup.tar.zst project/

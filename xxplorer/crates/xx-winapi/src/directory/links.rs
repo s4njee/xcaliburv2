@@ -140,14 +140,7 @@ impl Directory {
     ) -> Result<io::Result<Stamp>, SymbolicFailure> {
         // An owned, non-removable child prevents any ancestor (including the new stage)
         // from becoming an empty directory on which a reparse point could be installed.
-        let marker = Marker(MetadataHandle(stage.relative(
-            OsStr::new(MARKER),
-            ENTRY_ACCESS | DELETE,
-            FILE_SHARE_READ,
-            FILE_NON_DIRECTORY_FILE,
-            FILE_CREATE,
-            0,
-        )?));
+        let marker = Marker::new(stage, OsStr::new(MARKER))?;
         let path = StableStagePath::open(stage)?;
         let item = path.path.join(ENTRY);
         match create(&item, target) {
@@ -239,7 +232,7 @@ fn may_fallback(error: &io::Error) -> bool {
     )
 }
 
-fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+pub(super) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
     if name.len() >= 32_767 || name.contains(&0) {
         return Err(invalid(
@@ -275,20 +268,35 @@ fn same_target(actual: &Path, expected: &Path) -> bool {
         == expected.strip_prefix(VERBATIM).unwrap_or(&expected)
 }
 
-struct Marker(MetadataHandle);
+pub(super) struct Marker(MetadataHandle);
+
+impl Marker {
+    pub(super) fn new(folder: &Directory, name: &OsStr) -> io::Result<Self> {
+        let file = folder.relative(
+            name,
+            ENTRY_ACCESS | DELETE,
+            FILE_SHARE_READ,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_CREATE,
+            0,
+        )?;
+        Ok(Self(MetadataHandle(file)))
+    }
+}
+
 impl Drop for Marker {
     fn drop(&mut self) {
         let _ = transfer::unlink(&self.0);
     }
 }
 
-struct StableStagePath {
-    path: PathBuf,
+pub(super) struct StableStagePath {
+    pub(super) path: PathBuf,
     _guards: Vec<Directory>,
 }
 
 impl StableStagePath {
-    fn open(stage: &Directory) -> io::Result<Self> {
+    pub(super) fn open(stage: &Directory) -> io::Result<Self> {
         let path = stage.volume_path()?;
         validate_volume_locator(&path)?;
         let mut components = path.components();

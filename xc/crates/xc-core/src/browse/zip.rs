@@ -11,10 +11,10 @@ use crate::error::{Context, Result};
 use crate::{Error, ErrorKind};
 use std::io::{Read, Seek, SeekFrom};
 
-const END: u32 = 0x0605_4b50;
-const END64: u32 = 0x0606_4b50;
-const LOCATOR64: u32 = 0x0706_4b50;
-const CENTRAL: u32 = 0x0201_4b50;
+pub(super) const END: u32 = 0x0605_4b50;
+pub(super) const END64: u32 = 0x0606_4b50;
+pub(super) const LOCATOR64: u32 = 0x0706_4b50;
+pub(super) const CENTRAL: u32 = 0x0201_4b50;
 pub(crate) const LOCAL: u32 = 0x0403_4b50;
 /// The end record, without its comment.
 const END_LEN: usize = 22;
@@ -87,15 +87,15 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn le16(bytes: &[u8], at: usize) -> u16 {
+pub(super) fn le16(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
 
-fn le32(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn le32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn le64(bytes: &[u8], at: usize) -> u64 {
+pub(super) fn le64(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
@@ -618,6 +618,7 @@ pub(crate) fn decoder<'a>(
     let decoder: Box<dyn Read + Send + 'a> = match record.method {
         STORED => Box::new(raw),
         DEFLATE => Box::new(flate2::read::DeflateDecoder::new(raw)),
+        DEFLATE64 => Box::new(deflate64::Deflate64Decoder::new(raw)),
         BZIP2 => Box::new(bzip2::read::BzDecoder::new(raw)),
         ZSTD => Box::new(zstd::stream::read::Decoder::new(raw)?),
         XZ => {
@@ -628,7 +629,10 @@ pub(crate) fn decoder<'a>(
         LZMA => {
             // ZIP's LZMA header: version (2), properties length (2),
             // properties. liblzma's "alone" format wants the properties and
-            // the uncompressed size.
+            // the uncompressed size. Some writers end the data with a marker,
+            // which liblzma before 5.2.6 refuses when the size is given too. So
+            // the size is left open here, and the output ends at the recorded
+            // size, with or without a marker; `Checked` has the CRC.
             let mut raw = raw;
             let mut header = [0u8; 4];
             raw.read_exact(&mut header)
@@ -637,16 +641,14 @@ pub(crate) fn decoder<'a>(
             if properties_len != 5 {
                 return Err(Error::corrupt("ZIP LZMA properties have the wrong length"));
             }
-            let mut alone = vec![0u8; 13];
+            let mut alone = vec![0xffu8; 13];
             raw.read_exact(&mut alone[..5])
                 .map_err(|_| Error::truncated("ZIP LZMA header is cut short"))?;
-            alone[5..].copy_from_slice(&record.size.to_le_bytes());
             let stream = xz2::stream::Stream::new_lzma_decoder(crate::job::DECODER_MEMORY)
                 .map_err(|error| Error::corrupt(format!("LZMA: {error}")))?;
-            Box::new(xz2::read::XzDecoder::new_stream(
-                std::io::Cursor::new(alone).chain(raw),
-                stream,
-            ))
+            let whole =
+                xz2::read::XzDecoder::new_stream(std::io::Cursor::new(alone).chain(raw), stream);
+            Box::new(whole.take(record.size))
         }
         _ => return Ok(None),
     };

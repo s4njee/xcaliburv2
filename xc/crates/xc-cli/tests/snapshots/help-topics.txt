@@ -26,6 +26,10 @@ Archives (xc create, list, extract, info, cat)
     Create: yes
     List/extract: yes
     Info/cat: yes
+  tar.lz4   .tar.lz4 (.tlz4)            default level: none
+    Create: yes
+    List/extract: yes
+    Info/cat: yes
   ZIP       .zip                        default level: 6
     Create: yes
     List/extract: yes
@@ -54,6 +58,8 @@ Raw streams (xc compress, decompress)
     Compress/decompress: yes
   zstd      .zst (.zstd, .tzst)         default level: 3
     Compress/decompress: yes
+  lz4       .lz4 (.tlz4)                default level: none
+    Compress/decompress: yes
 
 Raw streams accept stdin and stdout (-) and do not store member names.
 Use --format when the output has no recognized suffix.
@@ -64,12 +70,13 @@ See also: xc help levels, man xc.
 Compression levels
 
 Archives (xc create)
-tar       none (uncompressed)
+tar       none
 tar.gz    0–9 (default 6)
 tar.bz2   1–9 (default 6)
 tar.bz3   1–511 MiB blocks (default 16 MiB)
 tar.xz    0–9 (default 6)
 tar.zst   0–22 (default 3)
+tar.lz4   none
 ZIP       0–9 (default 6)
 7z        0–9 (default 6)
 RAR       0–5 (default 3)
@@ -80,8 +87,9 @@ bzip2     1–9 (default 6)
 bzip3     1–511 MiB blocks (default 16 MiB)
 xz        0–9 (default 6)
 zstd      0–22 (default 3)
+lz4       none
 
-Plain tar does not compress. ZIP level 0 stores files without compression.
+Plain tar does not compress, and LZ4 has one way to. ZIP level 0 stores files without compression.
 For bzip3, --level sets a block size in MiB, not compression effort.
 
 Measured trade-offs

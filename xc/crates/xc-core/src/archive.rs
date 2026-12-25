@@ -5,7 +5,7 @@
 
 use crate::Sink;
 use crate::browse::ArchiveSource;
-use crate::browse::source::FileSource;
+use crate::browse::source::{FileSource, behind_program, seven_zip_start};
 use crate::capabilities::Build;
 use crate::codec::Filter;
 use crate::entry::{self, Entry, EntryContent, Source, WalkDecision, WalkSettings};
@@ -126,26 +126,7 @@ impl Container {
             Some(Self::SevenZip)
         } else if prefix.starts_with(&[82, 97, 114, 33, 26, 7]) {
             Some(Self::Rar)
-        } else if [
-            b"!<arch>\n".as_slice(),
-            b"MSCF",
-            b"xar!",
-            b"070701",
-            b"070702",
-            b"070707",
-            b"\xc7\x71",
-            b"\x71\xc7",
-            b"\xed\xab\xee\xdb",
-            b"LZIP",
-            b"\x04\x22\x4d\x18",
-            b"\x02\x21\x4c\x18",
-        ]
-        .iter()
-        .any(|magic| prefix.starts_with(magic))
-            || prefix.get(2..7).is_some_and(|method| {
-                (method.starts_with(b"-lh") || method.starts_with(b"-lz")) && method.ends_with(b"-")
-            })
-        {
+        } else if crate::read_only::detect(prefix).is_some() {
             Some(Self::ReadOnly)
         } else {
             None
@@ -160,13 +141,14 @@ const NO_RAR_CREATE: &str =
     "creating RAR archives needs the rar-create feature, which this build has turned off";
 
 impl Format {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Tar(Filter::None),
         Self::Tar(Filter::Gzip),
         Self::Tar(Filter::Bzip2),
         Self::Tar(Filter::Bzip3),
         Self::Tar(Filter::Xz),
         Self::Tar(Filter::Zstd),
+        Self::Tar(Filter::Lz4),
         Self::Zip,
         Self::SevenZip,
         Self::Rar,
@@ -267,6 +249,7 @@ impl Format {
             Self::Tar(Filter::Bzip3) => &[".tar.bz3", ".tbz3"],
             Self::Tar(Filter::Xz) => &[".tar.xz", ".txz"],
             Self::Tar(Filter::Zstd) => &[".tar.zst", ".tar.zstd", ".tzst"],
+            Self::Tar(Filter::Lz4) => &[".tar.lz4", ".tlz4"],
             Self::Zip => &[".zip"],
             Self::SevenZip => &[".7z"],
             Self::Rar => &[".rar"],
@@ -703,9 +686,7 @@ impl Input {
             file => {
                 let file = match file {
                     Some(file) => file,
-                    None => {
-                        File::open(path).with_context(|| format!("opening {}", path.display()))?
-                    }
+                    None => crate::browse::volumes::open(path)?,
                 };
                 if file.metadata()?.is_file() {
                     return Ok(Self::File(file));
@@ -833,10 +814,14 @@ fn visit_impl(
         let len = input.get_ref().metadata()?.len();
         if read_only_disk(len, |at, buf| input.get_ref().read_at(buf, at))? {
             format = Format::ReadOnly;
-        } else if is_zip_stub(&prefix)
+        } else if is_program(&prefix)
             && prefixed_zip_tail(len, |at, buf| input.get_ref().read_at(buf, at))?
         {
             format = Format::Zip;
+        } else if is_program(&prefix)
+            && seven_zip_start(&*FileSource::open(input.get_ref().try_clone()?)?)?.is_some()
+        {
+            format = Format::SevenZip;
         }
     }
     if let Format::Tar(filter) = format {
@@ -859,9 +844,13 @@ fn visit_impl(
         ErrorKind::InvalidRequest,
         "archive format needs a seekable file"
     );
+    let mut source = FileSource::open(file)?;
+    if format == Format::SevenZip {
+        source = behind_program(&source)?;
+    }
     visit_container(
         path,
-        FileSource::open(file)?,
+        source,
         format,
         report,
         stored_names,
@@ -920,6 +909,9 @@ fn visit_container(
                         "AppleDouble metadata bytes",
                     )?;
                 }
+            }
+            if index.has_protected_7z() && !past_damage {
+                return crate::browse::visit_protected_7z(&index, include, visitor);
             }
             if index.has_protected_7z() {
                 let mut include = include;
@@ -1069,8 +1061,20 @@ pub(crate) fn read_only_disk(
     Ok(len >= 512 && read(len - 512, &mut magic[..4])? == 4 && &magic[..4] == b"koly")
 }
 
-pub(crate) fn is_zip_stub(prefix: &[u8]) -> bool {
-    prefix.starts_with(b"MZ") || prefix.starts_with(b"\x7fELF")
+/// Whether a file starts as a program does: it may have an archive behind it.
+pub(crate) fn is_program(prefix: &[u8]) -> bool {
+    const MAGIC: [&[u8]; 8] = [
+        b"MZ",
+        b"\x7fELF",
+        // macOS: 64 and 32 bits in either byte order, and for more than one processor.
+        b"\xcf\xfa\xed\xfe",
+        b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf",
+        b"\xfe\xed\xfa\xce",
+        b"\xca\xfe\xba\xbe",
+        b"\xca\xfe\xba\xbf",
+    ];
+    MAGIC.iter().any(|magic| prefix.starts_with(magic))
 }
 
 /// Check an executable's tail for a ZIP end record, allowing a full ZIP comment.

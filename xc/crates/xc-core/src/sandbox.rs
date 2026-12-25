@@ -97,6 +97,10 @@ impl Plan {
             return Vec::new();
         };
         let mut files = vec![file.to_owned()];
+        // What is wrong with a split archive is reported when it is read.
+        if let Ok(Some(volumes)) = crate::browse::volumes::Volumes::find(file) {
+            files.extend_from_slice(volumes.paths());
+        }
         for suffix in [".manifest", ".manifest.sig", ".manifest.minisig", ".sha256"] {
             let mut name = file.as_os_str().to_owned();
             name.push(suffix);
@@ -114,17 +118,15 @@ impl Plan {
     }
 }
 
-/// Whether libarchive starts a program to decode `archive`: `lz4`, `lzop`, `lrzip` or `grzip`.
+/// Whether [`Plan::confine`] can work here. It confines nothing.
+pub fn available() -> bool {
+    system::available()
+}
+
+/// Whether libarchive starts a program to decode `archive`: `lzop`, `lrzip` or `grzip`.
 /// What can't be looked at in advance may need one.
 pub fn needs_program(archive: &Path) -> bool {
     use std::io::Read;
-    const MAGIC: [&[u8]; 5] = [
-        b"\x04\x22\x4d\x18",
-        b"\x02\x21\x4c\x18",
-        b"\x89LZO\0\r\n\x1a\n",
-        b"LRZI",
-        b"GRZipII\0",
-    ];
     if !archive.is_file() {
         // A pipe can't be read twice.
         return archive == Path::new("-")
@@ -133,7 +135,7 @@ pub fn needs_program(archive: &Path) -> bool {
     let mut start = Vec::new();
     // What is wrong with it is reported when it is read.
     let _ = fs::File::open(archive).and_then(|file| file.take(16).read_to_end(&mut start));
-    MAGIC.iter().any(|magic| start.starts_with(magic))
+    crate::read_only::detect(&start).is_some_and(|format| format.helper.is_some())
 }
 
 /// What to do about an extraction to the same destination that was killed.
@@ -248,6 +250,11 @@ mod system {
             );
         }
         Some(profile)
+    }
+
+    pub(super) fn available() -> bool {
+        // SAFETY: without an operation this only tells whether the process is in one.
+        unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) == 0 }
     }
 
     pub(super) fn confine(plan: &Plan) -> io::Result<bool> {
@@ -421,6 +428,11 @@ mod system {
         }
     }
 
+    pub(super) fn available() -> bool {
+        // Making the rules changes nothing for this process until they are applied.
+        Rules::new().is_ok_and(|rules| rules.is_some())
+    }
+
     pub(super) fn confine(plan: &Plan) -> io::Result<bool> {
         let Some(rules) = Rules::new()? else {
             return Ok(false);
@@ -550,6 +562,10 @@ mod system {
     )
 )))]
 mod system {
+    pub(super) fn available() -> bool {
+        false
+    }
+
     pub(super) fn confine(_: &super::Plan) -> std::io::Result<bool> {
         Ok(false)
     }

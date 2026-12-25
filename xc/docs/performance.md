@@ -164,9 +164,53 @@ small files made for this (3.0 GB of tar, 75 MB compressed):
 `--no-seekable` writes one stream, which is a little smaller but has to be
 decoded from its start and is compressed on one thread.
 
+## Next to other programs
+
+`xc/bench/scoreboard.py target/release/xc` runs common jobs with xc and with every other program for
+them that is installed: tar with zstd, gzip and pigz, bsdtar, 7z, age and b3sum. The programs take
+turns and the fastest of the runs counts. For one Mac with 10 processors on 2026-12-24, busy with other
+work, on 256 MiB in 20,000 small files and a few large ones, the best of 3:
+
+| Job | xc | tar with zstd or gzip | bsdtar |
+|---|---:|---:|---:|
+| Create .tar.zst, level 3 | 1.09 s | 0.72 s | 11.98 s |
+| Create .tar.gz | 1.40 s | 10.34 s | |
+| Extract .tar.zst | 2.54 s | 3.81 s | 4.37 s |
+| Extract .tar.gz | 2.43 s | 4.26 s | 4.09 s |
+
+A pull request that changes xc also compares it with the xc before it, on the same computer, and fails
+when one of these four takes over 15% longer (`.github/workflows/xc-speed.yml`).
+
+## Repetitions far apart
+
+`xc create --long` lets zstd look 128 MiB back, instead of at most one frame. Like `--no-seekable` it
+writes one stream, so reading a single file decodes what is before it. Every reader of zstd takes a
+window of this size without an option. Measured on 2026-12-24 with zstd 1.6 and xz 5.8 on 8 threads, on
+1.6 GB of source code of Rust packages, of which 22% are copies of other files, and 1.5 GB of programs
+from Homebrew, of which 3% are. Sizes in MB:
+
+| Setting | Source | Programs |
+|---|---:|---:|
+| zstd -3, with `--long=27` | 231, 156 | 377, 311 |
+| zstd -9, with `--long=27` | 179, 139 | 330, 276 |
+| zstd -19, with `--long=27` | 149, 120 | 281, 229 |
+| zstd -19 `--long=31` | 114 | 227 |
+| xz -9 | 131 | 219 |
+
+Decompression took as long as without it, and compression up to 1.3 s more at levels 3 and 9 and 20%
+more at 19. A window of 2 GiB (`--long=31`) saves 1% to 5% more at 19, but other programs refuse it
+without an option.
+
+Two other ideas were measured on the same files, and are not in xc:
+
+- **Members sorted by type, then name.** The source got 3% to 7% smaller with zstd and xz, and the
+  programs 1% to 5% larger.
+- **Copies of whole files as hard links.** The source got 13% to 20% smaller, and the programs at most
+  2%. `--long` saves more, and restores separate files.
+
 ## Compression on several threads
 
-gzip, bzip2, xz and bzip3 cut the input into blocks, compress them on several threads, and join them
+gzip, bzip2, xz, bzip3 and LZ4 cut the input into blocks, compress them on several threads, and join them
 into one ordinary stream, which any tool reads. The output is the same for any number of threads.
 
 | Format | Block | What a block costs |
@@ -175,6 +219,7 @@ into one ordinary stream, which any tool reads. The output is the same for any n
 | bzip2 | bzip2's own, four to a thread | the last of the four can be partly empty |
 | xz | three dictionaries, as `xz -T` cuts them: 24 MiB at level 6 | the history at its start, and 142 to 1,058 MiB of memory for a thread at levels 6 to 9 |
 | bzip3 | bzip3's own; decoding also runs on several threads | nothing |
+| LZ4 | 4 MiB | the 64 KiB before it, where matches could have been |
 
 Each thread needs its memory, so xz and bzip3 use fewer threads at high levels to stay in the budget
 described above. At level 9 xz has one thread in 2 GiB; `--memory-limit 8G` gives it more. Where not
@@ -230,6 +275,23 @@ The pieces depend on how much time there is, so a second estimate can differ by 
 sizes were within the range that xc gives. Its times are rough. While other
 work kept the machine busy, most were between half of what the archive then took and twice as much, and
 archives that took a few seconds could take three times the estimate. `codec::calibrate` took 1.7 s for six zstd levels on 64 MiB.
+
+`xc create --budget TIME` measures levels of the archive's codec on up to 80 MiB from all over the
+input, faster ones first, and stops at the first that is too slow. It uses the one with the smallest
+result that fits, with 15% to spare. With `--dry-run` it shows what zstd, xz, bzip2 and gzip could do.
+Measured on 2026-12-24 on the same Mac, with 446 MB of compiled libraries and 271 MB of the Go
+distribution, while other work kept every core busy (a load above 100 on 10 cores):
+
+| Budget | zstd | xz | gzip |
+|---|---:|---:|---:|
+| 5 s, libraries | 4.7 s, 118 MiB | 5.2 s, 107 MiB | 3.3 s, 143 MiB |
+| 20 s, libraries | 26.9 s, 109 MiB | 21.3 s, 101 MiB | 3.6 s, 143 MiB |
+| 5 s, Go | 5.0 s, 56 MiB | 4.4 s, 54 MiB | 2.7 s, 65 MiB |
+| 20 s, Go | 15.1 s, 55 MiB | 16.5 s, 48 MiB | 2.4 s, 65 MiB |
+
+With xz and zstd, three of the eight took longer than allowed, by 4%, 6% and 34%: xc can't know what
+other programs will do. Sizes were within 6% of what it said. A budget of 1 s is too short for more than a
+few hundred MB, and then xc uses the fastest level and says so.
 
 ## Extraction
 

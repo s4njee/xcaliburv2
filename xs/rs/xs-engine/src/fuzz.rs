@@ -106,7 +106,7 @@ fn options(features: u64, bits: u16) -> Options {
         xattrs: u8::from(has(feature::XATTRS)),
         acls: has(acls::NATIVE_ACL),
         // The sort of ACL this system has.
-        extended: crate::EXTENDED_SUPPORTED & xs_wire::consts::extended::MAC_ACLS,
+        extended: crate::EXTENDED_SUPPORTED & (xs_wire::consts::extended::MAC_ACLS | xs_wire::consts::extended::DEDUP),
         sparse: has(feature::SPARSE),
         prune_empty: has(feature::PRUNE_EMPTY),
         atimes: u8::from(has(feature::ATIMES)),

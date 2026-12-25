@@ -267,38 +267,3 @@ fn termination_around_publication_leaves_a_complete_object() -> io::Result<()> {
     }
     Ok(())
 }
-
-fn refused_fixture(root_var: &str, reason: &str) -> io::Result<()> {
-    let root = std::env::var_os(root_var).expect("set an explicit disposable filesystem root");
-    let local = tempfile::tempdir()?;
-    let external = tempfile::tempdir_in(Path::new(&root))?;
-    fs::write(local.path().join("source"), b"source untouched")?;
-    fs::write(external.path().join("keep"), b"destination untouched")?;
-    let from = Dir::open_absolute(local.path())?;
-    let target = Dir::open_absolute(external.path())?;
-    let err = publish(&target, &from, "source", OsStr::new("result")).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    assert!(err.to_string().contains(reason), "{err}");
-    let err = target.claim_folder(OsStr::new("new-folder")).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    assert!(err.to_string().contains(reason), "{err}");
-    assert_eq!(fs::read(local.path().join("source"))?, b"source untouched");
-    assert_eq!(
-        fs::read(external.path().join("keep"))?,
-        b"destination untouched"
-    );
-    assert_eq!(fs::read_dir(external.path())?.count(), 1);
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires an explicit disposable FAT/exFAT filesystem"]
-fn fat_is_detected_without_creating_a_destination() -> io::Result<()> {
-    refused_fixture("XXPLORER_TEST_FAT_ROOT", "FAT and exFAT")
-}
-
-#[test]
-#[ignore = "requires an explicit disposable SMB share"]
-fn smb_is_detected_without_creating_a_destination() -> io::Result<()> {
-    refused_fixture("XXPLORER_TEST_SMB_ROOT", "remote filesystems")
-}

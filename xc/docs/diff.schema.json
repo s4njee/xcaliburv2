@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc diff --json, version 1",
+  "description": "What changed between two archives, or an archive and a folder. Paths are written as in a manifest: a name that is not UTF-8 is in base64 after a prefix.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "old", "new", "is_same", "added", "removed", "renamed", "changed", "same"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "old": {"type": "string"},
+    "new": {"type": "string"},
+    "is_same": {"type": "boolean"},
+    "added": {"type": "array", "items": {"type": "string"}},
+    "removed": {"type": "array", "items": {"type": "string"}},
+    "renamed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to"],
+        "properties": {"from": {"type": "string"}, "to": {"type": "string"}}
+      }
+    },
+    "changed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "differences"],
+        "properties": {
+          "path": {"type": "string"},
+          "differences": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/difference"}}
+        }
+      }
+    },
+    "same": {"type": "integer", "minimum": 0}
+  },
+  "$defs": {
+    "kind": {
+      "enum": ["file", "directory", "symlink", "hardlink", "fifo", "character_device", "block_device", "other"]
+    },
+    "difference": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["what", "old", "new"],
+          "properties": {"what": {"const": "kind"}, "old": {"$ref": "#/$defs/kind"}, "new": {"$ref": "#/$defs/kind"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["what", "old_size", "new_size"],
+          "properties": {
+            "what": {"const": "contents"},
+            "old_size": {"type": "integer", "minimum": 0},
+            "new_size": {"type": "integer", "minimum": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["what", "old", "new"],
+          "properties": {"what": {"const": "target"}, "old": {"type": "string"}, "new": {"type": "string"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["what", "old", "new"],
+          "properties": {
+            "what": {"enum": ["mode", "uid", "gid", "modified"]},
+            "old": {"type": "integer"},
+            "new": {"type": "integer"}
+          }
+        }
+      ]
+    }
+  }
+}

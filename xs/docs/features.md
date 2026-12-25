@@ -152,6 +152,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Why a file is sent | `--explain=PATH` | Available | Size, time, contents or missing, and why another is left alone. Changes nothing |
 | Short names | `xs place add NAME PLACE` | Available | `photos:` then works wherever xs takes a path, with the place's own options |
 | Moved files | `--detect-renames` | Available | A file over 1 MiB that was only moved in the source is made at the destination from the copy there. Contents are compared, never assumed. On APFS, btrfs and XFS it shares the old copy's storage and takes no new space. Smaller files are sent again |
+| Files that are the same | `--dedup` | Available | Of files over 512 KiB with the same contents, one is sent, and the others are made from it at the destination. They are compared to the last byte at the source, never assumed. On APFS, btrfs and XFS they share its storage. Each stays a file of its own; for names of one file see `-H`. The source reads such files once more. A file that was there before is not looked at (`--detect-renames` does that). Not with `--inplace`, `--append`, `--sparse`, `--preallocate`, `--delay-updates`, `--no-clone` or s3:// (FEAT-F22) |
 | A snapshot after a copy | `--snapshot-dest` | Available for ZFS, tested with a stand-in for `zfs` only | Taken on the computer that received the copy, and never removed by xs. Datasets below the destination's are not in it |
 | After a copy | `--then`, `--then-if-changed`, `--notify` | Available | The command runs on the computer that received the copy. `--notify` uses the desktop's notifications, or a command of yours |
 | Staying awake | `--allow-sleep` | Available | From a minute into a copy this computer does not sleep while idle. Uses `caffeinate` or `systemd-inhibit` |
@@ -287,6 +288,7 @@ source and reads the destination's folders in full.
 | Keep what a copy replaces or deletes | `--trash`, `xs trash list`, `restore`, `empty` | Available | In `DST/.xs-trash/DATE/`; an older xs or rsync with `--delete` at the other end would delete that folder (UX-U7) |
 | Undo the last copy | `xs undo DST` | Available | After a copy with `--trash`; leaves files that changed since, unless `--force` (UX-U17) |
 | Move with a check | `xs mv SRC... DST` | Available | Renames on one disk. Otherwise compares by content and writes to disk before the source goes (UX-U8) |
+| Import a camera or phone | `xs import SRC... DST` | Available | Into `DST/2026/12/08/` by the EXIF day, or the file's own for videos and for raws without readable EXIF, such as CR3. Skips what is anywhere in DST, numbers a name that is taken, and `--then-delete` removes only what was read back. Folders on this computer only (UX-U16) |
 | Backups of replaced files | `-b`, `--backup-dir`, `--suffix` | Available | |
 | Filesystem snapshots around a run | `--snapshot-dest` | Partial (F4) | ZFS, after a copy. Before a copy, and btrfs, are left |
 | A deduplicating backup store | | Planned (F6) | |

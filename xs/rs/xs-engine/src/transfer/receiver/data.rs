@@ -84,7 +84,8 @@ pub(super) fn data_job(r: &Receiving, frame: QueuedData) -> io::Result<()> {
     r.queue_writes(writes);
     r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
     crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
-    let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
+    let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?
+        + settle_waited(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
     r.created_files.fetch_add(finished, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
     Ok(())
@@ -146,8 +147,12 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
                 written => written.map_err(|error| named(&job.final_path, error))?,
             }
         }
-        Contents::Local(source, total) => {
-            let copied = local::copy(source, *total, &job.final_path, &job.attrs, r.opts, |bytes| {
+        Contents::Local(source, total) | Contents::Twin((source, _), total) => {
+            let known = match &job.contents {
+                Contents::Twin((_, identity), _) => Some(*identity),
+                _ => None,
+            };
+            let copied = local::copy(source, known, *total, &job.final_path, &job.attrs, r.opts, |bytes| {
                 r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
                 crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
                 !r.lanes.lock().unwrap().closed
@@ -157,15 +162,16 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
                 Ok(_) => {}
                 Err(local::Failed::Write(error)) if refused(&error) => {
                     r.write_refused(&job.final_path, error);
-                    return Ok(());
+                    return r.twin_done(job.removal, None);
                 }
                 Err(local::Failed::Write(error)) => return Err(error),
                 Err(local::Failed::Source(error)) => {
                     let text = format!("read errors mapping \"{}\": {}", source.display(), crate::errors::describe(&error));
                     r.file_failed(&job.final_path, Some(&error), &text);
-                    return Ok(());
+                    return r.twin_done(job.removal, None);
                 }
             }
+            r.twin_done(job.removal, Some(&job.final_path))?;
         }
     }
     if r.opts.partial_dir.is_some() {
@@ -432,7 +438,7 @@ pub(super) fn process_data(
         // Another file that this one likely is, under a new name.
         let moved = basis.as_deref().filter(|_| dir.similar.contains_key(&idx));
         match kind {
-            rec::WHOLE | rec::LOCAL => {
+            rec::WHOLE | rec::LOCAL | rec::TWIN => {
                 // Only a local copy's own peer agreed to read a path the sender names.
                 let source = if kind == rec::LOCAL {
                     if opts.extended & xs_wire::consts::extended::LOCAL_COPY == 0 {
@@ -443,7 +449,15 @@ pub(super) fn process_data(
                     if !path.is_absolute() || i64::try_from(total).is_err() {
                         return bad("protocol error: bad local source");
                     }
-                    Some((path, total))
+                    Some(Contents::Local(path, total))
+                } else if kind == rec::TWIN {
+                    let total = d.var().map_err(decode_err)?;
+                    let from = r.twins.as_ref().and_then(|twins| twins.source((id, idx), total));
+                    let Some(from) = from else {
+                        return bad("protocol error: a copy of a file that was not agreed");
+                    };
+                    crate::progress::stats().matched_bytes.fetch_add(total, Ordering::Relaxed);
+                    Some(Contents::Twin(from, total))
                 } else {
                     None
                 };
@@ -465,7 +479,10 @@ pub(super) fn process_data(
                 attrs.mode = file_mode(opts, attrs.mode, dir.compared(idx, before.as_ref()));
                 let (contents, size) = match source {
                     // Counted as they are written.
-                    Some((path, total)) => (Contents::Local(path, total), total as i64),
+                    Some(contents) => {
+                        let (Contents::Local(_, total) | Contents::Twin(_, total)) = contents else { unreachable!() };
+                        (contents, total as i64)
+                    }
                     None => {
                         let bytes = d.str().map_err(decode_err)?;
                         let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
@@ -720,6 +737,7 @@ pub(super) fn process_data(
             }
             rec::FAIL => {
                 dir.received(idx);
+                r.twin_done((id, idx), None)?;
             }
             _ => return bad("protocol error: unknown DATA record"),
         }
@@ -856,6 +874,7 @@ pub(super) fn finish_ready(
             dir.bases.remove(&key.1);
         }
         release_finished(dirs, key.0, &r.held);
+        r.twin_done((key.0, key.1), None)?;
         return Ok(0);
     }
     let infile = infiles.get_mut(&key).unwrap();
@@ -876,6 +895,7 @@ pub(super) fn finish_ready(
     let mut before = infile.before;
     let event_path = infile.event_path.clone();
     let link_key = infile.link_key.clone();
+    r.twin_done((key.0, key.1), Some(&infile.final_path))?;
     infiles.remove(&key);
     if let Some(dir) = dirs.get_mut(key.0 as usize).and_then(Option::as_mut) {
         before = dir.compared(key.1, before.as_ref()).cloned();
@@ -889,6 +909,25 @@ pub(super) fn finish_ready(
     event.digest = digest;
     r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
     Ok(1)
+}
+
+/// `--dedup`: finish the files that others wait for. A finished write is otherwise noticed when
+/// the next data comes, and the sender may wait for the answer before it sends any.
+pub(super) fn settle_waited(
+    r: &Receiving,
+    dirs: &mut [Option<Box<RecvDir>>],
+    infiles: &mut HashMap<(u32, u32, u32), InFile>,
+    pool: &WritePool,
+) -> io::Result<u64> {
+    let Some(twins) = &r.twins else { return Ok(0) };
+    let mut files = 0;
+    while infiles.iter().any(|(key, infile)| infile.status.is_some() && infile.pending != 0 && twins.waited((key.0, key.1))) {
+        let Some(done) = pool.recv_done() else { break };
+        if let Some(key) = apply_write(Some(r), done, infiles)? {
+            files += finish_ready(r, dirs, infiles, key)?;
+        }
+    }
+    Ok(files)
 }
 
 pub(super) fn drain_writes(

@@ -124,7 +124,6 @@ pub(super) fn ask(
 mod tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::{AdminItem, AdminName};
@@ -132,8 +131,18 @@ mod tests {
     fn fake(script: &str) -> (tempfile::TempDir, PathBuf, AdminRequest) {
         let temp = crate::test_tempdir();
         let path = temp.path().join("pkexec");
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another program: a test starting one at the same time would hand it a file
+        // open for writing here, and Linux doesn't run a file while that is open.
+        let wrote = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+                "sh",
+            ])
+            .arg(&path)
+            .arg(script)
+            .status();
+        assert!(wrote.unwrap().success());
         let request = AdminRequest::NewFolder {
             within: AdminItem::folder(temp.path()).unwrap(),
             name: AdminName::new(OsStr::new("new")),

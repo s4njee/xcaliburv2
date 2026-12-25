@@ -8,15 +8,15 @@
 Create, list, browse and extract with one command, a live progress view, and extraction that stays inside its destination.<br>
 Ships with **`xct`**, a Rust port of the GNU tar command line.
 
-[![CI](https://github.com/s4njee/xcompress/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcompress/actions/workflows/ci.yml)
-[![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](Cargo.toml)
-[![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](Cargo.toml)
+[![CI](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml/badge.svg)](https://github.com/s4njee/xcaliburv2/actions/workflows/ci.yml)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)](../Cargo.toml)
+[![MSRV 1.100](https://img.shields.io/badge/MSRV-1.100-b7410e?logo=rust&logoColor=white)](../Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-555?logo=linux&logoColor=white)](docs/install.md)
-[![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.1.0-DC143C)](../Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](../LICENSE-MIT)
 <br>
 [![Formats](https://img.shields.io/badge/formats-tar%20%C2%B7%20zip%20%C2%B7%207z%20%C2%B7%20rar-2ea44f)](docs/formats.md)
-[![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd-8A2BE2)](docs/formats.md)
+[![Codecs](https://img.shields.io/badge/codecs-gzip%20%C2%B7%20bzip2%20%C2%B7%20xz%20%C2%B7%20zstd%20%C2%B7%20lz4-8A2BE2)](docs/formats.md)
 [![Seekable zstd](https://img.shields.io/badge/tar.zst-seekable-DC143C)](docs/browsing.md)
 [![GNU tar oracle](https://img.shields.io/badge/tested%20against-GNU%20tar%201.35-e67e22)](docs/interoperability.md)
 [![Tests](https://img.shields.io/badge/tests-333%20passing-success)](#testing)
@@ -92,7 +92,7 @@ sudo apt install build-essential pkg-config libarchive-dev
 ```
 
 ```bash
-cargo install --git https://github.com/s4njee/xcompress --locked
+cargo install --git https://github.com/s4njee/xcaliburv2 --locked xc-cli
 ```
 
 ```bash
@@ -107,18 +107,20 @@ You need Rust 1.100 or newer, a C toolchain, `pkg-config`, and the libarchive de
 ZIP, 7z and RAR also need an installed UTF-8 locale at runtime.
 
 ```bash
-git clone https://github.com/s4njee/xcompress.git && cd xcompress
+git clone https://github.com/s4njee/xcaliburv2.git && cd xcaliburv2
 ```
 
 ```bash
-cargo build --release --locked
+cargo build --release --locked -p xc-cli
 ```
 
 ```bash
-cargo install --path crates/xc-cli --locked
+cargo install --path xc/crates/xc-cli --locked
 ```
 
-That installs both `xc` and `xct`. Man pages are in [`man/`](man).
+That installs both `xc` and `xct`. Man pages are in [`man/`](man), and completions for bash, zsh and fish
+in [`completions/`](../completions). Tab also completes the paths in an archive, once xc has listed or opened
+it: `xc cat backup.tar.zst pro<Tab>`.
 
 ### Linux bundle
 
@@ -142,18 +144,26 @@ verifying and installing it, and the runtime libraries it needs.
 | `.tar` | ✅ built in | ✅ built in | both |
 | `.tar.gz` `.tar.bz2` `.tar.xz` `.tar.zst` | ✅ built in; `.tar.zst` is written seekable | ✅ built in | both |
 | `.zip` (including ZIP64) | ✅ Deflate or stored, via libarchive | ✅ libarchive | write to stdout |
-| `.7z` | ✅ solid LZMA2, via libarchive | ✅ solid and non-solid LZMA2 | write to stdout |
+| `.7z` | ✅ solid LZMA2, on several threads | ✅ solid and non-solid LZMA2 | write to stdout |
 | `.rar` (RAR4 and RAR5) | ✅ with RARLAB `rar` installed, verified before publishing | ✅ libarchive, no helper needed | write to stdout |
 | Raw `.gz` `.bz2` `.xz` `.zst` | ✅ `xc compress` | ✅ `xc decompress` | both |
 | `.tar.bz3`, raw `.bz3` | 🧪 experimental build | 🧪 experimental build | both |
 
-ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or put a whole tar inside
-[age](docs/encryption.md). Encrypted RAR, split and self-extracting archives are not supported yet; see the
-[roadmap](#roadmap).
+ZIP and 7z archives with a password open, and xc can write an encrypted ZIP or 7z, or put a whole tar inside
+[age](docs/encryption.md). [Split archives](docs/formats.md#split-archives) open from any of their volumes, and
+`--volume-size` writes them. Encrypted RAR is not supported yet; see the [roadmap](#roadmap).
 Formats differ in what metadata they can hold. The [format matrix](docs/formats.md) and
 [container notes](docs/container-backends.md) have the details.
 
 ## Usage
+
+For the everyday cases there is no command to remember:
+
+```bash
+xc backup.tar.zst        # what is it, and what is in it?
+xc -x backup.tar.zst     # extract it
+xc -c project            # make project.tar.zst
+```
 
 ### Create
 
@@ -163,11 +173,12 @@ xc create backup.tar.zst project/ --manifest # write backup.tar.zst.manifest
 xc create backup.7z project/ notes.txt       # several inputs
 xc create release.zip dist/ --level 9        # compression level
 xc create backup.tar.xz project/ --smallest  # or --fast, --balanced: a level that suits the format
+xc create backup.tar.zst project/ --budget 30s  # the best level that is done in this time
 xc create - --format tar.gz project/ > out   # stream to stdout
 xc create backup.tar.xz project/ --overwrite # replace an existing archive
 ```
 
-`--level` accepts 0–9 for gzip, xz, ZIP and 7z, 1–9 for bzip2, 0–22 for zstd and 0–5 for RAR.
+`--level` accepts 0–9 for gzip, xz, ZIP and 7z, 1–9 for bzip2, 0–22 for zstd and 0–5 for RAR. LZ4 has no levels.
 ZIP level 0 stores entries without compression.
 
 `--manifest` writes a BLAKE3 sidecar for each named archive or shard. Use
@@ -216,6 +227,7 @@ shows what `--fast`, `--balanced` and `--smallest` choose.
 xc list backup.7z                          # detected by content, not by name
 xc info backup.7z                          # format, solid, sizes, encryption, comment
 xc info backup.tar.zst                     # "tar.zst, seekable (16 frames)"
+xc doctor                                  # what this xc can do here, and what is missing
 xc extract backup.tar.zst                  # keep its top-level folder or make backup/
 xc extract backup.7z -C restored           # into a directory
 xc extract backup.tar.gz --here            # directly into this directory
@@ -374,6 +386,30 @@ In the browser, press Enter to open a folder or nested archive, `/` to search, S
 and `x` to extract the marked paths. Long terminal listings and reports use `XC_PAGER` or `PAGER`.
 Use `--no-pager` to show them directly. Piped output is never paged.
 
+### Compare and find
+
+`xc diff` says what was added, removed, renamed and changed between two archives, in any two formats, or
+between an archive and a folder. `--content` shows the lines of text that changed:
+
+```bash
+xc diff monday.tar.zst tuesday.zip --content
+```
+
+`xc find` says which archives hold a file, by its contents or its name. It reads only their
+[manifests](docs/manifest.md), which `xc create --manifest` writes:
+
+```bash
+xc find --hash photo.jpg ~/backups
+```
+
+`xc sum` writes checksums of the files in an archive, for `sha256sum -c`, `sha512sum -c` or `b3sum -c`:
+
+```bash
+xc sum backup.tar.zst project/README.md --hash sha512
+```
+
+[More about these](docs/compare.md).
+
 ### Progress
 
 Progress and summaries go to stderr, never into archive data, listings, or JSON. The default
@@ -516,7 +552,7 @@ flowchart LR
     subgraph B["Backends"]
         direction TB
         T["tar records<br/>GNU · PAX · ustar · v7 · sparse"]
-        C["Filters<br/>gzip · bzip2 · xz<br/>seekable zstd"]
+        C["Filters<br/>gzip · bzip2 · xz · LZ4<br/>seekable zstd"]
         L["libarchive FFI<br/>ZIP · 7z · RAR read"]
         R["RARLAB rar<br/>RAR create, staged"]
     end
@@ -526,7 +562,7 @@ flowchart LR
 The two programs are thin. `xc` and `xct` parse a command line, turn it into a job request, and
 render what the engine reports. Everything that touches an archive is in `xc-core`.
 
-- **Containers and filters are separate.** Tar is a container; gzip, bzip2, xz and zstd are byte
+- **Containers and filters are separate.** Tar is a container; gzip, bzip2, xz, zstd and LZ4 are byte
   filters that wrap it, and `xc compress` uses them on their own. ZIP, 7z and RAR handle their own
   entry codecs. Each backend advertises what it can do (stream or seek, write staging, metadata,
   progress), so neither frontend assumes every format supports stdout or a known size.
@@ -594,7 +630,7 @@ faster.
 |---|---|---|
 | Language | **Rust** (2024 edition, MSRV 1.100) | both binaries and the shared engine |
 | Tar | [`tar`](https://crates.io/crates/tar) plus xc's own GNU, PAX, sparse and volume record code | reading and writing every tar dialect |
-| Compression | [`flate2`](https://crates.io/crates/flate2), [`bzip2`](https://crates.io/crates/bzip2), [`xz2`](https://crates.io/crates/xz2) (liblzma), [`zstd`](https://crates.io/crates/zstd) | gzip, bzip2, xz and Zstandard filters |
+| Compression | [`flate2`](https://crates.io/crates/flate2), [`bzip2`](https://crates.io/crates/bzip2), [`xz2`](https://crates.io/crates/xz2) (liblzma), [`zstd`](https://crates.io/crates/zstd), [`lz4_flex`](https://crates.io/crates/lz4_flex) | gzip, bzip2, xz, Zstandard and LZ4 filters |
 | Other containers | [**libarchive**](https://libarchive.org/) through a thin FFI adapter | ZIP/ZIP64, 7z, RAR4 and RAR5 |
 | RAR creation | RARLAB `rar`, run without a shell | optional RAR5 writer, verified with `rar t` |
 | Filesystem safety | [`cap-std`](https://crates.io/crates/cap-std), [`rustix`](https://crates.io/crates/rustix), `libc` | confined extraction, metadata, sparse writes |
@@ -607,12 +643,12 @@ faster.
 ## Testing
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets -- --nocapture
+cargo fmt -p xc-core -p xc-cli -p xct -- --check
+cargo clippy --locked --all-targets -p xc-core -p xc-cli -p xct -- -D warnings
+cargo test --locked -p xc-core -p xc-cli -p xct
 ```
 
-333 tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
+The tests cover the CLI end to end, progress on real pseudo-terminals at 36 and 104 columns, and
 differential runs against GNU tar 1.35 for `xct`. Every advertised format and action is exchanged
 in both directions with an independent tool: GNU tar and the reference compressors, Python's
 `zipfile` (including a 65,536-entry ZIP64), official 7-Zip, and RARLAB when installed. Fixtures
@@ -639,7 +675,7 @@ crates/xc-core/   the engine library: no terminal output, signals or exit
   questions.rs    questions a job asks its caller, and conflict policies
   worker.rs       jobs in an `xc worker` process, and its protocol
   error.rs        typed errors with stable kinds and codes
-  codec*          gzip, bzip2, xz, zstd and bzip3 filters
+  codec*          gzip, bzip2, xz, zstd, LZ4 and bzip3 filters
   native.rs       libarchive adapter for ZIP, 7z and RAR, and the RARLAB helper
   entry*          source walk, confined extraction, backups, restore policies
   tarball*        tar records: GNU, PAX, sparse, volumes, metadata
@@ -658,11 +694,15 @@ bench/            progress and streaming benchmarks
 - **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[JSON for scripts](docs/json.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
 - **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
+- **[What xc prints](docs/examples.md)**: commands with their output, checked by a test
+- **[Comparing and finding](docs/compare.md)**: `xc diff`, `xc find` and `xc sum`
 - **[Browsing archives](docs/browsing.md)** without extracting them
 - **[Embedding xc-core](docs/integration.md)** and its **[API stability policy](docs/api-stability.md)**
 - **[Installation](docs/install.md)**
+- **[Archives in the file manager](docs/desktop.md)**
 - **[Interoperability matrix](docs/interoperability.md)** and **[performance](docs/performance.md)**
 - **[GNU tar compatibility inventory](docs/xct-compatibility.md)** for `xct`
+- **[Working on xc](CONTRIBUTING.md)**: building, tests and conventions
 - `man xc` and `man xct`
 
 ## License

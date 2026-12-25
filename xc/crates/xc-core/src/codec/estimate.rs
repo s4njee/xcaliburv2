@@ -76,7 +76,7 @@ pub fn calibrate(
 /// Whether compressing `data`, the start of a file, is likely a waste of time: it begins as a
 /// compressed format does, or its bytes look random.
 pub fn looks_incompressible(data: &[u8]) -> bool {
-    const STARTS: [&[u8]; 16] = [
+    const STARTS: [&[u8]; 17] = [
         b"\xff\xd8\xff",
         b"\x89PNG\r\n\x1a\n",
         b"GIF8",
@@ -84,6 +84,7 @@ pub fn looks_incompressible(data: &[u8]) -> bool {
         b"\x1f\x8b\x08",
         b"BZh",
         b"BZ3v1",
+        b"\x04\x22\x4d\x18",
         b"\xfd7zXZ\0",
         b"\x28\xb5\x2f\xfd",
         b"7z\xbc\xaf\x27\x1c",
@@ -125,6 +126,7 @@ fn window(filter: Filter, level: Option<u32>) -> usize {
     match filter {
         Filter::None | Filter::Gzip => 1 << 20,
         Filter::Bzip2 => shape(filter, level).0,
+        Filter::Lz4 => 4 << 20,
         Filter::Zstd if level.unwrap_or(3) <= 5 => 4 << 20,
         Filter::Zstd | Filter::Xz => 8 << 20,
         Filter::Bzip3 => shape(filter, level).0.min(8 << 20),
@@ -272,6 +274,139 @@ const QUICK_PIECES: usize = 256;
 /// The fewest windows that say something about a large archive, however slow the codec is.
 const WINDOWS: usize = 16;
 
+/// Do [`QUICK`] to pieces from all over the data, for `patience` or until there are enough.
+fn quickly(
+    total: u64,
+    threads: usize,
+    patience: Duration,
+    mut read: impl FnMut(u64, usize) -> Result<Vec<u8>>,
+) -> Result<Measured> {
+    let started = Instant::now();
+    let mut all = Measured::default();
+    let from: Vec<u64> = (0..QUICK_PIECES)
+        .map(|number| ((total - QUICK_PIECE as u64) as f64 * place(number)) as u64)
+        .collect();
+    for round in from.chunks(threads) {
+        crate::check_interrupt()?;
+        let round = round
+            .iter()
+            .map(|&offset| read(offset, QUICK_PIECE))
+            .collect::<Result<Vec<_>>>()?;
+        let round: Vec<&[u8]> = round.iter().map(Vec::as_slice).collect();
+        all.add(compress(QUICK.0, QUICK.1, &round)?);
+        if started.elapsed() >= patience {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// The level that compresses best among those that finish in time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Choice {
+    /// The level, or `None` for a filter that has none.
+    pub level: Option<u32>,
+    /// About how large the result will be.
+    pub size: u64,
+    /// About how long it will take.
+    pub time: Duration,
+    /// Whether that is in time. If not, this is the fastest level.
+    pub fits: bool,
+}
+
+/// The levels to choose from, faster ones first. Those between them differ little.
+fn ladder(filter: Filter) -> Vec<Option<u32>> {
+    let levels: &[u32] = match filter {
+        Filter::Zstd => &[1, 3, 5, 7, 9, 12, 15, 17, 19],
+        Filter::Gzip => &[1, 3, 6, 9],
+        Filter::Bzip2 => &[1, 5, 9],
+        Filter::Xz => &[0, 1, 2, 3, 4, 6, 9],
+        Filter::Bzip3 => &[1, 4, 8, 16, 32],
+        Filter::None | Filter::Lz4 => return vec![None],
+    };
+    levels.iter().copied().map(Some).collect()
+}
+
+/// How long `total` bytes take when one thread does `rate` bytes per second.
+fn duration(filter: Filter, level: Option<u32>, total: u64, rate: f64) -> f64 {
+    let (block, threads) = shape(filter, level);
+    // Each thread takes a block at a time, so the last ones can leave most threads idle.
+    let one_block = (block as f64).min(total as f64) / rate;
+    let blocks = total.div_ceil((block * threads) as u64) as f64;
+    (blocks * one_block).min(total as f64 / rate)
+}
+
+/// Choose the level of `filter` for `total` bytes, which `read` gives in part, so that compressing
+/// them ends within `budget` from now. Measuring takes a small part of that.
+pub(crate) fn fit(
+    filter: Filter,
+    total: u64,
+    budget: Duration,
+    read: impl Fn(u64, usize) -> Result<Vec<u8>>,
+) -> Result<Choice> {
+    // Measurements are off by some percent, and the end of an archive takes time as well.
+    const MARGIN: f64 = 1.15;
+    filter.check_available()?;
+    let started = Instant::now();
+    let mut last = f64::INFINITY;
+    let levels = ladder(filter);
+    // Every level is measured on the same parts, so that their sizes can be compared.
+    let piece: u64 = match filter {
+        Filter::Zstd | Filter::Xz | Filter::Bzip3 => 8 << 20,
+        _ => 4 << 20,
+    };
+    let threads = shape(filter, levels[0]).1.max(4) as u64;
+    let count = (total / piece).clamp(1, threads);
+    let size = piece.min(total) as usize;
+    let pieces = (0..count as usize)
+        .map(|number| read(((total - size as u64) as f64 * place(number)) as u64, size))
+        .collect::<Result<Vec<_>>>()?;
+    let pieces: Vec<&[u8]> = pieces.iter().map(Vec::as_slice).collect();
+    // How the samples compare with the whole, by a quick look at many more places.
+    let typical = if total > count * piece {
+        let patience = (budget / 20).min(Duration::from_secs(1));
+        let mut same = Measured::default();
+        for piece in &pieces {
+            let parts: Vec<&[u8]> = piece.chunks(QUICK_PIECE).collect();
+            same.add(compress(QUICK.0, QUICK.1, &parts)?);
+        }
+        let all = quickly(total, threads as usize, patience, &read)?;
+        all.kept().0 / same.kept().0.max(1e-9)
+    } else {
+        1.0
+    };
+    let mut best: Option<Choice> = None;
+    for level in levels {
+        crate::check_interrupt()?;
+        let left = budget.saturating_sub(started.elapsed()).as_secs_f64();
+        if best.is_some() && piece as f64 / last * 2.0 > left / 5.0 {
+            break;
+        }
+        let mut seen = Measured::default();
+        for round in pieces.chunks(shape(filter, level).1) {
+            seen.add(compress(filter, level, round)?);
+        }
+        last = seen.rate();
+        let time = duration(filter, level, total, last);
+        let left = budget.saturating_sub(started.elapsed()).as_secs_f64();
+        let fits = time * MARGIN <= left;
+        let choice = Choice {
+            level,
+            size: (total as f64 * seen.kept().0 * typical) as u64,
+            time: Duration::from_secs_f64(time),
+            fits,
+        };
+        let better = best.is_none_or(|old| fits && (!old.fits || choice.size < old.size));
+        if better {
+            best = Some(choice);
+        }
+        if !fits {
+            break;
+        }
+    }
+    Ok(best.expect("every filter has a level to try"))
+}
+
 /// Estimate the compressed size of `total` bytes, which `read` gives in part: from an offset, as
 /// many as asked for. Takes about `patience`, or longer if the codec is slow.
 pub(crate) fn estimate(
@@ -335,23 +470,7 @@ pub(crate) fn estimate(
         let kept = seen.kept().0;
         (kept, 0.02 * kept)
     } else {
-        let started = Instant::now();
-        let mut all = Measured::default();
-        let from: Vec<u64> = (0..QUICK_PIECES)
-            .map(|number| ((total - QUICK_PIECE as u64) as f64 * place(number)) as u64)
-            .collect();
-        for round in from.chunks(threads) {
-            crate::check_interrupt()?;
-            let round = round
-                .iter()
-                .map(|&offset| read(offset, QUICK_PIECE))
-                .collect::<Result<Vec<_>>>()?;
-            let round: Vec<&[u8]> = round.iter().map(Vec::as_slice).collect();
-            all.add(compress(QUICK.0, QUICK.1, &round)?);
-            if started.elapsed() >= patience / 2 {
-                break;
-            }
-        }
+        let all = quickly(total, threads, patience / 2, &mut read)?;
         let (quick_kept, quick_off) = all.kept();
         let (ratio, ratio_off) = seen.compared_to(&quick);
         let kept = quick_kept * ratio;
@@ -360,10 +479,8 @@ pub(crate) fn estimate(
         (kept, kept * (2.0 * doubt + 0.05))
     };
     let size = |kept: f64| (total as f64 * kept.max(0.0)) as u64;
-    // Each thread takes a block at a time, so the last ones can leave most threads idle.
     let one_block = (block as f64).min(total as f64) / seen.rate();
-    let compressing = total.div_ceil((block * threads) as u64) as f64 * one_block;
-    let compressing = compressing.min(total as f64 / seen.rate());
+    let compressing = duration(filter, level, total, seen.rate());
     // One thread reads. When it is done, the last block is still to be compressed.
     let reading = total as f64 * reading.as_secs_f64() / seen.input.max(1) as f64;
     Ok(Estimate {

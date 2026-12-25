@@ -89,6 +89,12 @@ pub mod frame_type {
     /// xs only (`feature::EXTENDED`), right after DELTA_SEED: the client's word of
     /// `extended` bits, a var.
     pub const EXTENDED_CONFIG: u8 = 74;
+    /// xs only (`extended::DEDUP`), from the sender: a file it would have made from an earlier
+    /// one, then that one, each a listing id and an index.
+    pub const TWIN_REQUEST: u8 = 75;
+    /// xs only (`extended::DEDUP`): the receiver's answer, once the earlier file is done: the
+    /// file asked about, and a byte, 1 when the earlier one is in place.
+    pub const TWIN_REPLY: u8 = 76;
 }
 
 /// Directory frame flags (`DF_*`).
@@ -117,6 +123,8 @@ pub mod record {
     pub const COPY: u8 = 64;
     /// xs only, with `extended::LOCAL_COPY`: a source on the receiver's own machine, by path.
     pub const LOCAL: u8 = 128;
+    /// xs only, with `extended::DEDUP`: the contents of the file that a TWIN_REPLY agreed to.
+    pub const TWIN: u8 = 3;
 }
 
 /// `F_MSG` kinds: plain output, an error, or a fatal error after which the sender exits.
@@ -328,6 +336,8 @@ pub mod extended {
     pub const BACKGROUND: u64 = 1 << 26;
     /// A `--bwlimit` that follows the time of day; the client's time and the rates follow the word.
     pub const RATE_SCHEDULE: u64 = 1 << 27;
+    /// `--dedup`: of large files that are the same, one is sent and the receiver copies it.
+    pub const DEDUP: u64 = 1 << 28;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

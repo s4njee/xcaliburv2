@@ -31,6 +31,7 @@ use crate::xattr;
 use super::msg_code;
 use super::outbox::{stopped_writer, FrameOut, FrameTx};
 use super::receiver::dir::{attrs_bytes, DirectoryBudget, DirectoryCharge};
+use super::twin;
 
 /// Where one data stream's DATA frames go: a pipe a transport handed over (`DATA_STREAMS`),
 /// or a sealed TCP connection of `--direct`.
@@ -206,6 +207,8 @@ struct Sending<'a> {
     work_changed: Condvar,
     /// Workers waiting for a delta signature, by (directory, index).
     replies: Mutex<HashMap<(u32, u32), SignatureReply>>,
+    /// `--dedup`: the large files sent so far.
+    twins: Option<twin::Sent>,
     failed: Mutex<bool>,
     /// A send that failed only because the writer thread had stopped: the receiver went
     /// away, usually after a fatal message of its own that says why. Said only if none came.
@@ -388,6 +391,9 @@ impl Sending<'_> {
         self.work.lock().unwrap().aborted = true;
         self.work_changed.notify_all();
         self.replies.lock().unwrap().clear();
+        if let Some(twins) = &self.twins {
+            twins.stop();
+        }
     }
 
     fn push_walks(&self, walk: QueuedWalk) {
@@ -1212,6 +1218,57 @@ fn send_delta(
     flush_data(s, block, compress)
 }
 
+enum Twin<'a> {
+    /// The receiver makes it from an earlier one.
+    Sent,
+    /// It goes out itself, and others may be made from it.
+    First(twin::Sending<'a>),
+    Other,
+}
+
+/// `--dedup`: have the receiver make this file from one like it that was sent before.
+fn send_twin<'a>(
+    s: &Sending,
+    twins: &'a twin::Sent,
+    id: u32,
+    idx: u32,
+    entry: &SourceEntry,
+    block: &mut Vec<u8>,
+) -> io::Result<Twin<'a>> {
+    let planned = entry.meta.size.max(0) as u64;
+    let earlier = match twins.turn(&entry.path, planned) {
+        twin::Turn::First(first) => return Ok(Twin::First(first)),
+        twin::Turn::Other => return Ok(Twin::Other),
+        twin::Turn::Like(earlier) => earlier,
+    };
+    let wait = twins.asks((id, idx));
+    let mut request = Encoder::new();
+    request.var(id as u64).var(idx as u64).var(earlier.id.0 as u64).var(earlier.id.1 as u64);
+    s.tx.send_bounded(frame_type::TWIN_REQUEST, request.bytes)?;
+    let there =
+        wait.recv().map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "receiver closed before it answered for a file"))?;
+    if !there {
+        // This one is now the first, unless another worker's is by now.
+        twins.forget(&earlier);
+        return Ok(match twins.turn(&entry.path, planned) {
+            twin::Turn::First(first) => Twin::First(first),
+            _ => Twin::Other,
+        });
+    }
+    if !earlier.is(&entry.path) {
+        return Ok(Twin::Other);
+    }
+    encode_into(block, |e| {
+        e.var(id as u64).var(idx as u64).byte(rec::TWIN);
+        e.var(planned);
+        put_record_attrs(s, e, &entry.meta.attrs)
+    })?;
+    crate::progress::sent(planned);
+    crate::progress::stats().matched_bytes.fetch_add(planned, Ordering::Relaxed);
+    flush_data(s, block, false)?;
+    Ok(Twin::Sent)
+}
+
 /// Read one task's files into DATA frames of about `BLOCK_TARGET`.
 fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut Vec<u8>) -> io::Result<()> {
     let (opts, features, id) = (s.opts, s.features, task.id);
@@ -1257,6 +1314,22 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
         } else {
             let rel = scan::join_rel(&task.dir.rel, &entry.meta.name);
             let _row = crate::progress::sending(&rel, entry.meta.size);
+            let resumed = task.prefixes.get(&idx).is_some_and(|prefix| !prefix.is_empty());
+            let first = match &s.twins {
+                Some(twins) if !resumed => {
+                    // Another worker's file may be waited for, and its receiver for this block.
+                    flush_data(s, block, s.compress && !skip)?;
+                    match send_twin(s, twins, id, idx, entry, block)? {
+                        Twin::Sent => {
+                            crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        Twin::First(first) => Some(first),
+                        Twin::Other => None,
+                    }
+                }
+                _ => None,
+            };
             send_large(
                 s,
                 id,
@@ -1269,6 +1342,10 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 task.prefixes.get(&idx),
                 task.eligible[position],
             )?;
+            if let Some(first) = first {
+                flush_data(s, block, s.compress && !skip)?;
+                first.sent((id, idx), &entry.path, (entry.meta.attrs.mtime, i64::from(entry.meta.attrs.mtime_ns)));
+            }
             crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
             if skip {
                 // Its last blocks were not marked.
@@ -1603,6 +1680,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         work: Mutex::new(WorkState { prune_empty, walk_window: sizes.walk_window, ..WorkState::default() }),
         work_changed: Condvar::new(),
         replies: Mutex::new(HashMap::new()),
+        twins: (opts.extended & xs_wire::consts::extended::DEDUP != 0).then(twin::Sent::default),
         failed: Mutex::new(false),
         held: Mutex::new(None),
         control,
@@ -1777,6 +1855,22 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                         None => bad("protocol error: unsolicited delta reply"),
                     }
                 })
+            }
+            frame_type::TWIN_REPLY => {
+                let mut d = Decoder::new(&frame.payload);
+                let mut read = || Ok::<_, xs_wire::DecodeError>((d.var()?, d.var()?, d.byte()?));
+                match (read().map_err(decode_err), &s.twins) {
+                    (Ok((id, idx, there @ 0..=1)), Some(twins))
+                        if d.is_empty()
+                            && u32::try_from(id)
+                                .ok()
+                                .zip(u32::try_from(idx).ok())
+                                .is_some_and(|file| twins.answered(file, there == 1)) =>
+                    {
+                        Ok(None)
+                    }
+                    _ => bad("protocol error: unsolicited answer for a file"),
+                }
             }
             frame_type::DONE => {
                 // Before this side's own code is asked for.

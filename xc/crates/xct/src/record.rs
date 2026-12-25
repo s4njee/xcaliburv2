@@ -352,7 +352,7 @@ impl<W: Write> Write for Writer<W> {
 pub(super) fn decode<'a>(filter: Filter, input: impl Read + 'a) -> Result<Box<dyn Read + 'a>> {
     let member = match filter {
         // XZ defines its own zero padding and validates it natively.
-        Filter::None | Filter::Bzip3 | Filter::Xz => {
+        Filter::None | Filter::Bzip3 | Filter::Xz | Filter::Lz4 => {
             return filter.reader(input).map_err(xc_core::Error::into_anyhow);
         }
         Filter::Gzip => MemberCodec::Gzip,

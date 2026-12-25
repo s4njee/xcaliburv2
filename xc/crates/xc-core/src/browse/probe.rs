@@ -88,6 +88,7 @@ impl FormatInfo {
                 Filter::Bzip3 => ("tar.bz3", "application/x-bzip3-compressed-tar"),
                 Filter::Xz => ("tar.xz", "application/x-xz-compressed-tar"),
                 Filter::Zstd => ("tar.zst", "application/x-zstd-compressed-tar"),
+                Filter::Lz4 => ("tar.lz4", "application/x-lz4-compressed-tar"),
             },
         };
         Self {
@@ -103,6 +104,7 @@ impl FormatInfo {
             Filter::Bzip3 => ("bzip3", "application/x-bzip3"),
             Filter::Xz => ("xz", "application/x-xz"),
             Filter::Zstd => ("Zstandard", "application/zstd"),
+            Filter::Lz4 => ("LZ4", "application/x-lz4"),
             Filter::None => ("uncompressed", "application/octet-stream"),
         };
         Self {
@@ -173,9 +175,11 @@ fn named_tar(path: &Path) -> bool {
         .map(|name| name.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     name.contains(".tar.")
-        || [".tgz", ".taz", ".tbz", ".tbz2", ".tbz3", ".txz", ".tzst"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
+        || [
+            ".tgz", ".taz", ".tbz", ".tbz2", ".tbz3", ".txz", ".tzst", ".tlz4",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 /// A compressed file: a tar inside, or one file. Decoding the 4 KiB at hand
@@ -227,24 +231,6 @@ fn other_magic(head: &[u8]) -> Option<FormatInfo> {
             "application/x-raw-disk-image",
             "drive-harddisk",
         )
-    } else if at(0, b"!<arch>\ndebian-binary") {
-        FormatInfo::new(
-            ProbeKind::Archive,
-            "Debian package",
-            "application/vnd.debian.binary-package",
-        )
-    } else if at(0, b"!<arch>\n") {
-        FormatInfo::new(ProbeKind::Archive, "ar", "application/x-archive")
-    } else if at(0, b"070701") || at(0, b"070702") || at(0, b"070707") {
-        FormatInfo::new(ProbeKind::Archive, "cpio", "application/x-cpio")
-    } else if at(0, b"MSCF\0\0\0\0") {
-        FormatInfo::new(
-            ProbeKind::Archive,
-            "Cabinet",
-            "application/vnd.ms-cab-compressed",
-        )
-    } else if at(0, b"\xed\xab\xee\xdb") {
-        FormatInfo::new(ProbeKind::Archive, "RPM package", "application/x-rpm")
     } else {
         return None;
     })
@@ -301,12 +287,19 @@ pub(crate) fn probe_source(source: &dyn Source, path: &Path) -> Option<FormatInf
         return None;
     }
     if let Some(container) = crate::archive::Container::detect(&head) {
-        return Some(FormatInfo::archive(match container {
+        let format = match container {
             crate::archive::Container::Zip => Format::Zip,
             crate::archive::Container::SevenZip => Format::SevenZip,
             crate::archive::Container::Rar => Format::Rar,
             crate::archive::Container::ReadOnly => Format::ReadOnly,
-        }));
+        };
+        let mut info = FormatInfo::archive(format);
+        if let Some(known) = crate::read_only::detect(&head).filter(|_| format == Format::ReadOnly)
+        {
+            info.name = known.name.into();
+            info.mime = known.mime.into();
+        }
+        return Some(info);
     }
     let filter = Filter::detect(&head);
     if filter != Filter::None {

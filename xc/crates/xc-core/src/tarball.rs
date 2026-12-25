@@ -16,7 +16,7 @@ pub use reader::{
     index_stream, index_volumes, parse_time,
 };
 pub use reader::{Pax, Payload};
-pub use sample::estimate;
+pub use sample::{estimate, fit};
 pub use sparse::{HoleDetection, SparseOptions};
 pub use volume::Label as ArchiveLabel;
 pub use wire::{FilterEvent, FilterIo};

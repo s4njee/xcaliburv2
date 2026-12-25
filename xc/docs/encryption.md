@@ -15,6 +15,7 @@ without xc.
 | An archive only you, or people you name, can read | `xc create a.tar.zst.age DIR -r NAME` | Holders of the matching identity, with xc or `age -d` |
 | An archive opened with a passphrase | `xc create a.tar.zst.age DIR` (asks twice) | Anyone with the passphrase, with xc or `age -d` |
 | A ZIP for someone without xc or age | `xc create a.zip DIR --encrypt aes` | Anyone with the password, with 7-Zip, WinZip or macOS Archive Utility |
+| The same with the names hidden, for someone with 7-Zip | `xc create a.7z DIR --encrypt aes` | Anyone with the password, with 7-Zip or another program that opens protected 7z |
 | Proof of who made an archive | `--sign NAME`, for an archive inside age too | Anyone; checks with `minisign -V` or `xc verify` |
 
 Encryption hides contents and signing proves origin. An archive can have both.
@@ -171,6 +172,23 @@ reads the ZIP or 7z and writes ciphertext, with no plaintext on the disk. The ot
 a.tar.zst.age a.zip` writes an archive that is not encrypted. The original stays, so delete it when
 the new one has been tried.
 
+### Changing what is in an archive
+
+```bash
+xc add backup.tar.zst.age notes.txt
+xc rm backup.tar.zst.age 'old/*'
+xc mv backup.tar.zst.age draft final
+```
+
+These need the key or the passphrase, and whoever could open the archive still can. A header doesn't
+say who that is, so xc keeps the header, and with it the file key. The salt is new, so the contents are
+encrypted under another key than before. Someone who could open the archive once, and was taken away
+with `xc rekey --remove`, may have kept the file key and could then read what is added later. Use
+`xc rekey --fresh-key` first if that matters.
+
+Armor and padding stay as they were, manifests and the `.sha256` file are made again, and nothing is
+written to the disk in the clear. A signed archive is refused until the signature is removed.
+
 ### Passphrases
 
 Without recipients, xc encrypts with a passphrase:
@@ -288,6 +306,18 @@ most, and 4 KiB at least.
 | `--split-size`, `--for` and `--outboard` are refused with `.age`, and so is `xc cat --verify`: age already authenticates every byte that is read. | |
 | Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. | |
 | Jobs that run through the engine without a terminal, such as xxtract, can't be given a key yet. | API-6 |
+
+## 7z passwords
+
+`xc create a.7z DIR --encrypt aes` encrypts the contents, the names and everything else that is said
+about them, as `7z a -mhe=on` does. Without the password one sees only how large the archive is.
+
+- The key comes from the password with 2^19 rounds of SHA-256 and a random salt, 7-Zip's own setting.
+  That slows guessing down much less than scrypt, which age uses, so the password has to be better.
+- Nothing notices a deliberate change: 7z has checksums of the contents, but no authentication.
+- `add`, `rm` and `mv` refuse such an archive, and so do `--split-size` and `--reproducible`.
+
+Age is stronger. Use 7z when the recipient has 7-Zip and nothing else.
 
 ## ZIP passwords
 

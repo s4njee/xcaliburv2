@@ -603,14 +603,10 @@ fn an_encrypted_archive_is_not_changed_into_a_plain_one() {
     ok(root, &["create", "a.tar.zst.age", "src", "-r", "me"]);
     ok(root, &["list", "a.tar.zst.age"]);
     let before = fs::read(root.join("a.tar.zst.age")).unwrap();
-    for change in [
-        &["rm", "a.tar.zst.age", "src"][..],
-        &["mv", "a.tar.zst.age", "src", "other"],
-        &["add", "a.tar.zst.age", "src"],
-    ] {
-        fails(root, change, "would not be encrypted");
-    }
-    assert_eq!(fs::read(root.join("a.tar.zst.age")).unwrap(), before);
+    ok(root, &["mv", "a.tar.zst.age", "src", "other"]);
+    let after = fs::read(root.join("a.tar.zst.age")).unwrap();
+    assert_ne!(after, before);
+    assert!(after.starts_with(b"age-encryption.org/v1"));
     if cfg!(feature = "libarchive") {
         ok(
             root,

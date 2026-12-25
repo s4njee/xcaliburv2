@@ -290,6 +290,29 @@ pub struct Changes {
     pub moved: HashMap<PathBuf, PathBuf>,
     /// What is added, after the rest.
     pub sources: Vec<Source>,
+    heirs: Heirs,
+}
+
+/// The hard links that became files because their own file went. The other links to it lead there.
+#[derive(Default)]
+struct Heirs {
+    /// By the name of the file that went.
+    by_file: HashMap<PathBuf, PathBuf>,
+    /// The other way around.
+    files: HashMap<PathBuf, PathBuf>,
+}
+
+impl Heirs {
+    /// Another member has the name `path` from here on: neither a file that went nor an heir is the
+    /// one that was meant before.
+    fn forget(&mut self, path: &Path) {
+        if let Some(heir) = self.by_file.remove(path) {
+            self.files.remove(&heir);
+        }
+        if let Some(file) = self.files.remove(path) {
+            self.by_file.remove(&file);
+        }
+    }
 }
 
 /// A member's name as edits compare it.
@@ -369,11 +392,12 @@ impl Changes {
         Ok(())
     }
 
-    /// The member as it goes into the new archive, or nothing.
-    pub fn apply(&self, original: &Entry) -> Result<Option<Entry>> {
+    /// The member as it goes into the new archive, or nothing. The members come in their order.
+    pub fn apply(&mut self, original: &Entry) -> Result<Option<Entry>> {
         let member = clean_name(&original.path)?;
         let gone = |name: &PathBuf| self.remove.contains(name) || self.replace.contains(name);
         if gone(&member) {
+            self.heirs.forget(&member);
             return Ok(None);
         }
         if matches!(original.kind, Kind::Unsupported) {
@@ -386,10 +410,19 @@ impl Changes {
         if let Some(new) = self.moved.get(&member) {
             entry.path = new.clone();
         }
+        let name = clean_name(&entry.path)?;
+        self.heirs.forget(&name);
         if let Kind::Hardlink(target) = &entry.kind {
             let target = clean_name(target)?;
             if gone(&target) {
-                entry.kind = Kind::File;
+                entry.kind = match self.heirs.by_file.get(&target) {
+                    Some(heir) => Kind::Hardlink(heir.clone()),
+                    None => {
+                        self.heirs.files.insert(name.clone(), target.clone());
+                        self.heirs.by_file.insert(target, name);
+                        Kind::File
+                    }
+                };
             } else if let Some(new) = self.moved.get(&target) {
                 entry.kind = Kind::Hardlink(new.clone());
             }
@@ -539,6 +572,9 @@ impl Edit {
         // Through a link, the file that it names is changed.
         let path = fs::canonicalize(&self.archive)
             .map_err(|error| Error::io(error, "opening", &self.archive))?;
+        if crate::browse::volumes::Volumes::find(&path)?.is_some() {
+            return Err(split());
+        }
         let file = File::open(&path).map_err(|error| Error::io(error, "opening", &path))?;
         let before = file.metadata()?;
         if !before.is_file() {
@@ -562,7 +598,7 @@ impl Edit {
             .comment
             .clone()
             .or_else(|| kept_comment(&index, format));
-        let changes = self.changes(&path, &index)?;
+        let mut changes = self.changes(&path, &index)?;
         progress.start(None);
         let mut entries = 0;
         let mut approve = |dest: &Path| {
@@ -619,6 +655,9 @@ pub fn check_editable(index: &ArchiveIndex) -> Result<()> {
     if info.encrypted_headers || info.encrypted_entries > 0 {
         return Err(encrypted());
     }
+    if info.volumes > 1 {
+        return Err(split());
+    }
     if info.multi_volume || info.prefix > 0 {
         return Err(Error::unsupported_format(
             "an archive of several volumes, or inside another file, cannot be changed",
@@ -627,7 +666,15 @@ pub fn check_editable(index: &ArchiveIndex) -> Result<()> {
     Ok(())
 }
 
-fn encrypted() -> Error {
+/// Writing the changed archive in place of one volume would lose the others.
+fn split() -> Error {
+    Error::unsupported_format(
+        "a split archive cannot be changed; make one file of it with convert first",
+    )
+}
+
+#[doc(hidden)]
+pub fn encrypted() -> Error {
     Error::unsupported_format(
         "an encrypted archive cannot be changed, because the new one would not be encrypted",
     )

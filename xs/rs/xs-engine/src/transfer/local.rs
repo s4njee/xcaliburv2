@@ -15,6 +15,7 @@ use crate::protocol::{Attrs, Options};
 
 use super::file::{create_temp, drop_partial, keep_partial, partial_path, publish, set_temp_attrs, write_error, TempGuard};
 use super::restart::{note_path, Notes};
+use super::twin::Identity;
 
 /// How much is copied between looks at whether the transfer stopped.
 const STEP: u64 = 64 << 20;
@@ -46,9 +47,11 @@ pub(crate) fn suits(opts: &Options) -> bool {
 }
 
 /// Put a copy of `source`, which the listing said holds `total` bytes, at `final_path`. `wrote`
-/// is told of bytes as they are in place, and answers whether to go on. Returns the file.
+/// is told of bytes as they are in place, and answers whether to go on. With `known`, the source
+/// must still be that file. Returns the copy.
 pub(super) fn copy(
     source: &Path,
+    known: Option<Identity>,
     total: u64,
     final_path: &Path,
     attrs: &Attrs,
@@ -59,6 +62,10 @@ pub(super) fn copy(
     let metadata = from.metadata().map_err(Failed::Source)?;
     if !metadata.is_file() {
         return Err(Failed::Source(io::Error::other("not a regular file any more")));
+    }
+    // Asked of the open file: its name may lead elsewhere by now.
+    if known.is_some_and(|known| Identity::of(&metadata) != known) {
+        return Err(Failed::Source(io::Error::other("it was changed before another file was made from it")));
     }
     let failed = |error| Failed::Write(write_error(final_path, error));
     let dir =

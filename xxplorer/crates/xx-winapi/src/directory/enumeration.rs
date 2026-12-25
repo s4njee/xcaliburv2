@@ -49,10 +49,20 @@ pub(super) fn parse_batch(data: &[u8], entries: &mut Vec<ListedEntry>) -> io::Re
 #[derive(Clone, Copy)]
 pub(super) enum DirectoryIds {
     Extended,
-    LegacySmb,
+    /// The 64-bit IDs of FAT, exFAT and older servers.
+    Short,
 }
 
 impl DirectoryIds {
+    /// What a local volume with this kind of IDs answers.
+    pub(super) fn of(reliability: Reliability) -> Self {
+        if reliability == Reliability::InPlace {
+            Self::Short
+        } else {
+            Self::Extended
+        }
+    }
+
     pub(super) fn batch<'a>(
         self,
         directory: &Directory,
@@ -74,7 +84,7 @@ impl DirectoryIds {
                 capacity as u32,
                 match self {
                     Self::Extended => FileIdExtdDirectoryInformation,
-                    Self::LegacySmb => FileIdFullDirectoryInformation,
+                    Self::Short => FileIdFullDirectoryInformation,
                 },
                 false,
                 ptr::null(),
@@ -109,7 +119,7 @@ impl DirectoryIds {
         }
         let (name_offset, id_offset, id_len) = match self {
             Self::Extended => (offset_of!(Record, FileName), offset_of!(Record, FileId), 16),
-            Self::LegacySmb => (offset_of!(Legacy, FileName), offset_of!(Legacy, FileId), 8),
+            Self::Short => (offset_of!(Legacy, FileName), offset_of!(Legacy, FileId), 8),
         };
         fn field(data: &[u8], offset: usize) -> u32 {
             u32::from_ne_bytes(
@@ -165,7 +175,7 @@ impl DirectoryIds {
                     attributes,
                     reparse_tag: match self {
                         Self::Extended => field(data, offset_of!(Record, ReparsePointTag)),
-                        Self::LegacySmb => 0,
+                        Self::Short => 0,
                     },
                 });
             }

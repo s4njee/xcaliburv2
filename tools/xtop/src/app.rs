@@ -2,7 +2,7 @@ use crate::{
     actions::{ActionRequest, ProcessAction, current_uid},
     config::{Config, FilterMode},
     history::Histories,
-    model::{Process, ProcessId, Snapshot},
+    model::{Gpu, Process, ProcessId, Snapshot},
     theme::Theme,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -150,6 +150,8 @@ pub struct App {
     pub detail_scroll: u16,
     /// Which of `snapshot.gpus` the GPU panel shows; `g` cycles it.
     pub gpu_index: usize,
+    /// The one that `g` chose. Cards come and go, and the others then change places.
+    gpu_chosen: Option<String>,
     /// The chosen interface. While it is gone the busiest one stands in for it.
     pub network_name: Option<String>,
     /// What each interface had received and sent when its totals were set to zero.
@@ -183,7 +185,7 @@ impl App {
         let mut app = Self {
             snapshot: Snapshot {
                 status: "starting sampler".into(),
-                gpu: crate::model::Gpu {
+                gpu: Gpu {
                     name: "GPU".into(),
                     status: "starting".into(),
                     ..Default::default()
@@ -223,6 +225,7 @@ impl App {
             viewport: Rect::new(0, 0, 120, 40),
             detail_scroll: 0,
             gpu_index: 0,
+            gpu_chosen: None,
             network_name: interface,
             network_since: HashMap::new(),
             disk_index: None,
@@ -289,7 +292,11 @@ impl App {
     fn select_gpu(&mut self) {
         let gpus = &self.snapshot.gpus;
         if !gpus.is_empty() {
-            self.gpu_index %= gpus.len();
+            // While the chosen card is away the first one is shown.
+            let chosen = |gpu: &Gpu| self.gpu_chosen.as_ref() == Some(&gpu.device_key);
+            if !gpus.get(self.gpu_index).is_some_and(chosen) {
+                self.gpu_index = gpus.iter().position(chosen).unwrap_or(0);
+            }
             self.snapshot.gpu = gpus[self.gpu_index].clone();
         }
     }
@@ -771,7 +778,9 @@ impl App {
                         }
                     }
                     KeyCode::Char('g') if self.snapshot.gpus.len() > 1 => {
-                        self.gpu_index = (self.gpu_index + 1) % self.snapshot.gpus.len();
+                        let next = (self.gpu_index + 1) % self.snapshot.gpus.len();
+                        self.gpu_chosen = Some(self.snapshot.gpus[next].device_key.clone());
+                        self.gpu_index = next;
                         self.select_gpu();
                     }
                     KeyCode::Char('s') => self.overlay = Some(Overlay::Settings),

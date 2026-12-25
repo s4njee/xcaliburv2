@@ -110,6 +110,11 @@ impl Targets {
         self.propagate_manifest || self.manifest.before.is_some()
     }
 
+    /// Whether something in or beside the archive describes it.
+    pub(crate) fn has_sidecars(&self) -> bool {
+        self.wants_manifest() || self.checksum.before.is_some()
+    }
+
     pub(crate) fn existing_manifest_header(&self) -> Result<Option<Header>> {
         let Some(file) = self.manifest.open()? else {
             return Ok(None);

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use xc_core::archive::{Container, Format};
 use xc_core::archive_secret::{self, Secret, ZipEncryption};
 use xc_core::{Error, ErrorKind};
@@ -23,6 +23,11 @@ pub(crate) struct Input {
     /// Read the password from an already-open descriptor.
     #[arg(long, alias = "passphrase-fd", value_name = "FD")]
     password_fd: Option<i32>,
+
+    /// What the descriptor gave. It can be read only once, and an archive in an age file needs the
+    /// password for the file and for what is in it.
+    #[arg(skip)]
+    from_fd: OnceLock<Arc<Secret>>,
 }
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Encryption {
@@ -71,6 +76,7 @@ impl Input {
         Self {
             password_file: file,
             password_fd: None,
+            from_fd: OnceLock::new(),
         }
     }
 
@@ -87,6 +93,9 @@ impl Input {
                 return Err(Error::invalid_request(
                     "the archive and password cannot both use stdin",
                 ));
+            }
+            if let Some(password) = self.from_fd.get() {
+                return Ok(Some(password.clone()));
             }
             Some(descriptor(fd)?)
         } else {
@@ -107,12 +116,18 @@ impl Input {
                 break;
             }
         }
-        Ok(Some(Arc::new(Secret::from_input(bytes)?)))
+        let password = Arc::new(Secret::from_input(bytes)?);
+        if self.password_fd.is_some() {
+            let _ = self.from_fd.set(password.clone());
+        }
+        Ok(Some(password))
     }
+
     pub fn create(
         &self,
         archive: &Path,
         encryption: Option<Encryption>,
+        hides_names: bool,
         weak_ok: bool,
         run: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -139,7 +154,7 @@ impl Input {
         if let Ok(text) = std::str::from_utf8(password.expose()) {
             crate::strength::check(text, weak_ok)?;
         }
-        if crate::config::get().encrypt_zip_note() {
+        if !hides_names && crate::config::get().encrypt_zip_note() {
             crate::warnings::tip(
                 "names, sizes and dates in an encrypted ZIP stay readable without the password; \
                  an archive named .tar.zst.age hides them",

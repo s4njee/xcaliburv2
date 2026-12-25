@@ -113,6 +113,9 @@ fn browse(state: &State) -> zbus::Result<()> {
     for (kind, service) in [
         (Service::Smb.kind(), Some(Service::Smb)),
         (Service::Nfs.kind(), Some(Service::Nfs)),
+        (Service::Sftp.kind(), Some(Service::Sftp)),
+        (Service::Xs.kind(), Some(Service::Xs)),
+        (Service::XsHelper.kind(), Some(Service::XsHelper)),
         (DEVICE_INFO, None),
     ] {
         browsers.insert(start_browser(&conn, kind)?, service);
@@ -283,10 +286,17 @@ fn resolve(
         record.push(entry.len() as u8);
         record.extend_from_slice(entry);
     }
-    let service = Service::ALL_FILES.into_iter().find(|s| s.kind() == kind);
+    let service = (Service::ALL_FILES.into_iter())
+        .chain(Service::ALL_SSH)
+        .find(|s| s.kind() == kind);
     let Some(service) = service else {
         return Some((String::new(), record));
     };
+    // Its port is xs-helper's own, not SSH's.
+    if service == Service::XsHelper {
+        let host = super::xs_host(name, &ip);
+        return Some((super::ssh_address(true, &host, 0)?, record));
+    }
     // The host's name if this machine can look it up (nss-mdns or systemd-resolved), so the
     // address outlives a new DHCP lease; else where it is now.
     let named = (host.as_str(), port)
@@ -294,6 +304,10 @@ fn resolve(
         .is_ok_and(|mut at| at.next().is_some());
     let path = super::txt_value(&record, "path");
     let host = if named { &host } else { &ip };
+    if Service::ALL_SSH.contains(&service) {
+        let xs = service == Service::Xs;
+        return Some((super::ssh_address(xs, host, port)?, record));
+    }
     Some((
         super::resolved_address(service, host, port, path.as_deref()),
         record,

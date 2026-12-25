@@ -55,6 +55,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "Move, and copy to a stick",
         &[
             ("xs mv videos /big/", "move a folder, removing each file once its copy is there"),
+            ("xs import /Volumes/CARD/DCIM pictures/", "copy a camera's new photos into folders by date"),
             ("xs -a --eject photos /Volumes/STICK/", "copy to a USB stick, then unmount it"),
         ],
     ),
@@ -280,6 +281,7 @@ mod tests {
             let mut args: Vec<OsString> = command.split(' ').skip(1).map(|word| word.replace('\'', "").into()).collect();
             args.retain(|arg| {
                 arg != "mv"
+                    && arg != "import"
                     && arg != "diff"
                     && arg != "place"
                     && arg != "get"

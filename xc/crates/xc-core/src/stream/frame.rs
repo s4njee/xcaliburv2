@@ -189,7 +189,7 @@ impl FrameTable {
                 0,
                 [(source.len(), source.len())],
             ))),
-            Filter::Gzip | Filter::Bzip2 | Filter::Bzip3 => Ok(None),
+            Filter::Gzip | Filter::Bzip2 | Filter::Bzip3 | Filter::Lz4 => Ok(None),
         }
     }
 
@@ -368,7 +368,7 @@ impl<W: Write> FramedEncoder<W> {
                 threads,
             )),
             Filter::None => Encoder::Plain(output),
-            Filter::Gzip | Filter::Bzip2 | Filter::Bzip3 => {
+            Filter::Gzip | Filter::Bzip2 | Filter::Bzip3 | Filter::Lz4 => {
                 return Err(Error::new(
                     ErrorKind::UnsupportedFormat,
                     "only zstd and xz can be written in frames",

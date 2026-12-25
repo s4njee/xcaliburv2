@@ -116,8 +116,12 @@ impl ConnectDestination {
         if self == Self::CurrentPane {
             return Server::parse_typed(address);
         }
-        const HELP: &str = "Enter an SFTP address such as sftp://user@server/folder";
+        const HELP: &str = "Enter an address such as sftp://user@server/folder or \
+             xs://server/folder";
         anyhow::ensure!(!address.is_empty(), "{HELP}");
+        // The folder itself is SFTP's, so that it can be changed; copies use xs.
+        let link = xx_sys::network::sftp_for_xs(address).transpose()?;
+        let address = link.as_deref().unwrap_or(address);
         let typed = if address.contains("://") {
             Server::parse_typed(address)
         } else {
@@ -150,7 +154,7 @@ impl ConnectDestination {
     }
 
     fn shows(self, address: &str) -> bool {
-        self == Self::CurrentPane || address.starts_with("sftp://")
+        self == Self::CurrentPane || address.starts_with("sftp://") || address.starts_with("xs://")
     }
 }
 
@@ -2132,6 +2136,126 @@ impl ConnectForm {
         cx.notify();
     }
 
+    /// Fill in the address of a computer nearby. Connecting is still Connect's: the person sees
+    /// where it goes first, and the host's key is checked as for any address.
+    fn pick_nearby(
+        &mut self,
+        computer: &xx_sys::nearby::Computer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = computer.remote.clone() else {
+            return;
+        };
+        let focus = self.address.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        let name = computer.name.clone();
+        let before = self.query(cx);
+        let found =
+            cx.background_spawn(async move { xx_sys::nearby::remote_address(&name, &remote) });
+        cx.spawn(async move |form, cx| {
+            let found = found.await;
+            let _ = form.update(cx, |form, cx| {
+                // Something else was typed or picked meanwhile.
+                if form.query(cx) != before {
+                    return;
+                }
+                form.highlight = None;
+                match found {
+                    Ok(address) => {
+                        (form.address).update(cx, |field, cx| field.set_value(address, cx));
+                        form.message = None;
+                    }
+                    Err(error) => form.message = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Connect via SFTP: the computers on this network that announce xs or SFTP.
+    fn nearby(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let computers: Vec<_> = cx
+            .try_global::<Nearby>()
+            .into_iter()
+            .flat_map(|nearby| nearby.0.iter().filter(|c| c.remote.is_some()).cloned())
+            .collect();
+        let empty = computers.is_empty();
+        let rows = computers.into_iter().enumerate().map(|(i, computer)| {
+            let xs = computer.remote.as_ref().is_some_and(|remote| remote.xs);
+            let offers = if xs { "xs" } else { "SFTP" };
+            let name = computer.name.clone();
+            div()
+                .id(("nearby-server", i))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("{name}, {offers}")))
+                .h(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .cursor_pointer()
+                .rounded(px(p.row_radius))
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |form, _: &ClickEvent, window, cx| {
+                    form.pick_nearby(&computer, window, cx)
+                }))
+                .child(icon("server", 16., p.text_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(p.text_muted)
+                        .child(offers),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child("On this network"),
+            )
+            .child(
+                div()
+                    .id("nearby-servers")
+                    .max_h(px(32. * 4. + 2. * 3. + 10.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(4.))
+                    .border_1()
+                    .border_color(p.input_border)
+                    .rounded(p.corner(6.))
+                    .when(empty, |list| {
+                        list.child(
+                            div()
+                                .h(px(32.))
+                                .flex()
+                                .items_center()
+                                .px(px(8.))
+                                .text_color(p.text_muted)
+                                .child("No computer here announces xs or SFTP"),
+                        )
+                    })
+                    .children(rows),
+            )
+    }
+
     fn clear_recent(&mut self, cx: &mut Context<Self>) {
         self.recent.clear();
         self.recent_open = false;
@@ -2466,8 +2590,8 @@ impl Render for ConnectForm {
                             .child(message.clone()),
                         None => div().text_size(px(12.)).text_color(p.text_muted).child(
                             if self.destination == ConnectDestination::RightPane {
-                                "A server's name or address, or a host in your SSH settings. \
-                                 Once connected, it replaces the right pane."
+                                "A server's name, a host in your SSH settings, or an sftp:// or \
+                                 xs:// link. Once connected, it replaces the right pane."
                             } else {
                                 FORM_HINT
                             },
@@ -2475,6 +2599,10 @@ impl Render for ConnectForm {
                     }),
             )
             .children(self.ssh.as_ref().map(|ssh| ssh.render(p)))
+            // Nothing looks for them on Windows yet.
+            .when(self.ssh.is_some() && !cfg!(windows), |form| {
+                form.child(self.nearby(p, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -3077,6 +3205,9 @@ mod tests {
         let typed = right.parse("sftp://alice:secret@host/project").unwrap();
         assert_eq!(typed.server.uri(), "sftp://alice@host/project");
         assert_eq!(typed.password.as_deref(), Some("secret"));
+        let typed = right.parse("xs://alice@host:2222/project").unwrap();
+        assert_eq!(typed.server.uri(), "sftp://alice@host:2222/project");
+        assert!(right.shows("xs://host/project"));
         assert!(right.parse("smb://host/share").is_err());
         assert!(right.parse("").is_err());
         assert!(right.shows("sftp://host/project"));
@@ -3351,6 +3482,7 @@ mod tests {
             kind,
             address: Some(xx_sys::nearby::address(name, xx_sys::nearby::Service::Smb)),
             screen: false,
+            remote: None,
         };
         visual.update(|_, cx| {
             cx.set_global(Nearby(vec![
@@ -3363,5 +3495,45 @@ mod tests {
         assert_eq!(rows(visual), 2);
         visual.update(|_, cx| cx.set_global(Nearby(vec![computer("FREYA", Kind::Server)])));
         assert_eq!(rows(visual), 1, "one went away");
+    }
+
+    /// Connect via SFTP lists computers that announce xs or SFTP. A click fills in the address
+    /// and connects to nothing; one that offers nothing else isn't under Network.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_computer_nearby_fills_in_its_address(cx: &mut gpui::TestAppContext) {
+        use xx_sys::nearby::{Computer, Kind, Remote, Service};
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, cx) = shell_on(dir.path(), cx);
+        let computer = Computer {
+            name: "freya".into(),
+            kind: Kind::Server,
+            address: None,
+            screen: false,
+            remote: Some(Remote {
+                xs: true,
+                through: Service::Xs,
+                address: Some("xs://freya.local:2222".into()),
+            }),
+        };
+        cx.update(|_, cx| cx.set_global(Nearby(vec![computer.clone()])));
+        let form = shell.update(cx, |shell, cx| {
+            let p = crate::theme::palette(cx);
+            assert!(shell.nearby_rows(p, cx).is_empty());
+            let shell = cx.weak_entity();
+            cx.new(|cx| ConnectForm::new(shell, String::new(), ConnectDestination::RightPane, cx))
+        });
+        cx.update(|window, cx| {
+            form.update(cx, |form, cx| form.pick_nearby(&computer, window, cx));
+        });
+        cx.run_until_parked();
+        form.read_with(cx, |form, cx| {
+            assert_eq!(form.query(cx), "xs://freya.local:2222");
+            assert_eq!(
+                form.typed(cx).unwrap().server.uri(),
+                "sftp://freya.local:2222"
+            );
+        });
+        shell.read_with(cx, |shell, _| assert!(!shell.network_connecting));
     }
 }
