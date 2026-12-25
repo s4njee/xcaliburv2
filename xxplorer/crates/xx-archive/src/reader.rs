@@ -544,8 +544,15 @@ mod tests {
         ];
         let zip = zipped(&zip);
         let said = |name: &[u8]| (name.to_vec(), b"hello".to_vec());
+        let mut names = read("names \u{65e5}.zip", &zip, &plain).unwrap();
+        if cfg!(windows) {
+            // An old name is read in the computer's own code page, as Explorer does.
+            let old = String::from_utf8(names.pop().unwrap().0).unwrap();
+            assert!(old.starts_with("caf") && old.ends_with(".txt"), "{old}");
+            names.push(said(b"caf\x82.txt"));
+        }
         assert_eq!(
-            read("names \u{65e5}.zip", &zip, &plain).unwrap(),
+            names,
             [
                 said("Gro\u{df}e \u{65e5}.txt".as_bytes()),
                 said(b"caf\x82.txt")

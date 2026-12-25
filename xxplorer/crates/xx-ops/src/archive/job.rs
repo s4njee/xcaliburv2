@@ -705,6 +705,8 @@ mod tests {
         job.staging(&stage).unwrap();
         let mut truncated = stage.directory.create_file(OsStr::new("item")).unwrap();
         truncated.write_all(b"unfinished archive").unwrap();
+        // A program that ended holds nothing open.
+        drop((truncated, stage.directory));
         let abandoned = stage.temp.keep();
         let journal = job.path().to_path_buf();
         drop(job);
@@ -734,6 +736,7 @@ mod tests {
         job.staging(&stage).unwrap();
         let payload = stage.directory.create_file(OsStr::new("item")).unwrap();
         payload.sync_all().unwrap();
+        drop(payload);
         stage.directory.sync().unwrap();
         job.ready(
             &stage.directory,
@@ -749,6 +752,7 @@ mod tests {
             .directory
             .rename(OsStr::new("item"), &dir, name)
             .unwrap();
+        drop(stage.directory);
         let journal = job.path().to_path_buf();
         drop(job);
         let mut job = ArchiveJob::open(&journal).unwrap();
