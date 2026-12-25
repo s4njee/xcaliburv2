@@ -296,7 +296,21 @@ fn name_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Says which of the given files, folders and recipes do not exist.
+fn missing(args: &TitleArgs) -> bool {
+    let missing = args.inputs.iter().filter(|path| {
+        std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    });
+    missing
+        .map(|path| eprintln!("xdis2: {}: not found", path.display()))
+        .count()
+        > 0
+}
+
 pub(crate) fn plan(env: &Env, args: &TitleArgs, estimate: bool) -> Result<i32> {
+    if missing(args) {
+        return Ok(exit::NO_INPUT);
+    }
     let titles = resolve_titles(env, args)?;
     if titles.iter().all(|title| title.sources.is_empty()) {
         eprintln!("xdis2: no video files found");
@@ -449,6 +463,9 @@ pub(crate) fn add(
     wanted: &AimArgs,
     submit: Option<&crate::queue::AddArgs>,
 ) -> Result<i32> {
+    if missing(args) {
+        return Ok(exit::NO_INPUT);
+    }
     let titles = resolve_titles(env, args)?;
     Ok(
         match add_titles(env, args, replace, wanted, submit, titles)? {

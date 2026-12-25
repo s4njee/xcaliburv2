@@ -108,18 +108,26 @@ pub(crate) fn propose(found: &Resources) -> Proposal {
     let by_threads = found.threads / CHUNK_THREADS;
     let by_memory = found.memory_mib.saturating_sub(min_free_mib) / CHUNK_MIB;
     let slots = u64::from(by_threads).min(by_memory).clamp(1, 32) as u16;
-    let home = found.disks.first();
-    let largest = found.disks.iter().max_by_key(|(free, _)| *free);
+    let known = |(free, path): &(Option<u64>, String)| free.map(|free| (free, path.clone()));
+    let home = found.disks.first().and_then(known);
+    let largest = found
+        .disks
+        .iter()
+        .filter_map(known)
+        .max_by_key(|(free, _)| *free);
     let (scratch, disk) = match (home, largest) {
-        (Some((free, _)), Some((most, path))) if *free < ROOMY_MIB && most > free => (
-            path.clone(),
-            format!("{path} has the most space, {}", gib(*most)),
-        ),
+        (Some((free, _)), Some((most, path))) if free < ROOMY_MIB && most > free => {
+            let disk = format!("{path} has the most space, {}", gib(most));
+            (path, disk)
+        }
         (Some((free, _)), _) => (
             "~/.cache".to_owned(),
-            format!("{} is free in the home folder", gib(*free)),
+            format!("{} is free in the home folder", gib(free)),
         ),
-        _ => ("~/.cache".to_owned(), "its disks are not known".to_owned()),
+        _ => (
+            "~/.cache".to_owned(),
+            "the space in its home folder is not known".to_owned(),
+        ),
     };
     Proposal {
         slots,
@@ -370,7 +378,7 @@ mod tests {
             memory_mib,
             disks: disks
                 .iter()
-                .map(|(free, path)| (*free, (*path).to_owned()))
+                .map(|(free, path)| (Some(*free), (*path).to_owned()))
                 .collect(),
         };
         let big = propose(&found(32, 65536, &[(500 << 10, "/home/me")]));
@@ -385,5 +393,9 @@ mod tests {
         assert_eq!((small.slots, small.min_free_mib), (2, 2048));
         assert_eq!(small.scratch, "/fast");
         assert_eq!(propose(&found(2, 2000, &[])).slots, 1);
+        // Another disk does not take the place of a home folder whose space is not known.
+        let mut unknown = found(8, 16000, &[(0, "/home/me"), (38, "/stick")]);
+        unknown.disks[0].0 = None;
+        assert_eq!(propose(&unknown).scratch, "~/.cache");
     }
 }

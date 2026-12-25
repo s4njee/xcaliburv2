@@ -232,6 +232,13 @@ xdis2 fleet add workstation3 --slots 4
   another platform. `--rollback` changes the program back, not the runtime. Test:
   `an_upgrade_replaces_the_program_under_a_running_chunk`.
 
+**G13.7 A scratch folder on an ExFAT disk.** P2 · S
+- Why: seen on 2026-12-25 on a Mac. With the scratch folder on ExFAT, the encode check of `fleet add` fails with "the
+  source changed since the job was planned", though nothing changed it. The likely cause, not yet proven: ExFAT keeps
+  file times less exactly than the check compares them (`verify_source` in xdis-agent).
+- AC: either a chunk is encoded with scratch on ExFAT, or `fleet add` and `doctor` say that the disk's format does not
+  work. A source that really changed is still refused.
+
 ---
 
 ## G14: Slots, pausing and memory

@@ -478,9 +478,9 @@ mod tests {
 [queue.docs]
 weight = 3
 open = 2
-profile = "ken-burns"
+profile = "documentary"
 
-[profile.ken-burns]
+[profile.documentary]
 video = { deinterlace = "qtgmc", crf = 23 }
 audio = { mode = "opus", tracks = [0] }
 subtitles = { mode = "tesseract" }
@@ -491,7 +491,7 @@ output_name = "{title}.S{season:02}E{episode:02}.{episode_name}.{height}p.BluRay
     fn a_recipe_overrides_its_profile_field_by_field() {
         let config = Config::parse(CONFIG, "xdis.toml").unwrap();
         let recipe = Recipe::parse(
-            "name = \"X\"\ninput = [\"in\"]\noutput = \"out\"\nprofile = \"ken-burns\"\nvideo = { crf = 20 }\n",
+            "name = \"X\"\ninput = [\"in\"]\noutput = \"out\"\nprofile = \"documentary\"\nvideo = { crf = 20 }\n",
             "x.toml",
             Path::new("/r"),
         )
