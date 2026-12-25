@@ -1202,6 +1202,12 @@ impl Shell {
                 if cfg!(target_os = "macos") && *section == Section::Places {
                     top.push(MenuItem::new("sb-finder", "Add Finder's Favorites"));
                 }
+                if cfg!(windows) && *section == Section::Places {
+                    top.push(MenuItem::new(
+                        "sb-explorer",
+                        "Add Explorer's pinned folders",
+                    ));
+                }
                 Some(*section)
             }
             SidebarItem::AirDrop => {
@@ -1455,6 +1461,10 @@ impl Shell {
             #[cfg(target_os = "macos")]
             ("sb-finder", _) => {
                 self.change_places(|file| Ok(crate::places::import_finder(file)? > 0), cx)
+            }
+            #[cfg(windows)]
+            ("sb-explorer", _) => {
+                self.change_places(|file| Ok(crate::places::import_explorer(file)? > 0), cx)
             }
             ("sb-up", SidebarItem::Place(place)) => self.nudge_place(&place, false, cx),
             ("sb-down", SidebarItem::Place(place)) => self.nudge_place(&place, true, cx),

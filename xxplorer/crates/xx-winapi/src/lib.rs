@@ -22,6 +22,7 @@ pub mod openers;
 pub mod owner;
 mod private_directory;
 pub mod processes;
+pub mod quick_access;
 mod restart_manager;
 pub mod send_to;
 pub mod shares;
