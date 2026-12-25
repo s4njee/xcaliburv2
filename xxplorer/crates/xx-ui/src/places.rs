@@ -88,6 +88,12 @@ pub(crate) fn import_finder(file: &Path) -> std::io::Result<usize> {
     xx_desktop::places::import_folders(file, &folders)
 }
 
+/// Add the folders pinned to Explorer's Quick access that aren't in ours (WIN-Q04).
+#[cfg(windows)]
+pub(crate) fn import_explorer(file: &Path) -> std::io::Result<usize> {
+    xx_desktop::places::import_folders(file, &xx_desktop::places::pinned_in_explorer()?)
+}
+
 pub fn get(cx: &App) -> Arc<Places> {
     cx.try_global::<SharedPlaces>()
         .map(|s| s.places.clone())

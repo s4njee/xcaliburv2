@@ -49,7 +49,7 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
-struct Apartment;
+pub(crate) struct Apartment;
 
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -63,7 +63,7 @@ pub(crate) fn failed(error: windows::core::Error) -> io::Error {
     (said.err()).unwrap_or_else(|| io::Error::other("The Windows Shell returned nothing"))
 }
 
-fn apartment() -> io::Result<Apartment> {
+pub(crate) fn apartment() -> io::Result<Apartment> {
     // SAFETY: only called on threads made here.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
