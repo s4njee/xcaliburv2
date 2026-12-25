@@ -118,10 +118,15 @@ fn cells(cells: Vec<AnyElement>) -> Div {
 
 impl MainWindow {
     pub(crate) fn show_job(&mut self, job: u64, cx: &mut Context<Self>) {
+        // It would be behind the editor.
+        if self.editor.is_some() {
+            return;
+        }
         self.shown = Some(Shown {
             job,
             warnings: false,
         });
+        self.refocus = true;
         cx.notify();
     }
 
@@ -224,6 +229,7 @@ impl MainWindow {
         let close = || {
             Self::act(cx, |this, _, cx| {
                 this.shown = None;
+                this.refocus = true;
                 cx.notify();
             })
         };
@@ -324,6 +330,7 @@ impl MainWindow {
         Some(
             div()
                 .id("scrim")
+                .track_focus(&self.dialog)
                 .occlude()
                 .absolute()
                 .inset_0()
@@ -336,6 +343,7 @@ impl MainWindow {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.shown = None;
+                        this.refocus = true;
                         cx.notify();
                     }),
                 )

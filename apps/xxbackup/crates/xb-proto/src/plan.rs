@@ -267,3 +267,40 @@ pub struct PlanStatus {
 pub struct Preview {
     pub next: Vec<String>,
 }
+
+/// The answer to `Call::PreviewSources`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourcesPreview {
+    pub files: u64,
+    pub bytes: u64,
+    pub excluded: Vec<Excluded>,
+    /// Without it there is more, which took too long to count.
+    pub complete: bool,
+}
+
+/// What one rule leaves out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Excluded {
+    pub rule: String,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// The answer to `Call::PreviewRetention`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetentionPreview {
+    pub total: usize,
+    /// The newest first.
+    pub kept: Vec<Kept>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// RFC 3339.
+    pub time: String,
+    pub reasons: Vec<String>,
+}

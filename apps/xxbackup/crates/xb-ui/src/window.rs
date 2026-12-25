@@ -3,7 +3,9 @@
 use crate::{
     APP_ID,
     assets::Icon,
-    bb, gallery,
+    bb,
+    editor::Editor,
+    gallery,
     jobs::Shown,
     link::{Connection, Model, Scope, Started},
     overview::Range,
@@ -30,6 +32,9 @@ gpui::actions!(
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys(mkit::text_field::default_key_bindings());
+    cx.bind_keys(mkit::text_area::default_key_bindings());
+    cx.bind_keys(mkit::switch::default_key_bindings());
     cx.bind_keys([
         gpui::KeyBinding::new("tab", FocusNext, Some("Xxbackup")),
         gpui::KeyBinding::new("shift-tab", FocusPrevious, Some("Xxbackup")),
@@ -83,6 +88,11 @@ pub(crate) struct MainWindow {
     pub(crate) range: Range,
     /// The job whose view is open.
     pub(crate) shown: Option<Shown>,
+    pub(crate) editor: Option<(Entity<Editor>, Subscription)>,
+    /// Of the dialog that is open.
+    pub(crate) dialog: FocusHandle,
+    /// A dialog opened or closed, and the keyboard has to follow.
+    pub(crate) refocus: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -109,6 +119,9 @@ impl MainWindow {
             model,
             range: Range::Day,
             shown: None,
+            editor: None,
+            dialog: cx.focus_handle(),
+            refocus: false,
             _subscriptions,
         }
     }
@@ -116,6 +129,29 @@ impl MainWindow {
     pub(crate) fn go(&mut self, section: &'static str, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
+    }
+
+    /// To the next control. What is behind a dialog is not among them.
+    fn step(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.shown.is_some() || self.editor.is_some();
+        let editor = self.editor.as_ref().map(|(editor, _)| editor.clone());
+        if let Some(editor) = &editor {
+            editor.update(cx, |editor, cx| editor.swap_focus(true, window, cx));
+        }
+        // There are fewer controls than this, so it ends in any case.
+        for _ in 0..500 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if !open || self.dialog.contains_focused(window, cx) {
+                break;
+            }
+        }
+        if let Some(editor) = &editor {
+            editor.update(cx, |editor, cx| editor.swap_focus(false, window, cx));
+        }
     }
 
     /// What a control does with this window.
@@ -311,6 +347,10 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            let open = self.shown.is_some() || self.editor.is_some();
+            window.focus(if open { &self.dialog } else { &self.focus }, cx);
+        }
         let p = theme::palette(cx);
         let shell = self.mode == Mode::Shell;
         let panel = div()
@@ -350,16 +390,23 @@ impl Render for MainWindow {
             .tab_group()
             .tab_stop(false)
             .key_context("Xxbackup")
-            .on_action(|_: &FocusNext, w, cx| w.focus_next(cx))
-            .on_action(|_: &FocusPrevious, w, cx| w.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &FocusNext, w, cx| this.step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevious, w, cx| this.step(false, w, cx)))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
-                this.shown = None;
+                match &this.editor {
+                    Some((editor, _)) => editor.update(cx, |editor, cx| editor.leave(cx)),
+                    None => {
+                        this.shown = None;
+                        this.refocus = true;
+                    }
+                }
                 cx.notify();
             }))
             .when(shell, |d| d.child(self.sidebar(p, cx)))
             .child(panel)
-            .children(self.job_dialog(p, cx));
+            .children(self.job_dialog(p, cx))
+            .children(self.plan_dialog());
         csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
@@ -821,6 +868,135 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(view.read_with(cx, |view, _| view.shown.is_none()));
         assert!(cx.debug_bounds("job").is_none());
+    }
+
+    /// Let the service answer, which is not in the time of the test.
+    fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+        for _ in 0..500 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("it took too long");
+    }
+
+    #[gpui::test]
+    fn a_plan_is_changed_and_saved(cx: &mut TestAppContext) {
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Keep, Plan, PlanStatus, Plans};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let old = crate::form::tests::full();
+        let there = Arc::new(Mutex::new(old.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let service = there.clone();
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Plans => serde_json::to_value(Plans {
+                plans: vec![PlanStatus {
+                    plan: service.lock().unwrap().clone(),
+                    ..PlanStatus::default()
+                }],
+                broken: Vec::new(),
+            })
+            .unwrap(),
+            Call::PlanText(_) => "text".into(),
+            Call::PreviewPlan(_) => serde_json::json!({"next": []}),
+            Call::PreviewSources(_) | Call::PreviewRetention { .. } => serde_json::json!({}),
+            Call::PutPlan(plan) => {
+                *service.lock().unwrap() = *plan;
+                serde_json::Value::Null
+            }
+            _ => serde_json::json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| !it.plans.plans.is_empty())
+        });
+
+        // The folders come after the button to close and the six tabs.
+        view.update(cx, |view, cx| view.edit_plan("home", cx));
+        cx.run_until_parked();
+        for _ in 0..9 {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input("y");
+        let typed = view.read_with(cx, |view, cx| {
+            view.editor.as_ref().unwrap().0.read(cx).plan.clone()
+        });
+        assert_eq!(typed.sources.concat().matches('y').count(), 1, "{typed:?}");
+        assert_eq!(typed.exclude.patterns.concat().matches('x').count(), 1);
+        cx.simulate_keystrokes("escape");
+        click(cx, "discard");
+
+        let save = |cx: &mut VisualTestContext, id: &'static str, text: &str| {
+            view.update(cx, |view, cx| view.edit_plan("home", cx));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("editor").unwrap();
+            assert_eq!(bounds.size, size(px(1100.), px(800.)));
+            // The keyboard stays in the dialog.
+            for keys in ["tab", "shift-tab"] {
+                for _ in 0..60 {
+                    cx.simulate_keystrokes(keys);
+                    let inside = view.update_in(cx, |view, window, cx| {
+                        view.dialog.contains_focused(window, cx)
+                    });
+                    assert!(inside);
+                }
+            }
+            click(cx, "tab-Retention");
+            let field = cx.debug_bounds(id).unwrap();
+            let place = gpui::point(field.right() - px(20.), field.bottom() - px(14.));
+            cx.simulate_click(place, Modifiers::default());
+            cx.simulate_keystrokes("end");
+            cx.simulate_input(text);
+            // Escape asks, because there is a change.
+            cx.simulate_keystrokes("escape");
+            click(cx, "keep-editing");
+            until(cx, |cx| {
+                let editor = view.read_with(cx, |view, _| view.editor.as_ref().unwrap().0.clone());
+                editor.read_with(cx, |editor, _| editor.is_good())
+            });
+            click(cx, "save-plan");
+        };
+        save(cx, "retention.daily", "5");
+        until(cx, |cx| view.read_with(cx, |view, _| view.editor.is_none()));
+        let mut new = old;
+        new.retention.as_mut().unwrap().daily = Some(Keep::Count(35));
+        assert_eq!(*there.lock().unwrap(), new);
+
+        // Somebody else saves while the editor is open.
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| it.plans.plans[0].plan == new)
+        });
+        let theirs = Plan {
+            description: "theirs".into(),
+            ..new
+        };
+        *there.lock().unwrap() = theirs.clone();
+        save(cx, "retention.weekly", "1");
+        until(cx, |cx| {
+            let editor = view.read_with(cx, |view, _| view.editor.as_ref().unwrap().0.clone());
+            editor.read_with(cx, |editor, _| editor.problem.is_some())
+        });
+        assert_eq!(*there.lock().unwrap(), theirs);
+        cx.simulate_keystrokes("escape");
+        click(cx, "discard");
+        assert!(cx.debug_bounds("editor").is_none());
     }
 
     #[gpui::test]

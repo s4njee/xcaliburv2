@@ -3,6 +3,7 @@
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -15,7 +16,8 @@ use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
     Call, Client, Destination, Error, FailureKind, Job, Keep, Line, Plan, Plans, Preview, Push,
-    Repository, Retention, Role, Schedule, State, Status, read_line,
+    Repository, Retention, RetentionPreview, Role, Schedule, Size, SourcesPreview, State, Status,
+    read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -681,4 +683,97 @@ fn people_hear_of_backups_and_of_their_absence() {
     let daemon = Daemon::start(dir.path());
     assert_eq!(event(), "overdue");
     assert_eq!(plans(&mut daemon.client()).plans[0].overdue, ["local"]);
+}
+
+#[test]
+fn a_plan_can_be_tried_before_it_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    let mut saved = None;
+    plan(dir.path(), &mut client, |plan| saved = Some(plan.clone()));
+    for _ in 0..2 {
+        let name = "home".into();
+        for job in client.call::<Vec<Job>>(Call::RunPlan { name }).unwrap() {
+            while !matches!(
+                client.call::<Vec<Job>>(Call::Jobs).unwrap().iter().find(|it| it.id == job.id),
+                Some(job) if job.state == State::Succeeded
+            ) {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    let sizes: BTreeMap<String, Size> = loop {
+        let sizes: BTreeMap<_, _> = client.call(Call::Sizes).unwrap();
+        if !sizes.is_empty() {
+            break sizes;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let size = &sizes["local"];
+    assert!(size.stored_bytes > 0 && !size.growth.is_empty(), "{size:?}");
+
+    let mut plan = saved.unwrap();
+    let source = Path::new(&plan.sources[0]).to_owned();
+    fs::write(source.join("junk.tmp"), [0; 77]).unwrap();
+    plan.exclude.patterns = vec!["*.tmp".into()];
+    let call = Call::PreviewSources(Box::new(plan.clone()));
+    let preview: SourcesPreview = client.call(call).unwrap();
+    assert!(preview.complete && preview.files > 0);
+    let [rule] = preview.excluded.as_slice() else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(
+        (rule.rule.as_str(), rule.files, rule.bytes),
+        ("*.tmp", 1, 77)
+    );
+
+    plan.retention = Some(Retention {
+        last: Some(Keep::Count(1)),
+        ..Retention::default()
+    });
+    let preview: RetentionPreview = client
+        .call(Call::PreviewRetention {
+            plan: Box::new(plan.clone()),
+            repository: "local".into(),
+        })
+        .unwrap();
+    assert_eq!((preview.total, preview.kept.len()), (2, 1));
+    assert!(!preview.kept[0].reasons.is_empty());
+
+    let text: String = client.call(Call::PlanText(Box::new(plan))).unwrap();
+    assert!(text.contains("last = 1"), "{text}");
+    // Nothing of this was saved.
+    assert!(plans(&mut client).plans[0].plan.retention.is_none());
+}
+
+#[test]
+fn a_plan_file_with_a_mistake_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    let mut saved = None;
+    plan(dir.path(), &mut client, |plan| saved = Some(plan.clone()));
+    let mut files = walk(dir.path());
+    files.retain(|path| path.ends_with("plans/home.toml"));
+    let text = fs::read_to_string(&files[0]).unwrap() + "scheduel = 1\n";
+    fs::write(&files[0], &text).unwrap();
+    let call = Call::PutPlan(Box::new(saved.unwrap()));
+    assert!(client.call::<Value>(call).is_err());
+    assert_eq!(fs::read_to_string(&files[0]).unwrap(), text);
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
 }

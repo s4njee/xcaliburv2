@@ -19,6 +19,7 @@ pub mod ledger;
 pub mod lock;
 mod parallel;
 pub mod password;
+pub mod preview;
 mod process;
 pub mod prune;
 pub mod repository;

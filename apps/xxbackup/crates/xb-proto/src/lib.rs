@@ -62,6 +62,16 @@ pub enum Call {
     },
     /// Check a plan without saving it. Answered with [`Preview`].
     PreviewPlan(Box<Plan>),
+    /// Count what a plan takes and leaves out. Answered with [`SourcesPreview`].
+    PreviewSources(Box<Plan>),
+    /// What the retention of a plan would do to the snapshots that a
+    /// repository has of it. Answered with [`RetentionPreview`].
+    PreviewRetention {
+        plan: Box<Plan>,
+        repository: String,
+    },
+    /// The file of a plan as it would be saved. Answered with its text.
+    PlanText(Box<Plan>),
     /// Send a test message to a channel of `notify.toml`, and wait until it is there.
     TestChannel {
         name: String,

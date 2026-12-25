@@ -230,6 +230,9 @@ impl Connection<'_> {
             | Call::RemovePlan { .. }
             | Call::RunPlan { .. }
             | Call::PreviewPlan(_)
+            | Call::PreviewSources(_)
+            | Call::PreviewRetention { .. }
+            | Call::PlanText(_)
             | Call::TestChannel { .. }
             | Call::Start { .. }
             | Call::Cancel { .. }
@@ -271,6 +274,12 @@ impl Connection<'_> {
             Call::RunPlan { name } => value(&self.server.run(&name)?),
             Call::TestChannel { name } => self.server.notifier.test(&name).map(|()| Value::Null),
             Call::PreviewPlan(plan) => value(&preview(*plan)?),
+            Call::PreviewSources(plan) => value(&Ready::new(*plan)?.sources()?),
+            Call::PreviewRetention { plan, repository } => {
+                let repository = config.repository(&repository)?;
+                value(&Ready::new(*plan)?.kept(&repository)?)
+            }
+            Call::PlanText(plan) => value(&config.plan_text(&plan)?.1),
             Call::History {
                 plan,
                 before,

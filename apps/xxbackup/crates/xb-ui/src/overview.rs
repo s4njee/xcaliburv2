@@ -478,8 +478,8 @@ impl MainWindow {
                 .aria_label(format!("{}: {}. {}", rule.title, rule.detail, action(&fix)))
                 .hover(|d| d.bg(crate::theme::hover()))
                 .child(div().text_color(p.accent_text).child(action(&fix)));
-            let act = Self::act(cx, move |this, window, cx| match &fix {
-                Fix::Destinations(plan) => this.edit_destinations(plan, window, cx),
+            let act = Self::act(cx, move |this, _, cx| match &fix {
+                Fix::Destinations(plan) => this.edit_destinations(plan, cx),
                 Fix::Check(repository) => {
                     let request = serde_json::json!({"op": "check", "repo": repository});
                     this.model.update(cx, |model, cx| model.start(request, cx));
@@ -610,9 +610,7 @@ impl MainWindow {
             .when(index % 2 == 1, |d| d.bg(p.bg_row_alt))
             .hover(|d| d.bg(crate::theme::hover()));
             let name = plan.name.clone();
-            let act = Self::act(cx, move |this, window, cx| {
-                this.edit_plan(&name, window, cx)
-            });
+            let act = Self::act(cx, move |this, _, cx| this.edit_plan(&name, cx));
             bb::activate(line, p, act)
         });
         card(p).flex_none().id(id).overflow_x_scroll().child(

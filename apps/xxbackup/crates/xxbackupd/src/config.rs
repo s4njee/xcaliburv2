@@ -222,6 +222,12 @@ impl Config {
 
     /// What did not change keeps its place and its comments in the file.
     pub fn put_plan(&self, plan: &Plan) -> Result<()> {
+        let (path, text) = self.plan_text(plan)?;
+        write(&path, text.as_bytes()).map_err(|error| other(&path, error))
+    }
+
+    /// Where a plan is kept, and what the file will say.
+    pub fn plan_text(&self, plan: &Plan) -> Result<(PathBuf, String)> {
         let path = self.file(Kind::Plan, &plan.name)?;
         let ready = Ready::new(plan.clone())?;
         for destination in &ready.plan.destinations {
@@ -231,16 +237,26 @@ impl Config {
             name: String::new(),
             ..ready.plan
         };
-        let old = fs::read_to_string(&path).ok().and_then(|text| {
-            let plan: Plan = toml::from_str(&text).ok()?;
-            Some((text, plan))
-        });
+        let old = match fs::read_to_string(&path) {
+            Ok(text) => {
+                // What a person wrote is not replaced because of a mistake in it.
+                let plan: Plan = toml::from_str(&text).map_err(|error| {
+                    let path = path.display();
+                    invalid(format!(
+                        "{path} cannot be read, so it stays as it is: {error}"
+                    ))
+                })?;
+                Some((text, plan))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(other(&path, error)),
+        };
         let text = match old {
-            Some((_, old)) if old == new => return Ok(()),
+            Some((text, old)) if old == new => text,
             Some((text, old)) => crate::edit::update(&text, &old, &new).map_err(invalid)?,
             None => toml::to_string(&new).map_err(invalid)?,
         };
-        write(&path, text.as_bytes()).map_err(|error| other(&path, error))
+        Ok((path, text))
     }
 
     pub fn remove_plan(&self, name: &str) -> Result<()> {

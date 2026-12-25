@@ -2038,10 +2038,23 @@ Sidebar, title bar search, status bar (§5.3), connection to the local daemon (o
 reconnect and "daemon not running" empty state with a start button (polkit).
 **Done when:** matches the frame of `Main.dc.html`; works with the daemon restarted under it.
 
+**Status report · 2026-12-25 · Implemented; only tried on macOS so far**
+
+- [`link.rs`](crates/xb-ui/src/link.rs) follows the daemon and connects again every second. Tests take the
+  service away under the window and bring it back. In a dialog the Tab key stays inside.
+- **Open:** Linux with Wayland and X11, and the start button with systemd and polkit. The search in the title
+  bar comes with GUI-5.
+
 **GUI-2 — Overview dashboard** · M3 · M · GUI-1, RET-6
 Stat cards, 3-2-1-1-0 checklist per plan (copies, media, offsite, immutable, last verification),
 plans table with status/RPO, storage growth chart, recent activity.
 **Done when:** matches `Main.dc.html`; each checklist item links to what fixes it.
+
+**Status report · 2026-12-25 · Implemented**
+
+- The daemon measures a repository after a job that writes, at most every six hours for backups, so the page
+  opens no repository. A copy counts for the rule only after a good backup. Pictures of the window with a real
+  daemon were compared with the artboard on macOS.
 
 **GUI-3 — Plans list and editor** · M3 · L · GUI-1, DMN-3
 Editor tabs Sources / Schedule / Retention / Destinations / Hooks / Advanced, with live
@@ -2049,11 +2062,29 @@ validation, exclude preview (files matched), retention preview (which existing s
 keeps), schedule preview (next 5 runs).
 **Done when:** matches `PlanEditor.dc.html`; every plan TOML field is editable; round-trip test.
 
+**Status report · 2026-12-25 · Implemented; differences from the artboard below**
+
+- [`form.rs`](crates/xb-ui/src/form.rs) has every field. Tests check that none is missing and that a plan with
+  all of them comes back the same. The daemon checks the plan 200 ms after the last key, and counts what each
+  pattern leaves out for up to ten seconds.
+- Saving is refused when somebody else changed the plan meanwhile, when a new plan has the name of another, and
+  when the file has a mistake. Before, the daemon replaced such a file.
+- **Not as in the artboard:** folders are lines of text without sizes and without a folder dialog. There is no
+  dry run against the repository, no kind of next run, and no tag that is never forgotten. Databases, command
+  output, drills, copies between repositories, part sizes and upload limits are not in a plan yet.
+- **Open:** a plan cannot be removed or renamed here, and repositories are added with `xxbackup daemon add`.
+
 **GUI-4 — Jobs and progress** · M3 · M · GUI-1
 Job list (running, queued, history) and a progress view: phase, stat grid, upload sparkline, part
 uploads, log with filters, cancel, "run in background".
 **Done when:** matches `JobProgress.dc.html`; UI updates ≤ once per frame; cancel reflects within
 250 ms.
+
+**Status report · 2026-12-25 · Implemented**
+
+- Updates are drawn at most every 16 ms. Cancel shows before the daemon answers, which a test checks.
+- Stored parts are lines of the log, not rows with their own progress. The log has what came while the window
+  was open.
 
 **GUI-5 — Snapshot browser** · M4 · L · GUI-1, RES-2
 Timeline (by plan/host, zoomable), tree of a snapshot from the catalog, file versions panel
@@ -2217,7 +2248,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M1** implementation.
+Current: **M3**, the daemon and the desktop app. M1 is in `main`, and M2 is in
+[PR 120](https://github.com/s4njee/xcaliburv2/pull/120).
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2363,3 +2395,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
+| 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
+| 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |

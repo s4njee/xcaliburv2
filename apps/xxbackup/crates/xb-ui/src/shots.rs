@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Does what the lines of standard input say, and ends with them: `wait SECONDS`,
-/// `go SECTION`, `keys KEYS`, `job` for the newest job, and `shot FILE`.
+/// `go SECTION`, `keys KEYS`, `job` for the newest job, `edit PLAN`, `tab TAB`, `save`, and `shot FILE`.
 pub(crate) fn follow(window: WindowHandle<MainWindow>, cx: &App) {
     let (sender, lines) = async_channel::unbounded();
     std::thread::spawn(move || {
@@ -47,7 +47,19 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
                 this.show_job(job, cx);
             }
         })?,
-        "edit" => window.update(cx, |this, window, cx| this.edit_plan(rest, window, cx))?,
+        "edit" => window.update(cx, |this, _, cx| this.edit_plan(rest, cx))?,
+        "save" => window.update(cx, |this, _, cx| {
+            if let Some((editor, _)) = &this.editor {
+                editor.update(cx, |editor, cx| editor.save(cx));
+            }
+        })?,
+        "tab" => window.update(cx, |this, _, cx| {
+            let tab = crate::form::TABS.into_iter();
+            let tab = tab.into_iter().find(|it| format!("{it:?}") == rest);
+            if let (Some((editor, _)), Some(tab)) = (&this.editor, tab) {
+                editor.update(cx, |editor, cx| editor.show(tab, cx));
+            }
+        })?,
         "keys" => gpui::AnyWindowHandle::from(window).update(cx, |_, window, cx| {
             for key in rest.split(' ') {
                 if let Ok(key) = gpui::Keystroke::parse(key) {

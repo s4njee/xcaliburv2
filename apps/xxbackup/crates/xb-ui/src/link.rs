@@ -309,7 +309,7 @@ impl Model {
     pub fn ask<T: DeserializeOwned + Send + 'static>(
         &self,
         call: Call,
-    ) -> impl Future<Output = Result<T, String>> + 'static {
+    ) -> impl Future<Output = Result<T, String>> + use<T> {
         let socket = self.socket.clone();
         let (sender, answer) = bounded(1);
         thread::spawn(move || {
@@ -591,6 +591,36 @@ pub(crate) mod tests {
             system: false,
         };
         Event::Online("/nowhere/daemon.sock".into(), welcome, jobs)
+    }
+
+    /// Stands in for the daemon, until the test ends.
+    pub(crate) fn service(
+        socket: &Path,
+        answer: impl Fn(Call) -> serde_json::Value + Send + Sync + 'static,
+    ) {
+        let listener = UnixListener::bind(socket).unwrap();
+        let answer = std::sync::Arc::new(answer);
+        thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let answer = answer.clone();
+                thread::spawn(move || {
+                    let mut output = stream.try_clone().unwrap();
+                    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                        let xb_proto::Message { id, call } = serde_json::from_str(&line).unwrap();
+                        let result = match call {
+                            Call::Hello { .. } => {
+                                serde_json::json!({"version": 1, "server": "stub", "system": false})
+                            }
+                            call => answer(call),
+                        };
+                        let line = serde_json::json!({"line": "reply", "id": id, "result": result});
+                        if writeln!(output, "{line}").is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
     }
 
     #[test]

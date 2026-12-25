@@ -16,7 +16,7 @@ serde_json.workspace = true
 xb-proto.workspace = true
 blackbird.workspace = true
 gpui.workspace = true
-mkit.workspace = true
+mkit = { workspace = true, features = ["switch", "text-area", "text-field"] }
 
 [features]
 # `xxbackup-desktop --shots` draws pictures of itself for the comparison with design/.

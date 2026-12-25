@@ -1,6 +1,6 @@
 //! What a plan asks for, as requests for the engine.
 
-use crate::config::{Result, failure};
+use crate::config::{Result, access, failure};
 use crate::schedule::{Timing, duration};
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -12,8 +12,14 @@ use xb_core::job::{JobPath, Request};
 use xb_core::prune::PruneOptions;
 use xb_core::retention::Policy;
 use xb_core::select::{Excludes, Selection};
-use xb_core::snapshots::{Filter, GroupBy};
-use xb_proto::{FailureKind, Plan, Retention, valid_name};
+use xb_core::snapshots::{self, Filter, GroupBy};
+use xb_proto::{
+    Excluded, FailureKind, Kept, Plan, Repository, Retention, RetentionPreview, SourcesPreview,
+    valid_name,
+};
+
+/// How long a person waits for a preview.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A plan without mistakes.
 #[derive(Clone, Debug)]
@@ -167,22 +173,90 @@ impl Ready {
         }
     }
 
+    pub fn sources(&self) -> Result<SourcesPreview> {
+        let sources: Vec<_> = self.plan.sources.iter().map(Into::into).collect();
+        let found = xb_core::preview::preview(
+            &sources,
+            &self.options.excludes,
+            self.plan.one_file_system,
+            PATIENCE,
+        );
+        let found = found.map_err(|error| failure(FailureKind::Invalid, error.message()))?;
+        let excluded = found.excluded.into_iter();
+        Ok(SourcesPreview {
+            files: found.taken.files,
+            bytes: found.taken.bytes,
+            excluded: excluded
+                .map(|(rule, amount)| Excluded {
+                    rule,
+                    files: amount.files,
+                    bytes: amount.bytes,
+                })
+                .collect(),
+            complete: found.complete,
+        })
+    }
+
+    /// What the retention would keep of the snapshots that are there.
+    pub fn kept(&self, repository: &Repository) -> Result<RetentionPreview> {
+        let other = |error: xb_core::job::Error| failure(FailureKind::Other, error.message());
+        let access = access(repository);
+        let repo = access
+            .open(Path::new(&repository.url), &mut |_| Ok(None))
+            .map_err(other)?;
+        let caches = access.caches(&repo).ok();
+        let mut all = snapshots::list(&repo, caches.as_ref()).map_err(other)?;
+        let (filter, by) = self.own();
+        all.retain(|snapshot| filter.matches(snapshot));
+        all.reverse();
+        let total = all.len();
+        let kept = |snapshot: String, reasons| Kept {
+            time: snapshot,
+            reasons,
+        };
+        let mut found: Vec<Kept> = match &self.policy {
+            None => all
+                .into_iter()
+                .map(|it| kept(it.time, Vec::new()))
+                .collect(),
+            Some(_) if all.is_empty() => Vec::new(),
+            Some(policy) => policy
+                .plan(all, by, false)
+                .map_err(other)?
+                .into_iter()
+                .flat_map(|(_, decisions)| decisions)
+                .filter(|decision| decision.is_kept())
+                .map(|decision| kept(decision.snapshot.time, decision.reasons))
+                .collect(),
+        };
+        found.sort_by(|a, b| b.time.cmp(&a.time));
+        Ok(RetentionPreview { total, kept: found })
+    }
+
+    /// The snapshots of this plan. The sources can change, and it is still
+    /// the same plan.
+    fn own(&self) -> (Filter, GroupBy) {
+        let filter = Filter {
+            hosts: vec![host_name()],
+            tags: vec![vec![tag(&self.plan.name)]],
+            ..Filter::default()
+        };
+        let by = GroupBy {
+            host: true,
+            paths: false,
+            tags: false,
+        };
+        (filter, by)
+    }
+
     /// What comes after a good backup.
     pub fn retain(&self, repository: &str) -> Option<Request> {
         let prune = self.plan.retention.as_ref()?.prune;
+        let (filter, group_by) = self.own();
         Some(Request::Retain {
             repo: repository.into(),
-            filter: Box::new(Filter {
-                hosts: vec![host_name()],
-                tags: vec![vec![tag(&self.plan.name)]],
-                ..Filter::default()
-            }),
-            // The sources can change, and it is still the same plan.
-            group_by: GroupBy {
-                host: true,
-                paths: false,
-                tags: false,
-            },
+            filter: Box::new(filter),
+            group_by,
             policy: Box::new(self.policy.clone()?),
             prune: prune.then(PruneOptions::default),
         })

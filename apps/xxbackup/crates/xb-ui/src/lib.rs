@@ -2,6 +2,8 @@
 
 pub mod assets;
 pub mod bb;
+mod editor;
+mod form;
 mod gallery;
 mod jobs;
 pub mod link;
