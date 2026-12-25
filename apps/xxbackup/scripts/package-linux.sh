@@ -6,6 +6,10 @@
 #
 # It needs dpkg-deb, rpmbuild, musl-gcc and the Rust target ARCH-unknown-linux-musl. The app uses the
 # system's libraries, so the computer that builds it decides which is the oldest distribution for it.
+#
+# The same source and the same tools give the same bytes, wherever the source and the target folder are
+# (SEC-9). SOURCE_DATE_EPOCH is the time of all files in the packages, or else that of the last commit.
+# scripts/test-reproducible.sh builds twice and compares.
 set -eu
 [ "$(uname -s)" = Linux ] || { echo "this packs for Linux, on Linux" >&2; exit 1; }
 [ $# -ge 1 ] || { echo "usage: $0 OUTPUT [core|desktop]" >&2; exit 2; }
@@ -24,6 +28,24 @@ version=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/xxbackup/
 target=${CARGO_TARGET_DIR:-$suite/target}
 musl=$arch-unknown-linux-musl
 export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$suite" log -1 --format=%ct)}
+export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
+umask 022
+
+# No paths of this computer in the programs, neither from Rust nor from C.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+flags="" c_flags=""
+# The last that fits counts, so the target folder comes after the source that it can be in.
+for pair in "$cargo_home=/cargo" "$suite=/source" "$target=/target"; do
+    flags="$flags${flags:+$(printf '\037')}--remap-path-prefix=$pair"
+    c_flags="$c_flags -ffile-prefix-map=$pair"
+done
+export CARGO_ENCODED_RUSTFLAGS="$flags" CFLAGS="${CFLAGS:-}$c_flags" CXXFLAGS="${CXXFLAGS:-}$c_flags"
+
+# The keys that the crate const-random puts in a program while it is built, which are for the hash maps of
+# the app's X11 input method. Everybody who has the program has them anyway.
+export CONST_RANDOM_SEED=xxbackup
+
 url=https://github.com/s4njee/xcaliburv2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' 0
@@ -37,6 +59,11 @@ before='if [ -d /run/systemd/system ]; then
     systemctl disable --now xxbackupd.service || true
 fi'
 
+# In KiB, from the lengths of the files, because what they take on the disk differs between file systems.
+size() {
+    find "$1" -type f -printf '%s\n' | awk '{ sum += int(($1 + 1023) / 1024) } END { print sum + 0 }'
+}
+
 pack() { # NAME TEXT DEB-DEPENDS RPM-REQUIRES RECOMMENDS
     tree=$work/$1
     licenses=$tree/usr/share/doc/$1
@@ -45,7 +72,7 @@ pack() { # NAME TEXT DEB-DEPENDS RPM-REQUIRES RECOMMENDS
     find "$tree" -type d -exec chmod 755 {} +
 
     # The list of files first, because the one of dpkg is added below.
-    (cd "$tree" && find . \( -type f -o -type l \) | sed 's/^\.//; s#^\(/usr/share/man/.*\.1\)$#\1*#') > "$work/files"
+    (cd "$tree" && find . \( -type f -o -type l \) | sort | sed 's/^\.//; s#^\(/usr/share/man/.*\.1\)$#\1*#') > "$work/files"
     {
         printf 'Name: %s\nVersion: %s\nRelease: 1\nSummary: %s\n' "$1" "$version" "$2"
         printf 'License: MIT OR Apache-2.0\nURL: %s\n' "$url"
@@ -61,7 +88,10 @@ pack() { # NAME TEXT DEB-DEPENDS RPM-REQUIRES RECOMMENDS
         cat "$work/files"
     } > "$work/$1.spec"
     rpmbuild -bb --quiet --target "$arch" --define "_topdir $work/rpm" --define "_rpmdir $output" \
-        --define '_build_id_links none' --define 'debug_package %{nil}' --define '__os_install_post %{nil}' \
+        --define '_build_id_links none' --define '_buildhost localhost' \
+        --define 'use_source_date_epoch_as_buildtime 1' --define 'clamp_mtime_to_source_date_epoch 1' \
+        --define 'build_mtime_policy clamp_to_source_date_epoch' \
+        --define 'debug_package %{nil}' --define '__os_install_post %{nil}' \
         --define '_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm' "$work/$1.spec"
 
     find "$tree/usr/share/man" -name '*.1' -exec gzip -9n {} + 2>/dev/null || true
@@ -69,7 +99,7 @@ pack() { # NAME TEXT DEB-DEPENDS RPM-REQUIRES RECOMMENDS
     {
         printf 'Package: %s\nVersion: %s-1\nArchitecture: %s\n' "$1" "$version" "$deb_arch"
         printf 'Maintainer: xxbackup contributors <noreply@xxbackup.invalid>\nSection: admin\nPriority: optional\n'
-        printf 'Installed-Size: %s\nHomepage: %s\n' "$(du -sk "$tree/usr" | cut -f1)" "$url"
+        printf 'Installed-Size: %s\nHomepage: %s\n' "$(size "$tree/usr")" "$url"
         [ -z "$3" ] || printf 'Depends: %s\n' "$3"
         [ -z "$5" ] || printf 'Recommends: %s\n' "$(echo "$5" | sed 's/ /, /g')"
         printf 'Description: %s\n' "$2"
@@ -98,7 +128,9 @@ for part in $parts; do
         mkdir "$work/tar"
         cp -a "$work/xxbackup" "$work/tar/$name"
         install -m 644 "$suite/LICENSE-APACHE" "$suite/LICENSE-MIT" "$work/tar/$name/"
-        tar -C "$work/tar" --owner=0 --group=0 --sort=name -czf "$output/$name.tar.gz" "$name"
+        tar -C "$work/tar" --owner=0 --group=0 --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
+            -cf "$work/$name.tar" "$name"
+        gzip -9n < "$work/$name.tar" > "$output/$name.tar.gz"
         pack xxbackup "Backups with snapshots, stored as tar files" "" "" ""
         ;;
     desktop)

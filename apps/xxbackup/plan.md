@@ -1867,6 +1867,18 @@ cargo-deny/vet in CI, `cargo-auditable` binaries, CycloneDX SBOM, reproducible b
 a second builder, minisign-signed releases.
 **Done when:** two independent builds of a tag are bit-identical; release artifacts verify.
 
+**Status report · 2026-12-25 · In progress: the packages can be reproduced**
+
+- [package-linux.sh](scripts/package-linux.sh) gives the same `.deb`, `.rpm` and tar for the same commit and tools: paths
+  of the computer are taken out of the programs, times are that of the commit, lists are sorted, and the
+  random numbers that a library puts in the app while it is built have a fixed seed.
+- [test-reproducible.sh](scripts/test-reproducible.sh) builds twice in different folders and compares. It passed on
+  Linux arm64 for all packages. The [workflow](../../.github/workflows/xxbackup-packages.yml) builds again on a second
+  machine, for x86-64.
+- cargo-deny checks the suite in CI, with the root `deny.toml`.
+- **Open:** cargo-vet, `cargo-auditable`, the SBOM and signatures. Signing needs a key of the owner, and there is no
+  release with xxbackup yet.
+
 ### Epic RET — Retention, integrity and replication
 
 **RET-1 — Forget policies** · M2 · M · RES-1
@@ -2721,3 +2733,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | DMN-6: messages go to the journal only when `JOURNAL_STREAM` names the standard error of the service. A daemon that was started by hand below a systemd service wrote nothing to the terminal before. |
 | 2026-12-25 | RET-2: a prune no longer fails when a waiting backup renames the temporary file of its lock record while the prune looks for old ones. Only the job failed. That step runs after the deletions and takes nothing that is in use. |
 | 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. Nothing is written through a link. (At first xb-core made them itself. Since LIB-12 of xc has `links_out`, the `Restorer` does.) |
+| 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
