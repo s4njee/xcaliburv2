@@ -33,6 +33,8 @@ impl Shell {
             devices: &extra.devices,
             bluetooth: extra.bluetooth,
             email: extra.email,
+            #[cfg(windows)]
+            own: &extra.own,
             only_files,
         });
         if self.send_targets.is_empty() {
@@ -48,6 +50,11 @@ impl Shell {
                     Target::OtherPane => "icons/columns.svg",
                     Target::DesktopLink { .. } => "icons/link.svg",
                     Target::Device(_) | Target::Bluetooth | Target::Email => "icons/send.svg",
+                    #[cfg(windows)]
+                    Target::Own(item) => match item.goes {
+                        xx_sys::send_to::Goes::Folder(_) => "icons/folder.svg",
+                        xx_sys::send_to::Goes::Shell(_) => "icons/send.svg",
+                    },
                 };
                 MenuItem::new(format!("send:{i}"), t.label()).icon(icon)
             })
@@ -80,7 +87,31 @@ impl Shell {
             Target::OtherPane => {
                 window.dispatch_action(Box::new(crate::workspace::CopyToOtherPane), cx)
             }
+            #[cfg(unix)]
             Target::DesktopLink { desktop } => self.link_on_desktop(targets, desktop, cx),
+            #[cfg(windows)]
+            Target::DesktopLink { desktop } => self.make_aliases(targets, desktop, cx),
+            #[cfg(windows)]
+            Target::Own(item) => match item.goes {
+                xx_sys::send_to::Goes::Folder(folder) => {
+                    crate::operations::enqueue(targets, folder, xx_ops::Transfer::Copy, cx)
+                }
+                xx_sys::send_to::Goes::Shell(path) => {
+                    let task =
+                        cx.background_spawn(async move { xx_sys::send_to::send(&path, &targets) });
+                    cx.spawn(async move |this, cx| {
+                        if let Err(error) = task.await {
+                            let _ = this.update(cx, |this, cx| {
+                                this.status_notice(
+                                    format!("Couldn't send to {}: {error}", item.name),
+                                    cx,
+                                )
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            },
             Target::Device(device) => {
                 let count = targets.len();
                 self.status_notice(format!("Sending {} to {}…", items(count), device.name), cx);
@@ -138,6 +169,7 @@ impl Shell {
     }
 
     /// One symbolic link per item on the Desktop, each undoable, never replacing a file there.
+    #[cfg(unix)]
     fn link_on_desktop(&mut self, targets: Vec<PathBuf>, desktop: PathBuf, cx: &mut Context<Self>) {
         let count = targets.len();
         let task = cx.background_spawn(async move {
@@ -235,6 +267,11 @@ mod tests {
                 desktop: Some(desktop),
                 bluetooth: true,
                 email: true,
+                #[cfg(windows)]
+                own: vec![xx_sys::send_to::Own {
+                    name: "Mail recipient".into(),
+                    goes: xx_sys::send_to::Goes::Shell("mail".into()),
+                }],
             });
         });
         let docs = home.join("docs");
@@ -250,17 +287,16 @@ mod tests {
                 })
             })
         };
+        const DESKTOP: &str =
+            crate::words::on_windows("Desktop (create shortcut)", "Desktop (create link)");
+        let own = cfg!(windows).then_some("Mail recipient");
+        let with_own =
+            |rest: &[&'static str]| -> Vec<_> { rest.iter().copied().chain(own).collect() };
         assert_eq!(
             labels("a.txt", visual),
-            [
-                "STICK",
-                "Desktop (create link)",
-                "Pixel",
-                "Bluetooth device…",
-                "Email…"
-            ]
+            with_own(&["STICK", DESKTOP, "Pixel", "Bluetooth device…", "Email…"])
         );
         // A folder: no devices, Bluetooth or email (they take files only).
-        assert_eq!(labels("folder", visual), ["STICK", "Desktop (create link)"]);
+        assert_eq!(labels("folder", visual), with_own(&["STICK", DESKTOP]));
     }
 }

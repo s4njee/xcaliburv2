@@ -10,8 +10,8 @@ use windows_sys::Win32::{
     UI::Shell::{
         FOLDERID_CommonTemplates, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
         FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Recent,
-        FOLDERID_RoamingAppData, FOLDERID_Templates, FOLDERID_Videos, FOLDERID_Windows,
-        KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        FOLDERID_RoamingAppData, FOLDERID_SendTo, FOLDERID_Templates, FOLDERID_Videos,
+        FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
     },
 };
 
@@ -25,6 +25,8 @@ pub enum KnownFolder {
     Videos,
     /// Shortcuts to what was used lately.
     Recent,
+    /// What Explorer's Send to menu has.
+    SendTo,
     RoamingAppData,
     LocalAppData,
     Templates,
@@ -42,6 +44,7 @@ impl KnownFolder {
             Self::Pictures => &FOLDERID_Pictures,
             Self::Videos => &FOLDERID_Videos,
             Self::Recent => &FOLDERID_Recent,
+            Self::SendTo => &FOLDERID_SendTo,
             Self::RoamingAppData => &FOLDERID_RoamingAppData,
             Self::LocalAppData => &FOLDERID_LocalAppData,
             Self::Templates => &FOLDERID_Templates,
