@@ -4,7 +4,7 @@ Plan date: 2026-12-06. Based on the current source (`crates/xc-core`), the
 [backlog](backlog.md), the [integration guide](docs/integration.md) and the
 [API stability policy](docs/api-stability.md). The consumer is **xb**
 (`~/Projects/xb`), a backup program whose own plan is
-[`../xb/plan.md`](../xb/plan.md). xb stores backups as standard `.tar.zst`
+[`apps/xxbackup/plan.md`](../apps/xxbackup/plan.md). xb stores backups as standard `.tar.zst`
 and `.tar.xz` parts with a BLAKE3 manifest, and uses xc for everything that
 touches tar, codecs, walking and restoring.
 

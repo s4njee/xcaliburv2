@@ -21,6 +21,7 @@
 //! cancellation, like any job.
 
 mod cache;
+mod complete;
 mod encoding;
 #[cfg(feature = "libarchive")]
 pub(crate) mod exact_names;
@@ -29,6 +30,8 @@ mod nested;
 mod probe;
 #[cfg(feature = "libarchive")]
 mod protected_7z;
+#[cfg(feature = "libarchive")]
+pub(crate) use protected_7z::visit as visit_protected_7z;
 mod read;
 pub(crate) mod salvage;
 mod scan;
@@ -37,9 +40,11 @@ pub(crate) mod source;
 mod store;
 mod temp;
 mod tree;
+pub mod volumes;
 mod zip;
 
-pub use cache::IndexCache;
+pub use cache::{IndexCache, Testing};
+pub use complete::next_parts;
 pub use encoding::{Encoding, NameEncoding, with_name_encoding};
 pub(crate) use encoding::{tar_entry, tar_path};
 pub(crate) use framed::VerificationReader;
@@ -114,8 +119,11 @@ pub struct ArchiveInfo {
     pub encrypted_headers: bool,
     /// The archive's comment, as text.
     pub comment: Option<String>,
-    /// Whether the archive says it is one volume of several.
+    /// Whether the archive says it is one volume of several, and the others were not read.
     pub multi_volume: bool,
+    /// How many files it was read from: more than 1 for a split archive, see [`volumes`].
+    #[serde(default = "one")]
+    pub volumes: u64,
     /// Bytes before the archive proper, such as a self-extractor's
     /// program; zero for most archives.
     pub prefix: u64,
@@ -145,6 +153,15 @@ pub struct ArchiveInfo {
     /// The maximum decoded size of a frame in the seek table.
     #[serde(default)]
     pub largest_frame_size: Option<u64>,
+    /// When a test last found the whole archive in order, in seconds since 1970, if the file did
+    /// not change since. It comes from the cache that the archive was opened with, where
+    /// [`IndexCache::testing`] notes it. None for one volume of several.
+    #[serde(default)]
+    pub tested: Option<i64>,
+}
+
+fn one() -> u64 {
+    1
 }
 
 /// The encoding of a ZIP file's names that are not marked UTF-8, guessed
@@ -277,7 +294,7 @@ pub enum Method {
     Stored,
     /// Deflate.
     Deflate,
-    /// Deflate64, which xc reads through libarchive.
+    /// Deflate64.
     Deflate64,
     /// bzip2.
     Bzip2,
@@ -539,6 +556,8 @@ pub struct ArchiveIndex {
     store: Store,
     facts: Facts,
     cached: bool,
+    /// When a test found the archive in order.
+    tested: Option<i64>,
     password: Option<Arc<crate::archive_secret::Secret>>,
     /// Built on first use.
     tree: OnceLock<tree::Tree>,
@@ -551,6 +570,8 @@ pub struct ArchiveIndex {
     guessed: NameEncoding,
     /// The caller's choice, which wins over the guess.
     chosen: Option<Encoding>,
+    /// How many files it was read from.
+    volumes: u64,
     /// How deep inside other archives this one is, and the limits.
     nesting: nested::Nesting,
     /// The temporary copy this index reads, for an archive that was a
@@ -573,6 +594,25 @@ impl ArchiveIndex {
                 "browsing needs an archive file, not standard input",
             )
             .in_archive(path));
+        }
+        let volumes = volumes::Volumes::find(path).map_err(|error| error.in_archive(path))?;
+        if let Some(volumes) = volumes {
+            let source = volumes.source().and_then(|source| {
+                let mut start = [0; 8];
+                let n = source::read_at_most(&*source, &mut start, 0)?;
+                if crate::envelope::is_age(&start[..n]) {
+                    let inside = crate::envelope::AgeSource::open(source)?;
+                    return Ok(Arc::new(inside) as Arc<dyn Source>);
+                }
+                Ok(source)
+            });
+            let source = source.map_err(|error| error.in_archive(path))?;
+            let mut index = Self::open_source(path, source, None, options)
+                .map_err(|error| error.in_archive(path))?;
+            index.volumes = volumes.paths().len() as u64;
+            // The whole set is here.
+            index.facts.multi_volume = false;
+            return Ok(index);
         }
         let file = File::open(path)
             .with_context(|| format!("opening {}", path.display()))
@@ -647,6 +687,10 @@ impl ArchiveIndex {
         let canonical = cache.and_then(|_| std::fs::canonicalize(path).ok());
         let key = cache.zip(canonical.as_deref());
         let cached = key.and_then(|(cache, canonical)| cache.load(canonical, &identity));
+        let tested = options.cache.as_ref().and_then(|cache| {
+            let canonical = std::fs::canonicalize(path).ok()?;
+            cache.tested(&canonical, &identity)
+        });
         let mut source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
         if encrypted {
             source = Arc::new(crate::envelope::AgeSource::open(source)?);
@@ -668,6 +712,7 @@ impl ArchiveIndex {
         progress.finish();
         let mut index = Self::assemble(path.to_owned(), format, source, store, facts);
         index.cached = was_cached;
+        index.tested = tested;
         index.nesting = nested::Nesting::outermost(options);
         Ok(index)
     }
@@ -742,6 +787,7 @@ impl ArchiveIndex {
         source: &Arc<dyn Source>,
         progress: &Progress,
     ) -> Result<(Format, Store, Facts)> {
+        let source = &source::behind_program(source)?;
         let mut result = scan::build(source, progress);
         let mut attempt = if crate::archive_secret::current().is_some() {
             2u32
@@ -788,6 +834,10 @@ impl ArchiveIndex {
         facts: Facts,
     ) -> Self {
         let guessed = guess_encoding(&store);
+        let source = match format {
+            Format::SevenZip => source::behind_program(&source).unwrap_or(source),
+            _ => source,
+        };
         // Read again for a cached index; it is a few small reads.
         let frames = match format {
             Format::Tar(Filter::Zstd) => framed::SeekTable::read(&*source)
@@ -809,11 +859,13 @@ impl ArchiveIndex {
             store,
             facts,
             cached: false,
+            tested: None,
             password: crate::archive_secret::current(),
             tree: OnceLock::new(),
             before: OnceLock::new(),
             guessed,
             chosen: encoding::chosen(),
+            volumes: 1,
             nesting: nested::Nesting::outermost(&OpenOptions::default()),
             _spool: None,
         }
@@ -972,6 +1024,7 @@ impl ArchiveIndex {
                 .as_deref()
                 .map(|comment| self.text(comment, None)),
             multi_volume: self.facts.multi_volume,
+            volumes: self.volumes,
             prefix: self.facts.prefix,
             entries: self.len() as u64,
             files: 0,
@@ -986,6 +1039,7 @@ impl ArchiveIndex {
                 _ => table.frames(),
             } as u64),
             largest_frame_size: self.frames.as_ref().map(|table| table.largest_frame()),
+            tested: self.tested.filter(|_| !self.facts.multi_volume),
         };
         for record in &self.store.records {
             info.encrypted_entries += u64::from(record.has(flag::ENCRYPTED));
@@ -1019,6 +1073,7 @@ impl ArchiveIndex {
                 Filter::Bzip3 => "tar.bz3",
                 Filter::Xz => "tar.xz",
                 Filter::Zstd => "tar.zst",
+                Filter::Lz4 => "tar.lz4",
             }
             .into(),
             Format::Zip if self.facts.prefix > 0 => "ZIP (self-extracting)".into(),
@@ -1143,6 +1198,18 @@ impl ArchiveIndex {
     ) -> Result<MemberReader> {
         let password = password.into_archive_password()?;
         crate::archive_secret::with(Some(password), None, || self.read_entry(id))
+    }
+
+    /// Check the password of `ids`, and ask for it. A 7z has one for each block, so the first of
+    /// them in a block is read; the others are checked as they are extracted.
+    pub(crate) fn authenticate_all(&self, ids: Vec<EntryId>) -> Result<()> {
+        #[cfg(feature = "libarchive")]
+        let ids = if !ids.is_empty() && self.has_protected_7z() {
+            protected_7z::first_in_blocks(self, ids)?
+        } else {
+            ids
+        };
+        ids.into_iter().try_for_each(|id| self.authenticate(id))
     }
 
     pub(crate) fn authenticate(&self, id: EntryId) -> Result<()> {
@@ -1490,8 +1557,55 @@ pub fn append_seekable(
     level: Option<u32>,
     progress: &Progress,
 ) -> Result<bool> {
+    let prefix = |output: &mut &mut File, file: &File, length| {
+        #[cfg(target_os = "linux")]
+        if rustix::fs::ioctl_ficlone(&**output, file).is_ok() {
+            use std::io::{Seek, SeekFrom};
+            output.set_len(length)?;
+            output.seek(SeekFrom::Start(length))?;
+            return Ok(true);
+        }
+        copy_prefix(output, file, length).map(|()| false)
+    };
+    append_after(file, output, prefix, sources, level, progress).map(|(cloned, _)| cloned)
+}
+
+/// Like [`append_seekable`], but to any output, and with the index that a manifest goes behind.
+#[doc(hidden)]
+pub fn append_seekable_to(
+    file: File,
+    output: &mut dyn std::io::Write,
+    sources: &[crate::entry::Source],
+    level: Option<u32>,
+    progress: &Progress,
+) -> Result<crate::codec::ZstdSeekIndex> {
+    let prefix = |output: &mut &mut dyn std::io::Write, file: &File, length| {
+        copy_prefix(output, file, length)
+    };
+    append_after(file, output, prefix, sources, level, progress).map(|((), index)| index)
+}
+
+fn copy_prefix(output: &mut impl std::io::Write, file: &File, length: u64) -> Result<()> {
+    use std::io::{Read, Seek};
+    let mut file = file;
+    file.rewind()?;
+    if crate::copy(&mut file.take(length), output)? != length {
+        return Err(Error::source_changed("archive changed before append"));
+    }
+    Ok(())
+}
+
+/// Writes the frames that stay with `prefix`, and then the rest of the new archive.
+fn append_after<W: std::io::Write, T>(
+    file: File,
+    mut output: W,
+    prefix: impl FnOnce(&mut W, &File, u64) -> Result<T>,
+    sources: &[crate::entry::Source],
+    level: Option<u32>,
+    progress: &Progress,
+) -> Result<(T, crate::codec::ZstdSeekIndex)> {
     use crate::codec::seekable::Writer;
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::{Read, Seek, SeekFrom};
     crate::codec::Filter::Zstd.check_level(level)?;
     let identity = Identity::of(&file)?;
     let source: Arc<dyn Source> = Arc::new(FileSource {
@@ -1519,21 +1633,7 @@ pub fn append_seekable(
         return Err(reject());
     }
     let (compressed, decoded, preceding) = table.splice(tail);
-    #[cfg(target_os = "linux")]
-    let cloned = rustix::fs::ioctl_ficlone(&*output, &file).is_ok();
-    #[cfg(not(target_os = "linux"))]
-    let cloned = false;
-    if cloned {
-        output.set_len(compressed)?;
-        output.seek(SeekFrom::Start(compressed))?;
-    } else {
-        let mut prefix = file;
-        prefix.rewind()?;
-        let copied = crate::copy(&mut prefix.take(compressed), output)?;
-        if copied != compressed {
-            return Err(Error::source_changed("archive changed before append"));
-        }
-    }
+    let done = prefix(&mut output, &file, compressed)?;
     reader.seek(SeekFrom::Start(decoded))?;
     let level = level.unwrap_or(3);
     let plan = crate::resources::zstd_plan(level);
@@ -1543,9 +1643,10 @@ pub fn append_seekable(
         return Err(Error::corrupt("the tail frame was truncated"));
     }
     crate::tarball::create_everyday(&mut writer, sources, progress)?;
-    writer.finish_after(preceding)?.flush()?;
+    let (mut output, index) = writer.finish_indexed(preceding)?;
+    output.flush()?;
     source.check()?;
-    Ok(cloned)
+    Ok((done, index))
 }
 
 impl Engine {
@@ -1734,11 +1835,13 @@ mod tests {
                 store,
                 facts,
                 cached: false,
+                tested: None,
                 password: None,
                 tree: OnceLock::new(),
                 before: OnceLock::new(),
                 guessed,
                 chosen: None,
+                volumes: 1,
                 nesting: nested::Nesting::outermost(&OpenOptions::default()),
                 _spool: None,
             };

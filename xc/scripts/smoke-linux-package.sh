@@ -34,7 +34,9 @@ xc() {
 xct() {
     PATH="$prefix/bin" "$prefix/bin/xct" "$@"
 }
-test "$(xc --version)" = "xc $version"
+# The lines after the first say what is still a preview.
+xc --version > xc-version.txt
+test "$(sed 1q xc-version.txt)" = "xc $version"
 test "$(xct --version)" = "xct $version"
 xc --help > xc-help.txt
 xct --help > xct-help.txt

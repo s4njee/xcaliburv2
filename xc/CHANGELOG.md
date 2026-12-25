@@ -15,6 +15,66 @@ These change what existing commands do.
   a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
   themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See
   [Hardware keys](docs/encryption.md#hardware-keys).
+- **`xc doctor`** lists the optional parts of this xc, on or off and why, what it knows about the terminal, and
+  where it keeps files. `--json` has no paths, for bug reports. `xc --version` now says that encryption is a
+  preview; `xc -V` has only the version.
+- **LZ4.** xc creates and reads `.tar.lz4`, and `compress` and `decompress` take `.lz4`, without the `lz4`
+  program. It is fast in both directions and makes the largest files.
+- **ZIPs from other tools.** Extraction reads members compressed with Deflate64 or Zstandard also where the
+  system's libarchive can't, as on macOS.
+  LZMA members with an end marker no longer count as damaged in the Linux builds.
+- **Formats that xc only reads.** `.tar.lzma` and `.tar.Z` open too. A single `.lzma`, `.Z` or `.lz` file is
+  refused as no archive; before, it could look like a damaged list of files. The complete list is in
+  [Formats](docs/formats.md#what-each-format-can-do).
+- **`xc FILE`** shows what an archive is and the beginning of its listing, `xc -x FILE` extracts it, and
+  `xc -c PATH` makes `PATH.tar.zst` from a folder or `PATH.zst` from a file. Anything unclear is refused.
+- **Tab completes paths in an archive**, in bash, zsh and fish: `xc cat backup.tar.zst pro<Tab>`.
+- **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
+- `xct` refuses `-C ''` and `--clamp-mtime` without `--mtime`, as GNU tar does, and more of its messages
+  name the option and the value that are wrong.
+- `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
+  directories with `--strip-components`. It refuses names with which a restore would delete files.
+- `xc append` brings the manifest and the checksum of the archive up to date. They were left as they
+  were, and `xc verify` called the archive damaged.
+- `xc recompress` and `xc append` take `--json` and `--jsonl`.
+- `xc create a.7z DIR --encrypt aes` writes encrypted 7z archives, with the names hidden too.
+- Creating a 7z uses all processors.
+- Extracting a large encrypted 7z decodes it once instead of once for each file. Its links are
+  restored, and files next to an empty one no longer get each other's contents or an error.
+- `xc info` takes the password of a 7z with hidden names.
+- `xc create --long` makes a `.tar.zst` smaller by finding repetitions up to 128 MiB apart: 16% to 32%
+  on the source code and programs that were measured.
+- `xc add`, `rm` and `mv` change archives that are encrypted with age, and the same people or the same
+  passphrase open them afterwards. The three take `--json` and `--jsonl` too.
+- `xc create --budget 30s` measures the files and chooses the level that compresses best in that time.
+  With `--dry-run` it compares the formats.
+- `xc desktop install` puts "Extract here" and "Compress" into the menus of Finder, Dolphin and GNOME
+  Files, and `--open-archives` makes xc open archives on Linux. Nothing is replaced from a menu, and
+  passwords are asked for in a dialog.
+- `letter.tar.zst.age` extracts into a folder called `letter`. It was `letter.tar.zst`.
+- `--password-fd` opens archives in an age file. It said that the password was empty.
+- A sound 7z is no longer called truncated when one of its files is taken out, or when it is listed and has
+  symlinks. libarchive's reader does so for some file sizes, and xc now reads such an archive another way.
+- `xc rm` of a file that hard links name leaves the links linked to each other. Each became a copy before.
+- `xc list --json` of an archive that cannot be read no longer leaves an array without an end, and the error
+  names the file.
+- **`xc catalog`** lists the archives in a folder: date, size, number of files, and who signed them.
+- **`xc sum`** writes SHA-256, SHA-512, SHA3-256, BLAKE3 or CRC-32 checksums of the files in an archive, or of
+  some of them, in the form that `sha256sum -c` and its like check.
+- **`xc diff`** compares two archives in any formats, or an archive and a folder: what was added, removed,
+  renamed and changed, and with `--content` the lines of text. Manifests make it instant. **`xc find`** says which
+  archives below a folder hold a file, by its contents or name, from their manifests. See
+  [Comparing and finding](docs/compare.md).
+- **Split archives.** `backup.7z.001`, `backup.z01` with its `backup.zip`, and `backup.part1.rar` open from any of
+  their volumes, and a missing one is named. `xc create --volume-size 2G` writes volumes that 7-Zip opens too.
+  See [Split archives](docs/formats.md#split-archives).
+- **Self-extracting 7z files** open as 7z archives, as self-extracting ZIPs did already.
+- **Tested archives.** After `xc test` found a whole archive in order, `xc info` says when, until the file
+  changes. The index cache now deletes what was not used for the longest time when it passes 512 MiB.
+- **One file of a tar.xz or tar.bz2.** `xc cat`, `view`, `browse` and extraction of a selection read a member
+  of a `.tar.bz2`, or of a `.tar.xz` of several blocks, without decoding what is before it.
+- **File names in older encodings.** `--encoding` reads the names of ZIP and tar archives in the encoding
+  given, in every command that shows or extracts them.
 - **JSON for scripts.** `create`, `extract`, `test` and `convert` take `--json` for one document that says
   what was done, and `--jsonl` for a line per entry. `list` has `--jsonl`, `--format '{path}\t{size}'`
   and `-0`. `--error-format=json` writes the error that ends any command as JSON. Every document has a

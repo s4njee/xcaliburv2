@@ -44,6 +44,9 @@ pub enum Frames {
     Size(usize),
     /// Not at all: one stream, compressed on one thread.
     Whole,
+    /// Not at all: one stream, in which zstd looks for repetitions up to 128 MiB back. It is the
+    /// smallest, and it can be read only from the start.
+    Long,
 }
 
 static CURRENT: Mutex<Resources> = Mutex::new(Resources {
@@ -307,7 +310,9 @@ pub fn plan(level: u32, limits: Resources, machine: &Machine) -> Plan {
         .unwrap_or_else(|| default_budget(machine));
     let mut frame_size = match limits.frames {
         Frames::Size(size) => size.clamp(1, crate::codec::seekable::MAX_FRAME_SIZE),
-        Frames::ByLevel | Frames::Whole => crate::codec::seekable::frame_size_for(level),
+        Frames::ByLevel | Frames::Whole | Frames::Long => {
+            crate::codec::seekable::frame_size_for(level)
+        }
     };
     // Shrink frames, halving, until one thread fits the budget.
     while frame_size > MIN_FRAME && memory_for(level, frame_size, 1) > budget {

@@ -28,7 +28,8 @@ Four that are easy to misread:
   on stderr. A difference is listed on stdout.
 - **`xq COMMAND` exits 0 when the job is queued.** It says nothing about the job itself. Use `xq -w COMMAND`
   or `xq wait JOB`.
-- **`xs diff` and `xc grep` exit 1 for an ordinary answer:** the folders differ, or nothing matched.
+- **`xs diff`, `xc diff`, `xc grep` and `xc find` exit 1 for an ordinary answer:** there are differences, or
+  nothing matched.
 - **`xs FOLDER DEST` without `-a` or `-r` copies nothing and exits 0.**
 
 ## Where output goes
@@ -42,7 +43,7 @@ machine's name.
 
 ## Two kinds of JSON
 
-**`--json` gives the answer** as one document on stdout. These have it: `xc list`, `xc info`, `xc verify`,
+**`--json` gives the answer** as one document on stdout. These have it: most `xc` subcommands,
 `xq list`, `xq show`, `xq hosts`, `xq stats`, `xs diff`, `xdis plan`, `xdis report`, `xnet`.
 `xdu -o -` prints a scan in ncdu's JSON.
 

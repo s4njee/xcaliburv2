@@ -8,7 +8,7 @@ xc\-rm \- Remove selected members from an existing archive
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc rm\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\fR] [\fB\-\-strict\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
+\fBxc rm\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\fR] [\fB\-\-strict\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-password\-file\fR] [\fB\-\-no\-config\fR] [\fB\-\-password\-fd\fR] [\fB\-\-error\-format\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIMEMBERS\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -56,14 +56,14 @@ always
 never
 .RE
 .TP
-\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
-Use at most N compression and hashing workers (default: one per processor)
-.TP
-\fB\-\-memory\-limit\fR \fI<SIZE>\fR
-Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
 .TP
 \fB\-\-error\-format\fR \fI<FORMAT>\fR
 Write the error that ends a command as text or as a line of JSON
@@ -77,6 +77,24 @@ text
 .IP \(bu 2
 json
 .RE
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
+.TP
+\fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
+Use at most N compression and hashing workers (default: one per processor)
+.TP
+\fB\-\-memory\-limit\fR \fI<SIZE>\fR
+Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

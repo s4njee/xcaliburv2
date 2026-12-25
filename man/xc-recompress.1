@@ -8,7 +8,7 @@ xc\-recompress \- Compress an archive again, keeping the original
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc recompress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-level\fR] [\fB\-\-strict\fR] [\fB\-\-fast\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-balanced\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-smallest\fR] [\fB\-\-error\-format\fR] [\fB\-\-overwrite\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINPUT\fR> 
+\fBxc recompress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-level\fR] [\fB\-\-strict\fR] [\fB\-\-fast\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-balanced\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-smallest\fR] [\fB\-\-error\-format\fR] [\fB\-\-overwrite\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINPUT\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -42,6 +42,8 @@ tar.bz3: Experimental bzip3\-compressed tar (requires the experimental\-bzip3 fe
 tar.xz
 .IP \(bu 2
 tar.zst
+.IP \(bu 2
+tar.lz4
 .IP \(bu 2
 zip
 .IP \(bu 2
@@ -110,6 +112,12 @@ Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

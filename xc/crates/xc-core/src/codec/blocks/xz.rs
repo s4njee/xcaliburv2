@@ -16,16 +16,7 @@ pub(crate) const FOOTER: usize = 12;
 
 /// Blocks of three times the dictionary, as `xz -T` cuts them, unless the memory is short.
 pub(super) fn cut(level: u32) -> Cut {
-    let dictionary: usize = match level {
-        0 => 256 << 10,
-        1 => 1 << 20,
-        2 => 2 << 20,
-        3 | 4 => 4 << 20,
-        5 | 6 => 8 << 20,
-        7 => 16 << 20,
-        8 => 32 << 20,
-        _ => 64 << 20,
-    };
+    let dictionary = dictionary(level);
     // SAFETY: it only computes a number.
     let encoder = unsafe { lzma_sys::lzma_easy_encoder_memusage(level) };
     let mut block = (3 * dictionary).max(1 << 20);
@@ -36,6 +27,20 @@ pub(super) fn cut(level: u32) -> Cut {
     Cut {
         block,
         threads: resources::threads_for(thread, shared),
+    }
+}
+
+/// How far back a level looks for repetitions.
+pub(crate) fn dictionary(level: u32) -> usize {
+    match level {
+        0 => 256 << 10,
+        1 => 1 << 20,
+        2 => 2 << 20,
+        3 | 4 => 4 << 20,
+        5 | 6 => 8 << 20,
+        7 => 16 << 20,
+        8 => 32 << 20,
+        _ => 64 << 20,
     }
 }
 
@@ -87,6 +92,37 @@ impl Format for Xz {
         index.extend(footer);
         index.extend(b"YZ");
         Ok(index)
+    }
+}
+
+/// The LZMA2 data of the blocks as one stream, without xz around it, as in 7z.
+#[cfg(feature = "libarchive")]
+pub(super) struct Lzma2;
+
+#[cfg(feature = "libarchive")]
+impl Format for Lzma2 {
+    fn begin(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn join(&mut self, packed: Packed) -> io::Result<Vec<u8>> {
+        let mut bytes = packed.bytes;
+        // The header says its size in units of four bytes, and a CRC64 is at the end. The data
+        // starts with a reset of the dictionary, and its last byte says that no more comes.
+        let start = bytes.first().map_or(0, |&size| (size as usize + 1) * 4);
+        let end = (packed.check as usize).checked_sub(8 + 1);
+        match end.filter(|&end| start < end && bytes.get(end) == Some(&0)) {
+            Some(end) => {
+                bytes.truncate(end);
+                bytes.drain(..start);
+                Ok(bytes)
+            }
+            None => Err(io::Error::other("an xz block without LZMA2 data")),
+        }
+    }
+
+    fn end(&mut self) -> io::Result<Vec<u8>> {
+        Ok(vec![0])
     }
 }
 

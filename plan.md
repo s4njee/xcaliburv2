@@ -393,8 +393,8 @@ not slower to work in than the separate repositories were.*
   - Tools pinned where the runner's differ from the developers': libarchive 3.8 (archive and GUI
     jobs), 7-Zip 26 (GUI job), and plain GNU tar 1.35 (xc job), the oracle `xct` is checked
     against: Ubuntu's 1.35 carries security patches (CVE-2025-45582, CVE-2026-5704) that change
-    absolute names, `--one-top-level` and directory entries. Whether `xct` should follow those
-    changes is open.
+    absolute names, `--one-top-level` and directory entries. `xct` gives the safe result for both
+    faults and otherwise keeps to plain 1.35 (2026-12-24, XC-N4; `xc/docs/restore-policies.md`).
   - Not carried over: xs's `experimental.yml` (the lab's auto-merge branch, MONO-9 decides it), xc's
     semver check (it needs `v*` release tags), xv's macOS and Windows matrix (xv is out of CI until
     MONO-12).

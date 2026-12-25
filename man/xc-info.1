@@ -8,7 +8,7 @@ xc\-info \- Show an archive\*(Aqs format, entry counts, sizes, and metadata
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc info\fR [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-no\-pager\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-password\-file\fR] [\fB\-\-strict\fR] [\fB\-\-password\-fd\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-no\-config\fR] [\fB\-\-encoding\fR] [\fB\-\-error\-format\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
+\fBxc info\fR [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-first\-entries\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-no\-pager\fR] [\fB\-\-strict\fR] [\fB\-\-password\-file\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-encoding\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -23,20 +23,20 @@ Print archive details as JSON instead of a human\-readable report
 \fB\-q\fR, \fB\-\-quiet\fR
 Hide progress and routine messages. Errors and warning summaries still print
 .TP
-\fB\-\-no\-pager\fR
-Do not page long terminal output
+\fB\-\-first\-entries\fR
+List the first entries too, as many as fit on the screen. This is what xc FILE does
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
-\fB\-\-password\-file\fR \fI<FILE>\fR
-Read one password from a file. A final newline is optional
+\fB\-\-no\-pager\fR
+Do not page long terminal output
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-\-password\-fd\fR \fI<FD>\fR
-Read the password from an already\-open descriptor
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
@@ -56,14 +56,30 @@ always
 never
 .RE
 .TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
 \fB\-\-identity\fR \fI<NAME|FILE>\fR
 Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
 .TP
-\fB\-\-identity\-fd\fR \fI<FD>\fR
-Read age identities from an already\-open descriptor
-.TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
 .TP
 \fB\-\-encoding\fR \fI<ENCODING>\fR
 Read names in this encoding instead of guessing.
@@ -84,19 +100,6 @@ cp866
 shift\-jis
 .IP \(bu 2
 gbk
-.RE
-.TP
-\fB\-\-error\-format\fR \fI<FORMAT>\fR
-Write the error that ends a command as text or as a line of JSON
-.br
-
-.br
-\fIPossible values:\fR
-.RS 14
-.IP \(bu 2
-text
-.IP \(bu 2
-json
 .RE
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR

@@ -129,3 +129,60 @@ fn windows_zip_names_are_unique_safe_and_utf8() {
     run(root, &["create", "all.zip", "src", "--keep-mac-metadata"]);
     assert!(String::from_utf8_lossy(&run(root, &["list", "all.zip"]).stdout).contains(".DS_Store"));
 }
+
+/// `ditto` is what Finder's Compress uses, with these options.
+#[cfg(target_os = "macos")]
+#[test]
+fn zips_from_finder_and_for_the_mac_open_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |program: &str, args: &[&str]| {
+        let output = std::process::Command::new(program)
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{program} {args:?}: {err}");
+    };
+    let names = |folder: &str| {
+        let mut names: Vec<_> = std::fs::read_dir(root.join(folder))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    std::fs::create_dir_all(root.join("Photos")).unwrap();
+    for name in ["a.txt", "ü 日本.txt", ".DS_Store"] {
+        std::fs::write(root.join("Photos").join(name), name).unwrap();
+    }
+    run(
+        "xattr",
+        &["-w", "user.note", "kept by Finder", "Photos/a.txt"],
+    );
+    let xc = env!("CARGO_BIN_EXE_xc");
+
+    run(
+        "ditto",
+        &[
+            "-c",
+            "-k",
+            "--sequesterRsrc",
+            "--keepParent",
+            "Photos",
+            "finder.zip",
+        ],
+    );
+    run(xc, &["extract", "finder.zip", "-C", "out"]);
+    assert_eq!(names("out"), ["Photos"]);
+    assert_eq!(names("out/Photos").len(), 2, "{:?}", names("out/Photos"));
+
+    for target in ["mac", "windows"] {
+        let (zip, out) = (format!("{target}.zip"), format!("from-{target}"));
+        run(xc, &["create", &zip, "Photos", "--for", target]);
+        run("ditto", &["-x", "-k", &zip, &out]);
+        assert_eq!(names(&out), ["Photos"]);
+        assert_eq!(names(&format!("{out}/Photos")).len(), 2);
+    }
+}

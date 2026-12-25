@@ -43,9 +43,23 @@ directory. With `--one-top-level`, the suffix stays inside that root.
 
 Linux fixtures compare C-locale filename bytes, matching and selection,
 archive writes and reads, link targets and inode identity, and diagnostics
-for malformed expressions against GNU tar 1.35. Combining a transform
-with incremental dump directories is not implemented. Other locales,
+for malformed expressions against GNU tar 1.35. Other locales,
 ownership and unusual combinations of restore options, and exact
 verification diagnostics are not covered by these fixtures. Use the
 [GNU tar name transformation reference](https://www.gnu.org/software/tar/manual/tar.pdf#page=127)
 for the expression language.
+
+## Incremental archives
+
+A dump directory in an incremental archive lists the names in one directory,
+and the directories that moved. xct changes these names with the member names,
+when it writes the archive and when it extracts it with a transform,
+`--strip-components` or `--one-top-level`. GNU tar 1.35 changes only the member
+names, so it cannot restore a moved directory from such an archive, or with
+such an option. It can restore the archives that xct writes.
+
+A restore deletes what a dump directory does not list. So xct refuses a rule
+that takes a file to another directory, or that joins two directories, before it
+writes an archive. While extracting it stops at the first directory where it
+sees this. When `--strip-components` leaves nothing of a directory's own name,
+xct moves the directories in it, but deletes no files directly in it.

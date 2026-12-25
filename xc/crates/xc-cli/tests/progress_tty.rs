@@ -34,6 +34,14 @@ fn pty_size(columns: u16, rows: u16) -> (File, File) {
         )
     };
     assert_eq!(result, 0, "openpty: {}", io::Error::last_os_error());
+    // Programs that other tests start at the same time must not inherit them.
+    for fd in [master, slave] {
+        // SAFETY: openpty just opened both, and F_SETFD only changes this flag.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
     // SAFETY: openpty succeeded and each descriptor is now owned by exactly one File.
     let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
     (master, slave)
@@ -316,7 +324,8 @@ fn xct_interactive_volume_script_keeps_file_list_stdin_separate_from_tty_replies
     fs::write(root.join("large"), [72; 4600]).unwrap();
     fs::write(root.join("skip"), b"declined").unwrap();
     fs::write(root.join("files"), b"large\nskip\n").unwrap();
-    let chooser = "printf 'part%s\n' \"$TAR_VOLUME\" >&\"$TAR_FD\"";
+    // dash cannot redirect to a descriptor above 9 with >&, and parallel tests can use up the lower ones.
+    let chooser = "printf 'part%s\n' \"$TAR_VOLUME\" >\"/dev/fd/$TAR_FD\"";
     let (mut master, slave) = pty(80);
     let mut command = Command::new(XCT);
     command

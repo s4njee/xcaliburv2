@@ -460,6 +460,12 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
                 "Use xc extract to unpack the archive.",
             );
         }
+        if !raw && info.format == Some(Format::ReadOnly) {
+            return diagnose(
+                format!("{name}: {error}"),
+                "If it is a single compressed file, unpack it with the program that made it, such as xz -d for .lzma.",
+            );
+        }
         if !raw && info.format.is_some() && !info.by_name {
             // A recognizable signature with missing archive structure (for
             // example a ZIP with no central directory) is archive damage.
@@ -477,10 +483,23 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         {
             return diagnose(
                 format!(
-                    "{name} is a {} file, which xc cannot open as an archive",
-                    info.name
+                    "{name} is {} {}, which xc cannot open as an archive",
+                    if info.name.starts_with('A') {
+                        "an"
+                    } else {
+                        "a"
+                    },
+                    if info.name.ends_with("image") {
+                        info.name
+                    } else {
+                        format!("{} file", info.name)
+                    }
                 ),
-                "Use a tool that supports this format, or choose a tar, ZIP, 7z, or RAR archive.",
+                if info.mime == "application/x-apple-diskimage" {
+                    "On a Mac, open it with hdiutil attach. Elsewhere, 7-Zip can unpack it."
+                } else {
+                    "Use a tool that supports this format, or choose a tar, ZIP, 7z, or RAR archive."
+                },
             );
         }
     }
@@ -495,7 +514,7 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         _ => format!("{name} is not {expected} xc recognizes"),
     };
     let hint = if raw {
-        "Give xc decompress a gzip, bzip2, bzip3, xz, or zstd stream."
+        "Give xc decompress a gzip, bzip2, bzip3, xz, zstd, or LZ4 stream."
     } else {
         "Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, use xc decompress INPUT."
     };

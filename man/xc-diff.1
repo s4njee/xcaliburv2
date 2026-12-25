@@ -1,0 +1,135 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-DIFF 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-diff \- Show what changed between two archives, or between an archive and a folder
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc diff\fR [\fB\-\-content\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-read\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-json\fR] [\fB\-\-strict\fR] [\fB\-\-password\-file\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-encoding\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIOLD\fR> <\fINEW\fR> 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Show what changed between two archives, or between an archive and a folder.
+.PP
+The formats can differ. What only one of them records, such as owners, is not compared. The exit status is 0 without differences and 1 with some.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-content\fR
+Show which lines of text files changed
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-read\fR
+Read both archives, even where a manifest says what is in them
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-json\fR
+Write one JSON document on stdout
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
+\fB\-\-encoding\fR \fI<ENCODING>\fR
+Read names in this encoding instead of guessing.
+
+For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF\-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar\*(Aqs names.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+utf8
+.IP \(bu 2
+cp437
+.IP \(bu 2
+cp866
+.IP \(bu 2
+shift\-jis
+.IP \(bu 2
+gbk
+.RE
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIOLD\fR>
+The older archive, or its .manifest file
+.TP
+<\fINEW\fR>
+The newer archive or its .manifest file, or the folder that OLD was extracted into or made from. In a folder only what has a name from the top level of OLD is compared
+.SH "SEE ALSO"
+.BR xc (1)

@@ -10,6 +10,20 @@ build *args:
 test *args:
     cargo test {{packages}} {{args}}
 
+# The tests that find most mistakes, in a few seconds once built.
+test-fast:
+    cargo test -q {{packages}} --lib
+    cargo test -q -p xc-cli --test cli --test help --test scripts --test json_output
+
+# Write the man pages, completions and help texts again after a change to the options.
+docs:
+    XCAL_BLESS=1 cargo test -q -p xc-cli --lib docs::
+    XC_BLESS=1 cargo test -q -p xc-cli --test help short_and_long
+
+# Fuzz one reader, for example `just fuzz 60 tar`.
+fuzz seconds target:
+    cd fuzz && ./fuzz.sh {{seconds}} {{target}}
+
 check:
     cargo fmt {{packages}} --check
     cargo clippy {{packages}} --all-targets -- -D warnings

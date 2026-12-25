@@ -215,3 +215,86 @@ fn flattens_folders_and_treats_equal_names_as_conflicts() {
     let plan = engine.plan(flat("both", OnConflict::Skip)).unwrap();
     assert_eq!(plan.preview().conflicts.len(), 4);
 }
+
+/// libarchive fails to skip to a 7z member when what comes before it ends at a multiple of 64 KiB.
+#[cfg(feature = "libarchive")]
+#[test]
+fn a_7z_member_is_reached_past_ones_of_any_size() {
+    use xc_core::browse::ArchiveIndex;
+    let temp = tempfile::tempdir().unwrap();
+    for (at, sizes) in [
+        &[65_536][..],
+        &[1, 65_535],
+        &[131_072, 5, 70_000],
+        &[65_536, 65_536, 100, 65_436],
+        &[70_000],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = temp.path().join(at.to_string());
+        fs::create_dir_all(root.join("t")).unwrap();
+        for (number, size) in sizes.iter().enumerate() {
+            fs::write(
+                root.join(format!("t/{number}")),
+                vec![b'a' + number as u8; *size],
+            )
+            .unwrap();
+        }
+        fs::write(root.join("t/last"), "the last").unwrap();
+        fs::write(root.join("t/zz"), "after it").unwrap();
+        // Its target is data too, which is read even for a list.
+        std::os::unix::fs::symlink("nowhere", root.join("t/link")).unwrap();
+        let archive = root.join("a.7z");
+        let create = xc_core::job::Create {
+            archive: archive.clone(),
+            sources: vec![root.join("t")],
+            format: None,
+            level: None,
+            overwrite: false,
+        };
+        let result = Engine::new().run(Request::Create(create));
+        assert!(result.error.is_none(), "{:?}", result.error);
+
+        let index = ArchiveIndex::open(&archive).unwrap();
+        assert_eq!(index.len() as usize, sizes.len() + 4);
+        for entry in index.entries() {
+            let expected = match entry.name.rsplit('/').next().unwrap() {
+                "last" => b"the last".to_vec(),
+                "zz" => b"after it".to_vec(),
+                name => match name.parse::<usize>() {
+                    Ok(number) => vec![b'a' + number as u8; sizes[number]],
+                    Err(_) => continue,
+                },
+            };
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut index.read(entry.id).unwrap(), &mut data).unwrap();
+            assert!(data == expected, "{} of {sizes:?}", entry.name);
+        }
+
+        let out = root.join("out");
+        let chosen = ["**/last", "**/zz", "**/1"].map(|glob| MemberSelector::Glob(glob.into()));
+        let mut request = request(&archive, &out, chosen.to_vec());
+        request.matching.allow_empty = true;
+        let result = Engine::new().run(Request::ExtractSelected(request));
+        assert!(result.error.is_none(), "{sizes:?}: {:?}", result.error);
+        let mut found = 0;
+        let mut folders = vec![out];
+        while let Some(folder) = folders.pop() {
+            for item in fs::read_dir(folder).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let source = root.join("t").join(path.file_name().unwrap());
+                    assert!(
+                        fs::read(&path).unwrap() == fs::read(source).unwrap(),
+                        "{path:?}"
+                    );
+                    found += 1;
+                }
+            }
+        }
+        assert_eq!(found, 2 + usize::from(sizes.len() > 1));
+    }
+}

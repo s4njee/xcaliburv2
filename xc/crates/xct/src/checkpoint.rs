@@ -49,7 +49,8 @@ impl Config {
             self.actions.push(Step::Dot);
             value = rest;
         }
-        let value = std::str::from_utf8(value).context("--checkpoint value is not an integer")?;
+        let invalid = || super::fatal("--checkpoint value is not an integer");
+        let value = std::str::from_utf8(value).map_err(|_| invalid())?;
         let parsed = if let Some(hex) = value
             .strip_prefix("0x")
             .or_else(|| value.strip_prefix("0X"))
@@ -62,7 +63,7 @@ impl Config {
         } else {
             value.parse()
         };
-        self.interval = parsed.context("--checkpoint value is not an integer")?;
+        self.interval = parsed.map_err(|_| invalid())?;
         Ok(())
     }
 

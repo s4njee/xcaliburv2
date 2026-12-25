@@ -17,9 +17,13 @@ static SCHEMAS: LazyLock<HashMap<&str, jsonschema::Validator>> = LazyLock::new(|
     [
         ("report", include_str!("../../../docs/report.schema.json")),
         ("list", include_str!("../../../docs/list.schema.json")),
+        ("diff", include_str!("../../../docs/diff.schema.json")),
+        ("catalog", include_str!("../../../docs/catalog.schema.json")),
+        ("find", include_str!("../../../docs/find.schema.json")),
         ("info", include_str!("../../../docs/info.schema.json")),
         ("key", include_str!("../../../docs/key.schema.json")),
         ("config", include_str!("../../../docs/config.schema.json")),
+        ("doctor", include_str!("../../../docs/doctor.schema.json")),
         ("error", include_str!("../../../docs/error.schema.json")),
     ]
     .into_iter()
@@ -115,6 +119,14 @@ fn each_job_says_what_it_did() {
         ["a.tar", "b.tar.gz"]
     );
     assert_eq!(converted["entries"], 6);
+    // The name of the new archive is xc's choice here.
+    json(root, &["create", "c.tar.zst", "tree"]);
+    let again = json(root, &["recompress", "c.tar.zst", "--level=9"]);
+    assert_eq!(again["output"], "c.recompressed.tar.zst");
+    assert_eq!(again["entries"], 6);
+    let appended = json(root, &["append", "c.tar.zst", "a.tar"]);
+    assert_eq!(appended["command"], "append");
+    assert_eq!(appended["changes"]["written"], 1);
 
     let planned = json(root, &["extract", "a.tar", "-C", "out", "--dry-run"]);
     assert_eq!(planned["plan"][1]["outcome"], "write");
@@ -324,6 +336,18 @@ fn info_keys_and_settings_match_their_schemas() {
         document(schema, text)
     };
     whole("config", &["config", "--json"]);
+    let doctor = whole("doctor", &["doctor", "--json"]);
+    // It goes into public bug reports.
+    let text = doctor.to_string();
+    for private in [std::env::temp_dir(), std::env::home_dir().unwrap()] {
+        let private = private.to_str().unwrap().trim_end_matches('/').to_owned();
+        assert!(private.is_empty() || !text.contains(&private), "{text}");
+    }
+    let libarchive = &doctor["features"][0];
+    assert_eq!(libarchive["on"], cfg!(feature = "libarchive"));
+    for feature in doctor["features"].as_array().unwrap() {
+        assert!(!feature["detail"].as_str().unwrap().is_empty(), "{feature}");
+    }
     whole("key", &["key", "new", "me", "--json"]);
     whole("key", &["key", "new", "sign", "--sign", "--json"]);
     whole("key", &["key", "show", "me", "--json"]);
@@ -336,7 +360,18 @@ fn info_keys_and_settings_match_their_schemas() {
     }
     for name in archives {
         json(root, &["create", name, "tree"]);
-        whole("info", &["info", name, "--json"]);
+        assert!(whole("info", &["info", name, "--json"])["tested"].is_null());
+        // One member is not the archive.
+        run(root, &["test", name, "tree/*"]);
+        assert!(whole("info", &["info", name, "--json"])["tested"].is_null());
+        assert!(run(root, &["test", name]).status.success());
+        assert!(whole("info", &["info", name, "--json"])["tested"].is_i64());
+        let shown = run(root, &["info", name]).stdout;
+        assert!(
+            String::from_utf8(shown)
+                .unwrap()
+                .contains(" UTC, no errors")
+        );
         let listed = whole("list", &["list", name, "--json"]);
         assert_eq!(listed[0]["entries"].as_array().unwrap().len(), 6);
     }
@@ -346,4 +381,72 @@ fn info_keys_and_settings_match_their_schemas() {
     );
     whole("info", &["info", "a.tar.age", "--json"]);
     whole("info", &["info", "a.tar.age", "--json", "--identity=me"]);
+}
+
+#[test]
+fn diff_and_find_match_their_schemas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let create = |name: &str, more: &[&str]| {
+        let output = run(root, &[&["create", name, "p"][..], more].concat());
+        assert!(output.status.success(), "{output:?}");
+    };
+    fs::create_dir(root.join("p")).unwrap();
+    fs::write(root.join("p/gone"), "gone").unwrap();
+    fs::write(root.join("p/changed"), "one").unwrap();
+    fs::write(root.join("p/moved"), "moved").unwrap();
+    create("a.tar", &[]);
+    fs::remove_file(root.join("p/gone")).unwrap();
+    fs::write(root.join("p/changed"), "three").unwrap();
+    fs::rename(root.join("p/moved"), root.join("p/there")).unwrap();
+    fs::write(root.join("p/new"), "new").unwrap();
+    create("b.tar", &["--manifest"]);
+    let whole = |schema: &str, args: &[&str], status: i32| {
+        let output = run(root, args);
+        assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
+        document(schema, std::str::from_utf8(&output.stdout).unwrap())
+    };
+    let same = whole("diff", &["diff", "a.tar", "a.tar", "--json"], 0);
+    assert_eq!(same["is_same"], true);
+    let diff = whole("diff", &["diff", "a.tar", "b.tar", "--json"], 1);
+    assert_eq!(diff["added"][0], "p/new");
+    assert_eq!(diff["removed"][0], "p/gone");
+    assert_eq!(diff["renamed"][0]["to"], "p/there");
+    let files = diff["changed"].as_array().unwrap();
+    let file = files
+        .iter()
+        .find(|file| file["path"] == "p/changed")
+        .unwrap();
+    assert_eq!(file["differences"][0]["what"], "contents");
+
+    let found = whole("find", &["find", "--name", "new", "--json"], 0);
+    assert_eq!(found["found"][0]["member"], "p/new");
+    assert_eq!(found["not_searched"][0]["archive"], "./a.tar");
+    whole("find", &["find", "--name", "absent", "--json"], 1);
+}
+
+/// An archive that cannot be read ends the array of `list --json`, which stays whole.
+#[test]
+fn a_list_that_fails_is_still_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("a"), "text").unwrap();
+    assert!(run(root, &["create", "a.zip", "a"]).status.success());
+    assert!(
+        run(root, &["compress", "a", "--format", "gzip"])
+            .status
+            .success()
+    );
+    let whole = fs::read(root.join("a.gz")).unwrap();
+    fs::write(root.join("cut.gz"), &whole[..whole.len() - 6]).unwrap();
+    for bad in ["absent.zip", "a", "cut.gz"] {
+        let output = run(root, &["list", "--json", "a.zip", "a.gz", bad, "a.zip"]);
+        assert!(!output.status.success(), "{bad}");
+        let list: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(list.len(), 2, "{bad}");
+        let output = run(root, &["list", "--json", bad]);
+        assert!(!output.status.success(), "{bad}");
+        assert!(output.stdout.is_empty(), "{bad}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(bad));
+    }
 }
