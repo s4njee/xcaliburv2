@@ -44,7 +44,7 @@ Streetlight is not formatted with rustfmt. Use `cargo fmt` (workspace members on
 |---|---|---|
 | Linux | `rustup`, a C compiler | The default build needs no system libraries. `--features xv-server/streetlight-linux` pulls in Streetlight's Linux host and needs PipeWire, Wayland, libva, libclang and FFmpeg development packages |
 | macOS | Xcode command line tools, `rustup` | Builds are signed with a self-signed code-signing certificate, not notarised (plan.md, XV-602) |
-| Windows | Visual Studio 2022 Build Tools (C++ and Windows SDK), `rustup` (`x86_64-pc-windows-msvc`), CMake | Set `FFMPEG_DIR` to a shared FFmpeg SDK. The Linux cross-check uses the Windows GNU target and Zig |
+| Windows | Visual Studio 2022 Build Tools (C++, Windows SDK and the Clang component), `rustup` (`x86_64-pc-windows-msvc`), CMake | Set `FFMPEG_DIR` to a shared FFmpeg 9.1 SDK. The Linux cross-check uses the Windows GNU target and Zig |
 
 The backends use system FFmpeg on Linux, Homebrew FFmpeg on macOS, and a shared SDK on
 Windows found through `FFMPEG_DIR`. The Windows encoder probe compares working NVENC, AMF,
