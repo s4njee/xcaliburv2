@@ -20,7 +20,7 @@ and shell completions.
 | XNET-3 | Report adapter speed and duplex at both ends, path MTU, Wi-Fi signal, loss and retransmits, CPU saturation, and offloads. Include measured evidence and list unavailable checks. |
 | XNET-4 | Add `xnet path HOST` via unprivileged ICMP sockets where permitted. Explain intermediate-hop loss that does not persist downstream. |
 | XNET-5 | Resolve `xnet test --hosts @lan` through `x-hosts`. Estimate the full runtime and ask for confirmation before testing pairs sequentially. |
-| XNET-6 | Revisit UDP and QUIC attribution after the XTOP-D6 kernel-access trial and the backlog's decision on a privileged helper. |
+| XNET-6 | Revisit UDP and QUIC attribution with a kernel-access trial of its own (XTOP-D6's is done, and that story was dropped) and the backlog's decision on a privileged helper. |
 
 Remote monitoring should follow xtop's `--hosts` model. End the remote sampler when its
 stdin closes and escape remote text before terminal rendering. Obtain measurements with
