@@ -81,6 +81,7 @@ pub fn association(extension: &OsStr) -> Association {
     if !valid_extension(extension) {
         return Association::default();
     }
+    let _apartment = crate::openers::own_apartment();
     Association {
         friendly_name: assoc_string(extension, ASSOCSTR_FRIENDLYDOCNAME),
         content_type: assoc_string(extension, ASSOCSTR_CONTENTTYPE),
@@ -144,6 +145,8 @@ fn assoc_string(extension: &OsStr, field: ASSOCSTR) -> Option<String> {
 }
 
 pub fn shell_templates() -> io::Result<ShellTemplates> {
+    // Once for all of them.
+    let _apartment = crate::openers::own_apartment();
     let root = Key(HKEY_CLASSES_ROOT, false);
     enumerate(&root, |ext| association(ext).friendly_name)
 }
