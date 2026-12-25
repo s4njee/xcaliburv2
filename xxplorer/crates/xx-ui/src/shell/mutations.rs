@@ -1396,14 +1396,18 @@ impl Shell {
         let setting = crate::settings::general(cx).run_executables;
         let volumes = crate::volumes::list(cx);
         let untrusted = crate::volumes::containing(&volumes, &path)
-            .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network || v.removable);
+            .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network || v.removable)
+            // A share needs no drive letter there.
+            || cfg!(windows) && xx_core::fs::on_network_mount(&path);
         let mime = cx.try_global::<super::Desktop>().map(|d| d.mime.clone());
         let check = cx.background_spawn({
             let path = path.clone();
             async move {
                 let program = xx_desktop::executables::program(&path);
                 // The type, to open a program in its app: only for programs (reads the file).
-                let kind = program.and(mime).map(|db| db.guess(&path, false));
+                // Windows' app for a program runs it.
+                let kind =
+                    (program.filter(|_| !cfg!(windows)).and(mime)).map(|db| db.guess(&path, false));
                 (program, kind)
             }
         });
@@ -1431,6 +1435,12 @@ impl Shell {
         .detach();
     }
 
+    #[cfg(windows)]
+    fn run_program(&mut self, path: PathBuf, _terminal: bool, cx: &mut Context<Self>) {
+        self.open_with("", vec![path], cx);
+    }
+
+    #[cfg(unix)]
     fn run_program(&mut self, path: PathBuf, terminal: bool, cx: &mut Context<Self>) {
         cx.background_spawn(async move {
             let token = xx_sys::activation::request_token("program");
@@ -1545,12 +1555,10 @@ impl Shell {
                                     .variant(Variant::Outline)
                                     .on_activate(move |window, cx| pick(Choice::Open, window, cx))
                             }))
-                            .child(button(
-                                "Run in terminal",
-                                2,
-                                Choice::Terminal,
-                                Variant::Outline,
-                            ))
+                            // A script brings its own console there.
+                            .children((!cfg!(windows)).then(|| {
+                                button("Run in terminal", 2, Choice::Terminal, Variant::Outline)
+                            }))
                             .child(button("Run", 3, Choice::Run, Variant::Default)),
                     )
             });

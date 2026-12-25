@@ -220,7 +220,12 @@ pub fn open(path: &Path) -> io::Result<()> {
         // SAFETY: the item, the folder's NUL-terminated name and the structure stay live for the
         // call.
         if unsafe { ShellExecuteExW(&mut info) } == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            // The user said no to one of Windows' own questions.
+            if error.raw_os_error() != Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32)
+            {
+                return Err(error);
+            }
         }
         Ok(())
     })

@@ -198,12 +198,10 @@ fn on_one_disk(paths: &[PathBuf], destination: &Path) -> bool {
     let (to, of) = (disk(destination.metadata()), |path: &PathBuf| {
         disk(path.symlink_metadata())
     });
-    // The drive or share the item's own folder is on, whatever leads there.
+    // The drive or share the item's own folder is on, whatever leads there. A drive can be
+    // mounted in a folder of another.
     #[cfg(windows)]
-    let disk = |folder: &Path| {
-        let folder = folder.canonicalize().ok()?;
-        Some(folder.components().next()?.as_os_str().to_owned())
-    };
+    let disk = |folder: &Path| xx_sys::mounts::root_of(folder).ok();
     #[cfg(windows)]
     let (to, of) = (disk(destination), |path: &PathBuf| {
         path.symlink_metadata().ok()?;
