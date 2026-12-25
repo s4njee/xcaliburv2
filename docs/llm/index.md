@@ -28,21 +28,22 @@ mean having the others.
 | `xsend` | Sends a file to another person's or machine's `xrecv`. Someone must be at the other end | magic-wormhole | `man xsend` |
 | `xsh` | Logs in and runs commands on paired machines. Experimental | ssh | `xsh --help` |
 | `xv` | Opens a window on another machine's desktop. For a person | VNC | `xv --help` |
-| `xtop` | Shows processor, memory, disk and processes on a terminal screen. For a person | btop | `man xtop` |
+| `xtop` | Shows processor, memory, disk and processes on a terminal screen. For a person | btop | [xtop](xtop.md) |
 | `xnet` | Prints network traffic per interface. Linux only | nethogs | `man xnet` |
 | `xcalibur` | One optional program that holds many of the tools: `xcalibur xq list` is `xq list` | busybox | |
 
-`xdis2` is the unfinished replacement for `xdis`. Use it only when someone asks for it by name, and read
-`xdis2 --help` first.
+Two more are unfinished. Use them only when someone asks for them by name:
 
-`xxbackup` is unfinished: it backs up, checks and restores on local disks, but can't yet remove old
-backups or use another machine, and its format can still change. Use `xs backup` unless someone asks for it.
+- [`xdis2`](xdis2.md) encodes video on several machines, and will replace `xdis`.
+- `xxbackup` backs up, checks and restores on local disks, but can't yet remove old backups or use another
+  machine, and its format can still change. Use `xs backup` otherwise.
 
 ## Desktop apps
 
 | App | What it does | From a shell |
 |---|---|---|
-| `xxplorer` | File manager | `xxplorer FOLDER` opens it. `xxplorer --select FILE` shows a file |
+| `xxplorer` | File manager | `xxplorer FOLDER` opens it. `xxplorer FILE` shows a file in its folder. [More](xxplorer.md) |
+| `xxdu`, `xximg` | Parts of `xxplorer`: a map of what fills a disk, and writing an image to a USB drive | [xxplorer](xxplorer.md) |
 | `xxtract` | Archive manager | `xxtract FILE` opens it. Use `xc` to work without a window |
 | `xview` | Document and image viewer | `xview FILE` opens it |
 
