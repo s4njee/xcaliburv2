@@ -6,8 +6,9 @@ const FRAME: usize = 1 << 20;
 const BLOCK: usize = 1 << 17;
 const TABLE_MAGIC: u32 = 0x184d_2a5e;
 const FOOTER_MAGIC: u32 = 0x8f92_eab1;
-/// Frames a thread compresses before its output is written.
-const RUN: usize = 4;
+/// Frames a thread compresses before its output is written. Several parts are
+/// compressed at once, and each needs twice this for every processor.
+const RUN: usize = 1;
 const MAX_FRAMES: usize = 1 << 22;
 
 pub(super) struct V1;

@@ -210,7 +210,7 @@ impl<S: Store> Run<'_, S> {
                 id: hex(self.repo.id_hasher().update(&start).finalize()),
             };
             let b3 = hex(blake3::hash(&start));
-            let loc = self.whole(key, tree, meta.clone(), &start, links)?;
+            let loc = self.whole(key, &b3, tree, meta.clone(), &start, links)?;
             self.counters.logical_bytes += len;
             return Ok((len, b3, loc));
         }

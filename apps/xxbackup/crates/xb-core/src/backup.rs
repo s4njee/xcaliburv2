@@ -736,6 +736,7 @@ impl<S: Store> Run<'_, S> {
     fn whole(
         &mut self,
         key: MemberKey,
+        b3: &str,
         tree: &Path,
         meta: Metadata,
         data: &[u8],
@@ -788,7 +789,7 @@ impl<S: Store> Run<'_, S> {
             name = tree.to_owned();
             name.as_mut_os_string().push(format!("~{n}"));
         }
-        let record = writer.append(&name, meta, Cursor::new(data))?;
+        let record = writer.append_known(&name, meta, data, &key.id, b3)?;
         self.drain()?;
         let span = Span {
             offset: record.data_offset,
@@ -852,7 +853,7 @@ impl<S: Store> Run<'_, S> {
             self.postpone(tree, meta, b3)?;
             return Ok(None);
         }
-        let loc = self.whole(key, tree, meta.clone(), b"", &[])?;
+        let loc = self.whole(key, &b3, tree, meta.clone(), b"", &[])?;
         Ok(Some(Entry::new(tree.to_owned(), meta, 0, b3, loc, None)))
     }
 
@@ -925,10 +926,8 @@ impl<S: Store> Run<'_, S> {
                     id,
                 };
                 meta.sparse = sparse(extents);
-                (
-                    b3,
-                    self.whole(key, &node.tree, meta.clone(), &data, &links)?,
-                )
+                let loc = self.whole(key, &b3, &node.tree, meta.clone(), &data, &links)?;
+                (b3, loc)
             }
             Hashed::Chunked { b3, extents, .. }
                 if self.fresh.is_some() && self.writer.is_some() =>

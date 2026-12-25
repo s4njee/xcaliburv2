@@ -165,6 +165,30 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         self.add(Some(name), meta, data, links)
     }
 
+    /// [`Self::append`] for content in memory whose digests the caller has
+    /// just computed, as for [`Self::append_known_chunk`].
+    pub fn append_known(
+        &mut self,
+        path: impl AsRef<Path>,
+        meta: Metadata,
+        data: &[u8],
+        id: &str,
+        b3: &str,
+    ) -> io::Result<Record> {
+        // The map of a file with holes has to be checked against the content.
+        if meta.kind != Kind::File || meta.sparse.is_some() {
+            return self.append(path, meta, data);
+        }
+        let digest = Digests {
+            b3: b3.to_owned(),
+            id: id.to_owned(),
+        };
+        debug_assert_eq!(digest, digest_bytes(data, self.content_key.as_deref()));
+        let name = stored_path(path.as_ref())?;
+        let length = data.len() as u64;
+        self.place(Some(name), &meta, digest, length, &mut { data }, &[])
+    }
+
     /// Whether the part that is being written has a member of this name.
     pub fn contains(&self, member: &Path) -> bool {
         self.current

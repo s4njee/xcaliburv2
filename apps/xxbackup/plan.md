@@ -2091,14 +2091,14 @@ table; CI performance gate on a fixed runner.
 
 - `scripts/bench/run.sh` makes five corpora, runs xxbackup, restic and borg with hyperfine and writes
   JSON and a table. The kernel trees are replaced by generated source files, so nothing is downloaded.
-- [Results](docs/performance.md): **a first backup takes 1.8 to 2.6 times as long as restic's**, where §8.1
-  wants 1.5 times as fast. Restoring small files is 2 to 9 times as fast as restic.
+- [Results](docs/performance.md): **a first backup takes 1.4 to 1.8 times as long as restic's** (1.8 to 2.6
+  before three changes to how content is hashed and encoded), where §8.1 wants 1.5 times as fast.
+  Restoring small files is 1.7 to 10 times as fast as restic.
 - A large file is now restored by up to eight threads when they have nothing else to do. 2 GiB took
   4.2 s instead of 6.6 s on a Mac, 1.1 s of which is scrypt, with 470 MB of memory (318 MB before).
 - **Open:** a run at full size on the reference PC, a gate in CI, which needs a fixed runner, and the results
-  on the `bench-data` branch. The first backup misses its budget for time, and with 7 GiB of
-  large files the one for memory (up to 820 MiB). The cause is not found: leaving out the temporary tar
-  gains only 14% (BAK-2).
+  on the `bench-data` branch. The first backup still misses its budget for time, and
+  maybe the one for memory. One thread copies all new content into a temporary tar (BAK-2).
 
 **QA-2 — Fuzzing** · M2 · M · FMT-4, DMN-2
 cargo-fuzz targets (§9.2) with corpora; OSS-Fuzz-style nightly runs.

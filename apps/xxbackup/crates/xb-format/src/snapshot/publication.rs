@@ -19,7 +19,8 @@ use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFr
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use tempfile::{SpooledTempFile, spooled_tempfile};
 
 /// The text of the format, which every repository contains.
@@ -293,15 +294,7 @@ impl<S: Store> Repository<S> {
             zstd::stream::copy_encode(part.sidecar.as_slice(), &mut sidecar, 3)?;
         }
         let sidecar = Stored::new(self.encrypt(sidecar)?)?;
-        let tar = if compression == Compression::Off {
-            part.tar
-        } else {
-            let mut stored = spooled_tempfile(1 << 20);
-            part.tar.rewind()?;
-            layers::encode_part(compression, &mut part.tar, &mut stored)?;
-            stored
-        };
-        let mut stored = Stored::new(self.encrypt(tar)?)?;
+        let mut stored = self.seal(part.tar)?;
         let info = PartRef {
             id: stored.hash.clone(),
             size: stored.size,
@@ -315,6 +308,53 @@ impl<S: Store> Repository<S> {
             records: rows,
             sidecar: Some(sidecar),
         }))
+    }
+
+    /// Compress, encrypt and hash a tar in one pass. The first step has its
+    /// own threads, and the others work on what it has done.
+    fn seal(&self, mut tar: SpooledTempFile) -> io::Result<Stored> {
+        let compression = self.config.compression;
+        if compression == Compression::Off && self.identity.is_none() {
+            return Stored::new(tar);
+        }
+        tar.rewind()?;
+        let identity = self.identity.as_ref();
+        let (sender, receiver) = mpsc::sync_channel(4);
+        thread::scope(|scope| {
+            let rest = scope.spawn(move || -> io::Result<Stored> {
+                let mut input = Pieces {
+                    receiver,
+                    piece: io::Cursor::default(),
+                };
+                let mut output = HashWriter {
+                    bytes: spooled_tempfile(1 << 20),
+                    size: 0,
+                    hasher: blake3::Hasher::new(),
+                };
+                let mut buffered = BufWriter::with_capacity(1 << 20, &mut output);
+                match identity {
+                    Some(identity) => identity.encrypt(&mut input, &mut buffered)?,
+                    None => drop(io::copy(&mut input, &mut buffered)?),
+                }
+                buffered.flush()?;
+                drop(buffered);
+                output.bytes.rewind()?;
+                Ok(Stored {
+                    hash: output.hasher.finalize().to_string(),
+                    bytes: output.bytes,
+                    size: output.size,
+                })
+            });
+            let mut output = BufWriter::with_capacity(1 << 20, PieceSender(sender));
+            let encoded = layers::encode_part(compression, &mut tar, &mut output)
+                .and_then(|()| output.flush());
+            // The other thread ends when nothing more can come.
+            drop(output.into_parts());
+            let stored = rest.join().expect("sealing does not panic")?;
+            // Without this a part that was cut short would look whole.
+            encoded?;
+            Ok(stored)
+        })
     }
 
     /// Publish the index of a part that no snapshot lists yet.
@@ -1247,6 +1287,59 @@ fn put_reusable(
             verify(&mut store.open(key)?, Some(size), hash)
         }
         result => result,
+    }
+}
+
+/// Hands what is written to another thread.
+struct PieceSender(mpsc::SyncSender<Vec<u8>>);
+
+impl Write for PieceSender {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .send(bytes.to_vec())
+            .map_err(|_| io::Error::from(ErrorKind::BrokenPipe))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Pieces {
+    receiver: mpsc::Receiver<Vec<u8>>,
+    piece: io::Cursor<Vec<u8>>,
+}
+
+impl Read for Pieces {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let n = self.piece.read(buffer)?;
+            if n > 0 || buffer.is_empty() {
+                return Ok(n);
+            }
+            match self.receiver.recv() {
+                Ok(piece) => self.piece = io::Cursor::new(piece),
+                Err(_) => return Ok(0),
+            }
+        }
+    }
+}
+
+struct HashWriter {
+    bytes: SpooledTempFile,
+    size: u64,
+    hasher: blake3::Hasher,
+}
+
+impl Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.bytes.write(bytes)?;
+        self.hasher.update(&bytes[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.bytes.flush()
     }
 }
 
