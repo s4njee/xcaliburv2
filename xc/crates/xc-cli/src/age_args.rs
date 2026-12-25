@@ -138,6 +138,16 @@ impl Open {
     }
 }
 
+/// Unlock the key that opens the age archive on standard input, while keys can still be read: a
+/// sandbox shuts them out. Anything else there stays as it is, and is reported where it is used.
+pub(crate) fn unlock_stdin() -> Result<()> {
+    let header = xc_core::cancel::look_at_stdin(|input| Header::read(input))?;
+    if matches!(header, Ok(Some(header)) if !header.is_passphrase()) {
+        xc_core::cancel::look_at_stdin(|input| envelope::check_identities(input))??;
+    }
+    Ok(())
+}
+
 /// The age header of `archive`, when it is a named file that starts with one.
 pub(crate) fn header(archive: &Path) -> xc_core::Result<Option<Header>> {
     // Opening a named pipe and closing it again would lose what is in it. The command reports a
