@@ -712,9 +712,6 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     if cli.options.files_from_set && !cli.options.relative && objects[0] {
         return Err("--no-relative does not work with --files-from and a copy from s3://".into());
     }
-    if cli.watch || cli.watch_child {
-        return Err("--watch does not work with an s3:// address yet".into());
-    }
     if cli.options.journal {
         // The journal's mark is kept by the receiver, which a bucket cannot do yet.
         return Err("--journal does not work with an s3:// address yet".into());
