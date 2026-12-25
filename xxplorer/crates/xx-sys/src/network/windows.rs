@@ -1,6 +1,6 @@
 //! Shares on Windows. The system connects to `\\server\share` by itself, as this session's user
 //! or with what Credential Manager holds; xxplorer only signs in where that is refused, until the
-//! user signs out of Windows.
+//! user signs out of Windows, or for good with Remember.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -81,7 +81,7 @@ fn ask(server: &Server, supplied: Option<&Credentials>) -> Authentication {
             .unwrap_or_default(),
         guest_supported: true,
         failed: supplied.is_some(),
-        saving_supported: false,
+        saving_supported: true,
     }
 }
 
@@ -98,7 +98,29 @@ fn sign_in(server: &Server, share: &OsStr, credentials: &Credentials) -> io::Res
         (Some(user), Some(domain)) => Some(format!(r"{domain}\{user}")),
         (user, _) => user,
     };
-    shares::connect(share, user.as_deref(), Some(&credentials.password))
+    shares::connect(share, user.as_deref(), Some(&credentials.password))?;
+    if credentials.remember
+        && let Some(user) = &user
+        && let Ok(host) = host(server)
+        && let Err(error) = shares::remember(&host[2..], user, &credentials.password)
+    {
+        // It is open all the same.
+        tracing::warn!("Credential Manager didn't take the password: {error}");
+    }
+    Ok(())
+}
+
+/// Connect without asking. A name in the address goes along, unless Credential Manager has the
+/// password for it: Windows only looks there when it is given no name.
+fn connect_quietly(server: &Server, share: &OsStr) -> io::Result<()> {
+    let user = server.user().filter(|user| {
+        let kept = (host(server).ok()).and_then(|host| shares::remembered(&host[2..]));
+        !kept.is_some_and(|kept| {
+            let name = kept.rsplit('\\').next().unwrap_or(&kept);
+            name.eq_ignore_ascii_case(user)
+        })
+    });
+    shares::connect(share, user.as_deref(), None)
 }
 
 /// Open an SMB share, or a folder in one.
@@ -108,7 +130,7 @@ pub fn mount_smb(server: &Server, supplied: Option<Credentials>) -> anyhow::Resu
     let connected = match &supplied {
         Some(credentials) => sign_in(server, &share, credentials),
         // Nothing to do if Windows is connected already.
-        None => shares::connect(&share, server.user().as_deref(), None),
+        None => connect_quietly(server, &share),
     };
     match connected {
         Ok(()) => {}

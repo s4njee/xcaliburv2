@@ -124,7 +124,16 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
-          cargo test --locked -p xx-sys --test windows_share -- --ignored
+          cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
+          $failed += $LASTEXITCODE
+          # Another account of this machine, and a share that only it may open.
+          $password = [guid]::NewGuid().ToString() + 'aA1!'
+          echo "::add-mask::$password"
+          New-LocalUser xxshare -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Host
+          icacls $folder /grant 'xxshare:(OI)(CI)F' | Out-Host
+          New-SmbShare -Name xxprivate -Path $folder -FullAccess "$env:COMPUTERNAME\xxshare" | Out-Host
+          $env:XXPLORER_TEST_SMB_USER = "smb://127.0.0.1/xxprivate;xxshare;$password"
+          cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
           $failed += $LASTEXITCODE
           exit $failed
       - name: App
