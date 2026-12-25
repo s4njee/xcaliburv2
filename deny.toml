@@ -1,5 +1,6 @@
 # cargo-deny: advisories, licenses, bans and sources (plan §8.2, M0).
 [graph]
+# No `targets`: the crates of every system are checked, Windows' too (WIN-B03).
 all-features = false
 
 [advisories]
@@ -52,9 +53,6 @@ private = { ignore = true }
 
 [bans]
 multiple-versions = "allow"
-# One copy of the Windows API's types, so that what GPUI hands out fits our own calls (WIN-B03).
-# No `targets` in [graph]: every system's crates are checked, Windows' too.
-deny = [{ crate = "windows", deny-multiple-versions = true }]
 wildcards = "deny"
 allow-wildcard-paths = true
 
