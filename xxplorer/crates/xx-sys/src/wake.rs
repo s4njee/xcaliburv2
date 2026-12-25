@@ -4,6 +4,7 @@
 //! Linux: logind's `PrepareForSleep(false)` and NetworkManager's `StateChanged` to connected.
 //! Mac: `NSWorkspaceDidWakeNotification`, and an IPv4 address arriving on an `en` interface
 //! (Wi-Fi or Ethernet joined a network), as the kernel's routing socket reports it.
+//! Windows: its resume notification, and an IPv4 address arriving.
 
 #[cfg(target_os = "linux")]
 use zbus::blocking::{Connection, MessageIterator};
@@ -29,10 +30,15 @@ pub enum Wake {
     Online,
 }
 
-/// Windows connects its shares again by itself, so nothing is watched.
+/// `on_wake` runs on threads of Windows' own.
 #[cfg(windows)]
-pub fn watch(_: impl Fn(Wake) + Send + Sync + 'static) -> std::io::Result<()> {
-    Ok(())
+pub fn watch(on_wake: impl Fn(Wake) + Send + Sync + 'static) -> std::io::Result<()> {
+    xx_winapi::wake::watch(move |wake| {
+        on_wake(match wake {
+            xx_winapi::wake::Wake::Resumed => Wake::Resumed,
+            xx_winapi::wake::Wake::Online => Wake::Online,
+        });
+    })
 }
 
 #[cfg(target_os = "linux")]

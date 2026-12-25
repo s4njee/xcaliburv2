@@ -37,7 +37,7 @@ pub struct Volume {
     /// (available, total) bytes; local volumes only, refreshed in the background.
     pub usage: Option<(u64, u64)>,
     /// udisks2 block object (`/org/freedesktop/UDisks2/block_devices/…`), if any. On the Mac,
-    /// the disk's name (`disk4s1`).
+    /// the disk's name (`disk4s1`); on Windows, the letter (`E:`) of a drive that can be ejected.
     pub block: Option<String>,
     pub removable: bool,
     pub can_unmount: bool,
@@ -755,6 +755,7 @@ pub use crate::drives::wait_for_change;
 /// The drives with a letter.
 #[cfg(windows)]
 pub fn current_volumes() -> Vec<Volume> {
+    use xx_winapi::eject::{Bus, hardware};
     use xx_winapi::volumes::{DriveKind, drive_letters};
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     (drive_letters().into_iter())
@@ -778,9 +779,16 @@ pub fn current_volumes() -> Vec<Volume> {
                 _ if is_system => VolumeKind::Root,
                 _ => VolumeKind::Local,
             };
-            let media = match drive.kind {
-                DriveKind::Removable => Media::Stick,
-                DriveKind::Optical => Media::Disc,
+            // Another computer isn't asked, and the disk that Windows runs from stays.
+            let hardware = (!network && !is_system)
+                .then(|| hardware(drive.letter).ok())
+                .flatten();
+            let bus = hardware.as_ref().map(|hardware| hardware.bus);
+            let media = match (drive.kind, bus) {
+                (DriveKind::Optical, _) => Media::Disc,
+                (_, Some(Bus::Card)) => Media::Card,
+                (DriveKind::Removable, _) => Media::Stick,
+                (_, Some(Bus::Usb)) => Media::External,
                 _ => Media::Disk,
             };
             // As Explorer names one without a name of its own.
@@ -794,9 +802,17 @@ pub fn current_volumes() -> Vec<Volume> {
                     _ => "Local Disk",
                 });
             let mut volume = Volume::mounted(kind, format!("{name} ({}:)", drive.letter), &entry);
-            volume.removable = drive.kind == DriveKind::Removable;
+            volume.removable = matches!(
+                media,
+                Media::Stick | Media::Card | Media::External | Media::Disc
+            );
             volume.can_unmount = network;
-            volume.can_eject = false;
+            volume.image = bus == Some(Bus::Image);
+            volume.can_eject = hardware.is_some() && (volume.removable || volume.image);
+            if volume.can_eject {
+                volume.block = Some(format!("{}:", drive.letter));
+                volume.drive = hardware.map(|hardware| hardware.id);
+            }
             volume.media = media;
             volume.read_only = info.as_ref().is_some_and(|v| v.read_only);
             volume.uuid = info.and_then(|v| v.name);

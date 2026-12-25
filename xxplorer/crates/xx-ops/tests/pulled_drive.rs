@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use disk_image::Detach;
 use xx_ops::{Job, JobProgress, Transfer, pending_jobs};
+
+mod disk_image;
 
 const FILES: usize = 10;
 const FILE_SIZE: usize = 6 << 20;
@@ -30,6 +33,7 @@ fn hdiutil(args: &[&str]) -> std::process::Output {
 struct Drive {
     image: PathBuf,
     mount: PathBuf,
+    _detach: Detach,
 }
 
 impl Drive {
@@ -50,6 +54,7 @@ impl Drive {
         ]);
         assert!(made.status.success(), "{made:?}");
         let drive = Self {
+            _detach: Detach::at_the_end(&image),
             image,
             mount: Path::new("/Volumes").join(name),
         };
@@ -76,14 +81,6 @@ impl Drive {
     fn pull(&self) {
         let pulled = hdiutil(&["detach", "-force", "-quiet", self.mount.to_str().unwrap()]);
         assert!(pulled.status.success(), "{pulled:?}");
-    }
-}
-
-impl Drop for Drive {
-    fn drop(&mut self) {
-        if self.mount.is_dir() {
-            hdiutil(&["detach", "-force", "-quiet", self.mount.to_str().unwrap()]);
-        }
     }
 }
 

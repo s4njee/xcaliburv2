@@ -92,6 +92,7 @@ pub mod notifications;
 pub mod open_service;
 #[cfg(target_os = "macos")]
 pub mod openers;
+pub mod owner;
 #[cfg(target_os = "macos")]
 pub mod pictures;
 #[cfg(target_os = "linux")]

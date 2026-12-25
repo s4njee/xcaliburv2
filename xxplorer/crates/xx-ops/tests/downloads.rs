@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use xx_ops::downloads::*;
 
+#[cfg(target_os = "macos")]
+mod disk_image;
+
 const MIB: usize = 1 << 20;
 
 /// What the server does with a request.
@@ -705,6 +708,7 @@ fn a_download_onto_exfat_gets_its_name() {
     ];
     hdiutil(&create, &image);
     let at = mount.to_str().unwrap();
+    let detach = disk_image::Detach::at_the_end(&image);
     hdiutil(
         &["attach", "-quiet", "-nobrowse", "-mountpoint", at],
         &image,
@@ -717,7 +721,7 @@ fn a_download_onto_exfat_gets_its_name() {
         }
         setup.names()
     }));
-    hdiutil(&["detach", "-quiet", "-force"], &mount);
+    drop(detach);
     let names = result.unwrap_or_else(|e| std::panic::resume_unwind(e));
     // The marks of where it came from are in files of their own here.
     let ours = |name: &String| !name.starts_with("._") && name != ".fseventsd";

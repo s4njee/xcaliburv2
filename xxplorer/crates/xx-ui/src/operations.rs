@@ -992,8 +992,10 @@ impl Operations {
             dialog: false,
             state: State::Recoverable {
                 status: format!(
-                    "Interrupted permission change · {} of {} items done",
-                    job.done, job.items
+                    "Interrupted {} change · {} of {} items done",
+                    crate::words::on_windows("attribute", "permission"),
+                    job.done,
+                    job.items
                 ),
                 errors: Vec::new(),
             },
@@ -2393,7 +2395,9 @@ impl CardOperation {
             Self::Archive(_) => "Extracting archive",
             Self::Convert => "Converting",
             Self::Cloud(action) => action.running(),
-            Self::Attributes => "Changing permissions",
+            Self::Attributes => {
+                crate::words::on_windows("Changing attributes", "Changing permissions")
+            }
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
             Self::Flash => "Writing to a drive",

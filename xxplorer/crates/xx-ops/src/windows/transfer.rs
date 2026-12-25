@@ -1617,6 +1617,10 @@ fn folders_above(target: &PinnedDir) -> io::Result<HashSet<(u32, [u8; 8])>> {
     Ok(above)
 }
 
+/// `FILE_ATTRIBUTE_OFFLINE`, `_RECALL_ON_OPEN` and `_RECALL_ON_DATA_ACCESS`: the contents are with
+/// a cloud provider. xxplorer downloads them before it starts a job that reads them.
+const NOT_HERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+
 #[derive(Clone, Copy, Default)]
 struct Tally {
     entries: u64,
@@ -1624,13 +1628,13 @@ struct Tally {
     space: u64,
 }
 
-/// The entry of a listing, which says of some only that they aren't ordinary: links can be
-/// copied, and files that are only online can't.
+/// The entry of a listing, which says of some only that they aren't ordinary. Links can be
+/// copied, and what is online only is refused by [`scan`].
 fn observe(dir: &Dir, name: &OsStr, opaque: bool, shown: &Path) -> anyhow::Result<RenameStamp> {
     if opaque {
         return dir.0.inspect_rename(name).with_context(|| {
             let shown = shown.display();
-            format!("{shown} is an online-only file or a special link, which can't be copied yet")
+            format!("{shown} is a special link or on an archive disk, which can't be copied")
         });
     }
     Ok(RenameStamp {
@@ -1670,6 +1674,11 @@ fn scan(
             .with_context(|| format!("The link {shown} can't be copied"))?;
         return Ok(());
     }
+    ensure!(
+        proof.attributes & NOT_HERE == 0,
+        "{} is online only. Download it first",
+        Path::new(name).display()
+    );
     tally.bytes = tally.bytes.saturating_add(proof.len_of_file());
     if let Some(longest) = limits.longest {
         ensure!(

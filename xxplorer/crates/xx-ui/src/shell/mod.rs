@@ -49,6 +49,7 @@ pub(crate) use list_view::DraggedColumn;
 mod media;
 mod mutations;
 pub(crate) mod network;
+mod owners;
 mod pairs;
 mod parent_row;
 #[cfg_attr(windows, path = "paste_from_windows.rs")]
@@ -446,6 +447,8 @@ pub struct Shell {
     cancel: Arc<AtomicBool>,
     /// Stops the media-metadata job that's running (a new one replaces it).
     media_cancel: Arc<AtomicBool>,
+    /// Counts the times owners were asked for: only the last one's answers count.
+    owners_generation: u64,
     /// Asks how cloud items stand with their provider (MAC-C2).
     cloud: cloud::CloudWatch,
     /// Other apps' progress on items here (MAC-H3).
@@ -672,6 +675,7 @@ impl Shell {
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             media_cancel: Arc::new(AtomicBool::new(false)),
+            owners_generation: 0,
             cloud: Default::default(),
             file_progress: Default::default(),
             git: Default::default(),
@@ -1598,6 +1602,7 @@ impl Shell {
     /// the background, only while a media column is shown or sorted on. Shown items go
     /// first, in display order; results arrive every 100 ms and re-sort a media sort.
     fn load_media(&mut self, cx: &mut Context<Self>) {
+        self.load_owners(cx);
         if !self.wants_media() || self.listing.loading {
             return;
         }
@@ -7461,6 +7466,39 @@ mod tests {
             assert_eq!(dims("small.png"), Some((2, 2)));
             assert_eq!(dims("notes.txt"), None, "text files aren't read");
         });
+    }
+
+    /// WIN-P04, with stand-ins for the names.
+    #[gpui::test]
+    fn owners_load_once_their_column_is_shown(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(path.join(name), b"x").unwrap();
+        }
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(Views(xx_core::ViewStore::default()));
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.run_until_parked();
+        let owners = |visual: &mut gpui::VisualTestContext| -> Vec<Option<Arc<str>>> {
+            visual.read_entity(&shell, |shell, _| {
+                (shell.listing.entries().iter())
+                    .map(|e| e.owner_name.clone())
+                    .collect()
+            })
+        };
+        assert_eq!(owners(visual), [None, None], "not asked for unseen");
+        shell.update(visual, |shell, cx| shell.toggle_column(Column::Owner, cx));
+        visual.run_until_parked();
+        let owner = xx_sys::owner::name(&path.join("a.txt"));
+        assert!(!owner.is_empty());
+        assert_eq!(owners(visual), [Some(owner.clone()), Some(owner)]);
     }
 
     /// DL-04.2: pasted links can be downloaded or kept as text; other text asks nothing.

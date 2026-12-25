@@ -100,6 +100,11 @@ pub struct Entry {
     pub accessed: Option<SystemTime>,
     pub owner: Option<u32>,
     pub group: Option<u32>,
+    /// Windows: the owner's account, asked for in the background while its column is shown. None:
+    /// not asked yet. Empty: Windows didn't say.
+    pub owner_name: Option<Arc<str>>,
+    /// Windows' file attributes; 0 elsewhere.
+    pub attributes: u32,
     /// `st_mode` of the target (of the link itself when dangling); 0 when unknown.
     pub mode: u32,
     pub is_symlink: bool,
@@ -237,6 +242,8 @@ impl Entry {
             accessed: None,
             owner: None,
             group: None,
+            owner_name: None,
+            attributes: 0,
             mode: 0,
             is_symlink: false,
             is_alias: false,
@@ -286,8 +293,12 @@ impl Entry {
         self.mode & S_IFMT == S_IFREG
     }
 
-    /// `ls -l`-style permissions, e.g. `drwxr-xr-x` (design preview pane).
+    /// `ls -l`-style permissions, e.g. `drwxr-xr-x` (design preview pane). Windows has none, and
+    /// shows an item's attributes in their place.
     pub fn permissions(&self) -> String {
+        if cfg!(windows) {
+            return attribute_letters(self.attributes);
+        }
         permissions_as(self.mode, permission_style())
     }
 
@@ -341,6 +352,28 @@ fn permissions_as(mode: u32, style: PermissionStyle) -> String {
     }
 }
 
+/// Windows' attributes by the letters that Explorer and `attrib` use: "RHA" is read-only, hidden
+/// and changed since the last backup.
+pub fn attribute_letters(attributes: u32) -> String {
+    const LETTERS: [(u32, char); 9] = [
+        (0x1, 'R'),
+        (0x2, 'H'),
+        (0x4, 'S'),
+        (0x20, 'A'),
+        (0x800, 'C'),
+        (0x4000, 'E'),
+        (0x400, 'L'),
+        (0x8_0000, 'P'),
+        (0x10_0000, 'U'),
+    ];
+    let set = |(bit, _): &&(u32, char)| attributes & bit != 0;
+    LETTERS
+        .iter()
+        .filter(set)
+        .map(|(_, letter)| letter)
+        .collect()
+}
+
 pub fn format_permissions(mode: u32) -> String {
     let t = match mode & S_IFMT {
         S_IFDIR => 'd',
@@ -382,6 +415,14 @@ impl Entry {
 #[cfg(test)]
 mod readable_tests {
     use super::*;
+
+    #[test]
+    fn attributes_have_their_letters() {
+        assert_eq!(attribute_letters(0x10), "", "a plain folder");
+        assert_eq!(attribute_letters(0x20 | 0x2 | 0x1), "RHA");
+        assert_eq!(attribute_letters(0x410 | 0x4 | 0x2), "HSL");
+        assert_eq!(attribute_letters(0x8_0020 | 0x4800), "ACEP");
+    }
 
     #[test]
     fn sizes_as_finder_writes_them() {
