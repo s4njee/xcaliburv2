@@ -9,6 +9,30 @@ worker that:
 
 You need no server, open port or shared folder there.
 
+This is what each of them has. Everything goes through ssh, and the coordinator starts every connection:
+
+```mermaid
+flowchart LR
+  subgraph main["main, the coordinator"]
+    V["your videos<br>(only read)"]
+    O["output folder"]
+    H["hosts.toml<br>xdis2.toml"]
+    L[("ledger")]
+    S1["scratch folder:<br>finished chunks,<br>audio, subtitles"]
+  end
+  subgraph work["workstation1, a worker"]
+    R["xdis2 and<br>the runtime"]
+    S2["scratch folder:<br>pieces of sources,<br>its own chunks"]
+  end
+  V -->|"pieces"| S2
+  S2 -->|"checked chunks"| S1
+  S1 -->|"joined file"| O
+```
+
+The coordinator has xdis2, the runtime and pieces too, when it encodes itself. With
+[`mux_host`](../reference/xdis2-toml.md#fleet), another machine collects the chunks and joins them. When a worker is
+lost, its unfinished chunks go to the others. The [paths of all this](../reference/files.md) are in the reference.
+
 ## Add the first machines
 
 On the coordinator, with the [runtime](../install.md#2-install-the-runtime) in place:

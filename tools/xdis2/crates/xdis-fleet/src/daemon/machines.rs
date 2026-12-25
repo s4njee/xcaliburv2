@@ -124,6 +124,18 @@ impl Coordinator {
                 ));
             }
         }
+        for host in self.order.iter().map(|&index| &self.hosts[index]) {
+            for (key, meant) in &host.target.unknown {
+                let meant = meant.map_or_else(
+                    || "check its spelling".to_owned(),
+                    |meant| format!("is it `{meant}`?"),
+                );
+                notes.push(format!(
+                    "hosts.toml: `{key}` in [host.xdis] of {} means nothing to xdis2; {meant}",
+                    host.target.defaults.name
+                ));
+            }
+        }
         notes.extend(self.missing_readings());
         let others = self.other_builds();
         if !others.is_empty() {
