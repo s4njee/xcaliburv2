@@ -78,6 +78,20 @@ jobs:
           icacls $folder /grant 'xxshare:(OI)(CI)F' | Out-Host
           New-SmbShare -Name xxprivate -Path $folder -FullAccess "$env:COMPUTERNAME\xxshare" | Out-Host
           $env:XXPLORER_TEST_SMB_USER = "smb://127.0.0.1/xxprivate;xxshare;$password"
+          $n = $env:COMPUTERNAME
+          klist sessions | Select-Object -First 5 | Out-Host
+          foreach ($target in '127.0.0.1', 'localhost', $n) {
+            foreach ($user in 'xxshare', "$target\xxshare", "$n\xxshare", ".\xxshare") {
+              cmdkey "/add:$target" "/user:$user" "/pass:$password" | Out-Null
+              $added = $LASTEXITCODE
+              Restart-Service LanmanWorkstation -Force
+              Start-Sleep 2
+              $list = cmd /c "dir \\$target\xxprivate 2>&1" | Select-Object -Last 1
+              $who = (Get-SmbConnection -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ServerName)/$($_.ShareName) as $($_.Credential)" }) -join ', '
+              echo "TRY $target | $user | add $added | $list | $who"
+              cmdkey "/delete:$target" | Out-Null
+            }
+          }
           cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
           $failed += $LASTEXITCODE
           exit $failed
