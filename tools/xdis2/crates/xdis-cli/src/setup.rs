@@ -82,7 +82,7 @@ pub(crate) fn run(env: &Env, args: &Args) -> Result<i32> {
     if version.is_err() || !crate::runtime::default_path(&env.config.tools).is_dir() {
         bail!(
             "the encoding tools are missing on this machine: `xdis2 runtime build` packs those of \
-             ~/.local/share/xdis-war, and nothing downloads them yet (QUICKSTART.md, step 3)"
+             ~/.local/share/xdis-war, and nothing downloads them yet (docs/install.md, step 2)"
         );
     }
 

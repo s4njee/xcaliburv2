@@ -2,6 +2,8 @@
 
 mod fleet;
 mod model;
+#[cfg(test)]
+mod picture;
 mod render;
 #[cfg(test)]
 mod tests;

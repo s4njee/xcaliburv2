@@ -1,5 +1,5 @@
 //! What a title asks for: video, audio and subtitle settings, and the output name template. The
-//! defaults are legacy xdis's (`video/mod.rs`), which the Vietnam War encode runs with.
+//! defaults are legacy xdis's (`video/mod.rs`), which a documentary's encode runs with.
 
 use serde::{Deserialize, Serialize};
 

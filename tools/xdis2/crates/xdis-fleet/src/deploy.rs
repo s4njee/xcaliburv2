@@ -33,7 +33,7 @@ pub struct Resources {
     pub memory_mib: u64,
     /// Free MiB and path of each filesystem that the user may write to, with the home folder's
     /// first.
-    pub disks: Vec<(u64, String)>,
+    pub disks: Vec<(Option<u64>, String)>,
 }
 
 pub struct Installed {
@@ -89,10 +89,9 @@ impl Resources {
                 Some(("threads", n)) => found.threads = n.trim().parse().unwrap_or(0),
                 Some(("memory", n)) => found.memory_mib = n.trim().parse().unwrap_or(0),
                 Some(("disk", rest)) => {
-                    if let Some((free, path)) = rest.split_once(' ')
-                        && let Ok(free) = free.parse()
-                    {
-                        found.disks.push((free, path.to_owned()));
+                    // The first is the home folder, also when its free space is not known.
+                    if let Some((free, path)) = rest.split_once(' ') {
+                        found.disks.push((free.parse().ok(), path.to_owned()));
                     }
                 }
                 _ => {}

@@ -723,8 +723,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::settings::Subtitles;
 
-    /// The shape of a Vietnam War episode: 1080i AVC, DTS-HD 5.1, two PGS tracks.
-    pub(crate) fn vietnam() -> Probe {
+    /// The shape of an episode of a documentary: 1080i AVC, DTS-HD 5.1, two PGS tracks.
+    pub(crate) fn interlaced() -> Probe {
         Probe::parse(
             br#"{"streams":[
  {"index":0,"codec_type":"video","codec_name":"h264","avg_frame_rate":"30000/1001","field_order":"tt",
@@ -739,7 +739,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn ken_burns() -> Settings {
+    fn text_subtitles() -> Settings {
         let mut s = Settings::default();
         s.audio.tracks = Some(vec![0]);
         s.subtitles = Subtitles {
@@ -751,7 +751,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_interlaced_episode_gets_qtgmc_and_100_second_chunks() {
-        let d = decide(&vietnam(), 156_048, &ken_burns()).unwrap();
+        let d = decide(&interlaced(), 156_048, &text_subtitles()).unwrap();
         assert!(d.qtgmc);
         assert_eq!(
             d.rate,
@@ -797,10 +797,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// House M.D.: text subtitles win over bitmap ones, and the disc's codec names go.
+    /// A drama: text subtitles win over bitmap ones, and the disc's codec names go.
     #[test]
     fn clean_names_and_text_subtitles_as_the_house_runner() {
-        let house = |subtitles: &str| {
+        let drama = |subtitles: &str| {
             Probe::parse(
                 format!(
                     r#"{{"streams":[
@@ -815,14 +815,14 @@ pub(crate) mod tests {
             )
             .unwrap()
         };
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.audio.tracks = None;
         s.track_names = TrackNames::Clean;
         s.subtitles.prefer_text = true;
         s.video.pixel_format = Some(crate::settings::PixelFormat::Yuv420p10le);
         let pgs = r#"{"index":3,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"eng","title":"SDH"}},
  {"index":4,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"spa"}}"#;
-        let d = decide(&house(pgs), 1000, &s).unwrap();
+        let d = decide(&drama(pgs), 1000, &s).unwrap();
         assert_eq!((d.pix_fmt.as_str(), d.qtgmc), ("yuv420p10le", false));
         let names: Vec<_> = d
             .audio
@@ -856,7 +856,7 @@ pub(crate) mod tests {
         let mixed = format!(
             r#"{pgs},{{"index":5,"codec_type":"subtitle","codec_name":"subrip","tags":{{"language":"ara"}}}}"#
         );
-        let d = decide(&house(&mixed), 1000, &s).unwrap();
+        let d = decide(&drama(&mixed), 1000, &s).unwrap();
         assert_eq!(d.subtitles.len(), 1);
         assert_eq!(
             (d.subtitles[0].ordinal, &d.subtitles[0].action),
@@ -866,48 +866,51 @@ pub(crate) mod tests {
 
     #[test]
     fn refusals_say_why() {
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[0].field_order = Some("progressive".into());
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.deinterlace = Deinterlace::Qtgmc;
         assert!(matches!(decide(&p, 10, &s), Err(Refusal::FieldOrder(_))));
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.deinterlace = Deinterlace::None;
         assert!(matches!(
-            decide(&vietnam(), 10, &s),
+            decide(&interlaced(), 10, &s),
             Err(Refusal::Interlaced(_))
         ));
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[0].color_transfer = Some("smpte2084".into());
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.deinterlace = Deinterlace::None;
         p.streams[0].field_order = Some("progressive".into());
         assert_eq!(
             decide(&p, 10, &s).unwrap_err().to_string(),
             "HDR (smpte2084) needs 10-bit output, not yuv420p"
         );
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[4].tags.clear();
-        assert_eq!(decide(&p, 10, &ken_burns()), Err(Refusal::NoLanguage(1)));
-        let mut s = ken_burns();
+        assert_eq!(
+            decide(&p, 10, &text_subtitles()),
+            Err(Refusal::NoLanguage(1))
+        );
+        let mut s = text_subtitles();
         s.audio.tracks = Some(vec![5]);
         assert!(
-            decide(&vietnam(), 10, &s)
+            decide(&interlaced(), 10, &s)
                 .unwrap_err()
                 .to_string()
                 .contains("audio track 5 does not exist")
         );
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[0].start_time = Some("1.5".into());
         assert!(matches!(
-            decide(&p, 10, &ken_burns()),
+            decide(&p, 10, &text_subtitles()),
             Err(Refusal::Start(_))
         ));
     }
 
-    /// A Stranger Things UHD remux: HEVC with Dolby Vision 7.6 and an HDR10 base layer, whose
+    /// A UHD remux: HEVC with Dolby Vision 7.6 and an HDR10 base layer, whose
     /// mastering display and light levels are in its pictures only.
-    fn stranger_things(config: &str) -> Probe {
+    fn dolby_vision(config: &str) -> Probe {
         Probe::parse(
             format!(
                 r#"{{"streams":[
@@ -936,7 +939,7 @@ pub(crate) mod tests {
     fn hdr10_keeps_its_metadata_and_says_what_dolby_vision_loses() {
         let mut s = Settings::default();
         s.subtitles.mode = SubtitleMode::None;
-        let d = decide(&stranger_things(PROFILE_7), 1000, &s).unwrap();
+        let d = decide(&dolby_vision(PROFILE_7), 1000, &s).unwrap();
         let hdr = d.hdr.as_ref().unwrap();
         assert_eq!((hdr.name(), d.pix_fmt.as_str()), ("HDR10", "yuv420p10le"));
         assert_eq!(
@@ -970,7 +973,7 @@ pub(crate) mod tests {
                 "\"dv_bl_signal_compatibility_id\":0",
             );
         assert_eq!(
-            decide(&stranger_things(&p5), 1000, &s),
+            decide(&dolby_vision(&p5), 1000, &s),
             Err(Refusal::DolbyVision("profile 5.0".into()))
         );
 
@@ -978,14 +981,14 @@ pub(crate) mod tests {
         let mut eight = s.clone();
         eight.video.pixel_format = Some(crate::settings::PixelFormat::Yuv420p);
         assert!(matches!(
-            decide(&stranger_things(PROFILE_7), 1000, &eight),
+            decide(&dolby_vision(PROFILE_7), 1000, &eight),
             Err(Refusal::HdrDepth(..))
         ));
     }
 
     #[test]
     fn hlg_and_unknown_light_levels() {
-        let mut p = stranger_things(PROFILE_7);
+        let mut p = dolby_vision(PROFILE_7);
         p.streams[0].side_data_list.clear();
         p.streams[0].color_transfer = Some("arib-std-b67".into());
         p.frames[0]
@@ -1006,13 +1009,16 @@ pub(crate) mod tests {
         assert_eq!((hdr.name(), hdr.mastering, hdr.light), ("HLG", None, None));
         assert_eq!(d.dropped, ["HDR10+ dynamic metadata"]);
         // SDR has no HDR record.
-        assert_eq!(decide(&vietnam(), 10, &ken_burns()).unwrap().hdr, None);
+        assert_eq!(
+            decide(&interlaced(), 10, &text_subtitles()).unwrap().hdr,
+            None
+        );
     }
 
     #[test]
     fn results_are_checked_to_the_rounding_of_av1() {
         let d = decide(
-            &stranger_things(PROFILE_7),
+            &dolby_vision(PROFILE_7),
             1000,
             &Settings {
                 subtitles: Subtitles {
@@ -1051,12 +1057,12 @@ pub(crate) mod tests {
 
     #[test]
     fn files_schedule_is_one_chunk_and_copy_keeps_tracks() {
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.schedule = Schedule::Files;
         s.audio.mode = AudioMode::Copy;
         s.audio.tracks = None;
         s.subtitles.mode = SubtitleMode::Copy;
-        let d = decide(&vietnam(), 1000, &s).unwrap();
+        let d = decide(&interlaced(), 1000, &s).unwrap();
         assert_eq!(
             d.chunks,
             vec![Chunk {

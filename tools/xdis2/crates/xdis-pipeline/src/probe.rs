@@ -388,7 +388,7 @@ mod tests {
     fn missing_presentation_times_need_an_exact_decode_grid() {
         let rate = Rate::new(24000, 1001).unwrap();
         let ms = Rate::new(1, 1000).unwrap();
-        // As House S06E12: Matroska milliseconds, with over half of the PTS missing.
+        // As one real source: Matroska milliseconds, with over half of the PTS missing.
         let good: Vec<_> = (0..5000_i64)
             .map(|i| {
                 let t = (i * 1_001_000 + 12_000) / 24_000;

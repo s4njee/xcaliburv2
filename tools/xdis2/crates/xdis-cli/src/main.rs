@@ -17,6 +17,8 @@ mod machines;
 mod migrate;
 mod monitor;
 mod names;
+#[cfg(test)]
+mod pages;
 mod piece;
 mod queue;
 mod readers;
