@@ -348,7 +348,10 @@ pub fn access(repository: &Repository) -> Access {
         password,
         identity: repository.identity.as_ref().map(PathBuf::from),
         cache: repository.cache_dir.as_ref().map(PathBuf::from),
-        limit_upload: repository.limit_upload,
+        limits: xb_core::repository::Limits {
+            upload: repository.limit_upload,
+            download: repository.limit_download,
+        },
         // Another computer can be at work there.
         retry_lock: std::time::Duration::from_secs(600),
         ..Access::default()

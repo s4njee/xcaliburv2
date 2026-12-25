@@ -307,6 +307,9 @@ raw-window-handle = { version = "0.6" }
 rand = { version = "0.10" }
 rayon = { version = "1.12" }
 regex = { version = "1.12.2" }
+reqsign-azure-storage = { version = "4", default-features = false }
+reqsign-command-execute-tokio = { version = "4" }
+reqsign-file-read-tokio = { version = "4" }
 resvg = { version = "0.46", default-features = false }
 ring = { version = "=0.17.14" }
 rpassword = { version = "7.5.5" }

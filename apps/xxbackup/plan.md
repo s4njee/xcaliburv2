@@ -1711,6 +1711,17 @@ request-count accounting.
 **Done when:** a restore from a cold-tier repository issues thaw requests only for needed parts and
 reports the expected wait.
 
+**Status report · 2026-12-25 · Implemented and verified on macOS arm64**
+
+- `?class=NAME` holds for the content of parts only ([docs/storage.md](docs/storage.md)). `restore` looks at the parts it
+  needs, says how many are cold and how long they take, and asks for them only with `--thaw bulk|standard|expedited`.
+  It asks once, waits, and can be run again.
+- `--limit-download`, and `--requests` for the number of requests and bytes. OpenDAL has timeouts and retries (STO-2).
+- `cargo test -p xb-core --test restore` restores one file and sees one request for the only part it needs.
+  `cargo test -p xb-store --test cold` checks the requests to S3 with a small imitation, and
+  `scripts/test-cloud.sh azure` those to Azure with Azurite.
+- **Open:** no run on AWS or Azure. `check --read-data`, `dump`, `mount` and `replicate` cannot ask for parts.
+
 **STO-9 — Tape export** · M5 · M · FMT-8
 `export --standalone --to-tape /dev/nst0` using xc's Linux tape support, with a label and a
 catalog entry; restore from tape with stock `tar`.
@@ -2552,6 +2563,7 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | SEC-7: a rotation deletes the wrappers of the old identity, as `key remove` does, and wraps the old identity for the new one. No objects of a new kind, so format v1 stays, with a note in its specification. |
 | 2026-12-25 | BAK-10: recipes store logical dumps, uncompressed so that they deduplicate, below `/xxbackup-apps`. A failed recipe prevents the whole snapshot, because one without its database looks complete. |
 | 2026-12-25 | STO-6: storage without a condition for writes is allowed. A look comes first, and only `config.json` has a name that two computers could choose. |
+| 2026-12-25 | STO-8: the class is part of the address and not of the config, so no format changes. Asking for cold parts costs money, so it needs `--thaw`. |
 | 2026-12-25 | STO-7: rclone serves WebDAV and not restic's protocol, which has fixed names for objects. |
 | 2026-12-25 | RES-6: links lead from hosts, tags and versions to one tree for each snapshot, so a file has one inode. `mount` is in every build, since fuser needs no C library. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |

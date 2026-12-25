@@ -22,6 +22,8 @@ _xxbackup() {
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -58,6 +60,8 @@ compliance\:"Nobody can delete, not even the owner of the account"))' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -101,6 +105,7 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '(--files-from --files-from-raw --stdin-from-command)--stdin[Back up standard input as one file]' \
 '(--files-from --files-from-raw)--stdin-from-command[Run the command after -- and back up its output. If it fails there is no snapshot]' \
 '--exclude-caches[Leave out what is in directories with a valid CACHEDIR.TAG]' \
@@ -111,6 +116,7 @@ _arguments "${_arguments_options[@]}" : \
 '--standalone[Store every file whole and new, so that tar alone unpacks each part. Takes the full space]' \
 '-n[Show what a backup would do and store nothing]' \
 '--dry-run[Show what a backup would do and store nothing]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -137,8 +143,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-c[Show one short line per snapshot]' \
 '--compact[Show one short line per snapshot]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -163,10 +171,12 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-R[Also list what is in the directories below]' \
 '--recursive[Also list what is in the directories below]' \
 '-l[Show mode, owner, size and time]' \
 '--long[Show mode, owner, size and time]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -199,8 +209,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-i[Match patterns without regard to case]' \
 '--ignore-case[Match patterns without regard to case]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -225,7 +237,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--metadata[Also list what has only another time, owner, mode or attribute]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -252,8 +266,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--allow-other[Let other users in, each as far as the modes of the files allow]' \
 '--no-lock[Do not lock the repository, for one that cannot be written to. Prune can then take files away]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -282,7 +298,9 @@ zip\:"Needs room for the files in the directory for temporary files"
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -307,6 +325,10 @@ if-changed\:"Replace files whose size or time differs, also to complete a restor
 if-newer\:"Replace files that are older than in the snapshot"
 always\:""))' \
 '--threads=[Threads that write files \[default\: one per processor\]]:N:_default' \
+'(-n --dry-run)--thaw=[Ask for what is in cold storage, such as Glacier, and wait for it. The storage service charges for this]:SPEED:((bulk\:"Within 12 hours, or 48 for Deep Archive. The cheapest"
+standard\:"Within 5 hours, 12 for Deep Archive or 15 for Azure"
+expedited\:"Within minutes, or an hour for Azure. Deep Archive does not have it"))' \
+'--thaw-days=[How many days S3 keeps what --thaw brought back]:N:_default' \
 '*--host=[Only snapshots of this host]:NAME:_default' \
 '*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
 '*--path=[Only snapshots of this path]:PATH:_files' \
@@ -319,12 +341,14 @@ always\:""))' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--delete[Remove what the snapshot does not have from the restored directories]' \
 '--verify[Read each restored file again and compare its digest]' \
 '--numeric-ids[As root, use the numbers of owners and not their names]' \
 '-n[Show what a restore would do and write nothing]' \
 '--dry-run[Show what a restore would do and write nothing]' \
 '--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -355,8 +379,10 @@ off\:""))' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--standalone[Store every file whole, so that tar alone unpacks each part. This is always so]' \
 '--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -377,7 +403,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -404,7 +432,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -424,7 +454,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -445,7 +477,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -465,7 +499,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -500,9 +536,11 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-n[Show how much would go from each snapshot]' \
 '--dry-run[Show how much would go from each snapshot]' \
 '--forget[Forget the snapshots that were replaced. Without this they stay]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -533,7 +571,9 @@ off\:""))' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -555,9 +595,11 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-n[Show what would be copied]' \
 '--dry-run[Show what would be copied]' \
 '--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -582,6 +624,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -603,9 +647,11 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--read-data[Also read and verify the content of all parts]' \
 '--storage[Only compare the stored parts with their public checksums. Needs no password]' \
 '--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -634,8 +680,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '(--files --size)--full[Restore the whole snapshot, and not only some files]' \
 '--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -682,10 +730,12 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '()--unsafe-allow-remove-all[Forget all snapshots that --host, --tag, --path or the times select]' \
 '-n[Show what would be forgotten and why the others stay]' \
 '--dry-run[Show what would be forgotten and why the others stay]' \
 '(-n --dry-run)--prune[Run prune afterwards]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -707,8 +757,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-n[Show what would be done]' \
 '--dry-run[Show what would be done]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -727,6 +779,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -753,8 +807,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-n[Show what would be done]' \
 '--dry-run[Show what would be done]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -774,10 +830,12 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-n[Show what would be done, and which files are lost]' \
 '--dry-run[Show what would be done, and which files are lost]' \
 '--read-data[Read all parts in full, to also find data that has changed]' \
 '--forget[Forget the damaged snapshots. Without this they stay]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -800,6 +858,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -826,6 +886,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -846,6 +908,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -864,6 +928,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -884,6 +950,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -905,8 +973,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--rewrite[Also encrypt all that is stored already for the new key, as \`key rewrite\` does]' \
 '--remove-others[Remove all other keys. Their owners cannot open the repository any more]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -926,8 +996,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '-n[Only say how much it is]' \
 '--dry-run[Only say how much it is]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -946,6 +1018,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -965,6 +1039,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -990,8 +1066,10 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--append-only[Delete nothing, and let no snapshot be forgotten]' \
 '(--append-only --quota)--read-only[Change nothing. Clients need --no-lock]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1010,6 +1088,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1037,7 +1117,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--object-lock[Allow what a repository with --object-lock needs]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1070,6 +1152,8 @@ snapshot\:"Also shows how the repository grew"))' \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1089,7 +1173,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1116,6 +1202,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1134,6 +1222,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1152,6 +1242,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1171,6 +1263,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1190,7 +1284,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--follow[Show what the backup does until it ends]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1211,6 +1307,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1229,7 +1327,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--follow[Show what the backups do until they end]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1249,7 +1349,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--follow[Show what the drills do until they end]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1269,6 +1371,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1288,6 +1392,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1307,6 +1413,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1326,6 +1434,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1345,6 +1455,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1368,7 +1480,9 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--remove-all[Remove every lock. Safe only when nothing else uses the repository]' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
@@ -1388,6 +1502,8 @@ _arguments "${_arguments_options[@]}" : \
 '--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \

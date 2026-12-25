@@ -31,5 +31,40 @@ service keep them. A backup by the daemon needs them in the environment of `xxba
   new password, and ends it after the command. `XXB_RCLONE` names another program. The remote has to be able to
   move or copy files.
 
+## Storage classes and cold storage
+
+`?class=NAME` puts the content of parts, which is nearly all of a repository, in another storage class. Indexes,
+snapshots and keys stay in the usual one, so `backup`, `snapshots`, `ls`, `find` and `diff` work as before. It holds
+for new parts. Give the same address each time, for example `s3://bucket/laptop?class=DEEP_ARCHIVE`.
+
+| Storage | Classes that can be read at once | Classes that need `restore --thaw` |
+|---|---|---|
+| S3 | `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER_IR` | `GLACIER`, `DEEP_ARCHIVE` |
+| Azure | `Cool`, `Cold` | `Archive` |
+| Google Cloud | `NEARLINE`, `COLDLINE`, `ARCHIVE` | |
+
+| `--thaw` | `GLACIER` | `DEEP_ARCHIVE` | Azure `Archive` |
+|---|---|---|---|
+| `bulk` | 12 hours | 48 hours | 15 hours |
+| `standard` | 5 hours | 12 hours | 15 hours |
+| `expedited` | 5 minutes | | an hour |
+
+- **Restore:** if it needs parts in cold storage, `restore` stops before it writes anything and says how many and how
+  long they take. With `--thaw bulk` it asks for these parts only, waits and goes on. You can end it meanwhile and run
+  it again later: it does not ask twice. S3 keeps the copies for `--thaw-days` days. On Azure the parts move to `Hot`
+  and stay there.
+- **Costs:** the service charges for requests, for what comes back and often for a minimum time, such as 180 days for
+  `DEEP_ARCHIVE`, also for parts that prune deletes earlier. Look at its prices first. `--requests` says at the end how
+  many requests a command made.
+- **Prune** deletes parts in cold storage that nothing uses, but does not pack them again.
+- **`check --read-data`, `dump`, `mount` and copies to another repository** need the content and fail if it is in cold
+  storage. Restore what you need, or bring the parts back with the tools of the service.
+- **Lifecycle rules** of the bucket that move parts later work too. Let them match only names below `parts/` that have
+  `.tar` in them, or move nothing but `parts/`, since a command cannot wait for an index.
+- **Rights:** `--thaw` needs `s3:RestoreObject`. Of the policies that xxbackup prints, only that for maintenance has it.
+
+`--limit-upload` and `--limit-download` set a rate for the whole command.
+
 `scripts/test-cloud.sh` runs the tests for Azure, Google Cloud, Swift, WebDAV and rclone against servers on this
-computer, and `scripts/test-s3.sh` those for S3. B2 has no such server, so `b2://` was never tested with a real one.
+computer, and `scripts/test-s3.sh` those for S3. The part about cold storage ran against Azurite and against a small
+imitation of S3 in a test, never against AWS. B2 has no such server, so `b2://` was never tested with a real one.

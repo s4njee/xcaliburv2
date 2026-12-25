@@ -9,13 +9,15 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 use xb_core::backup::Source;
 use xb_core::dedup::MemoryIndex;
 use xb_core::job::{Event, Reporter, Result};
 use xb_core::restore::{Counters, Overwrite, RestoreOptions, restore, restore_entries};
 use xb_format::RepositoryIdentity;
 use xb_format::snapshot::{
-    ByteName, Compression, Config, Entry, EntryType, Object, Repository, Snapshot, Store,
+    Archive, ByteName, Cold, Compression, Config, Entry, EntryType, Object, Repository, Snapshot,
+    Speed, Store, Thaw,
 };
 use xb_store::LocalStore;
 
@@ -707,4 +709,97 @@ fn one_file_needs_few_objects() {
     let read = repo.store().1.lock().unwrap();
     assert_eq!(read.len(), 3, "{read:?}");
     assert!(read.iter().any(|key| key.contains("manifest")), "{read:?}");
+}
+
+/// STO-8: a store whose parts are cold until some looks after somebody asked.
+struct Chilled {
+    store: LocalStore,
+    /// The parts that were asked for, and the looks left until they are there.
+    asked: Mutex<BTreeMap<String, u32>>,
+}
+
+impl Store for Chilled {
+    fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
+        if self.cold(key)?.is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.store.open(key)
+    }
+    fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
+        self.store.put_once(key, data)
+    }
+    fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.store.snapshot_names()
+    }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.store.checkpoint_names()
+    }
+    fn may_be_cold(&self) -> bool {
+        true
+    }
+    fn cold(&self, key: &str) -> io::Result<Option<Cold>> {
+        if !key.contains(".tar") {
+            return Ok(None);
+        }
+        let mut all = self.asked.lock().unwrap();
+        let looks = all.get_mut(key);
+        let asked = looks.is_some();
+        if let Some(looks) = looks {
+            if *looks == 0 {
+                return Ok(None);
+            }
+            *looks -= 1;
+        }
+        let archive = Archive::Deep;
+        Ok(Some(Cold { archive, asked }))
+    }
+    fn thaw(&self, key: &str, _: Thaw) -> io::Result<()> {
+        let before = self.asked.lock().unwrap().insert(key.to_owned(), 2);
+        assert_eq!(before, None, "{key} was asked for twice");
+        Ok(())
+    }
+}
+
+#[test]
+fn a_restore_asks_only_for_the_cold_parts_that_it_needs() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    for n in 0..40 {
+        fs::write(src.join(format!("f{n}")), noise(n, 1_000_000)).unwrap();
+    }
+    fs::create_dir(temp.path().join("repo")).unwrap();
+    let store = Chilled {
+        store: LocalStore::open(temp.path().join("repo")).unwrap(),
+        asked: Mutex::default(),
+    };
+    let repo = Repository::init(store, small_chunks()).unwrap();
+    let ran = run(&repo, &src, &mut MemoryIndex::default(), None);
+    assert!(ran.snapshot.parts.len() > 2);
+    let asked = || repo.store().asked.lock().unwrap().len();
+
+    let target = temp.path().join("out");
+    let with = |thaw| RestoreOptions {
+        path: Some(PathBuf::from("f7").into()),
+        thaw,
+        thaw_every: Some(Duration::from_millis(1)),
+        ..RestoreOptions::default()
+    };
+    let try_with = |thaw| {
+        let mut log = Log::default();
+        restore(&repo, &ran.snapshot, &target, &with(thaw), &mut log).map(|_| log)
+    };
+    // Without a word about it nothing is asked for, and nothing is written.
+    let error = try_with(None).err().unwrap().to_string();
+    assert!(error.contains("1 of the 1 parts"), "{error}");
+    assert!(error.contains("up to 48 hours"), "{error}");
+    let speed = |speed| Some(Thaw { speed, days: 1 });
+    let error = try_with(speed(Speed::Expedited)).err().unwrap();
+    assert!(error.to_string().contains("no expedited"), "{error}");
+    assert_eq!(asked(), 0);
+    assert!(!target.join("f7").exists());
+
+    try_with(speed(Speed::Standard)).unwrap();
+    assert_eq!(fs::read(target.join("f7")).unwrap(), noise(7, 1_000_000));
+    assert_eq!(asked(), 1);
 }

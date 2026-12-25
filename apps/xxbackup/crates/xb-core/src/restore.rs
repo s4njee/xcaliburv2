@@ -10,12 +10,13 @@
 use crate::attributes;
 use crate::job::{self, EntryOutcome, Error, Event, Phase, Reporter, Result};
 use crate::select::Patterns;
+use crate::thaw;
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, MetadataExt};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Seek};
 use std::iter::Peekable;
@@ -27,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use xb_format::PartReader;
 use xb_format::snapshot::{
-    ByteName, Entry, EntryType, Location, Object, PartRef, Repository, Snapshot, Store,
+    ByteName, Entry, EntryType, Location, Object, PartRef, Repository, Snapshot, Store, Thaw,
 };
 use xb_format::sort::{KeyValue, Rows, Sorted, Sorter};
 use xc_core::diagnostics;
@@ -85,6 +86,12 @@ pub struct RestoreOptions {
     /// The files go away again, so none gets a setuid bit.
     #[serde(skip)]
     pub scratch: bool,
+    /// Ask for what is in cold storage, and wait for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thaw: Option<Thaw>,
+    /// How often to look whether it is there.
+    #[serde(skip)]
+    pub thaw_every: Option<Duration>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -417,6 +424,8 @@ struct Files {
     parts: HashMap<String, u32>,
     count: u64,
     wanted: Vec<[u8; 32]>,
+    /// Parts with whole files.
+    needed: BTreeSet<u32>,
 }
 
 const CHUNKED: u8 = 0;
@@ -430,6 +439,7 @@ impl Files {
             parts: parts.zip(0..).collect(),
             count: 0,
             wanted: Vec::new(),
+            needed: BTreeSet::new(),
         }
     }
 
@@ -441,6 +451,7 @@ impl Files {
                 let part = self.parts.get(part).ok_or_else(|| {
                     Error::corrupt(format!("the snapshot does not list the part {part}"))
                 })?;
+                self.needed.insert(*part);
                 (WHOLE, u64::from(*part))
             }
             Location::Chunks { chunks } => {
@@ -1204,6 +1215,22 @@ pub(crate) fn restore_from<S: Store + Sync>(
         return Ok(progress.counters);
     }
 
+    // Before anything is written, since it can take days.
+    let chunks = chunk_places(repo, snapshot, std::mem::take(&mut files.wanted))?;
+    files.needed.extend(chunks.iter().map(|at| at.part));
+    let needed: Vec<_> = files
+        .needed
+        .iter()
+        .map(|part| &snapshot.parts[*part as usize])
+        .collect();
+    thaw::ready(
+        repo,
+        &needed,
+        options.thaw,
+        options.thaw_every,
+        progress.reporter,
+    )?;
+
     progress.reporter.report(Event::Phase(Phase::Extracting))?;
     let policy = policy(options);
     let mut main = Restorer::new(target, policy)?;
@@ -1238,7 +1265,7 @@ pub(crate) fn restore_from<S: Store + Sync>(
             content: Content {
                 repo,
                 parts: &snapshot.parts,
-                chunks: chunk_places(repo, snapshot, files.wanted)?,
+                chunks,
             },
             target,
             policy,

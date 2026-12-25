@@ -1,23 +1,26 @@
 //! Repository storage backends for xxbackup.
 
 mod cloud;
+mod cold;
 mod key;
 mod limit;
 mod local;
 mod object_lock;
 mod rclone;
 mod remote;
+mod requests;
 pub mod serve;
 mod sftp;
 mod ssh;
 mod window;
 
-pub use limit::Limited;
+pub use limit::{Limited, Limits};
 pub use local::LocalStore;
 pub use remote::RemoteStore;
+pub use requests::{Requests, requests};
 pub use serve::ServeStore;
 pub use sftp::SftpStore;
-pub use xb_format::snapshot::{Object, ObjectLock, Store};
+pub use xb_format::snapshot::{Cold, Object, ObjectLock, Store, Thaw};
 
 use std::io::{self, ErrorKind, Read, SeekFrom};
 use std::ops::Range;

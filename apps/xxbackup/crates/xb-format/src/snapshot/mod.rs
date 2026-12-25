@@ -2,11 +2,13 @@
 //! The manifest is Zstandard-compressed independently of the part settings.
 
 mod checkpoint;
+mod cold;
 mod manifest;
 mod publication;
 mod restore_kit;
 
 pub use checkpoint::{Checkpoint, CheckpointId};
+pub use cold::{Archive, Cold, Speed, Thaw};
 pub use manifest::{
     Acl, ByteName, Device, Entries, Entry, EntryList, EntryType, Extent, Location, Stats,
     VerificationAlias, Xattr,

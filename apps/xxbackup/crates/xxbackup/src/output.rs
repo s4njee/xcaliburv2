@@ -544,6 +544,25 @@ fn repaired(report: &repair::Report) -> String {
     text
 }
 
+/// What storage services got from this process.
+pub fn requests(json: bool) {
+    let all = xb_core::requests();
+    if json {
+        let all = serde_json::json!({"requests": {"writes": all.writes, "reads": all.reads,
+            "deletions": all.deletions, "sent": all.sent, "received": all.received}});
+        eprintln!("{all}");
+        return;
+    }
+    eprintln!(
+        "Requests: {} that write or list, {} that read, {}. Sent {}, received {}",
+        all.writes,
+        all.reads,
+        count(all.deletions, "deletion"),
+        size(all.sent),
+        size(all.received),
+    );
+}
+
 fn pruned(report: &Report) -> String {
     let (delete, pack) = if report.dry_run {
         ("Would delete", "Would pack again")
@@ -675,6 +694,17 @@ impl<'a> Events<'a> {
             Event::EntryStarted { path, .. } if verbose > 1 => {
                 self.clear();
                 writeln!(io::stdout(), "Processing {:?}", path.0)?;
+            }
+            Event::Thawing(report) => {
+                self.clear();
+                writeln!(
+                    io::stdout(),
+                    "Waiting for {}, {}, from cold storage, up to {}. Ctrl-C ends the waiting only. \
+                     The same command goes on with it",
+                    count(report.parts, "part"),
+                    size(report.bytes),
+                    xb_core::thaw::time(report.minutes),
+                )?;
             }
             Event::Pruned(report) => {
                 self.clear();

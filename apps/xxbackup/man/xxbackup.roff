@@ -109,3 +109,12 @@ ls /mnt/backups/latest/home/me
 diff /mnt/backups/versions/home/me/notes.txt/*
 umount /mnt/backups
 .fi
+.PP
+Keep the content in the cheapest storage of S3. A restore has to ask for it and to wait, which
+the service charges for.
+.PP
+.nf
+export XXB_REPO='s3://bucket/laptop?class=DEEP_ARCHIVE'
+xxbackup backup ~/pictures
+xxbackup restore latest:home/me/pictures \-\-target /tmp/back \-\-thaw bulk
+.fi

@@ -1,11 +1,15 @@
 //! Object storage over the network, through OpenDAL.
 
-use crate::cloud::{self, Publish};
+use crate::cloud::{self, Cloud, Publish};
+use crate::cold::{self, Azure};
 use crate::key::PENDING_PREFIX;
 use crate::object_lock::{self, Credentials, Locking};
 use crate::rclone::{self, Rclone};
+use crate::requests;
 use crate::window::{CountAndHash, WHOLE, Window, holds, read_chunk};
-use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store, key, random_name};
+use crate::{
+    Backend, Capabilities, Cold, Object, ObjectLock, ObjectStat, Store, Thaw, key, random_name,
+};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use opendal::layers::{RetryEvent, RetryLayer, TimeoutLayer};
 use opendal::{Buffer, HttpTransporter, OperationContext, Operator, services};
@@ -24,6 +28,8 @@ const CHUNK: usize = 8 << 20;
 const CONCURRENT: usize = 2;
 const RETRIES: usize = 8;
 /// For one chunk, so it must suffice on a slow line.
+/// For a request without content.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Directories that are listed at the same time.
@@ -36,8 +42,13 @@ pub struct RemoteStore {
     retry: RetryLayer,
     publish: Publish,
     runtime: Arc<Runtime>,
+    /// The same operator with the storage class of parts, if they have one.
+    parts: Option<Operator>,
     /// For objects that storage has to keep.
     locked: Option<Locked>,
+    azure: Option<Azure>,
+    /// Whether the storage has classes that need time.
+    archives: bool,
     /// The server behind the operator.
     _rclone: Option<Rclone>,
 }
@@ -45,6 +56,7 @@ pub struct RemoteStore {
 struct Locked {
     /// Without the retry layer. It adds a date once `lock` is set.
     operator: Operator,
+    parts: Option<Operator>,
     credentials: Credentials,
     lock: Arc<OnceLock<ObjectLock>>,
 }
@@ -54,6 +66,9 @@ pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 pub(crate) fn failed(error: opendal::Error) -> io::Error {
+    if let Some(error) = cold::frozen(&error.to_string()) {
+        return error;
+    }
     use opendal::ErrorKind as Kind;
     let kind = match error.kind() {
         Kind::NotFound => ErrorKind::NotFound,
@@ -67,8 +82,9 @@ pub(crate) fn failed(error: opendal::Error) -> io::Error {
     io::Error::new(kind, error)
 }
 
-/// The S3 settings in `s3://BUCKET/PREFIX?endpoint=URL&region=NAME&style=path`.
-fn s3(address: &str) -> io::Result<services::S3> {
+/// The S3 settings in `s3://BUCKET/PREFIX?endpoint=URL&region=NAME&style=path`,
+/// and the storage class of parts.
+fn s3(address: &str) -> io::Result<(services::S3, Option<String>)> {
     let url = Url::parse(address).map_err(|error| invalid(format!("{address}: {error}")))?;
     // They would end up in shell histories, logs and process lists.
     if !url.username().is_empty() || url.password().is_some() {
@@ -93,12 +109,13 @@ fn s3(address: &str) -> io::Result<services::S3> {
     let mut builder = services::S3::default()
         .bucket(bucket)
         .root(&format!("/{root}"));
-    let (mut endpoint, mut region, mut style) = (None, None, None);
+    let (mut endpoint, mut region, mut style, mut class) = (None, None, None, None);
     for (name, value) in url.query_pairs() {
         let setting = match &*name {
             "endpoint" => &mut endpoint,
             "region" => &mut region,
             "style" => &mut style,
+            "class" => &mut class,
             _ => return Err(invalid(format!("unknown setting in the address: {name}"))),
         };
         if value.is_empty() || setting.replace(value.into_owned()).is_some() {
@@ -124,12 +141,16 @@ fn s3(address: &str) -> io::Result<services::S3> {
         }
         builder = builder.endpoint(endpoint);
     }
-    Ok(match (region, endpoint) {
+    if let Some(class) = &class {
+        cold::class(class)?;
+    }
+    let builder = match (region, endpoint) {
         (Some(region), _) => builder.region(&region),
         // Most compatible servers accept any region.
         (None, Some(_)) => builder.default_region("us-east-1"),
         (None, None) => builder,
-    })
+    };
+    Ok((builder, class))
 }
 
 pub(crate) fn place(address: &str) -> io::Result<crate::Place> {
@@ -142,6 +163,11 @@ pub(crate) fn place(address: &str) -> io::Result<crate::Place> {
         prefix: url.path().trim_matches('/').to_owned(),
         region: region.map(|(_, region)| region.into_owned()),
     })
+}
+
+fn counted(operator: Operator) -> Operator {
+    let context = OperationContext::new().with_http_transport(requests::transport());
+    operator.with_context(context)
 }
 
 fn timeout() -> TimeoutLayer {
@@ -166,26 +192,55 @@ impl RemoteStore {
             return Ok(store);
         }
         if !address.starts_with("s3://") {
-            let (operator, publish) = cloud::open(address)?;
-            return Self::with(operator, publish);
+            let Cloud {
+                operator,
+                publish,
+                parts,
+                azure,
+            } = cloud::open(address)?;
+            let mut store = Self::with(operator, publish)?;
+            store.parts = parts.map(|parts| counted(parts).layer(timeout()));
+            store.archives = azure.is_some();
+            store.azure = azure;
+            return Ok(store);
         }
-        let mut store = Self::with_operator(Operator::new(s3(address)?).map_err(failed)?)?;
+        let (builder, class) = s3(address)?;
+        // Others that speak S3 have no archives, unless somebody says so.
+        let archives = class.is_some() || !address.contains("endpoint=");
+        // Those for parts have their class.
+        let with_class = |builder: services::S3| {
+            let class = class.as_deref()?;
+            Some(builder.default_storage_class(class))
+        };
+        let parts = with_class(s3(address)?.0);
+        let parts = parts.map(Operator::new).transpose().map_err(failed)?;
+        let mut store = Self::with_operator(Operator::new(builder).map_err(failed)?)?;
+        store.parts = parts.map(|parts| counted(parts).layer(timeout()));
+        store.archives = archives;
         let credentials = Credentials::new();
         let lock = Arc::default();
         let locking = Locking {
             credentials: credentials.clone(),
             lock: Arc::clone(&lock),
         };
-        let operator = Operator::new(
-            s3(address)?
-                .credential_provider(credentials.clone())
-                // S3 locks nothing that came without a checksum.
-                .checksum_algorithm("crc32c"),
-        )
-        .map_err(failed)?
-        .with_context(OperationContext::new().with_http_transport(HttpTransporter::new(locking)));
+        let locking = HttpTransporter::new(locking);
+        let builder = || {
+            let (builder, _) = s3(address)?;
+            io::Result::Ok(
+                builder
+                    .credential_provider(credentials.clone())
+                    // S3 locks nothing that came without a checksum.
+                    .checksum_algorithm("crc32c"),
+            )
+        };
+        let operator = |builder: services::S3| {
+            let context = OperationContext::new().with_http_transport(locking.clone());
+            let operator = Operator::new(builder).map_err(failed)?;
+            io::Result::Ok(operator.with_context(context).layer(timeout()))
+        };
         store.locked = Some(Locked {
-            operator: operator.layer(timeout()),
+            parts: with_class(builder()?).map(operator).transpose()?,
+            operator: operator(builder()?)?,
             credentials,
             lock,
         });
@@ -217,15 +272,25 @@ impl RemoteStore {
             .thread_name("xb-store")
             .enable_all()
             .build()?;
+        let publish = match publish {
+            Publish::Move { operator, atomic } => Publish::Move {
+                operator: counted(operator),
+                atomic,
+            },
+            other => other,
+        };
         Ok(Self {
-            operator: operator.layer(timeout()),
+            operator: counted(operator).layer(timeout()),
             retry: RetryLayer::new()
                 .with_jitter()
                 .with_max_times(RETRIES)
                 .with_max_delay(Duration::from_secs(30)),
             publish,
             runtime: Arc::new(runtime),
+            parts: None,
             locked: None,
+            azure: None,
+            archives: false,
             _rclone: None,
         })
     }
@@ -453,10 +518,12 @@ impl Store for RemoteStore {
             .retry
             .clone()
             .with_notify(move |_: RetryEvent<'_>| seen.store(true, Ordering::Relaxed));
-        let operator = match self.locked() {
-            Some((locked, _)) if object_lock::applies(name) => &locked.operator,
-            _ => &self.operator,
+        let (operator, parts) = match self.locked() {
+            Some((locked, _)) if object_lock::applies(name) => (&locked.operator, &locked.parts),
+            _ => (&self.operator, &self.parts),
         };
+        let parts = parts.as_ref().filter(|_| cold::applies(name));
+        let operator = parts.unwrap_or(operator);
         let operator = operator.clone().layer(retry);
         let mut writer = self
             .runtime
@@ -490,7 +557,7 @@ impl Store for RemoteStore {
             });
             match sent {
                 Err(error) => break failed(error),
-                Ok(()) if last => return Ok(()),
+                Ok(()) if last => return self.put_away(name),
                 Ok(()) => {}
             }
         };
@@ -500,8 +567,13 @@ impl Store for RemoteStore {
         // the next one then finds it there.
         if error.kind() == ErrorKind::AlreadyExists && retried.load(Ordering::Relaxed) {
             io::copy(data, &mut CountAndHash(&mut hasher, &mut size))?;
-            if holds(&mut self.open_object(name)?, size, &hasher.finalize())? {
-                return Ok(());
+            // One in cold storage is whole, since it came with one request.
+            let there = match self.cold(name)? {
+                Some(_) => self.stat(name)?.size == size,
+                None => holds(&mut self.open_object(name)?, size, &hasher.finalize())?,
+            };
+            if there {
+                return self.put_away(name);
             }
         }
         Err(error)
@@ -514,9 +586,67 @@ impl Store for RemoteStore {
     fn checkpoint_names(&self) -> io::Result<Vec<String>> {
         self.in_snapshots(false)
     }
+
+    fn may_be_cold(&self) -> bool {
+        self.archives
+    }
+
+    fn cold(&self, name: &str) -> io::Result<Option<Cold>> {
+        if !self.archives {
+            return Ok(None);
+        }
+        key::check(name)?;
+        self.again(|| async {
+            match (&self.azure, &self.locked) {
+                (Some(azure), _) => azure.cold(name).await,
+                (None, Some(s3)) => cold::s3_cold(&s3.operator, name).await,
+                (None, None) => Ok(None),
+            }
+        })
+    }
+
+    fn thaw(&self, name: &str, how: Thaw) -> io::Result<()> {
+        key::check(name)?;
+        self.again(|| async {
+            match (&self.azure, &self.locked) {
+                (Some(azure), _) => azure.thaw(name, how).await,
+                (None, Some(s3)) => cold::s3_thaw(&s3.operator, &s3.credentials, name, how).await,
+                (None, None) => Ok(()),
+            }
+        })
+    }
 }
 
 impl RemoteStore {
+    /// Requests without OpenDAL's retry layer, a few times.
+    fn again<T, F: Future<Output = io::Result<T>>>(
+        &self,
+        request: impl Fn() -> F,
+    ) -> io::Result<T> {
+        self.runtime.block_on(async {
+            let mut wait = Duration::from_millis(500);
+            loop {
+                match tokio::time::timeout(REQUEST_TIMEOUT, request()).await {
+                    Ok(Err(error))
+                        if error.kind() == ErrorKind::Other && wait < Duration::from_secs(10) => {}
+                    Err(_) if wait < Duration::from_secs(10) => {}
+                    Ok(result) => return result,
+                    Err(_) => return Err(ErrorKind::TimedOut.into()),
+                }
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+            }
+        })
+    }
+
+    /// Give a new object the class that parts have, where a write cannot.
+    fn put_away(&self, name: &str) -> io::Result<()> {
+        match &self.azure {
+            Some(azure) => self.again(|| azure.put_away(name)),
+            None => Ok(()),
+        }
+    }
+
     fn in_snapshots(&self, directories: bool) -> io::Result<Vec<String>> {
         let entries = match self.runtime.block_on(self.operator().list("snapshots/")) {
             Err(error) if error.kind() == opendal::ErrorKind::NotFound => Vec::new(),
@@ -543,8 +673,7 @@ impl Backend for RemoteStore {
             },
             range_read: true,
             object_lock: self.locked.is_some(),
-            // STO-8 uses this.
-            storage_classes: false,
+            storage_classes: self.archives,
         }
     }
 
@@ -703,6 +832,7 @@ mod tests {
             "s3://bucket/",
             "s3://bucket/some/prefix?region=eu-west-1",
             "s3://bucket/p?endpoint=http://127.0.0.1:9000&style=path",
+            "s3://bucket/p?class=DEEP_ARCHIVE",
         ] {
             assert!(s3(good).is_ok(), "{good}");
         }
@@ -715,6 +845,7 @@ mod tests {
             "s3://bucket/p?region=",
             "s3://bucket/p?region=a&region=b",
             "s3://bucket/p?style=other",
+            "s3://bucket/p?class=deep archive",
             "s3://bucket/p?endpoint=ftp://host",
         ] {
             assert!(s3(bad).is_err(), "{bad}");

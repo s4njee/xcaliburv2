@@ -222,6 +222,7 @@ fn repository(name: &str, options: &Options) -> Result<Repository> {
         identity: file(&options.identity)?,
         cache_dir: file(&options.cache_dir)?,
         limit_upload: options.limit_upload,
+        limit_download: options.limit_download,
     })
 }
 

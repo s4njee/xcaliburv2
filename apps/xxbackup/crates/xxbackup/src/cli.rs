@@ -36,6 +36,12 @@ pub struct Options {
     /// Send at most SIZE per second to the repository (500K, 2M)
     #[arg(long, global = true, value_name = "SIZE", value_parser = rate)]
     pub limit_upload: Option<u64>,
+    /// Read at most SIZE per second from the repository (500K, 2M)
+    #[arg(long, global = true, value_name = "SIZE", value_parser = rate)]
+    pub limit_download: Option<u64>,
+    /// Say at the end how many requests the storage service got, which it may charge for
+    #[arg(long, global = true)]
+    pub requests: bool,
     /// Print JSON to stdout: a line per job event, or one document for a list
     #[arg(long, global = true)]
     pub json: bool,
@@ -744,6 +750,16 @@ pub struct Mount {
     pub select: Select,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Thaw {
+    /// Within 12 hours, or 48 for Deep Archive. The cheapest
+    Bulk,
+    /// Within 5 hours, 12 for Deep Archive or 15 for Azure
+    Standard,
+    /// Within minutes, or an hour for Azure. Deep Archive does not have it
+    Expedited,
+}
+
 #[derive(Args)]
 pub struct Restore {
     /// A snapshot ID or latest, with the path in it to restore
@@ -773,6 +789,12 @@ pub struct Restore {
     /// Threads that write files [default: one per processor]
     #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
     pub threads: usize,
+    /// Ask for what is in cold storage, such as Glacier, and wait for it. The storage service charges for this
+    #[arg(long, value_name = "SPEED", conflicts_with = "dry_run")]
+    pub thaw: Option<Thaw>,
+    /// How many days S3 keeps what --thaw brought back
+    #[arg(long, value_name = "N", default_value_t = 7, requires = "thaw", value_parser = value_parser!(u16).range(1..))]
+    pub thaw_days: u16,
     /// Show what a restore would do and write nothing
     #[arg(long, short = 'n')]
     pub dry_run: bool,

@@ -487,8 +487,10 @@ fn a_plan_backs_up_and_keeps_what_it_says() {
             "{jobs:?}"
         );
     }
-    let repo =
-        xb_core::repository::open(&dir.path().join("repo"), None, &mut |_| Ok(None)).unwrap();
+    let repo = xb_core::repository::open(&dir.path().join("repo"), Default::default(), &mut |_| {
+        Ok(None)
+    })
+    .unwrap();
     let mut left = xb_core::snapshots::list(&repo, None).unwrap();
     left.retain(|snapshot| snapshot.tags == ["plan:home"]);
     assert_eq!(left.len(), 2);

@@ -25,6 +25,7 @@ use crate::restore::RestoreOptions;
 use crate::retention::Policy;
 use crate::rewrite::{self, RewriteOptions};
 use crate::snapshots::{Filter, GroupBy};
+use crate::thaw;
 use serde::{Deserialize, Serialize};
 
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -304,6 +305,8 @@ pub enum Event {
         forgotten: u64,
     },
     Pruned(prune::Report),
+    /// A restore waits for what is in cold storage.
+    Thawing(thaw::Report),
     /// A repair cannot bring back this file of a snapshot.
     Lost {
         snapshot: String,

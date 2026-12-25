@@ -29,7 +29,7 @@ use xb_core::job::{
 use xb_core::keys::{self, Prompts, Way};
 use xb_core::prune::PruneOptions;
 use xb_core::repair::RepairOptions;
-use xb_core::repository::Repository;
+use xb_core::repository::{Limits, Repository};
 use xb_core::restore::{Overwrite, RestoreOptions};
 use xb_core::retention::{self, Policy};
 use xb_core::rewrite::RewriteOptions;
@@ -41,7 +41,7 @@ use xb_core::stdin::Input;
 use xb_core::view::View;
 use xb_core::{ledger, lock, password, repository, signing};
 use xb_format::SecretString;
-use xb_format::snapshot::{Compression, LockMode, ObjectLock};
+use xb_format::snapshot::{Compression, LockMode, ObjectLock, Speed, Thaw};
 use xc_core::cancel::{self, CancelToken};
 use xc_core::envelope::PluginPrompts;
 
@@ -62,7 +62,11 @@ fn main() -> ExitCode {
         }
     };
     let options = Options::from_arg_matches(&matches).expect("clap validated global arguments");
-    match run(&matches, &options) {
+    let result = run(&matches, &options);
+    if options.requests {
+        output::requests(options.json);
+    }
+    match result {
         Ok(code) => code,
         Err(error) => failure(options.json, error.kind().code(), &error.message()),
     }
@@ -154,7 +158,10 @@ fn access(options: &Options, no_lock: bool) -> Access {
         cache: options.cache_dir.clone(),
         retry_lock: options.retry_lock.unwrap_or_default(),
         no_lock,
-        limit_upload: options.limit_upload,
+        limits: Limits {
+            upload: options.limit_upload,
+            download: options.limit_download,
+        },
     }
 }
 
@@ -863,6 +870,15 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
             dry_run: args.dry_run,
             repository: None,
             scratch: false,
+            thaw: args.thaw.map(|speed| Thaw {
+                speed: match speed {
+                    cli::Thaw::Bulk => Speed::Bulk,
+                    cli::Thaw::Standard => Speed::Standard,
+                    cli::Thaw::Expedited => Speed::Expedited,
+                },
+                days: args.thaw_days,
+            }),
+            thaw_every: None,
         }),
     };
     let access = access(options, args.no_lock);

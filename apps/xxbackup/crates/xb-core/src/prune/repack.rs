@@ -3,6 +3,7 @@
 use super::{Live, Pruner};
 use crate::job::{Error, Event, Phase, Result};
 use crate::repository::Repository;
+use crate::thaw;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -407,7 +408,20 @@ impl Pruner<'_> {
         wasteful.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.cmp(b.2)));
         let limit = u128::from(used) * u128::from(share) / u128::from(1_000_000 - share);
         let mut chosen = Vec::new();
+        // Nothing in cold storage can be read, and asking for it costs more than
+        // the space.
+        let candidates: Vec<_> = wasteful.iter().map(|(_, _, id)| &parts[*id].info).collect();
+        let cold: HashSet<_> = match u128::from(unused) > limit {
+            true => thaw::cold(self.repo, &candidates)?
+                .into_iter()
+                .map(|(part, _)| part.id.as_str())
+                .collect(),
+            false => HashSet::new(),
+        };
         for (_, waste, id) in wasteful {
+            if cold.contains(id.as_str()) {
+                continue;
+            }
             if u128::from(unused) <= limit {
                 break;
             }

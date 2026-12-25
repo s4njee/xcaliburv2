@@ -13,6 +13,7 @@ use xb_format::snapshot::{
     Compression, Config, Encryption, ObjectLock, SPECIFICATION, SPECIFICATION_KEY, Store, random_id,
 };
 use xb_format::{RepositoryIdentity, SecretString};
+pub use xb_store::Limits;
 use xb_store::{Backend, Limited, LocalStore};
 
 pub type Repository = xb_format::snapshot::Repository<Arc<dyn Backend>>;
@@ -186,10 +187,10 @@ pub(crate) fn wrapped_keys(store: &dyn Backend) -> Result<Vec<(String, Vec<u8>)>
 /// not encrypted needs none.
 pub(crate) fn open_with_keys(
     path: &Path,
-    limit_upload: Option<u64>,
+    limits: Limits,
     identities: Identities,
 ) -> Result<Repository> {
-    let (store, config) = limited(path, limit_upload)?;
+    let (store, config) = limited(path, limits)?;
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
     }
@@ -202,10 +203,10 @@ pub(crate) fn open_with_keys(
     ring.open(store)
 }
 
-fn limited(path: &Path, limit_upload: Option<u64>) -> Result<(Arc<dyn Backend>, Config)> {
+fn limited(path: &Path, limits: Limits) -> Result<(Arc<dyn Backend>, Config)> {
     let mut store = store(path)?;
-    if let Some(rate) = limit_upload {
-        store = Arc::new(Limited::new(store, rate));
+    if limits != Limits::default() {
+        store = Arc::new(Limited::new(store, limits));
     }
     let config = configured(&store, path)?;
     Ok((store, config))
@@ -223,13 +224,8 @@ fn configured(store: &Arc<dyn Backend>, path: &Path) -> Result<Config> {
 }
 
 /// Open the repository at `path`. `passwords` is asked only if it is encrypted.
-/// Uploads take at most `limit_upload` bytes per second.
-pub fn open(
-    path: &Path,
-    limit_upload: Option<u64>,
-    passwords: &mut Passwords<'_>,
-) -> Result<Repository> {
-    let (store, config) = limited(path, limit_upload)?;
+pub fn open(path: &Path, limits: Limits, passwords: &mut Passwords<'_>) -> Result<Repository> {
+    let (store, config) = limited(path, limits)?;
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
     }
@@ -269,7 +265,7 @@ pub fn unlock(path: &Path, all: bool) -> Result<Vec<crate::lock::Holder>> {
 }
 
 /// The place for a copy of a repository, which need not be there.
-pub(crate) fn place(path: &Path, limit_upload: Option<u64>) -> Result<Arc<dyn Backend>> {
+pub(crate) fn place(path: &Path, limits: Limits) -> Result<Arc<dyn Backend>> {
     if address(path).is_none() {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -278,9 +274,10 @@ pub(crate) fn place(path: &Path, limit_upload: Option<u64>) -> Result<Arc<dyn Ba
             .map_err(|error| Error::io(error, "create", path))?;
     }
     let store = store(path)?;
-    Ok(match limit_upload {
-        Some(rate) => Arc::new(Limited::new(store, rate)),
-        None => store,
+    Ok(if limits == Limits::default() {
+        store
+    } else {
+        Arc::new(Limited::new(store, limits))
     })
 }
 

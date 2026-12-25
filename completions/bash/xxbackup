@@ -188,7 +188,7 @@ _xxbackup() {
 
     case "${cmd}" in
         xxbackup)
-            opts="-q -v -h -V --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help --version init backup snapshots ls find diff mount dump restore export plan rewrite copy replicate import-tar check drill forget prune repair key serve role stats daemon unlock fake-job"
+            opts="-q -v -h -V --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help --version init backup snapshots ls find diff mount dump restore export plan rewrite copy replicate import-tar check drill forget prune repair key serve role stats daemon unlock fake-job"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -247,6 +247,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -255,7 +259,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__backup)
-            opts="-e -x -n -q -v -h --files-from --files-from-raw --stdin --stdin-from-command --stdin-filename --app --sign --exclude --iexclude --exclude-file --exclude-caches --exclude-if-present --exclude-larger-than --exclude-preset --one-file-system --numeric-ids --fs-snapshot --run-before --run-after --run-on-error --hook-timeout --read-special --standalone --host --tag --description --parent --group-by --time --files-cache --threads --dry-run --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-e -x -n -q -v -h --files-from --files-from-raw --stdin --stdin-from-command --stdin-filename --app --sign --exclude --iexclude --exclude-file --exclude-caches --exclude-if-present --exclude-larger-than --exclude-preset --one-file-system --numeric-ids --fs-snapshot --run-before --run-after --run-on-error --hook-timeout --read-special --standalone --host --tag --description --parent --group-by --time --files-cache --threads --dry-run --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -458,6 +462,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -466,7 +474,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__check)
-            opts="-q -v -h --read-data --read-data-subset --storage --signatures --no-lock --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --read-data --read-data-subset --storage --signatures --no-lock --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -544,6 +552,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -552,7 +564,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__copy)
-            opts="-q -v -h --encryption --compression --dest-password-file --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --encryption --compression --dest-password-file --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -654,6 +666,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -662,7 +678,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon)
-            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help status repositories add remove backup plans run drill notify jobs history watch cancel"
+            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help status repositories add remove backup plans run drill notify jobs history watch cancel"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -721,6 +737,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -729,7 +749,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__add)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -785,6 +805,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -796,7 +820,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__backup)
-            opts="-q -v -h --follow --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --follow --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -852,6 +876,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -863,7 +891,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__cancel)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -919,6 +947,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -930,7 +962,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__drill)
-            opts="-q -v -h --follow --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --follow --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -989,6 +1021,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -997,7 +1033,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__history)
-            opts="-q -v -h --limit --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --limit --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1060,6 +1096,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1068,7 +1108,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__jobs)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1124,6 +1164,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1135,7 +1179,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__notify)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1191,6 +1235,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1202,7 +1250,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__plans)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1258,6 +1306,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1269,7 +1321,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__remove)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1325,6 +1377,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1336,7 +1392,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__repositories)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1392,6 +1448,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1403,7 +1463,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__run)
-            opts="-q -v -h --follow --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --follow --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1459,6 +1519,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1470,7 +1534,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__status)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1526,6 +1590,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1537,7 +1605,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__daemon__subcmd__watch)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1596,6 +1664,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1604,7 +1676,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__diff)
-            opts="-q -v -h --metadata --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --metadata --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1683,6 +1755,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1691,7 +1767,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__drill)
-            opts="-q -v -h --full --files --size --scratch --command --timeout --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --full --files --size --scratch --command --timeout --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1793,6 +1869,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1801,7 +1881,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__dump)
-            opts="-q -v -h --archive --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --archive --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1884,6 +1964,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1892,7 +1976,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__export)
-            opts="-q -v -h --standalone --encryption --compression --dest-password-file --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --standalone --encryption --compression --dest-password-file --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1994,6 +2078,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2002,7 +2090,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__fake__subcmd__job)
-            opts="-q -v -h --outcome --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --outcome --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2065,6 +2153,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2073,7 +2165,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__find)
-            opts="-i -q -v -h --ignore-case --hash --type --min-size --max-size --newer --older --snapshot --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-i -q -v -h --ignore-case --hash --type --min-size --max-size --newer --older --snapshot --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2180,6 +2272,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2188,7 +2284,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__forget)
-            opts="-l -H -d -w -m -y -n -q -v -h --keep-last --keep-hourly --keep-daily --keep-weekly --keep-monthly --keep-yearly --keep-within --keep-within-hourly --keep-within-daily --keep-within-weekly --keep-within-monthly --keep-within-yearly --keep-tag --group-by --unsafe-allow-remove-all --dry-run --prune --max-unused --grace --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-l -H -d -w -m -y -n -q -v -h --keep-last --keep-hourly --keep-daily --keep-weekly --keep-monthly --keep-yearly --keep-within --keep-within-hourly --keep-within-daily --keep-within-weekly --keep-within-monthly --keep-within-yearly --keep-tag --group-by --unsafe-allow-remove-all --dry-run --prune --max-unused --grace --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2355,6 +2451,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2363,7 +2463,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__import__subcmd__tar)
-            opts="-q -v -h --sign --host --tag --description --time --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --sign --host --tag --description --time --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2453,6 +2553,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2461,7 +2565,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__init)
-            opts="-q -v -h --encryption --compression --recovery-kit --object-lock --retain --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --encryption --compression --recovery-kit --object-lock --retain --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2551,6 +2655,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2559,7 +2667,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help list add remove passwd rotate rewrite export signing"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help list add remove passwd rotate rewrite export signing"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2615,6 +2723,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2626,7 +2738,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__add)
-            opts="-q -v -h --recipient --new-password-file --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --recipient --new-password-file --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2701,6 +2813,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2712,7 +2828,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__export)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2768,6 +2884,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -2779,7 +2899,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__list)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2838,6 +2958,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2846,7 +2970,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__passwd)
-            opts="-q -v -h --new-password-file --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --new-password-file --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2920,6 +3044,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2928,7 +3056,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__remove)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2987,6 +3115,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -2995,7 +3127,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__rewrite)
-            opts="-n -q -v -h --dry-run --sign --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-n -q -v -h --dry-run --sign --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3069,6 +3201,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3077,7 +3213,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__rotate)
-            opts="-q -v -h --rewrite --recipient --new-password-file --remove-others --sign --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --rewrite --recipient --new-password-file --remove-others --sign --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3170,6 +3306,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3178,7 +3318,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__key__subcmd__signing)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3234,6 +3374,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -3245,7 +3389,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__ls)
-            opts="-R -l -q -v -h --recursive --long --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-R -l -q -v -h --recursive --long --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3321,6 +3465,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -3332,7 +3480,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__mount)
-            opts="-q -v -h --allow-other --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --allow-other --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3411,6 +3559,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3419,7 +3571,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__plan)
-            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help validate import export diff"
+            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help validate import export diff"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3478,6 +3630,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3486,7 +3642,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__plan__subcmd__diff)
-            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3545,6 +3701,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3553,7 +3713,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__plan__subcmd__export)
-            opts="-q -v -h --to --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --to --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3619,6 +3779,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3627,7 +3791,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__plan__subcmd__import)
-            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3683,6 +3847,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -3694,7 +3862,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__plan__subcmd__validate)
-            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --system --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3753,6 +3921,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3761,7 +3933,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__prune)
-            opts="-n -q -v -h --dry-run --max-unused --grace --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-n -q -v -h --dry-run --max-unused --grace --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3828,6 +4000,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3836,7 +4012,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__repair)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help index snapshots"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help index snapshots"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3895,6 +4071,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3903,7 +4083,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__repair__subcmd__index)
-            opts="-n -q -v -h --dry-run --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-n -q -v -h --dry-run --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3962,6 +4142,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -3970,7 +4154,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__repair__subcmd__snapshots)
-            opts="-n -q -v -h --dry-run --read-data --forget --sign --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-n -q -v -h --dry-run --read-data --forget --sign --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4044,6 +4228,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4052,7 +4240,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__replicate)
-            opts="-n -q -v -h --every --dry-run --no-lock --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-n -q -v -h --every --dry-run --no-lock --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4115,6 +4303,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4123,7 +4315,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__restore)
-            opts="-t -i -e -n -q -v -h --target --include --exclude --overwrite --delete --verify --numeric-ids --threads --dry-run --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-t -i -e -n -q -v -h --target --include --exclude --overwrite --delete --verify --numeric-ids --threads --thaw --thaw-days --dry-run --no-lock --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4164,6 +4356,14 @@ _xxbackup() {
                     return 0
                     ;;
                 --threads)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --thaw)
+                    COMPREPLY=($(compgen -W "bulk standard expedited" -- "${cur}"))
+                    return 0
+                    ;;
+                --thaw-days)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -4240,6 +4440,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4248,7 +4452,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__rewrite)
-            opts="-e -n -q -v -h --exclude --iexclude --exclude-file --exclude-larger-than --dry-run --forget --sign --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-e -n -q -v -h --exclude --iexclude --exclude-file --exclude-larger-than --dry-run --forget --sign --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4373,6 +4577,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4381,7 +4589,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__role)
-            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help print"
+            opts="-q -v -h --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help print"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4440,6 +4648,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4448,7 +4660,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__role__subcmd__print)
-            opts="-q -v -h --ssh-key --object-lock --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help backup maintenance auditor"
+            opts="-q -v -h --ssh-key --object-lock --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help backup maintenance auditor"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4522,6 +4734,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4530,7 +4746,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__serve)
-            opts="-q -v -h --append-only --read-only --restrict-to-path --quota --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --append-only --read-only --restrict-to-path --quota --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4600,6 +4816,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4608,7 +4828,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__snapshots)
-            opts="-c -q -v -h --host --tag --path --after --before --latest --group-by --compact --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-c -q -v -h --host --tag --path --after --before --latest --group-by --compact --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4695,6 +4915,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4703,7 +4927,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__stats)
-            opts="-q -v -h --by --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --by --host --tag --path --after --before --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4786,6 +5010,10 @@ _xxbackup() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --limit-download)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -4794,7 +5022,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__unlock)
-            opts="-q -v -h --remove-all --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-q -v -h --remove-all --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4850,6 +5078,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --limit-upload)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit-download)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

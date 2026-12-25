@@ -117,6 +117,8 @@ fn s3(role: Role, bucket: &str, prefix: &str, region: Option<&str>, lock: bool) 
             "Resource": format!("{bucket}/{below}pending-deletes/*"),
         })),
         Role::Maintenance => {
+            // To get parts out of cold storage, which costs money.
+            statements.push(allow("Thaw", json!("s3:RestoreObject")));
             let mut delete = vec!["s3:DeleteObject"];
             if lock {
                 delete.extend(["s3:DeleteObjectVersion", "s3:GetObjectVersion"]);

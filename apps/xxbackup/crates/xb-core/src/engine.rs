@@ -21,7 +21,7 @@ use crate::prune::{self, PruneOptions};
 use crate::rekey;
 use crate::repair;
 use crate::replicate;
-use crate::repository::{self, Caches, Repository};
+use crate::repository::{self, Caches, Limits, Repository};
 use crate::restore::{self, RestoreOptions};
 use crate::retention;
 use crate::rewrite;
@@ -52,8 +52,7 @@ pub struct Access {
     pub retry_lock: Duration,
     /// Read without a lock, for a repository that cannot be written to.
     pub no_lock: bool,
-    /// Bytes per second.
-    pub limit_upload: Option<u64>,
+    pub limits: Limits,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,21 +154,17 @@ impl Access {
     ) -> Result<Repository> {
         if let Some(file) = &self.identity {
             let identities = Identities::read(file, self.prompts.as_ref())?;
-            return repository::open_with_keys(path, self.limit_upload, identities);
+            return repository::open_with_keys(path, self.limits, identities);
         }
-        repository::open(
-            path,
-            self.limit_upload,
-            &mut |attempt| match &self.password {
-                // It would only say the same again.
-                Some(_) if attempt > 1 => Err(Error::new(
-                    job::ErrorKind::WrongPassword,
-                    "no key of the repository opens with this password",
-                )),
-                Some(source) => source.read().map(Some),
-                None => ask(attempt),
-            },
-        )
+        repository::open(path, self.limits, &mut |attempt| match &self.password {
+            // It would only say the same again.
+            Some(_) if attempt > 1 => Err(Error::new(
+                job::ErrorKind::WrongPassword,
+                "no key of the repository opens with this password",
+            )),
+            Some(source) => source.read().map(Some),
+            None => ask(attempt),
+        })
     }
 
     pub fn caches(&self, repo: &Repository) -> Result<Caches> {
@@ -703,11 +698,11 @@ fn run_replicate(
         let reading = (!access.no_lock).then(|| lock(&source, ctx)).transpose()?;
         if dry_run && !repository::exists(to)? {
             let nothing = tempfile::tempdir()?;
-            let target = repository::place(nothing.path(), None)?;
+            let target = repository::place(nothing.path(), Limits::default())?;
             let check = || Ok(());
             return replicate::replicate(&*source, &*target, true, ctx, &check).map(drop);
         }
-        let target = repository::place(to, access.limit_upload)?;
+        let target = repository::place(to, access.limits)?;
         replicate::begin(&*source, &*target, dry_run)?;
         let writing = (!dry_run).then(|| lock(&target, ctx)).transpose()?;
         let check = || {

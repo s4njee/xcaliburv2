@@ -74,6 +74,9 @@ fetch('http://127.0.0.1:10000/devstoreaccount1/backups?restype=container', {
 NODE
         AZURE_STORAGE_ACCOUNT_KEY=$key conforms_with "azure://$account/backups" \
             "?endpoint=http://127.0.0.1:$port/$account"
+        AZURE_STORAGE_ACCOUNT_KEY=$key \
+            XXB_TEST_COLD="azure://$account/backups/cold?endpoint=http://127.0.0.1:$port/$account&class=Archive" \
+            cargo test --locked -q -p xb-store --test backend azure_archives_parts -- --ignored
         ;;
     google)
         start 4443 fsouza/fake-gcs-server -scheme http

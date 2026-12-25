@@ -1,6 +1,7 @@
 //! Addresses of storage other than S3 that OpenDAL knows: Azure, Google Cloud,
 //! B2, Swift and WebDAV. S3 is in `remote`.
 
+use crate::cold::{self, Azure};
 use crate::key;
 use crate::remote::{failed, invalid};
 use opendal::{Operator, services};
@@ -124,14 +125,34 @@ fn root(path: &str) -> io::Result<String> {
     Ok(format!("/{path}"))
 }
 
+/// Storage as an address names it.
+pub(crate) struct Cloud {
+    pub(crate) operator: Operator,
+    pub(crate) publish: Publish,
+    /// For the content of parts, if it has another class.
+    pub(crate) parts: Option<Operator>,
+    pub(crate) azure: Option<Azure>,
+}
+
+impl Cloud {
+    fn new(operator: Operator, publish: Publish) -> Self {
+        Self {
+            operator,
+            publish,
+            parts: None,
+            azure: None,
+        }
+    }
+}
+
 /// Everything but S3.
-pub(crate) fn open(address: &str) -> io::Result<(Operator, Publish)> {
+pub(crate) fn open(address: &str) -> io::Result<Cloud> {
     let scheme = address.split("://").next().unwrap_or_default();
-    let operator = match scheme {
+    Ok(match scheme {
         "azure" => azure(address)?,
         "gs" => google(address)?,
-        "b2" => return Ok((b2(address)?, Publish::Look)),
-        "swift" => return Ok((swift(address)?, Publish::Look)),
+        "b2" => Cloud::new(b2(address)?, Publish::Look),
+        "swift" => Cloud::new(swift(address)?, Publish::Look),
         "webdav+https" | "webdav+http" => {
             let (endpoint, path) = webdav(address)?;
             let (user, password) = (variable("XXB_WEBDAV_USER"), variable("XXB_WEBDAV_PASSWORD"));
@@ -146,17 +167,17 @@ pub(crate) fn open(address: &str) -> io::Result<(Operator, Publish)> {
                 operator: operator.clone(),
                 atomic: true,
             };
-            return Ok((operator, publish));
+            Cloud::new(operator, publish)
         }
         _ => return Err(invalid(format!("{address} names no storage"))),
-    };
-    Ok((operator, Publish::Conditional))
+    })
 }
 
 /// `azure://ACCOUNT/CONTAINER/PREFIX`. Credentials come from where the Azure
 /// tools look for them.
-fn azure(address: &str) -> io::Result<Operator> {
-    let address = Address::parse(address, &["endpoint"])?;
+fn azure(address: &str) -> io::Result<Cloud> {
+    let address = Address::parse(address, &["endpoint", "class"])?;
+    let class = address.setting("class").map(cold::tier).transpose()?;
     address.bucket()?;
     let (container, prefix) = address.path.split_once('/').unwrap_or((&address.path, ""));
     if container.is_empty() {
@@ -165,35 +186,54 @@ fn azure(address: &str) -> io::Result<Operator> {
         ));
     }
     let usual = format!("https://{}.blob.core.windows.net", address.host);
+    let endpoint = address.endpoint()?.unwrap_or(&usual);
     let mut builder = services::Azblob::default()
         .account_name(&address.host)
         .container(container)
         .root(&root(prefix)?)
-        .endpoint(address.endpoint()?.unwrap_or(&usual));
+        .endpoint(endpoint);
     // The library wants the name of the account with it, which the address has.
     let key = variable("AZURE_STORAGE_ACCOUNT_KEY").or_else(|| variable("AZURE_STORAGE_KEY"));
-    if let Some(key) = key {
-        builder = builder.account_key(&key);
+    if let Some(key) = &key {
+        builder = builder.account_key(key);
     }
-    Operator::new(builder).map_err(failed)
+    let place = [endpoint.trim_end_matches('/'), container, prefix].join("/");
+    let place = place.trim_end_matches('/').to_owned();
+    let mut cloud = Cloud::new(
+        Operator::new(builder).map_err(failed)?,
+        Publish::Conditional,
+    );
+    cloud.azure = Some(Azure::new(place, &address.host, key.as_deref(), class));
+    Ok(cloud)
 }
 
 /// `gs://BUCKET/PREFIX`. Credentials come from where the Google tools look for
 /// them.
-fn google(address: &str) -> io::Result<Operator> {
-    let address = Address::parse(address, &["endpoint"])?;
+fn google(address: &str) -> io::Result<Cloud> {
+    let address = Address::parse(address, &["endpoint", "class"])?;
+    let class = address.setting("class").map(cold::class).transpose()?;
     address.bucket()?;
-    let mut builder = services::Gcs::default()
-        .bucket(&address.host)
-        .root(&root(&address.path)?);
-    if let Some(endpoint) = address.endpoint()? {
-        builder = builder.endpoint(endpoint);
-    }
+    let (root, endpoint) = (root(&address.path)?, address.endpoint()?);
     // As for gcloud.
-    if let Some(token) = variable("CLOUDSDK_AUTH_ACCESS_TOKEN") {
-        builder = builder.token(token);
-    }
-    Operator::new(builder).map_err(failed)
+    let token = variable("CLOUDSDK_AUTH_ACCESS_TOKEN");
+    let operator = |class: &str| {
+        let mut builder = services::Gcs::default()
+            .bucket(&address.host)
+            .root(&root)
+            .default_storage_class(class);
+        if let Some(endpoint) = endpoint {
+            builder = builder.endpoint(endpoint);
+        }
+        if let Some(token) = &token {
+            builder = builder.token(token.clone());
+        }
+        Operator::new(builder).map_err(failed)
+    };
+    let parts = class.map(operator).transpose()?;
+    let operator = operator("")?;
+    let mut cloud = Cloud::new(operator, Publish::Conditional);
+    cloud.parts = parts;
+    Ok(cloud)
 }
 
 /// `b2://BUCKET/PREFIX?id=BUCKET-ID`
@@ -283,7 +323,8 @@ mod tests {
             "azure://account/container/some/prefix",
             "azure://a/c/p?endpoint=http://127.0.0.1:10000/a",
             "gs://bucket",
-            "gs://bucket/some/prefix?endpoint=http://127.0.0.1:4443",
+            "gs://bucket/some/prefix?endpoint=http://127.0.0.1:4443&class=ARCHIVE",
+            "azure://account/container?class=cool",
             "webdav+https://cloud.example/remote.php/dav/files/me@example.org/backup",
             "webdav+http://127.0.0.1:8080/r/",
         ] {
@@ -295,6 +336,8 @@ mod tests {
             "azure://account/c//p",
             "azure://account:1/c",
             "gs://",
+            "gs://bucket?class=a%20b",
+            "azure://account/c?class=GLACIER",
             "gs://bucket/p?region=x",
             "gs://bucket/p?endpoint=ftp://host",
             "b2://bucket/p",

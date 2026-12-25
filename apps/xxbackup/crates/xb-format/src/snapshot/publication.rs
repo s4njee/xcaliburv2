@@ -1,8 +1,8 @@
 use super::manifest::{self, AliasRoot, Checker, Checksums, Header};
 use super::restore_kit::{self, Kit, Lists};
 use super::{
-    Compression, Config, Encryption, Entry, EntryList, EntryType, FORMAT, Hashes, Location,
-    PartRef, Snapshot, SnapshotId, SnapshotInfo,
+    Cold, Compression, Config, Encryption, Entry, EntryList, EntryType, FORMAT, Hashes, Location,
+    PartRef, Snapshot, SnapshotId, SnapshotInfo, Thaw,
 };
 use crate::hash_all;
 use crate::layers::{self, ContentKey};
@@ -42,6 +42,18 @@ pub trait Store {
     fn snapshot_names(&self) -> io::Result<Vec<String>>;
     /// The names of the objects directly in `snapshots/`.
     fn checkpoint_names(&self) -> io::Result<Vec<String>>;
+    /// Whether some objects may be in cold storage.
+    fn may_be_cold(&self) -> bool {
+        false
+    }
+    /// What is so if this object is.
+    fn cold(&self, _key: &str) -> io::Result<Option<Cold>> {
+        Ok(None)
+    }
+    /// Ask for an object that is in cold storage. It costs money.
+    fn thaw(&self, _key: &str, _how: Thaw) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl<T: Store + ?Sized> Store for Arc<T> {
@@ -56,6 +68,15 @@ impl<T: Store + ?Sized> Store for Arc<T> {
     }
     fn checkpoint_names(&self) -> io::Result<Vec<String>> {
         (**self).checkpoint_names()
+    }
+    fn may_be_cold(&self) -> bool {
+        (**self).may_be_cold()
+    }
+    fn cold(&self, key: &str) -> io::Result<Option<Cold>> {
+        (**self).cold(key)
+    }
+    fn thaw(&self, key: &str, how: Thaw) -> io::Result<()> {
+        (**self).thaw(key, how)
     }
 }
 
@@ -1413,6 +1434,11 @@ fn put_reusable(
     hash: &str,
 ) -> io::Result<()> {
     match store.put_once(key, data) {
+        // Nothing in cold storage can be read. It was complete when it went there,
+        // and its name is that of the content.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && store.cold(key)?.is_some() => {
+            Ok(())
+        }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             verify(&mut store.open(key)?, Some(size), hash)
         }
