@@ -3332,11 +3332,11 @@ impl Shell {
                         .shortcut(pick("Ctrl+Alt+N", "")),
                 );
             }
-            if cfg!(target_os = "macos") && !self.is_searching() && !self.covered() {
+            if cfg!(any(target_os = "macos", windows)) && !self.is_searching() && !self.covered() {
                 items.push(
                     MenuItem::new("make-alias", alias::MAKE)
                         .icon("icons/link.svg")
-                        .shortcut(pick("Ctrl+Cmd+A", "")),
+                        .shortcut(""),
                 );
             }
             items.push(archives::compress_menu());
@@ -4069,7 +4069,7 @@ impl Shell {
                     if operation == xx_ops::Transfer::Move {
                         self.move_files(targets, destination, window, cx);
                     } else if !self.held_by_draft("Copying and linking", cx) {
-                        crate::operations::enqueue(targets, destination, operation, cx);
+                        self.copy_or_link(targets, destination, operation, cx);
                     }
                 }
             }
@@ -4347,6 +4347,11 @@ impl Shell {
                 format!("Unknown name xdg:{name} (try xdg:downloads, xdg:config, …)"),
                 cx,
             );
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(Err(error)) = xx_desktop::address::resolve_shell(&typed) {
+            self.status_notice(format!("{typed} · {error}"), cx);
             return;
         }
         // Spelled as on disk: "/users" on a disk that ignores case is the folder "/Users".
@@ -6541,6 +6546,10 @@ pub fn expand_user_path(typed: &str, base: &Path) -> PathBuf {
         if let Some(Ok(p)) = xx_desktop::address::resolve_xdg(typed, &home, user_dirs.as_deref()) {
             return normalize(&p);
         }
+    }
+    #[cfg(windows)]
+    if let Some(Ok(path)) = xx_desktop::address::resolve_shell(typed) {
+        return path;
     }
     if let Ok(u) = url::Url::parse(typed)
         && u.scheme() == "file"

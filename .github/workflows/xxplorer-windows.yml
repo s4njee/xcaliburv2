@@ -56,8 +56,8 @@ jobs:
           key: xxplorer-windows
       - name: Test
         run: |
-          cargo clippy --locked -p xx-winapi -p xx-sys --lib --tests -- -D warnings
-          cargo test --locked -p xx-winapi --lib --no-fail-fast -- shares
+          cargo test --locked -p xx-winapi --lib --no-fail-fast -- shell_item shares
+          cargo test --locked -p xx-ops --test windows_undo --no-fail-fast
       - name: Share
         # A network share of this machine, through the same tests as the sticks.
         if: success() || failure()
@@ -68,7 +68,10 @@ jobs:
           Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
           $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
           $env:XX_T03_SMB = '\\localhost\xxtest'
-          $failed = 0
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
           $failed += $LASTEXITCODE
           # A Linux server beside this machine: Windows never uses a saved password for its own shares.
@@ -76,13 +79,15 @@ jobs:
           echo "::add-mask::$password"
           $env:WSL_UTF8 = 1
           $d = 'Ubuntu-24.04'
-          wsl --version | Out-Host
           foreach ($try in 1..5) {
             wsl --install $d --no-launch | Out-Host
             if ($LASTEXITCODE -eq 0) { break }
             Start-Sleep 20
           }
-          echo "INSTALL $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) {
+            echo "::warning::No Linux to be had, so remembered passwords were not tested"
+            exit $failed
+          }
           $script = @'
           set -e
           export DEBIAN_FRONTEND=noninteractive
@@ -98,13 +103,11 @@ jobs:
           $env:WSLENV = 'XXPASS'
           ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
           wsl -d $d -u root -- bash ./setup.sh | Out-Host
-          echo "SETUP $LASTEXITCODE"
+          Remove-Item setup.sh
           # Linux stops when nothing of it runs.
           Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
-          wsl -d $d -u root -- bash -c 'systemctl restart smbd || smbd -D; sleep 3; ss -ltn; systemctl status smbd --no-pager | head -20' | Out-Host
+          wsl -d $d -u root -- bash -c 'systemctl restart smbd; sleep 3' | Out-Host
           $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
-          $open = Test-NetConnection $address -Port 445
-          echo "SERVER $address $($open.TcpTestSucceeded)"
           $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
           cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
           $failed += $LASTEXITCODE

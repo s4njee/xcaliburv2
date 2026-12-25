@@ -184,6 +184,37 @@ fn a_new_item_never_replaces_one() -> Result {
 }
 
 #[test]
+fn links_to_several_items_are_one_step() -> Result {
+    let fixture = Fixture::new()?;
+    let (root, history) = (&fixture.root, fixture.history());
+    fs::write(root.join("a.txt"), b"a")?;
+    fs::create_dir(root.join("v1.2"))?;
+    fs::create_dir(root.join("to"))?;
+    let targets = [root.join("a.txt"), root.join("gone"), root.join("v1.2")];
+    // Symbolic links, or shortcuts where Windows allows none.
+    let names = |made: &[PathBuf]| -> Vec<String> {
+        made.iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|name| name.strip_suffix(".lnk").unwrap_or(&name).to_owned())
+            .collect()
+    };
+
+    let (made, errors) = history.make_aliases(&root.join("to"), &targets)?;
+    assert_eq!(names(&made), ["a.txt", "v1.2"]);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(fixture.undo()?, Some(2));
+    assert_eq!(fs::read_dir(root.join("to"))?.count(), 0);
+
+    // Next to the originals, twice.
+    let (made, _) = history.make_aliases(root, &targets)?;
+    assert_eq!(names(&made), ["a - Shortcut.txt", "v1.2 - Shortcut"]);
+    let (made, _) = history.make_aliases(root, &targets[..1])?;
+    assert_eq!(names(&made), ["a - Shortcut (2).txt"]);
+    assert_eq!(fs::read(root.join("a.txt"))?, b"a");
+    Ok(())
+}
+
+#[test]
 fn what_undo_took_back_can_be_done_again() -> Result {
     let fixture = Fixture::new()?;
     let (root, history) = (&fixture.root, fixture.history());

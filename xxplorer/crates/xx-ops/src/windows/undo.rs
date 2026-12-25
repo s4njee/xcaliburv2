@@ -240,6 +240,41 @@ impl Batch {
     }
 }
 
+/// `a.txt`, or beside something of that name `a - Shortcut.txt`, `a - Shortcut (2).txt`, …. The
+/// link may turn out a `.lnk`, so that name has to be free too.
+fn free_link_name(parent: &Path, target: &Path, name: &OsStr) -> OsString {
+    let taken = |name: &OsStr| {
+        let mut shortcut = name.to_owned();
+        shortcut.push(".lnk");
+        [name, &shortcut]
+            .iter()
+            .any(|name| parent.join(name).symlink_metadata().is_ok())
+    };
+    if !taken(name) {
+        return name.to_owned();
+    }
+    let path = Path::new(name);
+    let (stem, extension) = match (path.file_stem(), path.extension()) {
+        (Some(stem), Some(extension)) if !target.is_dir() => (stem, Some(extension)),
+        _ => (name, None),
+    };
+    (1..)
+        .map(|number| {
+            let mut candidate = stem.to_owned();
+            candidate.push(" - Shortcut");
+            if number > 1 {
+                candidate.push(format!(" ({number})"));
+            }
+            if let Some(extension) = extension {
+                candidate.push(".");
+                candidate.push(extension);
+            }
+            candidate
+        })
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_default()
+}
+
 impl UndoHistory {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -349,6 +384,39 @@ impl UndoHistory {
             .and_then(|link| self.record(vec![link], OperationKind::Create, false))
             .context("Link created, but recording Undo failed")?;
         Ok(parent.join(made.name))
+    }
+
+    /// A link in `parent` to each of `targets`, undoable together. Those that couldn't be made are
+    /// reported.
+    pub fn make_aliases(
+        &self,
+        parent: &Path,
+        targets: &[PathBuf],
+    ) -> anyhow::Result<(Vec<PathBuf>, Vec<anyhow::Error>)> {
+        let dir = Dir::open_absolute(parent)?;
+        let (mut paths, mut made, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+        for target in targets {
+            let link = (|| {
+                let from = target.parent().context("A whole drive can't be linked")?;
+                let leaf = target.file_name().context("Missing target name")?;
+                let name = free_link_name(parent, target, leaf);
+                let stage = format!(".xxpart-link-{}", fresh());
+                let link = dir.create_link(&Dir::open_absolute(from)?, leaf, &name, &stage)?;
+                paths.push(parent.join(&link.name));
+                Inverse::created(&dir, &link.name).context("Link created, but it can't be undone")
+            })();
+            match link {
+                Ok(link) => made.push(link),
+                Err(error) => {
+                    errors.push(error.context(format!("Linking to {}", target.display())))
+                }
+            }
+        }
+        if !made.is_empty() {
+            self.record(made, OperationKind::Create, false)
+                .context("Link created, but recording Undo failed")?;
+        }
+        Ok((paths, errors))
     }
 
     /// An Internet shortcut `name.url`.

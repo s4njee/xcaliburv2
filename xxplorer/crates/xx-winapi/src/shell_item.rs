@@ -3,7 +3,7 @@
 use std::{
     ffi::OsString,
     io,
-    os::windows::ffi::OsStrExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
     ptr,
 };
@@ -140,6 +140,47 @@ fn ordinary(path: &Path) -> io::Result<PathBuf> {
     Ok(plain.into())
 }
 
+/// The folder Explorer opens for a name such as `shell:startup`, or `shell:downloads\\sub`. Some
+/// aren't on a disk, as the Recycle Bin.
+pub fn named_folder(name: &str) -> io::Result<PathBuf> {
+    if name.contains('\0') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    std::thread::spawn(move || {
+        // SAFETY: this thread is new and the reserved argument is null.
+        checked(unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) })?;
+        let _apartment = Apartment;
+        let mut item = ptr::null_mut();
+        // SAFETY: the name is live and NUL-terminated, and item points to writable storage.
+        let parsed = unsafe {
+            SHParseDisplayName(
+                name.as_ptr(),
+                ptr::null_mut(),
+                &mut item,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        if parsed < 0 || item.is_null() {
+            return Err(io::Error::other("Windows knows no folder of this name"));
+        }
+        let item = Item(item);
+        let mut path = [0u16; 1024];
+        // SAFETY: the item is owned until this returns, and the buffer is as long as it says.
+        let found = unsafe {
+            SHGetPathFromIDListEx(item.0, path.as_mut_ptr(), path.len() as u32, GPFIDL_DEFAULT)
+        };
+        let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
+        if found == 0 || length == 0 {
+            return Err(io::Error::other("This isn't a folder on a disk"));
+        }
+        Ok(PathBuf::from(OsString::from_wide(&path[..length])))
+    })
+    .join()
+    .map_err(|_| io::Error::other("Windows Shell worker panicked"))?
+}
+
 /// Open a file as Explorer does: with its app, or by running it, after the system's own warnings.
 /// It runs in its own folder and gets no arguments.
 pub fn open(path: &Path) -> io::Result<()> {
@@ -246,6 +287,26 @@ mod tests {
             r"\\.\pipe\x",
         ] {
             assert_eq!(of(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn names_that_explorer_knows_are_folders() {
+        let folder =
+            |name: &str| named_folder(name).map(|path| path.to_string_lossy().to_lowercase());
+        assert!(
+            folder("shell:startup")
+                .unwrap()
+                .ends_with(r"\start menu\programs\startup")
+        );
+        let windows = std::env::var("windir").unwrap().to_lowercase();
+        assert_eq!(folder("shell:Windows").unwrap(), windows);
+        assert_eq!(
+            folder(r"shell:windows\system32").unwrap(),
+            format!(r"{windows}\system32")
+        );
+        for none in ["shell:RecycleBinFolder", "shell:xxplorer-none", "shell:"] {
+            assert!(named_folder(none).is_err(), "{none}");
         }
     }
 
