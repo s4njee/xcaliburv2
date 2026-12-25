@@ -5,6 +5,12 @@
 //! T types the clipboard, I saves the last 30 seconds, Z changes the scaling,
 //! U the sound output, 1 to 9 and 0 (all) the display, G toggles keyboard capture or releases either grab, and R toggles pointer capture.
 
+mod chrome;
+mod control;
+pub use control::SessionControl;
+
+use xv_ctl::viewer::{ClipboardKind, Event};
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
@@ -29,8 +35,9 @@ use crate::keyboard::HeldKeys;
 use crate::menu::{self, Action, Change, SessionMenu};
 use crate::overlay::{self, Overlay};
 use crate::pointer::Pointer;
-use crate::render::Renderer;
 use crate::render::Scaling;
+use crate::render::{self, Renderer};
+use crate::session_theme::SessionTheme;
 use crate::timing::{FrameTimes, Timing};
 use crate::typing::{Offer, Typing};
 use crate::{Ended, Link, LinkState, Mailbox, Options, Report, Wake};
@@ -43,8 +50,9 @@ pub(crate) struct App<'a> {
     /// The host's pointer as last drawn: epoch, serial and shape.
     cursor_seen: Option<(u64, u32, Option<u32>)>,
     generation: u64,
-    /// Set while the link is reconnecting: why it was lost.
-    reconnecting: Option<String>,
+    /// From the loss of the link until the first replacement picture is presented.
+    reconnecting: Option<Instant>,
+    chrome: chrome::State,
     opts: Options,
     mailbox: Arc<Mailbox>,
     reports: mpsc::Receiver<Report>,
@@ -61,16 +69,22 @@ pub(crate) struct App<'a> {
     error: Option<anyhow::Error>,
     ended: Option<Ended>,
     view_only: bool,
+    pub(crate) view_only_locked: bool,
+    pub(crate) control: Option<SessionControl>,
+    #[cfg(target_os = "linux")]
+    cycle_activation: Option<(winit::event_loop::AsyncRequestSerial, bool)>,
     /// `opts.input_hold` as last seen, to say when it changes.
     holding: bool,
     /// The audio playout delay, once sound is playing.
     audio_delay_ms: Option<usize>,
     focused: Option<WindowId>,
     clipboard: Option<crate::clipboard::Clipboard>,
+    clipboard_previous: Option<ClipboardKind>,
     overlay: Overlay,
     decoder: String,
     typing: Typing,
     drops: crate::drops::Drops,
+    transfers: crate::transfer::Transfers,
     /// The clipboard's text on its way here, to type.
     to_type: Option<mpsc::Receiver<Option<String>>>,
     pointer: Pointer,
@@ -79,13 +93,16 @@ pub(crate) struct App<'a> {
     #[cfg(target_os = "macos")]
     drag: crate::drag::Drag,
     gamepads: Option<Gamepads>,
-    gamepads_unavailable: bool,
     menu: SessionMenu,
+    session_theme: Option<SessionTheme>,
     modifiers: ModifiersState,
     held_keys: HeldKeys,
     held_buttons: Vec<Button>,
     started: Instant,
     presented: u64,
+    first_frame_after: Option<Duration>,
+    pub(crate) keep_picture: bool,
+    pub(crate) last_picture: Option<crate::decode::Picture>,
     decode_errors: u64,
     timing: Timing,
     last_stats: Instant,
@@ -141,8 +158,13 @@ impl<'a> App<'a> {
             cursor_seen: None,
             generation: link.generation(),
             reconnecting: None,
+            chrome: chrome::State::default(),
             link,
             view_only: opts.view_only,
+            view_only_locked: false,
+            control: None,
+            #[cfg(target_os = "linux")]
+            cycle_activation: None,
             holding: false,
             audio_delay_ms: None,
             scaling: opts.scaling,
@@ -158,6 +180,7 @@ impl<'a> App<'a> {
             ended: None,
             focused: None,
             clipboard,
+            clipboard_previous: None,
             replay: None,
             later: None,
             audio_device: Arc::default(),
@@ -165,6 +188,7 @@ impl<'a> App<'a> {
             decoder: String::new(),
             typing: Typing::default(),
             drops: Default::default(),
+            transfers: Default::default(),
             to_type: None,
             pointer,
             keyboard_grab: None,
@@ -172,17 +196,32 @@ impl<'a> App<'a> {
             #[cfg(target_os = "macos")]
             drag: crate::drag::Drag::default(),
             gamepads: None,
-            gamepads_unavailable: false,
             menu: SessionMenu::default(),
+            session_theme: SessionTheme::from_env(),
             modifiers: ModifiersState::empty(),
             held_keys: HeldKeys::default(),
             held_buttons: Vec::new(),
             started: Instant::now(),
             presented: 0,
+            first_frame_after: None,
+            keep_picture: false,
+            last_picture: None,
             decode_errors: 0,
             timing: Timing::default(),
             last_stats: Instant::now(),
             last_json: Instant::now(),
+        }
+    }
+
+    /// SDL's macOS HID initialization can run the native loop synchronously. Call it before
+    /// winit installs its event handler so it cannot re-enter a window callback.
+    pub(crate) fn init_gamepads(&mut self) {
+        match Gamepads::new() {
+            Ok(gamepads) => self.gamepads = Some(gamepads),
+            Err(error) if self.opts.presentation.gamepads => {
+                tracing::warn!(%error, "gamepads unavailable")
+            }
+            Err(error) => tracing::debug!(%error, "controller menu unavailable"),
         }
     }
 
@@ -216,6 +255,37 @@ impl<'a> App<'a> {
         event_loop.exit();
     }
 
+    fn can_share_clipboard(&self) -> bool {
+        self.client.supports_text_clipboard()
+            && self
+                .client
+                .permissions()
+                .is_some_and(|p| p.view && (p.clipboard_read || p.clipboard_write))
+    }
+
+    fn clipboard_kind(&self) -> Option<ClipboardKind> {
+        self.clipboard
+            .as_ref()
+            .and_then(|sync| sync.last_kind())
+            .or(self.clipboard_previous)
+    }
+
+    fn set_clipboard(&mut self, enabled: bool) -> Result<(), &'static str> {
+        if enabled && self.clipboard.is_none() {
+            if !self.can_share_clipboard() {
+                return Err("the host did not grant clipboard sharing");
+            }
+            self.clipboard = Some(
+                crate::clipboard::Clipboard::start().ok_or("could not start clipboard sharing")?,
+            );
+        } else if !enabled {
+            self.clipboard_previous = self.clipboard_kind();
+            self.clipboard = None;
+        }
+        self.sync_clipboard();
+        Ok(())
+    }
+
     fn sync_clipboard(&self) {
         if let Some(clipboard) = &self.clipboard {
             let active = !self.windows.is_empty()
@@ -229,6 +299,7 @@ impl<'a> App<'a> {
 
     fn input_allowed(&self) -> bool {
         !self.menu.open
+            && self.reconnecting.is_none()
             && !self.view_only
             && self.focused.is_some()
             && !self.opts.input_hold.load(Ordering::Relaxed)
@@ -288,58 +359,127 @@ impl<'a> App<'a> {
         }
     }
 
+    fn shortcut_for(&self, key: KeyCode) -> Option<xv_ctl::shortcuts::Shortcut> {
+        const LETTERS: [KeyCode; 26] = [
+            KeyCode::KeyA,
+            KeyCode::KeyB,
+            KeyCode::KeyC,
+            KeyCode::KeyD,
+            KeyCode::KeyE,
+            KeyCode::KeyF,
+            KeyCode::KeyG,
+            KeyCode::KeyH,
+            KeyCode::KeyI,
+            KeyCode::KeyJ,
+            KeyCode::KeyK,
+            KeyCode::KeyL,
+            KeyCode::KeyM,
+            KeyCode::KeyN,
+            KeyCode::KeyO,
+            KeyCode::KeyP,
+            KeyCode::KeyQ,
+            KeyCode::KeyR,
+            KeyCode::KeyS,
+            KeyCode::KeyT,
+            KeyCode::KeyU,
+            KeyCode::KeyV,
+            KeyCode::KeyW,
+            KeyCode::KeyX,
+            KeyCode::KeyY,
+            KeyCode::KeyZ,
+        ];
+        let index = LETTERS.iter().position(|letter| *letter == key)?;
+        self.opts.shortcuts.action(b'A' + index as u8)
+    }
+
     fn shortcut(&mut self, event_loop: &ActiveEventLoop, key: KeyCode) -> bool {
         let m = self.modifiers;
         if !(m.control_key() && m.alt_key() && m.shift_key()) {
             return false;
         }
         use DisplayChoice::{All, Number};
-        let action = match key {
-            KeyCode::KeyQ => Action::Quit,
-            KeyCode::KeyO => {
-                self.menu.toggle();
-                self.show_menu();
+        use xv_ctl::shortcuts::Shortcut;
+        if let Some(shortcut) = self.shortcut_for(key) {
+            let action = match shortcut {
+                Shortcut::Menu => {
+                    self.menu.toggle();
+                    self.show_menu();
+                    return true;
+                }
+                Shortcut::Bar if self.session_theme.is_some() => {
+                    self.chrome.pinned = !self.chrome.pinned;
+                    return true;
+                }
+                Shortcut::Bar => return false,
+                Shortcut::Clipboard | Shortcut::SendFiles if self.session_theme.is_none() => {
+                    return false;
+                }
+                Shortcut::Mode => Action::Mode,
+                Shortcut::Scaling => Action::Scaling,
+                Shortcut::AudioDevice => Action::AudioDevice,
+                Shortcut::Mute => Action::Mute,
+                Shortcut::Microphone => Action::Microphone,
+                Shortcut::ViewOnly => Action::ViewOnly,
+                Shortcut::Fullscreen => Action::Fullscreen,
+                Shortcut::Connection => Action::Connection,
+                Shortcut::TypeClipboard => Action::TypeClipboard,
+                Shortcut::Clipboard => Action::Clipboard,
+                Shortcut::CaptureKeys => Action::CaptureKeys,
+                Shortcut::CapturePointer => Action::CapturePointer,
+                Shortcut::SendFiles => Action::SendFiles,
+                Shortcut::SaveReplay => Action::SaveReplay,
+                Shortcut::Quit => Action::Quit,
+            };
+            self.act(event_loop, action);
+            return true;
+        }
+        let choice = match key {
+            KeyCode::ArrowLeft | KeyCode::ArrowRight
+                if self.control.is_some() && self.opts.session_process =>
+            {
+                self.cycle_session(key == KeyCode::ArrowRight);
                 return true;
             }
-            KeyCode::KeyF => Action::Fullscreen,
-            KeyCode::KeyV => Action::ViewOnly,
-            KeyCode::KeyS => Action::Connection,
-            KeyCode::KeyT => Action::TypeClipboard,
-            KeyCode::KeyI => Action::SaveReplay,
-            KeyCode::KeyP => Action::Mode,
-            KeyCode::KeyM => Action::Mute,
-            KeyCode::KeyK => Action::Microphone,
-            KeyCode::KeyZ => Action::Scaling,
-            KeyCode::KeyU => Action::AudioDevice,
-            KeyCode::KeyG => {
-                self.toggle_grabs(event_loop);
-                return true;
-            }
-            KeyCode::KeyR => {
-                self.pointer.wanted = !self.pointer.wanted;
-                self.sync_pointer();
-                return true;
-            }
-            digit => {
-                let choice = match digit {
-                    KeyCode::Digit1 => Number(1),
-                    KeyCode::Digit2 => Number(2),
-                    KeyCode::Digit3 => Number(3),
-                    KeyCode::Digit4 => Number(4),
-                    KeyCode::Digit5 => Number(5),
-                    KeyCode::Digit6 => Number(6),
-                    KeyCode::Digit7 => Number(7),
-                    KeyCode::Digit8 => Number(8),
-                    KeyCode::Digit9 => Number(9),
-                    KeyCode::Digit0 => All,
-                    _ => return false,
-                };
-                self.choose_display(choice);
-                return true;
-            }
+            KeyCode::Digit1 => Number(1),
+            KeyCode::Digit2 => Number(2),
+            KeyCode::Digit3 => Number(3),
+            KeyCode::Digit4 => Number(4),
+            KeyCode::Digit5 => Number(5),
+            KeyCode::Digit6 => Number(6),
+            KeyCode::Digit7 => Number(7),
+            KeyCode::Digit8 => Number(8),
+            KeyCode::Digit9 => Number(9),
+            KeyCode::Digit0 => All,
+            _ => return false,
         };
-        self.act(event_loop, action);
+        self.choose_display(choice);
         true
+    }
+
+    fn cycle_session(&mut self, forward: bool) {
+        self.release_all();
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::startup_notify::WindowExtStartupNotify;
+            if let Some(window) = self.focused_window()
+                && let Ok(serial) = window.request_activation_token()
+            {
+                self.cycle_activation = Some((serial, forward));
+                return;
+            }
+        }
+        self.send_cycle(forward, None);
+    }
+
+    fn send_cycle(&self, forward: bool, activation_token: Option<String>) {
+        if let Some(control) = &self.control
+            && control.attached
+        {
+            control.send(Event::CycleSession {
+                forward,
+                activation_token,
+            });
+        }
     }
 
     fn choose_display(&mut self, choice: DisplayChoice) {
@@ -350,6 +490,23 @@ impl<'a> App<'a> {
             self.overlay
                 .say("this session cannot switch to another display");
         }
+    }
+
+    fn uses_wayland(&self) -> bool {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        self.focused_window().is_some_and(|window| {
+            window
+                .window_handle()
+                .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+        })
+    }
+
+    fn can_send_files(&self) -> bool {
+        self.reconnecting.is_none()
+            && crate::transfer::can_exchange(
+                &self.client,
+                streetlight_proto::transfer::Direction::ToHost,
+            )
     }
 
     fn can_switch_display(&self) -> bool {
@@ -409,7 +566,9 @@ impl<'a> App<'a> {
             Action::ViewOnly,
             format!("View only: {}", on(self.view_only)),
         );
-        row(single, Action::Fullscreen, "Fullscreen".into());
+        if self.session_theme.is_none() {
+            row(single, Action::Fullscreen, "Fullscreen".into());
+        }
         row(true, Action::Connection, "Connection".into());
         row(
             !self.view_only,
@@ -421,6 +580,74 @@ impl<'a> App<'a> {
             Action::SaveReplay,
             "Save the last 30 seconds".into(),
         );
+        if self.session_theme.is_some() {
+            row(
+                true,
+                Action::CaptureKeys,
+                if self.grab_status == GrabStatus::Active {
+                    "Release keyboard".into()
+                } else {
+                    "Capture keyboard".into()
+                },
+            );
+            row(
+                true,
+                Action::CapturePointer,
+                "Toggle pointer capture".into(),
+            );
+            row(
+                true,
+                Action::SendFiles,
+                if self.uses_wayland() {
+                    "Send files… (window drops unavailable)".into()
+                } else {
+                    "Send files…".into()
+                },
+            );
+            row(
+                true,
+                Action::Clipboard,
+                format!(
+                    "Clipboard sharing: {}",
+                    on(self.clipboard.is_some() && self.can_share_clipboard())
+                ),
+            );
+            row(
+                single,
+                Action::Fullscreen,
+                if self
+                    .windows
+                    .first()
+                    .is_some_and(|surface| surface.window.fullscreen().is_some())
+                {
+                    "Leave fullscreen".into()
+                } else {
+                    "Fullscreen".into()
+                },
+            );
+            const ORDER: [Action; 17] = [
+                Action::Resume,
+                Action::Mode,
+                Action::Display,
+                Action::Scaling,
+                Action::AudioDevice,
+                Action::Mute,
+                Action::Microphone,
+                Action::ViewOnly,
+                Action::Clipboard,
+                Action::TypeClipboard,
+                Action::SendFiles,
+                Action::Connection,
+                Action::SaveReplay,
+                Action::Fullscreen,
+                Action::CaptureKeys,
+                Action::CapturePointer,
+                Action::Quit,
+            ];
+            rows.sort_by_key(|(action, _)| ORDER.iter().position(|slot| slot == action));
+            rows.push((Action::Quit, "Disconnect".into()));
+            return rows;
+        }
         row(true, Action::Quit, "Disconnect".into());
         rows
     }
@@ -432,52 +659,120 @@ impl<'a> App<'a> {
             Action::Quit => self.end(event_loop, Ended::Closed),
             Action::Connection => self.overlay.toggle(),
             Action::TypeClipboard => self.type_clipboard(),
+            Action::Clipboard => {
+                if let Err(reason) = self.set_clipboard(self.clipboard.is_none()) {
+                    self.overlay.say(reason);
+                }
+            }
+            Action::CaptureKeys => self.toggle_grabs(event_loop),
+            Action::CapturePointer => {
+                self.pointer.wanted = !self.pointer.wanted;
+                self.sync_pointer();
+            }
+            Action::SendFiles => {
+                if let Some(control) = &self.control
+                    && control.attached
+                    && self.can_send_files()
+                {
+                    control.send(Event::ChooseFiles);
+                } else {
+                    self.overlay.say(if self.can_send_files() {
+                        "Open a session from xxv to choose files"
+                    } else {
+                        "This session does not currently allow sending files"
+                    });
+                }
+            }
             Action::SaveReplay => self.save_replay(),
             Action::Mode => self.switch_mode(),
             Action::Display => self.choose_display(DisplayChoice::Next),
             Action::AudioDevice => self.next_audio_device(),
-            Action::Scaling => {
-                self.scaling = self.scaling.next();
-                for surface in &mut self.windows {
-                    surface.renderer.set_scaling(self.scaling);
-                    surface.window.request_redraw();
-                }
-                self.overlay
-                    .say(&format!("scaling: {}", self.scaling.name()));
-            }
+            Action::Scaling => self.set_scaling(self.scaling.next()),
             Action::Fullscreen => {
-                if self.monitors.is_empty()
-                    && let Some(w) = self.focused_window()
-                {
-                    let next = if w.fullscreen().is_some() {
-                        None
-                    } else {
-                        Some(Fullscreen::Borderless(None))
-                    };
-                    w.set_fullscreen(next);
+                if let Some(w) = self.focused_window() {
+                    let _ = self.set_fullscreen(w.fullscreen().is_none());
                 }
             }
             Action::ViewOnly => {
-                self.release_all();
-                self.view_only = !self.view_only;
-                self.say(if self.view_only {
-                    "view only: input is not sent"
-                } else {
-                    "input is sent again"
-                });
-                self.update_title();
+                if let Err(reason) = self.set_view_only(!self.view_only) {
+                    self.overlay.say(reason);
+                }
             }
             Action::Microphone => match self.link.microphone() {
-                Some(on) => self.link.set_microphone(!on),
+                Some(on) => {
+                    if let Err(reason) = self.set_microphone(!on) {
+                        self.overlay.say(reason);
+                    }
+                }
                 None => self
                     .overlay
                     .say("start xv with --mic to use the microphone"),
             },
-            Action::Mute => {
-                let muted = !self.muted.fetch_xor(true, Ordering::Relaxed);
-                self.say(if muted { "muted" } else { "unmuted" });
-            }
+            Action::Mute => self.set_muted(!self.muted.load(Ordering::Relaxed)),
         }
+        self.publish_settings();
+    }
+
+    fn set_scaling(&mut self, scaling: Scaling) {
+        self.scaling = scaling;
+        for surface in &mut self.windows {
+            surface.renderer.set_scaling(scaling);
+            surface.window.request_redraw();
+        }
+        self.overlay.say(&format!("scaling: {}", scaling.name()));
+    }
+
+    fn session_window(&self) -> Option<Arc<Window>> {
+        self.focused_window()
+            .or_else(|| self.windows.first().map(|surface| surface.window.clone()))
+    }
+
+    fn set_fullscreen(&self, enabled: bool) -> Result<(), &'static str> {
+        if !self.monitors.is_empty() {
+            return Err("fullscreen is fixed when matching monitors");
+        }
+        let window = self
+            .session_window()
+            .ok_or("the session window has not opened")?;
+        window.set_fullscreen(enabled.then_some(Fullscreen::Borderless(None)));
+        Ok(())
+    }
+
+    fn set_view_only(&mut self, enabled: bool) -> Result<(), &'static str> {
+        if !enabled
+            && (self.view_only_locked || self.client.permissions().is_some_and(|p| !p.control))
+        {
+            return Err("this session only allows viewing");
+        }
+        if enabled != self.view_only {
+            self.release_all();
+            self.view_only = enabled;
+            self.client
+                .set_local_input_enabled(!enabled && self.reconnecting.is_none());
+            if enabled && self.link.microphone().is_some() {
+                self.link.set_microphone(false);
+            }
+            self.say(if enabled {
+                "view only: input is not sent"
+            } else {
+                "input is sent again"
+            });
+            self.update_title();
+        }
+        Ok(())
+    }
+
+    fn set_microphone(&self, enabled: bool) -> Result<(), &'static str> {
+        if enabled && (self.view_only || self.client.permissions().is_some_and(|p| !p.control)) {
+            return Err("the microphone needs a session with control");
+        }
+        self.link.set_microphone(enabled);
+        Ok(())
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+        self.say(if muted { "muted" } else { "unmuted" });
     }
 
     /// Finding the devices can take a moment, so another thread does it.
@@ -570,19 +865,23 @@ impl<'a> App<'a> {
         // The lock behind the stats is short, but there is no need for it at every wake.
         let stats = self.client.stats();
         self.overlay.losses(stats.frames_lost);
-        let change = self.overlay.update(now, now_us(), || overlay::Numbers {
-            rtt_ms: stats.rtt_ms,
-            fps: stats.fps,
-            mbps: stats.mbps,
-            lost: stats.frames_lost,
-            stream: format!(
-                "{:?} {}x{} AT {}",
-                self.info.codec, self.info.width, self.info.height, self.info.fps
-            ),
-            decoder: self.decoder.clone(),
-            path: self.link.path(),
-            audio_ms: self.audio_delay_ms,
-        });
+        let change = self
+            .overlay
+            .update(now, now_us(), self.session_theme.is_some(), || {
+                overlay::Numbers {
+                    rtt_ms: stats.rtt_ms,
+                    fps: stats.fps,
+                    mbps: stats.mbps,
+                    lost: stats.frames_lost,
+                    stream: format!(
+                        "{:?} {}x{} AT {}",
+                        self.info.codec, self.info.width, self.info.height, self.info.fps
+                    ),
+                    decoder: self.decoder.clone(),
+                    path: self.link.path(),
+                    audio_ms: self.audio_delay_ms,
+                }
+            });
         let Some(surface) = self.windows.first_mut() else {
             return;
         };
@@ -759,6 +1058,14 @@ impl<'a> App<'a> {
                     Some(KeyCode::ArrowDown) => MenuPress::Down,
                     Some(KeyCode::Enter) => MenuPress::Accept,
                     Some(KeyCode::Escape) => MenuPress::Back,
+                    Some(key)
+                        if self.shortcut_for(key) == Some(xv_ctl::shortcuts::Shortcut::Menu)
+                            && self.modifiers.control_key()
+                            && self.modifiers.alt_key()
+                            && self.modifiers.shift_key() =>
+                    {
+                        MenuPress::Back
+                    }
                     _ => return,
                 };
                 let change = self.menu.press(action);
@@ -813,11 +1120,15 @@ impl<'a> App<'a> {
         let rows = self.menu_rows();
         self.menu
             .offer(rows.iter().map(|(action, _)| *action).collect());
+        if self.session_theme.is_some() {
+            self.chrome.menu_dirty = true;
+            return;
+        }
         let image = self.menu.open.then(|| {
             if self.menu.rate_prompt {
                 (menu::SIZE, menu::image(self.menu.selected == 1, true))
             } else {
-                menu::panel(&rows, self.menu.selected)
+                menu::panel(&rows, self.menu.selected, &self.opts.shortcuts)
             }
         });
         for surface in &mut self.windows {
@@ -859,19 +1170,6 @@ impl<'a> App<'a> {
             && !self.opts.input_hold.load(Ordering::Relaxed)
             && self.client.permissions().is_some_and(|grant| grant.control)
             && self.client.supports_gamepad_grants();
-        if self.gamepads.is_none() && !self.gamepads_unavailable {
-            match Gamepads::new() {
-                Ok(gamepads) => self.gamepads = Some(gamepads),
-                Err(error) => {
-                    self.gamepads_unavailable = true;
-                    if self.opts.presentation.gamepads {
-                        tracing::warn!(%error, "gamepads unavailable");
-                    } else {
-                        tracing::debug!(%error, "controller menu unavailable");
-                    }
-                }
-            }
-        }
         let gamepads = self.gamepads.as_mut()?;
         let shortcut = self.opts.menu_shortcut;
         let change = self.menu.update(gamepads.poll(now), now, shortcut);
@@ -891,26 +1189,55 @@ impl<'a> App<'a> {
         let generation = self.link.generation();
         if generation != self.generation {
             self.release_gamepad();
+            let replacement = self.link.client();
+            if !Arc::ptr_eq(&self.client, &replacement) && self.reconnecting.is_none() {
+                self.start_reconnect("Connection changed".into());
+            }
             self.generation = generation;
-            self.client = self.link.client();
+            self.client = replacement;
+            self.client
+                .set_local_input_enabled(self.reconnecting.is_none() && !self.view_only);
             self.info = self.link.info();
+            self.cursor_seen = None;
             self.timing = Timing::default();
             self.overlay.reconnected();
-            if self.reconnecting.take().is_some() {
-                self.update_title();
-            }
+            self.publish_settings();
         }
         if let LinkState::Reconnecting(why) = self.link.state()
             && self.reconnecting.is_none()
         {
-            // The server lets go of everything when the old session ends (XV-403).
-            self.held_keys.clear();
-            self.held_buttons.clear();
-            self.release_keyboard_grab();
-            #[cfg(target_os = "macos")]
-            self.drag.cancel_pending();
-            self.reconnecting = Some(why);
+            self.start_reconnect(why);
+        }
+    }
+
+    fn start_reconnect(&mut self, why: String) {
+        // The host releases the old session's input. Drop all local input waiting to be sent.
+        self.reconnecting = Some(Instant::now());
+        self.held_keys.clear();
+        self.held_buttons.clear();
+        self.to_type = None;
+        self.typing.cancel();
+        self.release_keyboard_grab();
+        self.release_gamepad();
+        if let Some(window) = self.focused_window() {
+            self.pointer.release(&window);
+        }
+        self.client.set_local_input_enabled(false);
+        #[cfg(target_os = "macos")]
+        self.drag.cancel_pending();
+        if let Some(control) = &self.control {
+            control.send(Event::Reconnecting { reason: why });
+        }
+        self.update_title();
+    }
+
+    fn finish_reconnect(&mut self) {
+        if self.reconnecting.take().is_some() {
+            self.client.set_local_input_enabled(!self.view_only);
             self.update_title();
+            if let Some(control) = &self.control {
+                control.send(Event::Reconnected);
+            }
         }
     }
 
@@ -982,6 +1309,16 @@ impl<'a> App<'a> {
             }
             map.insert("one_way_clock".into(), serde_json::json!(clock));
             map.insert("frames_shown".into(), self.presented.into());
+            map.insert(
+                "mailbox_overwrites".into(),
+                self.mailbox.overwritten.load(Ordering::Relaxed).into(),
+            );
+            if let Some(after) = self.first_frame_after {
+                map.insert(
+                    "connect_to_first_frame_ms".into(),
+                    (after.as_secs_f64() * 1000.).into(),
+                );
+            }
             map.insert(
                 "seconds".into(),
                 self.started.elapsed().as_secs_f64().into(),
@@ -1068,6 +1405,24 @@ impl<'a> App<'a> {
             .with_title(&self.opts.title)
             .with_inner_size(size)
             .with_fullscreen(fullscreen);
+        let attrs = match &self.session_theme {
+            Some(theme) => theme.window_attributes(attrs),
+            None => attrs,
+        };
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            use winit::platform::startup_notify::{
+                EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+            };
+            if self.opts.session_process && self.windows.is_empty() {
+                match event_loop.read_token_from_env() {
+                    Some(token) => attrs.with_activation_token(token),
+                    None => attrs,
+                }
+            } else {
+                attrs
+            }
+        };
         let window = Arc::new(
             event_loop
                 .create_window(attrs)
@@ -1095,12 +1450,21 @@ impl<'a> App<'a> {
     }
 
     fn redraw(&mut self, index: usize) {
+        self.sync_link();
         self.flush_pointer();
-        if self.menu.open {
+        if self.menu.open && self.session_theme.is_none() {
             self.windows[index].draw();
             return;
         }
-        let Some(frame) = self.mailbox.take() else {
+        if matches!(self.link.state(), LinkState::Reconnecting(_)) {
+            self.windows[index].draw();
+            return;
+        }
+        let Some(frame) = self
+            .mailbox
+            .take()
+            .filter(|frame| frame.stream_token == self.info.token)
+        else {
             self.windows[index].draw();
             return;
         };
@@ -1114,9 +1478,24 @@ impl<'a> App<'a> {
             shown |= surface.draw();
         }
         if shown {
+            self.finish_reconnect();
             self.presented += 1;
             let submitted = now_us();
             let p = frame.picture;
+            if self.presented == 1 {
+                self.first_frame_after = self.opts.connect_started.map(|started| started.elapsed());
+                if let Some(control) = &self.control {
+                    control.send(Event::FirstFrame {
+                        width: self.info.width,
+                        height: self.info.height,
+                        adapter: self
+                            .windows
+                            .get(index)
+                            .map(|surface| surface.renderer.adapter.clone()),
+                        route: xv_ctl::viewer::RouteKind::from_path(&self.link.path()),
+                    });
+                }
+            }
             self.client
                 .report_presentation(p.decoded_us, p.capture_us, submitted);
             let times = FrameTimes {
@@ -1144,6 +1523,9 @@ impl<'a> App<'a> {
                 capture_to_present_us,
                 stall,
             );
+            if self.keep_picture {
+                self.last_picture = Some(p);
+            }
         }
     }
 
@@ -1214,11 +1596,12 @@ impl ApplicationHandler<Wake> for App<'_> {
             }
         }
         self.update_title();
+        self.publish_settings();
         self.started = Instant::now();
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: Wake) {
-        if !self.menu.open
+        if (!self.menu.open || self.session_theme.is_some())
             && let Some(surface) = self.windows.first()
         {
             surface.window.request_redraw();
@@ -1226,7 +1609,8 @@ impl ApplicationHandler<Wake> for App<'_> {
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
-        if self.pointer.grabbed
+        if self.reconnecting.is_none()
+            && self.pointer.grabbed
             && let DeviceEvent::MouseMotion { delta } = event
         {
             let now = Instant::now();
@@ -1251,15 +1635,38 @@ impl ApplicationHandler<Wake> for App<'_> {
         else {
             return;
         };
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            self.sync_link();
+        }
         match event {
+            #[cfg(target_os = "linux")]
+            WindowEvent::ActivationTokenDone { serial, token } => {
+                if let Some((expected, forward)) = self.cycle_activation
+                    && serial == expected
+                {
+                    self.cycle_activation = None;
+                    self.send_cycle(forward, Some(token.into_raw()));
+                }
+            }
             WindowEvent::CloseRequested => self.end(event_loop, Ended::Closed),
             WindowEvent::Resized(size) => {
                 let surface = &mut self.windows[index];
                 surface.renderer.resize(size.width, size.height);
                 surface.window.request_redraw();
             }
+            WindowEvent::ScaleFactorChanged { .. } if self.session_theme.is_some() => {
+                self.show_menu();
+            }
             WindowEvent::RedrawRequested => self.redraw(index),
-            WindowEvent::DroppedFile(path) => self.drops.send(&self.link, path),
+            WindowEvent::DroppedFile(path) => {
+                if self.session_theme.is_some() {
+                    if let Err(reason) = self.transfers.send(vec![path], &self.link) {
+                        self.overlay.say(reason);
+                    }
+                } else {
+                    self.drops.send(&self.link, path);
+                }
+            }
             WindowEvent::Focused(focused) => {
                 if focused {
                     if self.focused.is_some_and(|previous| previous != id) {
@@ -1293,6 +1700,9 @@ impl ApplicationHandler<Wake> for App<'_> {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if index == 0 && self.chrome_cursor(Some((position.x as f32, position.y as f32))) {
+                    return;
+                }
                 if !self.pointer.grabbed
                     && let Some((x, y)) = self.windows[index].to_stream(position.x, position.y)
                 {
@@ -1310,8 +1720,13 @@ impl ApplicationHandler<Wake> for App<'_> {
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
-            WindowEvent::CursorLeft { .. } => self.claim_drag(index),
+            WindowEvent::CursorLeft { .. } => {
+                if index == 0 {
+                    self.chrome_cursor(None);
+                }
+                #[cfg(target_os = "macos")]
+                self.claim_drag(index);
+            }
             #[cfg(target_os = "macos")]
             WindowEvent::CursorEntered { .. } if self.held_buttons.contains(&Button::Left) => {
                 self.drag.cancel_pending()
@@ -1319,6 +1734,9 @@ impl ApplicationHandler<Wake> for App<'_> {
             WindowEvent::MouseInput {
                 state, button: b, ..
             } => {
+                if index == 0 && self.chrome_click(event_loop, state, b) {
+                    return;
+                }
                 if let Some(b) = button(b) {
                     self.flush_pointer();
                     self.send(InputEvent::MouseButton {
@@ -1339,6 +1757,9 @@ impl ApplicationHandler<Wake> for App<'_> {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if index == 0 && self.over_chrome() {
+                    return;
+                }
                 // winit: positive y scrolls up, positive x scrolls left. Wire: 120 per notch, up and right positive.
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => ((-x * 120.0) as i32, (y * 120.0) as i32),
@@ -1355,6 +1776,10 @@ impl ApplicationHandler<Wake> for App<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.sync_link();
+        self.poll_control(event_loop, Instant::now());
+        if self.ended.is_some() {
+            return;
+        }
         if self
             .menu
             .sync_rate_prompt(self.link.lower_frame_rate_pending())
@@ -1440,7 +1865,33 @@ impl ApplicationHandler<Wake> for App<'_> {
             self.flush_pointer();
         }
         self.poll_typing(now);
+        if self.control.is_some() || self.session_theme.is_some() {
+            for event in self.transfers.poll(&self.link, now) {
+                if let Event::FileProgress { transfer } = &event
+                    && self
+                        .control
+                        .as_ref()
+                        .is_none_or(|control| !control.attached)
+                {
+                    match transfer.phase {
+                        xv_ctl::viewer::FilePhase::Complete => {
+                            self.overlay.say(&format!("Sent {}", transfer.name))
+                        }
+                        xv_ctl::viewer::FilePhase::Failed => {
+                            if let Some(error) = &transfer.error {
+                                self.overlay.say(error);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(control) = &self.control {
+                    control.send(event);
+                }
+            }
+        }
         self.update_overlay(now);
+        self.update_chrome(now);
         // A pointer that moves over a still picture brings no frame with it.
         let next = now + Duration::from_millis(if self.info.cursor_metadata { 8 } else { 50 });
         let next = self

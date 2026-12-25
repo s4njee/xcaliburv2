@@ -56,6 +56,9 @@ pub struct Cli {
 /// Viewer options, for `xv HOST` and `xv connect HOST`.
 #[derive(Debug, Args, Default)]
 pub struct ViewArgs {
+    /// Take versioned JSON session commands on stdin and send events on stdout.
+    #[arg(long, conflicts_with_all = ["kms", "headless"])]
+    pub session_pipe: bool,
     /// Use the work or play stream profile.
     #[arg(long, value_enum)]
     pub mode: Option<crate::config::Mode>,
@@ -132,6 +135,9 @@ pub struct ViewArgs {
     /// Keep the last 30 seconds in memory; Ctrl+Alt+Shift+I saves them as an MP4 file.
     #[arg(long, conflicts_with_all = ["headless", "kms"])]
     pub instant_replay: bool,
+    /// Keep a private thumbnail of the last frame shown for a paired host.
+    #[arg(long, conflicts_with_all = ["headless", "kms", "invited"])]
+    pub save_last_frame: bool,
     /// Write stream statistics as JSON to FILE, every 5 seconds and on exit.
     #[arg(long, value_name = "FILE")]
     pub stats_json: Option<std::path::PathBuf>,
@@ -213,6 +219,15 @@ fn parse_size(text: &str) -> Result<(u32, u32), &'static str> {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Read or edit config.toml without losing comments.
+    Config {
+        /// Use a single machine's viewer settings.
+        #[arg(long, global = true)]
+        host: Option<String>,
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+
     /// Run a repeatable local streaming workload and print a JSON report.
     #[command(hide = true)]
     Bench {
@@ -236,6 +251,12 @@ pub enum Command {
         host: String,
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// Write one JSON record per transfer update.
+        #[arg(long)]
+        json: bool,
+        /// With --json, accept a line containing "cancel" on stdin.
+        #[arg(long, requires = "json")]
+        control_stdin: bool,
     },
     /// Receive the host's offered file or folder into a local directory.
     Recv {
@@ -314,6 +335,12 @@ pub enum Command {
         /// One JSON object per app.
         #[arg(long)]
         json: bool,
+        /// List only apps from an already paired host.
+        #[arg(long)]
+        paired_only: bool,
+        /// Write available host-supplied covers to an existing local directory.
+        #[arg(long, requires = "json")]
+        artwork_dir: Option<PathBuf>,
     },
     /// Launch a server app and connect using the play profile.
     Play {
@@ -321,6 +348,12 @@ pub enum Command {
         app: String,
         #[command(flatten)]
         view: ViewArgs,
+    },
+    /// Print local controller input as JSON lines.
+    ControllerEvents {
+        /// Stop the controller stream when the parent closes stdin.
+        #[arg(long)]
+        control_stdin: bool,
     },
     /// Wake a saved host locally or through an awake paired server and wait for it to answer.
     Wake { host: String },
@@ -427,6 +460,12 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum HostsAction {
+    /// Ask a paired host for its displays and whether it is in use, without starting video.
+    Inspect {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the resolved stream profile and where its settings came from.
     Show {
         name: String,
@@ -469,16 +508,39 @@ pub struct SshArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Print the config path.
+    Path,
+    /// Report effective settings and their sources as JSON.
+    Show,
+    /// Set one value using TOML syntax.
+    Set { key: String, value: String },
+    /// Remove one explicit value and inherit its default.
+    Reset { key: String },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ServerAction {
     /// Approve the waiting pairing request with the PIN its viewer shows.
     Pair {
-        pin: String,
+        #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
+        pin: Option<String>,
+        /// Read the PIN from stdin for the named pending device.
+        #[arg(long, requires = "fingerprint")]
+        stdin: bool,
+        /// Fingerprint of the waiting device from `xv server status --json`.
+        #[arg(long, requires = "stdin")]
+        fingerprint: Option<String>,
         /// This connection only, view only; nothing is remembered.
         #[arg(long)]
         guest: bool,
     },
     /// Refuse the waiting pairing request.
-    Refuse,
+    Refuse {
+        /// Refuse only if this fingerprint is still waiting.
+        #[arg(long)]
+        fingerprint: Option<String>,
+    },
     /// Make a one-time PIN that lets one guest watch for a while without pairing.
     #[command(
         after_help = "Examples:\n  xv server invite --for 30m\n  xv server invite --cancel\n\nThe guest runs `xv HOST --invited` and types the PIN. A guest can only watch."
@@ -526,7 +588,35 @@ pub enum ServerAction {
         /// One JSON object per session.
         #[arg(long)]
         json: bool,
+        /// Print the path of the local audit log.
+        #[arg(long, conflicts_with_all = ["device", "json"])]
+        path: bool,
     },
+    /// Manage the user's start-at-sign-in service.
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
+    },
+    /// Start sharing in a separate local process.
+    Start {
+        #[arg(long, hide = true)]
+        fake_capture: bool,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Print the initial local status and each subsequent change.
+    Events {
+        /// Print one JSON status object per line.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop sharing temporarily and restart automatically.
+    Pause {
+        #[arg(long = "for", default_value = "1h", value_parser = parse_duration)]
+        length: std::time::Duration,
+    },
+    /// End a sharing pause immediately.
+    Resume,
     /// Manage file offers for the current viewer session.
     Files {
         #[command(subcommand)]
@@ -544,10 +634,32 @@ pub enum ServerAction {
     },
 }
 
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum AgentAction {
+    /// Enable sharing at the next graphical sign-in.
+    Install,
+    /// Remove the sign-in job.
+    Uninstall,
+    /// Show whether a sign-in job is enabled.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum FilesAction {
     /// Show incoming and outgoing offers, including their IDs.
-    Status,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel an incoming offer or an outgoing transfer by ID.
+    Cancel {
+        id: u64,
+        #[arg(long)]
+        outgoing: bool,
+    },
     /// Offer a locally selected file or folder to the current viewer.
     Offer { path: PathBuf },
     /// Approve one incoming offer into an existing local directory.
@@ -656,7 +768,12 @@ mod tests {
     #[test]
     fn server_actions_and_flags() {
         let Some(Command::Server(ServerArgs {
-            action: Some(ServerAction::Pair { pin, guest: true }),
+            action:
+                Some(ServerAction::Pair {
+                    pin: Some(pin),
+                    guest: true,
+                    ..
+                }),
             ..
         })) = parse(&["server", "pair", "1234", "--guest"]).command
         else {

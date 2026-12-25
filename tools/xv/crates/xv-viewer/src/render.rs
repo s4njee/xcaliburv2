@@ -131,7 +131,7 @@ fn drawn(rgb: vec3<f32>, position: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
     let sample_at = params.crop.xy + in.uv * params.crop.zw;
-    // 4 is the host's pointer: premultiplied RGBA, blended over the picture.
+    // 4 is a premultiplied RGBA image such as the host’s pointer or an opaque menu.
     if (params.planar == 4u) {
         let shape = textureSample(y_tex, samp, sample_at);
         let rgb = clamp(shape.rgb / max(shape.a, 0.001), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -210,6 +210,21 @@ struct Spot {
     source: (u32, u32),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Chrome {
+    Bar,
+    Connection,
+    Reconnect,
+    Menu,
+    Hint,
+}
+
+struct Layer {
+    planes: Planes,
+    visible: bool,
+    rect: Rect,
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -225,6 +240,10 @@ pub struct Renderer {
     planes: Option<Planes>,
     menu: Option<Planes>,
     menu_visible: bool,
+    chrome: [Option<Layer>; 5],
+    dim: Option<Planes>,
+    dimmed: bool,
+    top_inset: u32,
     overlay: Option<Planes>,
     overlay_visible: bool,
     cursor: Option<Cursor>,
@@ -234,6 +253,7 @@ pub struct Renderer {
     vsync: Option<Vsync>,
     output: OutputEncoding,
     pub description: String,
+    pub(crate) adapter: xv_ctl::viewer::GraphicsAdapter,
 }
 
 const PARAMS_SIZE: u64 = 48;
@@ -823,6 +843,10 @@ impl Renderer {
             planes: None,
             menu: None,
             menu_visible: false,
+            chrome: Default::default(),
+            dim: None,
+            dimmed: false,
+            top_inset: 0,
             overlay: None,
             overlay_visible: false,
             cursor: None,
@@ -832,6 +856,11 @@ impl Renderer {
             vsync,
             output,
             description,
+            adapter: xv_ctl::viewer::GraphicsAdapter {
+                name: info.name,
+                vendor_id: info.vendor,
+                device_id: info.device,
+            },
         })
     }
 
@@ -863,12 +892,15 @@ impl Renderer {
     /// tile of several monitors that is the whole tile.
     pub(crate) fn placement(&self) -> Option<Placement> {
         let planes = self.planes.as_ref()?;
-        let window = (self.config.width, self.config.height);
-        if self.crop.is_some() {
-            let rect = (0.0, 0.0, window.0 as f32, window.1 as f32);
-            return Some((rect, WHOLE));
-        }
-        Some(place(planes.size, window, self.scaling))
+        let top = self.top_inset.min(self.config.height.saturating_sub(1));
+        let window = (self.config.width, self.config.height - top);
+        let (mut rect, visible) = if self.crop.is_some() {
+            ((0.0, 0.0, window.0 as f32, window.1 as f32), WHOLE)
+        } else {
+            place(planes.size, window, self.scaling)
+        };
+        rect.1 += top as f32;
+        Some((rect, visible))
     }
 
     pub(crate) fn set_scaling(&mut self, scaling: Scaling) {
@@ -902,6 +934,84 @@ impl Renderer {
             self.menu = Some(self.drawn_planes(2, size));
         }
         write_plane(&self.queue, &self.menu.as_ref().unwrap().textures[0], image);
+    }
+
+    pub(crate) fn set_top_inset(&mut self, height: u32) {
+        self.top_inset = height;
+        self.write_params();
+    }
+
+    pub(crate) fn set_chrome(
+        &mut self,
+        kind: Chrome,
+        bitmap: Option<(&crate::session_theme::Bitmap, Rect)>,
+    ) {
+        let slot = kind as usize;
+        let Some((bitmap, rect)) = bitmap else {
+            if let Some(layer) = &mut self.chrome[slot] {
+                layer.visible = false;
+            }
+            return;
+        };
+        if self.chrome[slot]
+            .as_ref()
+            .is_none_or(|layer| layer.planes.size != bitmap.size)
+        {
+            self.chrome[slot] = Some(Layer {
+                planes: self.rgba_planes("session controls", bitmap.size),
+                visible: true,
+                rect,
+            });
+        }
+        let layer = self.chrome[slot].as_mut().unwrap();
+        layer.visible = true;
+        layer.rect = rect;
+        write_plane(&self.queue, &layer.planes.textures[0], &bitmap.pixels);
+    }
+
+    pub(crate) fn set_dimmed(&mut self, dimmed: bool) {
+        self.dimmed = dimmed;
+        if dimmed && self.dim.is_none() {
+            let planes = self.rgba_planes("reconnecting shade", (1, 1));
+            write_plane(&self.queue, &planes.textures[0], &[0, 0, 0, 166]);
+            self.dim = Some(planes);
+        }
+    }
+
+    fn rgba_planes(&self, label: &str, size: (u32, u32)) -> Planes {
+        let texture = self.rgba_texture(label, size);
+        let view = texture.create_view(&Default::default());
+        let bind = bind_planes(
+            &self.device,
+            &self.layout,
+            &self.sampler,
+            &self.drawn_params(4),
+            [&view; 3],
+        );
+        Planes {
+            size,
+            layout: Layout::Nv12,
+            textures: vec![texture],
+            bind,
+        }
+    }
+
+    fn rgba_texture(&self, label: &str, size: (u32, u32)) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
     }
 
     /// Shader parameters for an image xv draws itself: `kind` is the shader's `planar`.
@@ -957,21 +1067,7 @@ impl Renderer {
         };
         let size = (bitmap.width, bitmap.height);
         if self.cursor.as_ref().is_none_or(|c| c.spot.size != size) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("pointer"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
+            let texture = self.rgba_texture("pointer", size);
             let view = texture.create_view(&Default::default());
             let bind = bind_planes(
                 &self.device,
@@ -1097,10 +1193,8 @@ impl Renderer {
             });
             let picture = if self.menu_visible {
                 self.menu.as_ref().map(|menu| {
-                    (
-                        menu,
-                        fit(menu.size, (self.config.width, self.config.height)),
-                    )
+                    let window = (self.config.width, self.config.height);
+                    (menu, fit(menu.size, window))
                 })
             } else {
                 self.planes.as_ref().zip(self.video_rect())
@@ -1112,6 +1206,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             if !self.menu_visible
+                && !self.dimmed
                 && let Some((cursor, (x, y, w, h), clip)) = self.cursor_place()
             {
                 pass.set_pipeline(&self.cursor_pipeline);
@@ -1131,6 +1226,33 @@ impl Renderer {
                 pass.set_viewport(x, y, w.max(1.0), h.max(1.0), 0.0, 1.0);
                 pass.draw(0..3, 0..1);
             }
+            let mut rgba = |planes: &Planes, (x, y, w, h): Rect| {
+                let width = self.config.width as f32;
+                let height = self.config.height as f32;
+                if x >= width || y >= height {
+                    return;
+                }
+                pass.set_pipeline(&self.cursor_pipeline);
+                pass.set_bind_group(0, &planes.bind, &[]);
+                pass.set_viewport(x, y, w.min(width - x), h.min(height - y), 0.0, 1.0);
+                pass.draw(0..3, 0..1);
+            };
+            if self.dimmed
+                && let Some(dim) = &self.dim
+            {
+                rgba(
+                    dim,
+                    (
+                        0.0,
+                        0.0,
+                        self.config.width as f32,
+                        self.config.height as f32,
+                    ),
+                );
+            }
+            for layer in self.chrome.iter().flatten().filter(|layer| layer.visible) {
+                rgba(&layer.planes, layer.rect);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
@@ -1139,7 +1261,7 @@ impl Renderer {
 }
 
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-type Rect = (f32, f32, f32, f32);
+pub(crate) type Rect = (f32, f32, f32, f32);
 type Placement = (Rect, [f32; 4]);
 
 /// Where the host's pointer goes on `picture`, which shows the part `visible` of the stream.

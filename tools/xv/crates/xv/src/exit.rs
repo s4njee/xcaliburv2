@@ -21,6 +21,8 @@ pub enum Code {
     ConnectionLost = 7,
     /// The server could not capture or encode.
     ServerCapture = 10,
+    /// The host already has a viewer.
+    Busy = 11,
 }
 
 impl Code {
@@ -34,6 +36,13 @@ impl Code {
 pub struct Failure {
     pub code: Code,
     pub message: String,
+    pub identity: Option<Identity>,
+}
+
+#[derive(Debug)]
+pub struct Identity {
+    pub expected: Option<String>,
+    pub presented: String,
 }
 
 impl fmt::Display for Failure {
@@ -48,6 +57,23 @@ pub fn fail(code: Code, message: impl Into<String>) -> anyhow::Error {
     Failure {
         code,
         message: message.into(),
+        identity: None,
+    }
+    .into()
+}
+
+pub fn identity_changed(
+    message: String,
+    expected: Option<String>,
+    presented: String,
+) -> anyhow::Error {
+    Failure {
+        code: Code::IdentityChanged,
+        message,
+        identity: Some(Identity {
+            expected,
+            presented,
+        }),
     }
     .into()
 }
@@ -84,6 +110,7 @@ mod tests {
             (Code::NoCodec, 6),
             (Code::ConnectionLost, 7),
             (Code::ServerCapture, 10),
+            (Code::Busy, 11),
         ];
         for (code, n) in expected {
             assert_eq!(code.number(), n, "{code:?}");

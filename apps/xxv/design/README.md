@@ -36,6 +36,32 @@ The other files:
 | `canvas.json` | Positions and titles for the canvas; not needed to build |
 | `reference/` | xxplorer's design, copied on 2026-12-23 (below) |
 
+The G0 captures live in `png/Frame-macos.png`, `png/Appearance-macos.png` and
+`png/SessionMenu-macos.png`.
+The [G1 launcher capture](png/SessionLauncher-macos.png) shows a live session on the fake server.
+The macOS G2 captures show the [machine home](png/Main-macos.png), [tiles](png/Tiles-macos.png),
+[Add a machine](png/AddMachine-macos.png) and [connection failure](png/Connecting-macos.png).
+The G9 Settings captures show [Appearance](png/Appearance-macos.png),
+[Sessions](png/Settings-macos.png), [Keyboard](png/SettingsKeyboard-macos.png),
+[Controller](png/SettingsController-macos.png), [Sharing](png/SettingsSharing-macos.png) and
+[Advanced](png/SettingsAdvanced-macos.png). The fixture uses loopback xv servers and sample
+inventory rows.
+The G10 Linux arm64 X11 captures show the [frame](png/Frame-x11.png),
+[Appearance](png/Appearance-x11.png), [Sessions](png/Settings-x11.png) and
+[viewer menu](png/SessionMenu-x11.png) on a private Xvfb and Openbox desktop.
+The macOS [Sharing capture](png/Sharing-macos.png) shows a connected test viewer and paired
+device. The [Games capture](png/Games-macos.png) shows covers supplied by two paired test hosts.
+The G11 macOS captures show the [keyboard-opened machine menu](png/ContextMenu-macos.png) and
+the [Copy diagnostics action](png/DiagnosticsMenu-macos.png).
+The macOS G6 captures show [Transfers](png/Transfers-macos.png), the
+[session bar](png/Session-macos.png), the [fullscreen menu](png/SessionFullscreen-macos.png),
+and the [recovery card](png/SessionReconnecting-macos.png) during loopback sessions.
+On Linux, `../scripts/e2e/themes.sh OUT_DIR` builds xxv and viewer-only xv separately, runs a fake
+server on an isolated headless labwc desktop and captures the frame, Appearance and session menu
+in all seven themes. It needs labwc, grim, D-Bus, iproute2, a C toolchain with the Wayland and
+xkbcommon headers, and support for unprivileged user namespaces. It reuses xxplorer's virtual
+keyboard helper with the [wlroots v1 protocol definition](https://github.com/swaywm/wlroots/blob/0855cdacb2eeeff35849e2e9c4db0aa996d78d10/protocol/virtual-keyboard-unstable-v1.xml).
+
 ## How to read them
 
 - **Inline styles are the spec.** Sizes are CSS pixels at a UI scale of 100 %. xxplorer ships at 85 %
@@ -46,7 +72,7 @@ The other files:
   default. The tint is xxplorer's own setting (Settings, Appearance, Background): backgrounds go to
   45 % of the theme's brightness and lean red by at most 2 levels of 255, and borders lean red at their
   own brightness. Text, accents, the light themes and high contrast don't change. The rule is
-  `tint_backgrounds` in `xxplorer/crates/xx-ui/src/theme.rs`; `tokens.css` has the results.
+  `tint_backgrounds` in `crates/gui/blackbird-tokens/src/lib.rs`; `tokens.css` has the results.
 - xxplorer's screenshots in `reference/` were taken without the tint. All themes must work; the
   kit carries the differences.
 

@@ -57,6 +57,10 @@ struct Shared {
     seen: Mutex<HashMap<u64, (Instant, Option<Answer>)>>,
     invites: Mutex<crate::invites::Invites>,
     open_grants: crate::desk::OpenGrants,
+    pause: Mutex<crate::sharing::Pause>,
+    events: crate::sharing::Events,
+    viewers_control: bool,
+    lock_on_leave: Option<bool>,
 }
 
 impl Shared {
@@ -100,25 +104,65 @@ impl Shared {
         self.service.status().pending
     }
 
+    fn answer_pending(
+        &self,
+        expected: Option<&str>,
+        pin: Option<&str>,
+        guest: bool,
+    ) -> Result<String, String> {
+        let pending = self
+            .pending()
+            .ok_or_else(|| "no pairing request is waiting".to_owned())?;
+        if expected.is_some_and(|fingerprint| fingerprint != pending.fingerprint) {
+            return Err("a different device is now waiting to pair".into());
+        }
+        if pin.is_some() {
+            self.invites.lock().unwrap().forget(&pending.fingerprint);
+        }
+        let message = self.answer(pending.owner, pin, guest, false)?;
+        Ok(if pin.is_some() {
+            format!("\"{}\": {message}", pending.client_name)
+        } else {
+            format!("refused \"{}\"", pending.client_name)
+        })
+    }
+
     fn control(&self, request: Request) -> Reply {
         let ok = |message: String| Reply::Ok { message };
         let error = |message: String| Reply::Error { message };
         match request {
             Request::Status => Reply::Status(self.status()),
-            Request::Pair { pin, guest } => match self.pending() {
-                Some(p) => {
-                    self.invites.lock().unwrap().forget(&p.fingerprint);
-                    self.answer(p.owner, Some(pin.trim()), guest, false)
-                        .map_or_else(error, |m| ok(format!("\"{}\": {m}", p.client_name)))
+            Request::Events => error("use the server events stream".into()),
+            Request::Pause { seconds } => {
+                let mut pause = self.pause.lock().unwrap();
+                match pause.pause(seconds) {
+                    Ok(()) => {
+                        self.guard.sharing_paused(true);
+                        self.service.set_sharing(false);
+                        ok("Sharing paused.".into())
+                    }
+                    Err(reason) => error(reason.to_string()),
                 }
-                None => error("no pairing request is waiting".into()),
-            },
-            Request::Refuse => match self.pending() {
-                Some(p) => self
-                    .answer(p.owner, None, false, false)
-                    .map_or_else(error, |_| ok(format!("refused \"{}\"", p.client_name))),
-                None => error("no pairing request is waiting".into()),
-            },
+            }
+            Request::Resume => self
+                .resume(false)
+                .map_or_else(error, |()| ok("Sharing resumed.".into())),
+            Request::Pair { pin, guest } => self
+                .answer_pending(None, Some(pin.trim()), guest)
+                .map_or_else(error, ok),
+            Request::PairPending {
+                pin,
+                fingerprint,
+                guest,
+            } => self
+                .answer_pending(Some(&fingerprint), Some(pin.as_str()), guest)
+                .map_or_else(error, ok),
+            Request::Refuse => self
+                .answer_pending(None, None, false)
+                .map_or_else(error, ok),
+            Request::RefusePending { fingerprint } => self
+                .answer_pending(Some(&fingerprint), None, false)
+                .map_or_else(error, ok),
             Request::Invite { seconds } => {
                 let length = Duration::from_secs(seconds.clamp(1, 24 * 3600));
                 let pin = self.invites.lock().unwrap().create(length);
@@ -188,6 +232,61 @@ impl Shared {
                     })
                 })
                 .map_or_else(error, ok),
+            Request::FilesStatusJson => {
+                use streetlight_proto::transfer::Direction;
+                use xv_ctl::viewer::FilePhase;
+                let transfers = self
+                    .file_room()
+                    .map(|room| {
+                        [(true, Direction::ToHost), (false, Direction::ToViewer)]
+                            .into_iter()
+                            .filter_map(|(incoming, direction)| {
+                                use streetlight_proto::transfer::{Failure, Phase};
+                                let file = room.status(direction)?;
+                                let (phase, error) = match file.phase {
+                                    Phase::Pending => (FilePhase::Waiting, None),
+                                    Phase::Ready if !incoming && file.done == 0 => {
+                                        (FilePhase::Waiting, None)
+                                    }
+                                    Phase::Ready => (FilePhase::Moving, None),
+                                    Phase::Complete => (FilePhase::Complete, None),
+                                    Phase::Failed(Failure::Cancelled) => {
+                                        (FilePhase::Cancelled, None)
+                                    }
+                                    Phase::Failed(error) => {
+                                        (FilePhase::Failed, Some(format!("{error:?}")))
+                                    }
+                                };
+                                Some(xv_ctl::LocalFileTransfer {
+                                    id: file.id,
+                                    name: file.manifest.name,
+                                    incoming,
+                                    phase,
+                                    done: file.done,
+                                    total: file.total,
+                                    error,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Reply::Files { transfers }
+            }
+            Request::FilesCancel { id, incoming } => self
+                .files(|room| {
+                    use streetlight_proto::transfer::{Action, Direction, Failure, Reply};
+                    let direction = if incoming {
+                        Direction::ToHost
+                    } else {
+                        Direction::ToViewer
+                    };
+                    match room.exchange(Action::Cancel { direction, id }) {
+                        Reply::Progress { .. } => Ok("Cancelled transfer.".into()),
+                        Reply::Failed(error) => Err(error),
+                        _ => Err(Failure::Io),
+                    }
+                })
+                .map_or_else(error, ok),
             Request::FilesOffer { path } => self
                 .files(|room| {
                     let id = room.offer_path(&path)?;
@@ -225,12 +324,29 @@ impl Shared {
         ) -> Result<String, streetlight_proto::transfer::Failure>,
     ) -> Result<String, String> {
         let room = self
-            .service
-            .status()
-            .files_room
-            .and_then(|id| self.service.session_files(&id))
+            .file_room()
             .ok_or_else(|| "no active session with file permissions".to_owned())?;
         operation(&room).map_err(|failure| format!("file transfer: {failure:?}"))
+    }
+
+    fn file_room(&self) -> Option<std::sync::Arc<xv_server::desktop::SessionFiles>> {
+        let id = self.service.status().files_room?;
+        self.service.session_files(&id)
+    }
+
+    fn resume(&self, only_expired: bool) -> Result<(), String> {
+        let mut pause = self.pause.lock().unwrap();
+        if only_expired
+            && pause
+                .until
+                .is_none_or(|until| until > crate::sharing::now())
+        {
+            return Ok(());
+        }
+        pause.resume().map_err(|error| error.to_string())?;
+        self.guard.sharing_paused(false);
+        self.service.set_sharing(true);
+        Ok(())
     }
 
     fn status(&self) -> ServerStatus {
@@ -288,6 +404,11 @@ impl Shared {
             devices: status.devices.len(),
             input_ms_ago: self.guard.since_input().map(|d| d.as_millis() as u64),
             own_viewer,
+            paused_until: self.pause.lock().unwrap().until,
+            curtain_available: self.guard.supports_curtain(),
+            viewers_control: self.viewers_control,
+            watchers: status.watchers,
+            lock_on_leave: self.lock_on_leave,
         }
     }
 
@@ -578,6 +699,13 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let backend = Backend::open(args, defaults.render_node.as_deref())?;
 
     let data_dir = paths.ensure(&paths.server_dir())?;
+    let mut pause = crate::sharing::Pause::load(&data_dir).context("read saved sharing pause")?;
+    if pause
+        .until
+        .is_some_and(|until| until <= crate::sharing::now())
+    {
+        pause.resume().context("clear expired sharing pause")?;
+    }
     let listener = match xv_ctl::Listener::bind(&data_dir) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -670,6 +798,8 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         guard = guard
             .with_lock_on_leave(move |peer| setting.unwrap_or_else(|| forwarded.off_lan(peer)));
     }
+    guard.sharing_paused(pause.until.is_some());
+    let viewers_control = service_config.control;
     let guard = Arc::new(guard);
     let service = Arc::new(Service::open(service_config, guard.clone()).map_err(|e| {
         let text = format!("{e:#}");
@@ -682,6 +812,7 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
             fail(Code::Usage, format!("cannot start the server: {text}"))
         }
     })?);
+    service.set_sharing(pause.until.is_none());
     guard.bind_service(&service);
     let peers = forwarded.clone();
     let remote = defaults
@@ -714,11 +845,19 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
         seen: Mutex::new(HashMap::new()),
         invites: Mutex::default(),
         open_grants: crate::desk::OpenGrants::load(&data_dir),
+        pause: Mutex::new(pause),
+        events: Default::default(),
+        viewers_control,
+        lock_on_leave: defaults.lock_on_leave,
     });
     let control_path = listener.path().to_path_buf();
     {
-        let shared = shared.clone();
-        listener.spawn(move |r| shared.control(r))?;
+        let control = shared.clone();
+        let events = shared.clone();
+        listener.spawn_with_events(
+            move |r| control.control(r),
+            move |out| events.events.subscribe(out, || events.status()),
+        )?;
     }
 
     // With --print-pairing stdout carries only the ticket; people read stderr.
@@ -856,6 +995,10 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
     let mut last_check = Instant::now();
     while !crate::signal::stopping() {
         std::thread::sleep(Duration::from_millis(50));
+        if let Err(error) = shared.resume(true) {
+            tracing::warn!(%error, "could not resume sharing after the pause expired");
+        }
+        shared.events.publish(|| shared.status());
         guard.lock_when_due(&service);
         #[cfg(target_os = "macos")]
         if awaiting_control && last_check.elapsed() >= Duration::from_secs(2) {
@@ -943,8 +1086,11 @@ pub fn run(paths: &Paths, config: &Config, args: &ServerArgs, quiet: bool) -> Re
             {
                 // Streetlight can end a watcher only together with everyone else.
                 out("the guest's time is up; every viewer has to connect again".into());
-                service.set_sharing(false);
-                service.set_sharing(true);
+                let pause = shared.pause.lock().unwrap();
+                if pause.until.is_none() {
+                    service.set_sharing(false);
+                    service.set_sharing(true);
+                }
             } else {
                 guest_over = false;
             }

@@ -8,14 +8,24 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+blake3.workspace = true
+fastcdc.workspace = true
+hex.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 xc-core.workspace = true
 xb-format.workspace = true
 xb-store.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
+tar.workspace = true
 insta.workspace = true
-serde_json.workspace = true
+tempfile.workspace = true
+libc.workspace = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

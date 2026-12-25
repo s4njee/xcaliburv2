@@ -1,0 +1,114 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XXV 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xxv \- The desktop app for xv
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxxv\fR [\fB\-\-invited\fR] [\fB\-\-codec\fR] [\fB\-\-settings\fR] [\fB\-\-settings\-page\fR] [\fB\-\-sharing\fR] [\fB\-\-invite\-guest\fR] [\fB\-\-measure\-dir\fR] [\fB\-\-measure\-frames\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIHOST\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+xxv opens xv remote desktop sessions and manages saved machines, pairing,
+local sharing, games and file transfers.
+It finds the xv executable on PATH.
+On Windows, the installer puts xv next to xxv.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-invited\fR
+Use an invitation from the other computer
+.TP
+\fB\-\-codec\fR \fI<CODEC>\fR
+Request a specific video codec for the session
+.TP
+\fB\-\-settings\fR
+Open Settings
+.TP
+\fB\-\-settings\-page\fR \fI<SETTINGS_PAGE>\fR
+Select a page when opening Settings
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+appearance
+.IP \(bu 2
+sessions
+.IP \(bu 2
+keyboard
+.IP \(bu 2
+controller
+.IP \(bu 2
+sharing
+.IP \(bu 2
+advanced
+.RE
+.TP
+\fB\-\-sharing\fR
+Open the Sharing page
+.TP
+\fB\-\-invite\-guest\fR
+Open the guest invitation dialog
+.TP
+\fB\-\-measure\-dir\fR \fI<NEW_DIRECTORY>\fR
+Write timing events to stdout and viewer statistics to a new directory
+.TP
+\fB\-\-measure\-frames\fR \fI<MEASURE_FRAMES>\fR [default: 120]
+End the measured viewer session after this many presented frames
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.TP
+[\fIHOST\fR]
+Open a session on a machine by name or address
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
+.TP
+xxv\-tray(1)
+Run the sharing status item for the current desktop
+.TP
+xxv\-diagnostics(1)
+Print shareable local diagnostics
+.TP
+xxv\-shell(1)
+Open an interactive shell using an entry in the suite\[u2019]s hosts.toml
+.TP
+xxv\-appearance(1)
+Print or change xxv\*(Aqs appearance settings
+.TP
+xxv\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH PAIRING
+The viewing computer displays a PIN.
+Enter it on the sharing computer to approve that device.
+For a guest invitation, the person sharing their screen generates the PIN,
+and the guest enters it after opening xxv with
+.BR \-\-invited .
+An invitation grants a temporary view-only session.
+.SH KEYBOARD
+Use Tab to move between controls.
+In the machine list, use Up or Down to select a machine, then Return to
+connect or Shift+Return to view without control.
+Shift+F10 opens the machine's actions.
+Use Command+comma on macOS or Control+comma elsewhere to open Settings.
+In a viewer window, Control+Alt+Shift+O opens the session menu by default.
+The Keyboard settings page can change the letter.
+.SH CONFIGURATION
+Appearance is stored in xcalibur's xxv.toml.
+The other Settings pages edit xv's config.toml.
+A per-machine value overrides the active mode and base viewer defaults.
+.SH DIAGNOSTICS
+Choose Copy diagnostics in the launcher's More actions menu to copy a report
+with versions, graphics, the route category and recent launcher and viewer
+events.
+Use the diagnostics subcommand for local diagnostics in a terminal.
+.SH SEE ALSO
+.BR xv (1)

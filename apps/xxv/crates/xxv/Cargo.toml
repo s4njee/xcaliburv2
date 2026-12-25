@@ -1,0 +1,45 @@
+[package]
+name = "xxv"
+description = "The desktop app for xv"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+async-channel.workspace = true
+blackbird.workspace = true
+clap = { workspace = true, features = ["derive"] }
+directories.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+serde_json.workspace = true
+mkit = { workspace = true, features = ["context-menu", "segmented-control", "select", "slider", "switch", "text-field"] }
+xxv-core.workspace = true
+
+[dev-dependencies]
+x-docs.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+x-hosts.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# GPUI's macOS text system is opt-in.
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
+objc2.workspace = true
+objc2-metal = { workspace = true, features = ["std", "MTLDevice"] }
+objc2-app-kit = { workspace = true, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+png.workspace = true
+tray-icon.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { workspace = true, features = ["async-io", "blocking"] }
+xx-desktop.workspace = true
+raw-window-handle.workspace = true
+wayland-client.workspace = true
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { workspace = true, features = ["client", "staging"] }

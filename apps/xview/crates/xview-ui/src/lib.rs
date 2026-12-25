@@ -130,7 +130,10 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
         .ok()
         .and_then(|name| Choice::from_token(&name))
         .unwrap_or_default();
-    let palette = Palette::new(choice.scheme(window.appearance()), Accent::Amber);
+    let palette = Palette::new(
+        choice.scheme(blackbird::theme::is_dark(window.appearance())),
+        Accent::Amber,
+    );
     blackbird::theme::apply(palette, cx);
     cx.refresh_windows();
 }

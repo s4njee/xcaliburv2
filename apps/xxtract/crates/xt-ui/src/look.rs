@@ -64,7 +64,7 @@ pub fn init(cx: &mut App) {
 
 fn apply(cx: &mut App) {
     let look = cx.global::<Look>();
-    let scheme = look.choice.scheme(look.appearance);
+    let scheme = look.choice.scheme(theme::is_dark(look.appearance));
     theme::apply(Palette::new(scheme, Accent::Red), cx);
 }
 

@@ -363,10 +363,10 @@ fn tokens(
     sharp: bool,
     tint: BackgroundTint,
 ) -> (kit::Palette, bool) {
-    let scheme = choice.scheme(appearance);
-    let mut tokens = kit::Palette::new(scheme, Accent::Amber);
-    tint_backgrounds(&mut tokens, tint);
+    let scheme = choice.scheme(kit::is_dark(appearance));
+    let mut tokens = kit::Palette::new_tinted(scheme, Accent::Amber, tint);
     if sharp {
+        let tokens = &mut *tokens;
         // Pills stay pills: `radius_full` makes dots and switches round, not boxes.
         for radius in [
             &mut tokens.radius_chip,
@@ -382,80 +382,6 @@ fn tokens(
     match accent.filter(|_| scheme != Scheme::HighContrast) {
         Some(rgb) => (tokens.with_accent(rgb), true),
         None => (tokens, false),
-    }
-}
-
-/// How dark a chosen background goes: this share of the theme's own brightness, so Blackbird's
-/// #101214 becomes about #080808. Borders keep theirs, so panes still stand apart.
-const TINT_DEPTH: f32 = 0.45;
-/// How far a tint leans toward its hue: the leading channel at most this share above grey...
-const TINT_SHARE: f32 = 0.25;
-/// ...and never more than 2 levels of 255, so it is barely there even on a border.
-const TINT_MOST: f32 = 2. / 255.;
-
-/// `colour` at `depth` of its brightness, as plain grey (`hue` None) or leaned toward `hue`
-/// degrees by a hair.
-fn tinted(colour: gpui::Rgba, hue: Option<f32>, depth: f32) -> gpui::Rgba {
-    let grey = (colour.r + colour.g + colour.b) / 3. * depth;
-    let Some(hue) = hue else {
-        return gpui::Rgba {
-            r: grey,
-            g: grey,
-            b: grey,
-            a: colour.a,
-        };
-    };
-    let pure = gpui::Rgba::from(Hsla {
-        h: hue / 360.,
-        s: 1.,
-        l: 0.5,
-        a: 1.,
-    });
-    let mean = (pure.r + pure.g + pure.b) / 3.;
-    // A pure primary sits 2/3 above the mean: scaled so that one reaches the amount.
-    let amount = (TINT_SHARE * grey).min(TINT_MOST) * 1.5;
-    let lean = |part: f32| (grey + amount * (part - mean)).clamp(0., 1.);
-    gpui::Rgba {
-        r: lean(pure.r),
-        g: lean(pure.g),
-        b: lean(pure.b),
-        a: colour.a,
-    }
-}
-
-/// The dark themes' backgrounds, darker and with `tint` (Settings › Appearance › Background),
-/// and their borders with the tint; light and high-contrast themes keep theirs, as do text and
-/// the accent.
-fn tint_backgrounds(t: &mut kit::Palette, tint: BackgroundTint) {
-    if !t.dark || t.scheme == Scheme::HighContrast || tint == BackgroundTint::Theme {
-        return;
-    }
-    let hue = tint.hue();
-    for colour in [
-        &mut t.bg_canvas,
-        &mut t.bg_app,
-        &mut t.bg_row_alt,
-        &mut t.bg_panel,
-        &mut t.bg_chrome,
-        &mut t.bg_elevated,
-        &mut t.bg_control,
-        &mut t.bg_control_active,
-        &mut t.bg_track,
-        &mut t.bg_track_dim,
-        &mut t.bg_sidebar,
-        &mut t.bg_toolbar,
-    ] {
-        *colour = tinted(*colour, hue, TINT_DEPTH);
-    }
-    for colour in [
-        &mut t.border_default,
-        &mut t.border_control,
-        &mut t.border_subtle,
-        &mut t.border_row,
-        &mut t.border_row_dim,
-        &mut t.border_window,
-    ] {
-        *colour = tinted(*colour, hue, 1.);
     }
 }
 
@@ -756,7 +682,7 @@ pub fn in_dark(cx: &App) -> bool {
     let appearance = cx
         .try_global::<SystemAppearance>()
         .map_or(WindowAppearance::Dark, |a| a.0);
-    choice(cx).scheme(appearance) == Scheme::MkitDark
+    choice(cx).scheme(kit::is_dark(appearance)) == Scheme::MkitDark
 }
 
 /// A window learned (or saw a change in) the system appearance.
@@ -811,6 +737,7 @@ mod tests {
 
     #[test]
     fn a_tint_is_barely_there_and_much_darker() {
+        const EXPECTED_DEPTH: f32 = 0.45;
         let theme = |tint| {
             tokens(
                 ThemeChoice::Blackbird,
@@ -836,9 +763,9 @@ mod tests {
         {
             let t = theme(tint);
             for (was, now, depth) in [
-                (own.bg_canvas, t.bg_canvas, TINT_DEPTH),
-                (own.bg_app, t.bg_app, TINT_DEPTH),
-                (own.bg_sidebar, t.bg_sidebar, TINT_DEPTH),
+                (own.bg_canvas, t.bg_canvas, EXPECTED_DEPTH),
+                (own.bg_app, t.bg_app, EXPECTED_DEPTH),
+                (own.bg_sidebar, t.bg_sidebar, EXPECTED_DEPTH),
                 (own.border_default, t.border_default, 1.),
             ] {
                 assert!(

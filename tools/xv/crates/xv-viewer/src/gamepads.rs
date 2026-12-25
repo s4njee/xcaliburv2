@@ -79,10 +79,13 @@ fn load_sdl() -> Result<Library> {
 
 pub(crate) const SLOTS: usize = 4;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPress {
     Up,
     Down,
+    Left,
+    Right,
+    Menu,
     Accept,
     Back,
 }
@@ -91,6 +94,8 @@ pub enum MenuPress {
 pub struct MenuController {
     pads: Gamepads,
     buttons: [u32; SLOTS],
+    chord_since: [Option<Instant>; SLOTS],
+    chord_fired: [bool; SLOTS],
 }
 
 impl MenuController {
@@ -98,16 +103,65 @@ impl MenuController {
         Ok(Self {
             pads: Gamepads::new()?,
             buttons: [0; SLOTS],
+            chord_since: [None; SLOTS],
+            chord_fired: [false; SLOTS],
         })
     }
 
     pub fn poll(&mut self) -> Option<MenuPress> {
+        menu_press(
+            self.edges(Instant::now())
+                .into_iter()
+                .fold(0, |all, next| all | next),
+        )
+    }
+
+    /// Poll the standalone desktop launcher. Each controller owns its own chord.
+    pub fn poll_launcher(
+        &mut self,
+        shortcut: crate::MenuShortcut,
+        now: Instant,
+    ) -> (bool, Option<MenuPress>) {
+        let (modifier, trigger, hold) = shortcut.chord();
         let mut pressed = 0;
-        for event in self.pads.poll(Instant::now()) {
+        let mut menu = false;
+        for (slot, edge) in self.edges(now).into_iter().enumerate() {
+            let buttons = self.buttons[slot];
+            if buttons & (modifier | trigger) == modifier | trigger {
+                let since = self.chord_since[slot].get_or_insert(now);
+                if now.duration_since(*since) >= hold && !self.chord_fired[slot] {
+                    self.chord_fired[slot] = true;
+                    menu = true;
+                }
+            } else {
+                self.chord_since[slot] = None;
+                self.chord_fired[slot] = false;
+            }
+            pressed |= if buttons & modifier != 0 {
+                edge & !(modifier | trigger)
+            } else {
+                edge
+            };
+        }
+        let action = if menu {
+            Some(MenuPress::Menu)
+        } else if pressed & button::LEFT != 0 {
+            Some(MenuPress::Left)
+        } else if pressed & button::RIGHT != 0 {
+            Some(MenuPress::Right)
+        } else {
+            menu_press(pressed)
+        };
+        (self.pads.slots.iter().any(Option::is_some), action)
+    }
+
+    fn edges(&mut self, now: Instant) -> [u32; SLOTS] {
+        let mut edges = [0; SLOTS];
+        for event in self.pads.poll(now) {
             match event {
                 InputEvent::Gamepad(state) => {
                     if let Some(old) = self.buttons.get_mut(usize::from(state.id)) {
-                        pressed |= state.buttons & !*old;
+                        edges[usize::from(state.id)] |= state.buttons & !*old;
                         *old = state.buttons;
                     }
                 }
@@ -119,7 +173,7 @@ impl MenuController {
                 _ => {}
             }
         }
-        menu_press(pressed)
+        edges
     }
 }
 
@@ -498,6 +552,45 @@ mod tests {
         let replacement = states(gamepads.poll(gamepads.deadline()));
         assert_eq!(replacement.len(), 1);
         assert_eq!(replacement[0].id, 1);
+        // The launcher reads the same SDL mapping, with its configured chord and D-pad.
+        let mut launcher = MenuController {
+            pads: gamepads,
+            buttons: [0; SLOTS],
+            chord_since: [None; SLOTS],
+            chord_fired: [false; SLOTS],
+        };
+        let shortcut =
+            crate::MenuShortcut::new(Some(&["lb".into(), "rb".into()]), Some(25)).unwrap();
+        let first = launcher.pads.deadline();
+        let stick = unsafe { joystick(pad.as_ptr()) };
+        assert!(unsafe { set_button(stick, 0, false) });
+        assert!(unsafe { set_button(stick, 13, true) });
+        assert_eq!(
+            launcher.poll_launcher(shortcut, first),
+            (true, Some(MenuPress::Left))
+        );
+        assert!(unsafe { set_button(stick, 13, false) });
+        assert!(unsafe { set_button(stick, 9, true) });
+        assert!(unsafe { set_button(stick, 10, true) });
+        let chord = launcher.pads.deadline();
+        assert_eq!(launcher.poll_launcher(shortcut, chord), (true, None));
+        let after_hold = chord + Duration::from_millis(25);
+        assert_eq!(
+            launcher.poll_launcher(shortcut, after_hold),
+            (true, Some(MenuPress::Menu))
+        );
+        assert_eq!(
+            launcher.poll_launcher(shortcut, after_hold + POLL),
+            (true, None)
+        );
+        assert!(unsafe { set_button(stick, 9, false) });
+        assert!(unsafe { set_button(stick, 10, false) });
+        assert!(unsafe { set_button(stick, 1, true) });
+        assert_eq!(
+            launcher.poll_launcher(shortcut, launcher.pads.deadline()),
+            (true, Some(MenuPress::Back))
+        );
+
         for id in ids {
             assert!(unsafe { detach(id) });
         }

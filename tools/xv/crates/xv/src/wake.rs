@@ -327,6 +327,7 @@ pub(crate) fn wait(
     via: Option<&Via>,
     remote: Option<&PeerConfig>,
     say: &dyn Fn(String),
+    pipe: Option<&crate::session_pipe::Pipe>,
 ) -> Result<Option<Woken>> {
     if saved.wake_targets.is_empty() {
         return Err(fail(
@@ -372,8 +373,10 @@ pub(crate) fn wait(
     }
     let mut tried_relay = via.is_some() || helper.is_some();
     let mut relay_error = None;
-    let mut deadline = Instant::now() + WAIT;
-    let mut last_send = Instant::now();
+    let started = Instant::now();
+    let mut deadline = started + WAIT;
+    let mut last_send = started;
+    let mut reported = None;
     while Instant::now() < deadline && !crate::signal::stopping() {
         if !tried_relay && last_send.elapsed() >= RESEND {
             tried_relay = true;
@@ -386,6 +389,16 @@ pub(crate) fn wait(
                 Ok(None) => {}
                 Err(error) => relay_error = Some(error),
             }
+        }
+        let elapsed = started.elapsed().as_secs();
+        if let Some(pipe) = pipe
+            && reported != Some(elapsed)
+        {
+            pipe.emit(xv_ctl::viewer::Event::Waking {
+                elapsed_seconds: elapsed,
+                limit_seconds: deadline.duration_since(started).as_secs(),
+            });
+            reported = Some(elapsed);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         match route::find_in(
@@ -468,7 +481,16 @@ pub fn run(paths: &Paths, config: &Config, name: &str, quiet: bool) -> Result<()
     {
         Woken::Remote(tunnel)
     } else if matches!(initial, Found::Nothing(_)) || remote.is_some() {
-        wait(paths, &saved, &saved.known, None, remote.as_ref(), &say)?.ok_or_else(|| {
+        wait(
+            paths,
+            &saved,
+            &saved.known,
+            None,
+            remote.as_ref(),
+            &say,
+            None,
+        )?
+        .ok_or_else(|| {
             fail(
                 Code::Unreachable,
                 format!(

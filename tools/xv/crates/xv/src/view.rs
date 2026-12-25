@@ -3,6 +3,8 @@
 //! The stream is shown in a window (E8, in `xv-viewer`) until it is closed, Ctrl+C, or the
 //! server goes away. The hidden `--headless` flag counts frames without a window, for tests.
 
+use xv_ctl::viewer::{EndReason, Event, Pin, Stage};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,6 +31,7 @@ pub struct Options {
     pub immediate: bool,
     pub audio_buffer_ms: u16,
     pub gamepads: bool,
+    pub shortcuts: xv_ctl::shortcuts::Shortcuts,
     pub menu_buttons: Option<[String; 2]>,
     pub menu_hold_ms: Option<u16>,
     pub remote: Option<crate::remote::PeerConfig>,
@@ -77,6 +80,9 @@ pub struct Options {
     /// `--via`: one address, or one local interface.
     pub via: Option<String>,
     pub quiet: bool,
+    pub save_last_frame: bool,
+    pub pipe: Option<crate::session_pipe::Pipe>,
+    pub connect_started: Option<Instant>,
 }
 
 /// What `xv shot` and `xv record` save.
@@ -113,6 +119,7 @@ impl Options {
         let defaults = profile.settings;
         Self {
             mode: profile.mode,
+            shortcuts: config.session_shortcuts(),
             vsync: flags.vsync,
             scaling: flags.scaling.or(defaults.scaling).unwrap_or_default(),
             immediate: defaults.immediate.unwrap_or(false),
@@ -185,6 +192,9 @@ impl Options {
             pair_timeout: Duration::from_secs(flags.pair_timeout.unwrap_or(60)),
             via: flags.via.clone(),
             quiet,
+            save_last_frame: flags.save_last_frame,
+            pipe: None,
+            connect_started: Some(Instant::now()),
         }
     }
 }
@@ -463,8 +473,7 @@ fn connect_error(err: anyhow::Error, target: &Target, hosts: &Hosts) -> anyhow::
             .expected
             .clone()
             .or_else(|| saved.map(|s| s.fingerprint));
-        return fail(
-            Code::IdentityChanged,
+        return crate::exit::identity_changed(
             format!(
                 "the server at {} is not the one saved as \"{name}\".\n  saved:     {}\n  presented: {}\n\
                  It may have been reinstalled, or something else is answering at that address. Compare the \
@@ -477,6 +486,8 @@ fn connect_error(err: anyhow::Error, target: &Target, hosts: &Hosts) -> anyhow::
                     .map_or("unknown".into(), group_fingerprint),
                 group_fingerprint(&changed.actual),
             ),
+            expected,
+            changed.actual.clone(),
         );
     }
     let text = format!("{err:#}");
@@ -503,7 +514,9 @@ fn group_fingerprint(fp: &str) -> String {
 fn start_error(err: anyhow::Error) -> anyhow::Error {
     let text = format!("{err:#}");
     let lower = text.to_ascii_lowercase();
-    let code = if lower.contains("codec") {
+    let code = if lower.contains("host busy") {
+        return fail(Code::Busy, "Another viewer is using this machine");
+    } else if lower.contains("codec") {
         Code::NoCodec
     } else if lower.contains("permission")
         || lower.contains("denied")
@@ -519,8 +532,22 @@ fn start_error(err: anyhow::Error) -> anyhow::Error {
     fail(code, format!("the server did not start the stream: {text}"))
 }
 
+fn stage(opts: &Options, stage: Stage) -> Result<()> {
+    if let Some(pipe) = &opts.pipe {
+        pipe.stage(stage)?;
+    }
+    Ok(())
+}
+
 pub fn run(paths: &Paths, host: &str, opts: &Options) -> Result<()> {
+    stage(opts, Stage::Resolve)?;
     if opts.audio_device.as_deref() == Some("list") {
+        if opts.pipe.is_some() {
+            return Err(fail(
+                Code::Usage,
+                "audio device listing is unavailable in a session pipe",
+            ));
+        }
         for name in xv_viewer::audio::output_devices() {
             println!("{name}");
         }
@@ -539,13 +566,23 @@ pub fn view(
     ticket: Option<Ticket>,
 ) -> Result<()> {
     let say = |text: String| {
-        if !opts.quiet {
+        if !opts.quiet && opts.pipe.is_none() {
             eprintln!("{text}")
         }
     };
     let viewer_dir = paths.ensure(&paths.viewer_dir())?;
+    // The transport's pairing client persists a successful pin. Guests get a separate,
+    // private identity and pin store that live only as long as this viewer.
+    let guest = opts
+        .invited
+        .then(|| tempfile::Builder::new().prefix("xv-guest-").tempdir())
+        .transpose()?;
+    let viewer_dir = guest
+        .as_ref()
+        .map_or(viewer_dir, |root| root.path().to_owned());
     let via = opts.via.as_deref().map(route::Via::parse);
     crate::signal::install();
+    stage(opts, Stage::Route)?;
     let routes = routes_to(
         &mut target,
         paths,
@@ -553,6 +590,7 @@ pub fn view(
         ticket.as_ref(),
         Some(&say),
         opts.remote.as_ref(),
+        opts.pipe.as_ref(),
     )?;
     if opts.audio && !(5..=200).contains(&opts.audio_buffer_ms) {
         return Err(fail(
@@ -593,11 +631,12 @@ pub fn view(
     let mut window = if opts.headless || opts.kms {
         None
     } else {
-        Some(xv_viewer::Viewer::new(window_options(
-            opts,
-            &target.label,
-            hold.clone(),
-        )?)?)
+        let mut viewer =
+            xv_viewer::Viewer::new(window_options(opts, &target.label, hold.clone())?)?;
+        if let Some(pipe) = &opts.pipe {
+            viewer.control(pipe.control());
+        }
+        Some(viewer)
     };
     let mut options = opts.clone();
     #[cfg(target_os = "linux")]
@@ -666,8 +705,15 @@ pub fn view(
         virtual_display = request.display.virtual_display,
         "stream requested"
     );
-    let (client, welcome, connection) =
-        connect_to(&target, &viewer_dir, routes, opts, ticket.as_ref(), &say)?;
+    let (client, welcome, connection) = connect_to(
+        &target,
+        &viewer_dir,
+        routes,
+        opts,
+        ticket.as_ref(),
+        true,
+        &say,
+    )?;
     if matched.is_some() && !client.supports_display_layout() {
         return Err(fail(
             Code::Usage,
@@ -686,9 +732,12 @@ pub fn view(
         ));
     }
     if let Some(query) = &opts.app {
-        let apps = client
-            .apps()
-            .context("cannot list launchable apps on the server")?;
+        let apps: Vec<_> = client
+            .app_details()
+            .context("cannot list launchable apps on the server")?
+            .into_iter()
+            .map(AppInfo::from)
+            .collect();
         remember_apps(&viewer_dir, &welcome.host_fingerprint, &apps);
         let app = select_app(query, &apps, &target.label)?;
         say(format!("starting {} on {}", app.name, target.label));
@@ -697,11 +746,11 @@ pub fn view(
 
     // Viewing this computer's own server: control would chase its own pointer (BL-108).
     let mut own = opts.clone();
-    if !opts.view_only
-        && crate::serve::own_server_fingerprint(paths)
-            .is_some_and(|fp| fp.eq_ignore_ascii_case(&welcome.host_fingerprint))
+    if crate::serve::own_server_fingerprint(paths)
+        .is_some_and(|fp| fp.eq_ignore_ascii_case(&welcome.host_fingerprint))
     {
         own.view_only = true;
+        own.mic = None;
         if let Some(w) = window.as_mut() {
             w.force_view_only();
         }
@@ -714,8 +763,16 @@ pub fn view(
                 .into(),
         );
     }
+    if opts.invited {
+        own.view_only = true;
+        own.mic = None;
+        if let Some(w) = window.as_mut() {
+            w.force_view_only();
+        }
+    }
     let opts = &own;
 
+    stage(opts, Stage::Negotiate)?;
     let display = if matched.is_some() {
         matched
     } else {
@@ -744,7 +801,7 @@ pub fn view(
         view_only: opts.view_only,
         quiet: opts.quiet,
         // A recording ends with its connection, so that it never hides a gap.
-        reconnect: ticket.is_none() && opts.capture.is_none(),
+        reconnect: ticket.is_none() && opts.capture.is_none() && !opts.invited,
     };
     let (mut request, profile) =
         negotiate_request(&client, request, &viewer_caps, decoder_profiles)?;
@@ -757,7 +814,7 @@ pub fn view(
     let client = Arc::new(client);
     crate::signal::install();
     let done = Arc::new(AtomicBool::new(false));
-    let watcher = (!opts.view_only).then(|| {
+    let watcher = (!opts.view_only || opts.pipe.is_some()).then(|| {
         let (dir, hold, done) = (paths.server_dir(), hold.clone(), done.clone());
         std::thread::spawn(move || hold_while_controlled(&dir, &hold, &done))
     });
@@ -802,6 +859,7 @@ fn routes_to(
     ticket: Option<&Ticket>,
     wake: Option<&dyn Fn(String)>,
     remote: Option<&crate::remote::PeerConfig>,
+    pipe: Option<&crate::session_pipe::Pipe>,
 ) -> Result<Dial> {
     let viewer_dir = paths.viewer_dir();
     let remote = remote.filter(|_| ticket.is_none() && via.is_none());
@@ -832,7 +890,7 @@ fn routes_to(
     if let (Some(saved), Some(say)) = (saved, wake)
         && !saved.wake_targets.is_empty()
         && (matches!(found, route::Found::Nothing(_)) || remote.is_some())
-        && let Some(woken) = crate::wake::wait(paths, saved, &known, via, remote, say)?
+        && let Some(woken) = crate::wake::wait(paths, saved, &known, via, remote, say, pipe)?
     {
         match woken {
             crate::wake::Woken::Remote(tunnel) => return Ok(Dial::Remote(tunnel)),
@@ -866,24 +924,22 @@ fn routes_to(
     Ok(Dial::Native(Vec::new()))
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn connect_input_only(
+fn paired_query(
     paths: &Paths,
     config: &crate::config::Config,
     host: &str,
-) -> Result<(Client, reconnect::Connection, bool)> {
+    kvm: bool,
+) -> Result<(Client, Welcome, reconnect::Connection, bool)> {
     let viewer_dir = paths.ensure(&paths.viewer_dir())?;
     let hosts = Hosts::load(&viewer_dir);
     let profile = config.viewer_profile(host, None).settings;
     let mut target = resolve(host, &hosts, profile.remote.is_some())?;
-    let saved = target.saved.as_ref().ok_or_else(|| {
-        fail(
-            Code::PermissionDenied,
-            "pair with this desktop before using xv kvm",
-        )
-    })?;
+    let saved = target
+        .saved
+        .as_ref()
+        .ok_or_else(|| fail(Code::PermissionDenied, "pair with this desktop first"))?;
     let fingerprint = saved.fingerprint.clone();
-    if crate::serve::own_server_fingerprint(paths).as_deref() == Some(&fingerprint) {
+    if kvm && crate::serve::own_server_fingerprint(paths).as_deref() == Some(&fingerprint) {
         return Err(fail(Code::Usage, "xv kvm needs a second computer"));
     }
     let dial = routes_to(
@@ -893,6 +949,7 @@ pub(crate) fn connect_input_only(
         None,
         None,
         profile.remote.as_ref(),
+        None,
     )?;
     let options = ConnectOptions {
         host: target.address.clone(),
@@ -922,13 +979,11 @@ pub(crate) fn connect_input_only(
         }
     };
     if !welcome.paired {
-        return Err(fail(
-            Code::PermissionDenied,
-            "pair with this desktop before using xv kvm",
-        ));
+        return Err(fail(Code::PermissionDenied, "pair with this desktop first"));
     }
     Ok((
         client,
+        welcome,
         reconnect::Connection {
             path: tunnel
                 .as_ref()
@@ -940,14 +995,76 @@ pub(crate) fn connect_input_only(
     ))
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn connect_input_only(
+    paths: &Paths,
+    config: &crate::config::Config,
+    host: &str,
+) -> Result<(Client, reconnect::Connection, bool)> {
+    let (client, _, connection, clipboard) = paired_query(paths, config, host, true)?;
+    Ok((client, connection, clipboard))
+}
+
+pub fn inspect(
+    paths: &Paths,
+    config: &crate::config::Config,
+    host: &str,
+    json: bool,
+) -> Result<()> {
+    let (client, welcome, _connection, _) = paired_query(paths, config, host, false)?;
+    let busy = client
+        .supports_viewers()
+        .then(|| {
+            client
+                .follow_viewers()
+                .ok()
+                .map(|room| !room.viewers.is_empty())
+        })
+        .flatten();
+    let displays = client
+        .supports_displays()
+        .then(|| client.displays().ok())
+        .flatten();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "fingerprint": welcome.host_fingerprint, "busy": busy, "displays": displays })
+        );
+    } else {
+        println!(
+            "{}",
+            match busy {
+                Some(true) => "In use",
+                Some(false) => "Available",
+                None => "Viewer status unavailable",
+            }
+        );
+        if let Some(displays) = displays {
+            for (i, display) in displays.displays.iter().enumerate() {
+                println!(
+                    "{}  {}  {} × {}",
+                    i + 1,
+                    display.name,
+                    display.pixel_width,
+                    display.pixel_height
+                );
+            }
+        }
+    }
+    client.disconnect();
+    Ok(())
+}
+
 fn connect_to(
     target: &Target,
     viewer_dir: &Path,
     route: Dial,
     opts: &Options,
     ticket: Option<&Ticket>,
+    allow_pairing: bool,
     say: &impl Fn(String),
 ) -> Result<(Client, Welcome, reconnect::Connection)> {
+    stage(opts, Stage::Connect)?;
     let connect_opts = ConnectOptions {
         host: target.address.clone(),
         client_name: if opts.invited {
@@ -978,13 +1095,32 @@ fn connect_to(
     }
     .map_err(|e| connect_error(e, target, &Hosts::load(viewer_dir)))?;
     if !welcome.paired {
+        if !allow_pairing {
+            client.disconnect();
+            anyhow::bail!("Open a session to pair with this machine before sending files.");
+        }
         // Paired, or let in as a guest: either way the session goes on over this connection.
+        stage(opts, Stage::Pair)?;
         let known = match ticket {
             Some(ticket) => Some((ticket.pin.clone(), Known::Ssh)),
-            None if opts.invited => Some((invitation_pin()?, Known::Invitation)),
+            None if opts.invited => {
+                let pin = if let Some(pipe) = &opts.pipe {
+                    pipe.invitation_pin(opts.pair_timeout)?
+                } else {
+                    invitation_pin()?
+                };
+                Some((pin, Known::Invitation))
+            }
             None => None,
         };
-        pair(&client, &welcome, known, opts.pair_timeout, say)?;
+        pair(
+            &client,
+            &welcome,
+            known,
+            opts.pair_timeout,
+            say,
+            opts.pipe.as_ref(),
+        )?;
     }
     let mut hosts = Hosts::load(viewer_dir);
     match &route {
@@ -1076,6 +1212,16 @@ pub(crate) fn brief_session<T>(
     opts: &Options,
     body: impl FnOnce(&Client, u64, &dyn Fn(String)) -> Result<T>,
 ) -> Result<T> {
+    brief_session_with_occupancy(paths, host, opts, false, body)
+}
+
+fn brief_session_with_occupancy<T>(
+    paths: &Paths,
+    host: &str,
+    opts: &Options,
+    only_idle: bool,
+    body: impl FnOnce(&Client, u64, &dyn Fn(String)) -> Result<T>,
+) -> Result<T> {
     let say = |text: String| {
         if !opts.quiet {
             eprintln!("{text}");
@@ -1083,7 +1229,18 @@ pub(crate) fn brief_session<T>(
     };
     let viewer_dir = paths.ensure(&paths.viewer_dir())?;
     let mut target = resolve(host, &Hosts::load(&viewer_dir), opts.remote.is_some())?;
-    let routes = routes_to(&mut target, paths, None, None, None, opts.remote.as_ref())?;
+    if only_idle && target.saved.is_none() {
+        anyhow::bail!("Open a session to pair with this machine before sending files.");
+    }
+    let routes = routes_to(
+        &mut target,
+        paths,
+        None,
+        None,
+        None,
+        opts.remote.as_ref(),
+        None,
+    )?;
     let options = Options {
         pair_timeout: opts.pair_timeout,
         codec: Some("h264".into()),
@@ -1093,7 +1250,28 @@ pub(crate) fn brief_session<T>(
         ..Options::default()
     };
     crate::signal::install();
-    let (client, _, connection) = connect_to(&target, &viewer_dir, routes, &options, None, &say)?;
+    let (client, _, connection) = connect_to(
+        &target,
+        &viewer_dir,
+        routes,
+        &options,
+        None,
+        !only_idle,
+        &say,
+    )?;
+    if only_idle {
+        if !client.supports_viewers() {
+            client.disconnect();
+            anyhow::bail!("This host cannot confirm it is free. Open a session to send files.");
+        }
+        if !client.follow_viewers()?.viewers.is_empty() {
+            client.disconnect();
+            return Err(fail(
+                Code::Busy,
+                "A viewer already has this machine open. Send files from that session.",
+            ));
+        }
+    }
     client.set_local_input_enabled(false);
     let mut request = client.compatible_request(build_request(&options)?, &caps(&options));
     if connection.tunnel.is_some() {
@@ -1110,6 +1288,127 @@ pub(crate) fn brief_session<T>(
     }
     client.stop();
     client.disconnect();
+    result
+}
+
+/// The same file offer as xv send, with structured progress for the launcher.
+pub fn send_files_json(
+    paths: &Paths,
+    host: &str,
+    opts: &Options,
+    sources: Vec<PathBuf>,
+    control_stdin: bool,
+) -> Result<()> {
+    use std::cell::{Cell, RefCell};
+    use std::io::{BufRead, Read, Write};
+    use streetlight_proto::transfer::Direction;
+    use xv_ctl::viewer::{FileDirection, FilePhase, FileTransfer};
+
+    let print = |row: &FileTransfer| {
+        let mut stdout = std::io::stdout().lock();
+        if serde_json::to_writer(&mut stdout, row).is_ok() {
+            let _ = stdout.write_all(b"\n");
+            let _ = stdout.flush();
+        }
+    };
+    let rows: Vec<_> = sources
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let row = FileTransfer {
+                id: index as u64 + 1,
+                name: path.file_name().map_or_else(
+                    || "Selected item".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                direction: FileDirection::Upload,
+                phase: FilePhase::Queued,
+                bytes: 0,
+                total: 0,
+                elapsed_ms: 0,
+                error: None,
+            };
+            print(&row);
+            RefCell::new(row)
+        })
+        .collect();
+    crate::signal::install();
+    if control_stdin {
+        std::thread::spawn(|| {
+            let mut line = String::new();
+            if std::io::stdin()
+                .lock()
+                .take(64)
+                .read_line(&mut line)
+                .is_ok()
+                && line.trim() == "cancel"
+            {
+                crate::signal::request_stop();
+            }
+        });
+    }
+    let result = brief_session_with_occupancy(paths, host, opts, true, |client, epoch, _| {
+        anyhow::ensure!(
+            client.supports_file_transfer(),
+            "host does not support file transfer"
+        );
+        anyhow::ensure!(
+            client
+                .permissions()
+                .is_some_and(|grant| Direction::ToHost.allowed(grant)),
+            "file transfer permission not granted"
+        );
+        for (source, row) in sources.iter().zip(&rows) {
+            anyhow::ensure!(!crate::signal::stopping(), "transfer cancelled");
+            let started = Instant::now();
+            let last = Cell::new(None);
+            let send = client.send_file_at(epoch, source, &|stage, bytes, total| {
+                let mut row = row.borrow_mut();
+                let phase = if stage == xv_viewer::core::FILE_WAITING_FOR_HOST {
+                    FilePhase::Waiting
+                } else {
+                    FilePhase::Moving
+                };
+                if phase != row.phase
+                    || last
+                        .get()
+                        .is_none_or(|last: Instant| last.elapsed() >= Duration::from_millis(200))
+                {
+                    last.set(Some(Instant::now()));
+                    row.phase = phase;
+                    row.bytes = bytes;
+                    row.total = total;
+                    row.elapsed_ms = started.elapsed().as_millis() as u64;
+                    print(&row);
+                }
+                !crate::signal::stopping()
+            });
+            send?;
+            let mut row = row.borrow_mut();
+            row.phase = FilePhase::Complete;
+            row.bytes = row.total;
+            row.elapsed_ms = started.elapsed().as_millis() as u64;
+            print(&row);
+        }
+        Ok(())
+    });
+    for mut row in rows
+        .into_iter()
+        .map(RefCell::into_inner)
+        .filter(|row| !row.phase.finished())
+    {
+        row.phase = if crate::signal::stopping() {
+            FilePhase::Cancelled
+        } else {
+            FilePhase::Failed
+        };
+        if let Err(error) = &result
+            && row.phase == FilePhase::Failed
+        {
+            row.error = Some(format!("{error:#}"));
+        }
+        print(&row);
+    }
     result
 }
 
@@ -1170,21 +1469,41 @@ pub fn exchange_files(
     })
 }
 
-pub fn list_apps(paths: &Paths, host: &str, opts: &Options, json: bool) -> Result<()> {
+pub fn list_apps(
+    paths: &Paths,
+    host: &str,
+    opts: &Options,
+    json: bool,
+    paired_only: bool,
+    artwork_dir: Option<&std::path::Path>,
+) -> Result<()> {
     let viewer_dir = paths.ensure(&paths.viewer_dir())?;
     let mut target = resolve(host, &Hosts::load(&viewer_dir), opts.remote.is_some())?;
-    let routes = routes_to(&mut target, paths, None, None, None, opts.remote.as_ref())?;
+    if paired_only && target.saved.is_none() {
+        anyhow::bail!("Open a session to pair with this machine before listing games.");
+    }
+    if let Some(dir) = artwork_dir {
+        anyhow::ensure!(dir.is_dir(), "artwork directory does not exist");
+    }
+    let routes = routes_to(
+        &mut target,
+        paths,
+        None,
+        None,
+        None,
+        opts.remote.as_ref(),
+        None,
+    )?;
     let say = |text| {
         if !opts.quiet {
             eprintln!("{text}");
         }
     };
     let (client, welcome, _connection) =
-        connect_to(&target, &viewer_dir, routes, opts, None, &say)?;
+        connect_to(&target, &viewer_dir, routes, opts, None, !paired_only, &say)?;
     let apps = client
         .app_details()
         .context("cannot list launchable apps on the server");
-    client.disconnect();
     let apps = apps?;
     let saved: Vec<_> = apps.iter().cloned().map(AppInfo::from).collect();
     remember_apps(&viewer_dir, &welcome.host_fingerprint, &saved);
@@ -1197,11 +1516,29 @@ pub fn list_apps(paths: &Paths, host: &str, opts: &Options, json: bool) -> Resul
             if let Some(url) = app.artwork_url {
                 entry["artwork_url"] = url.into();
             }
+            if let Some(dir) = artwork_dir
+                && let Ok(Some(art)) = client.app_artwork(&app.id)
+            {
+                use std::io::Write;
+                let extension = if art.starts_with(b"\x89PNG") {
+                    ".png"
+                } else {
+                    ".jpg"
+                };
+                let mut file = tempfile::Builder::new()
+                    .prefix("cover-")
+                    .suffix(extension)
+                    .tempfile_in(dir)?;
+                file.write_all(&art)?;
+                let (_, path) = file.keep()?;
+                entry["artwork_file"] = serde_json::to_value(path)?;
+            }
             println!("{}", entry);
         } else {
             println!("{}\t{}", app.id, app.name);
         }
     }
+    client.disconnect();
     Ok(())
 }
 
@@ -1407,6 +1744,7 @@ fn window_options(
             audio_buffer_ms: opts.audio_buffer_ms,
             immediate: opts.immediate,
         },
+        shortcuts: opts.shortcuts.clone(),
         menu_shortcut: xv_viewer::MenuShortcut::new(opts.menu_buttons.as_ref(), opts.menu_hold_ms)
             .map_err(|e| fail(Code::Usage, e.to_string()))?,
         other_presentation: opts.other_presentation,
@@ -1421,6 +1759,8 @@ fn window_options(
         replay_folder: opts.replay_folder.clone(),
         quiet: opts.quiet,
         input_hold: hold,
+        session_process: opts.pipe.is_some(),
+        connect_started: opts.connect_started,
     })
 }
 
@@ -1459,6 +1799,30 @@ fn supervised<S: MediaSink, T>(
         mut plan,
         mut connection,
     } = session;
+    let display_buttons = if opts.pipe.is_some()
+        && !opts.headless
+        && opts.curtain.is_none()
+        && !matches!(display, Some(DisplayTarget::Match(_)))
+        && std::env::var_os("XCAL_XV_VIEWER_THEME").is_some()
+        && client.supports_displays()
+    {
+        client.displays().ok().map(|list| {
+            let selected = if display == Some(DisplayTarget::All) {
+                Some(0)
+            } else {
+                list.selection(display.as_ref())
+                    .and_then(|matches| matches.first().copied())
+                    .and_then(|selected| {
+                        list.displays.iter().position(|item| item.id == selected.id)
+                    })
+                    .map(|index| index + 1)
+            };
+            (list.displays.len(), list.all, selected)
+        })
+    } else {
+        None
+    };
+    stage(opts, Stage::StartStream)?;
     let info = client
         .start_session(
             request.clone(),
@@ -1483,9 +1847,7 @@ fn supervised<S: MediaSink, T>(
         selection_reason(profile, info.color),
     ));
     // A screenshot or a recording is not a session to report on.
-    let record = opts
-        .capture
-        .is_none()
+    let record = (opts.capture.is_none() && !opts.invited)
         .then(|| crate::sessions::Recorder::start(&plan, &info, &connection.path, opts));
     let hooks = crate::hooks::Runner::new(opts.hooks.as_ref());
     let mut about = crate::hooks::About {
@@ -1502,6 +1864,9 @@ fn supervised<S: MediaSink, T>(
     let link = Link::new(client, info, true);
     link.set_path(connection.path.clone());
     link.set_display(opts.display.clone().unwrap_or_else(|| "main".into()));
+    if let Some((count, all, selected)) = display_buttons {
+        link.set_display_buttons(count, all, selected);
+    }
     link.set_play(opts.mode == crate::config::Mode::Play);
     link.set_frame_rate_prompt_available(!opts.headless);
     let done = Arc::new(AtomicBool::new(false));
@@ -1516,19 +1881,26 @@ fn supervised<S: MediaSink, T>(
         let (link, done) = (link.clone(), done.clone());
         std::thread::spawn(move || record.map(|record| record.follow(&link, &done)))
     };
-    let microphone = opts.mic.map(|source| {
-        link.set_microphone(true);
-        let (link, done) = (link.clone(), done.clone());
-        let (window, quiet) = (!opts.headless && !opts.kms, opts.quiet);
-        std::thread::spawn(move || {
-            let say = |text: String| match window {
-                true => link.notify(text),
-                false if !quiet => eprintln!("{text}"),
-                false => {}
-            };
-            xv_viewer::microphone::run(&link, source, &say, &done);
+    let microphone = opts
+        .mic
+        .or_else(|| {
+            opts.pipe
+                .as_ref()
+                .map(|_| xv_viewer::microphone::Source::DefaultInput)
         })
-    });
+        .map(|source| {
+            link.set_microphone(opts.mic.is_some());
+            let (link, done) = (link.clone(), done.clone());
+            let (window, quiet) = (!opts.headless && !opts.kms, opts.quiet);
+            std::thread::spawn(move || {
+                let say = |text: String| match window {
+                    true => link.notify(text),
+                    false if !quiet => eprintln!("{text}"),
+                    false => {}
+                };
+                xv_viewer::microphone::run(&link, source, &say, &done);
+            })
+        });
     let out = run(&link);
     done.store(true, Ordering::Relaxed);
     if let Some(microphone) = microphone {
@@ -1554,6 +1926,13 @@ fn show(
     say: &dyn Fn(String),
 ) -> Result<()> {
     let sinks = window.sinks();
+    let thumbnail = (opts.save_last_frame && !opts.invited).then(|| {
+        (
+            session.plan.viewer_dir.clone(),
+            session.plan.fingerprint.clone(),
+        )
+    });
+    let mut last_picture = None;
     if !opts.quiet && !opts.view_only {
         say("Ctrl+Alt+Shift: Q quit, F fullscreen, V view only, M mute, S connection, T type the clipboard, I save a replay".into());
     }
@@ -1562,14 +1941,35 @@ fn show(
         opts,
         say,
         move |k| sinks.make(k),
-        |link| window.run(link.clone(), &crate::signal::stopping),
+        |link| {
+            stage(opts, Stage::OpenWindow)?;
+            window.run_with_picture(
+                link.clone(),
+                &crate::signal::stopping,
+                thumbnail.as_ref().map(|_| &mut last_picture),
+            )
+        },
     )?;
     let stats = link.client().stats();
     say(format!(
         "{} frames decoded, {} decode errors, {} lost and {} recovered",
         stats.frames_decoded, stats.decode_errors, stats.frames_lost, stats.frames_recovered
     ));
-    match ended? {
+    let ended = ended?;
+    if let Some(((directory, fingerprint), picture)) = thumbnail.zip(last_picture)
+        && let Err(error) = crate::thumbnails::save(&directory, &fingerprint, &picture)
+    {
+        say(format!("could not save the last frame: {error:#}"));
+    }
+    if let Some(pipe) = &opts.pipe {
+        pipe.ended(match ended {
+            xv_viewer::Ended::Closed => EndReason::Closed,
+            xv_viewer::Ended::Stopped => EndReason::Stopped,
+            xv_viewer::Ended::Done => EndReason::Done,
+            xv_viewer::Ended::Lost(_) => EndReason::Lost,
+        });
+    }
+    match ended {
         xv_viewer::Ended::Lost(reason) => Err(fail(Code::ConnectionLost, reason)),
         _ => Ok(()),
     }
@@ -1791,6 +2191,7 @@ fn pair(
     preset: Option<(String, Known)>,
     timeout: Duration,
     say: &impl Fn(String),
+    pipe: Option<&crate::session_pipe::Pipe>,
 ) -> Result<()> {
     let invited = matches!(preset, Some((_, Known::Invitation)));
     let pin = match preset {
@@ -1807,14 +2208,23 @@ fn pair(
         }
         None => {
             let pin = xv_viewer::core::random_pin();
-            say(format!(
-                "\"{}\" has not paired with this computer. On the server, type this PIN \
+            if let Some(pipe) = pipe {
+                let shown = Pin::try_from(pin.clone()).expect("xv makes four-digit PINs");
+                pipe.emit(Event::ShowPin {
+                    pin: shown,
+                    fingerprint: short_fingerprint(&welcome.host_fingerprint),
+                    timeout_seconds: timeout.as_secs(),
+                });
+            } else {
+                say(format!(
+                    "\"{}\" has not paired with this computer. On the server, type this PIN \
                  (or run `xv server pair {pin}` there):\n\n    {pin}\n\n\
                  waiting up to {} s for the server (fingerprint {})…",
-                welcome.host_name,
-                timeout.as_secs(),
-                short_fingerprint(&welcome.host_fingerprint)
-            ));
+                    welcome.host_name,
+                    timeout.as_secs(),
+                    short_fingerprint(&welcome.host_fingerprint)
+                ));
+            }
             pin
         }
     };
@@ -1824,12 +2234,18 @@ fn pair(
         scope.spawn(move || {
             let _ = tx.send(client.pair_outcome(pin));
         });
-        match rx.recv_timeout(timeout) {
-            Ok(result) => Some(result),
-            Err(_) => {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if crate::signal::stopping() || remaining.is_zero() {
                 // Closing the connection ends the pairing call, so the scope can finish.
                 client.disconnect();
-                None
+                break None;
+            }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+                Ok(result) => break Some(result),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break None,
             }
         }
     });
@@ -1851,9 +2267,13 @@ fn pair(
         Some(Ok(PairOutcome::WrongPin)) if invited => {
             refused("that is not the invitation's PIN".into())
         }
+        Some(Ok(PairOutcome::WrongPin)) if pipe.is_some() => {
+            refused("the server entered a different PIN; not paired".into())
+        }
         Some(Ok(PairOutcome::WrongPin)) => refused(format!(
             "the PIN typed on the server was not {pin}; not paired"
         )),
+        Some(Err(_)) if pipe.is_some() => refused("pairing did not finish".into()),
         Some(Err(e)) => refused(format!("pairing did not finish: {e:#}")),
         None => refused(format!(
             "no answer from the server within {} s; not paired",
@@ -2024,6 +2444,11 @@ mod tests {
                     devices: 0,
                     input_ms_ago: Some(r.load(Ordering::Relaxed)),
                     own_viewer: false,
+                    paused_until: None,
+                    curtain_available: false,
+                    viewers_control: false,
+                    watchers: Vec::new(),
+                    lock_on_leave: None,
                 })
             })
             .unwrap();

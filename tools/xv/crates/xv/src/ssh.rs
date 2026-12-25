@@ -39,6 +39,9 @@ impl Drop for Remote {
 }
 
 pub fn run(paths: &Paths, args: &SshArgs, opts: &view::Options) -> Result<()> {
+    if let Some(pipe) = &opts.pipe {
+        pipe.stage(xv_ctl::viewer::Stage::Ssh)?;
+    }
     let rsh: Vec<&str> = args.rsh.split_whitespace().collect();
     let Some((program, rsh_args)) = rsh.split_first() else {
         return Err(fail(Code::Usage, "-e needs a command, like 'ssh -p 2222'"));
@@ -69,7 +72,7 @@ pub fn run(paths: &Paths, args: &SshArgs, opts: &view::Options) -> Result<()> {
         .spawn()
         .map_err(|e| fail(Code::Usage, format!("cannot run `{}`: {e}", args.rsh)))?;
     let mut remote = Remote(child);
-    let ticket = read_ticket(&mut remote, Duration::from_secs(30))?;
+    let ticket = read_ticket(&mut remote, Duration::from_secs(30), opts.pipe.is_some())?;
 
     let host = ssh_hostname(program, rsh_args, &args.destination);
     let address = crate::addr::with_port(&host, ticket.port);
@@ -95,7 +98,7 @@ pub fn run(paths: &Paths, args: &SshArgs, opts: &view::Options) -> Result<()> {
     result
 }
 
-fn read_ticket(remote: &mut Remote, wait: Duration) -> Result<PairingTicket> {
+fn read_ticket(remote: &mut Remote, wait: Duration, cancellable: bool) -> Result<PairingTicket> {
     let stdout = remote.0.stdout.take().expect("piped");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -106,11 +109,13 @@ fn read_ticket(remote: &mut Remote, wait: Duration) -> Result<PairingTicket> {
                 let _ = tx.send(ticket);
                 return;
             }
-            tracing::debug!(%line, "remote stdout");
         }
     });
     let deadline = Instant::now() + wait;
     loop {
+        if cancellable && crate::signal::stopping() {
+            return Err(fail(Code::Usage, "SSH startup cancelled"));
+        }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(ticket) => return Ok(ticket),
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}

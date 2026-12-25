@@ -1,12 +1,12 @@
 # Themes
 
 The desktop apps share one GUI kit, [`crates/gui/blackbird`](../crates/gui/blackbird/src/lib.rs)
-(BLACKBIRD in [plan.md](../plan.md)). It paints one set of colour and size tokens five ways, so a
+(BLACKBIRD in [plan.md](../plan.md)). It paints one set of colour and size tokens seven ways, so a
 widget written once looks right in every theme and every app.
 
 | Theme | What it is | Font | Accent |
 | --- | --- | --- | --- |
-| **Blackbird** | The design system: an operator-tool dark, dense rows, square-ish corners | IBM Plex | Per app: amber (xxplorer), red (xxtract), indigo (xxbackup) |
+| **Blackbird** | The design system: an operator-tool dark, dense rows, square-ish corners | IBM Plex | Per app: amber (xxplorer), red (xxtract), indigo (xxbackup), teal (xxv) |
 | **Blackbird light** | Blackbird's surfaces in cool greys, with darker text and accents | IBM Plex | Per app, a darker shade |
 | **Dark** | mkit's shadcn dark | Geist | Near-white, or the desktop's |
 | **Light** | Metal Light: Finder's grey metal round white content | Geist | Blue, or the desktop's |
@@ -23,6 +23,7 @@ Every theme, with every accent, keeps body text, muted text, chips and status co
 | App | Where | Values |
 | --- | --- | --- |
 | xxplorer | Settings → Appearance, or `theme` in `~/.config/xxplorer/config.toml`; `XXPLORER_THEME` overrides both | `system` (default), `blackbird`, `blackbird-light`, `dark`, `light`, `macos-dark`, `macos-light`, `high-contrast` |
+| xxv | Settings → Appearance, or `xxv appearance` | The same, with `system` as the default. The dark background defaults to Red. |
 | xxtract | `XCAL_XXTRACT_THEME` (or `XXTRACT_THEME`) | the same; the default is `blackbird` |
 
 Names from before BLACKBIRD still work: `shadcn-dark` and `dark-chrome` read as `dark`,

@@ -1172,6 +1172,7 @@ dependencies do.
 | 2026-12-20 | MONO-7: the C++ xs is retired to `legacy/xs-cpp/`, its file manager contract (`xs --app`) and the SFTP plan (SF-*) with it, and C++ work stops. The Rust engine is the only `xs`; `xs-rs` remains as a link and a release-asset name for compatibility. |
 | 2026-12-22 | xs, xc and xxplorer are the main apps and stay at the top of the repository. The other desktop apps move to `apps/`, the other tools to `tools/` (§3.3). This replaces the `crates/engine`, `cli`, `gui` target. |
 | 2026-12-23 | New desktop app `xxv`, a GPUI app for xv with xxplorer's design, in `apps/xxv/`. Its plan takes over from `backlog-xv.md` under the same story IDs. |
+| 2026-12-23 | `blackbird-tokens` supplies the suite's palettes, tint and bundled fonts to Blackbird and the xv viewer without pulling GPUI into xv. See [xxv G0](apps/xxv/plan.md#g0--groundwork). |
 
 ### Open questions
 

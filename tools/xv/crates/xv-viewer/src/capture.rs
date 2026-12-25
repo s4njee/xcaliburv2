@@ -846,18 +846,41 @@ impl MediaSink for ShotSink {
 
 fn write_png(path: &Path, picture: &Picture) -> Result<()> {
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut png = png::Encoder::new(file, picture.width, picture.height);
+    encode_rgb(file, picture.width, picture.height, &rgb(picture))
+}
+
+/// Write a small picture without allocating a full-resolution RGB copy.
+pub fn write_thumbnail(file: impl std::io::Write, picture: &Picture) -> Result<()> {
+    let ratio = (640. / f64::from(picture.width))
+        .min(360. / f64::from(picture.height))
+        .min(1.);
+    let width = (f64::from(picture.width) * ratio).round().max(1.) as u32;
+    let height = (f64::from(picture.height) * ratio).round().max(1.) as u32;
+    encode_rgb(
+        file,
+        width,
+        height,
+        &scaled_rgb(picture, width as usize, height as usize),
+    )
+}
+
+fn encode_rgb(file: impl std::io::Write, width: u32, height: u32, rgb: &[u8]) -> Result<()> {
+    let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgb);
     png.set_depth(png::BitDepth::Eight);
     png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     let mut png = png.write_header()?;
-    png.write_image_data(&rgb(picture))?;
+    png.write_image_data(rgb)?;
     png.finish()?;
     Ok(())
 }
 
 /// A BT.709 limited-range picture as 8-bit RGB.
 fn rgb(picture: &Picture) -> Vec<u8> {
+    scaled_rgb(picture, picture.width as usize, picture.height as usize)
+}
+
+fn scaled_rgb(picture: &Picture, out_width: usize, out_height: usize) -> Vec<u8> {
     let (width, height) = (picture.width as usize, picture.height as usize);
     let (chroma_width, _) = picture.layout.chroma_size((picture.width, picture.height));
     let chroma_width = chroma_width as usize;
@@ -880,10 +903,10 @@ fn rgb(picture: &Picture) -> Vec<u8> {
             Layout::I444 => [0, 1, 2].map(|plane: usize| planes[plane][y * width + x]),
         }
     };
-    let mut out = Vec::with_capacity(width * height * 3);
-    for y in 0..height {
-        for x in 0..width {
-            let [luma, cb, cr] = sample(x, y);
+    let mut out = Vec::with_capacity(out_width * out_height * 3);
+    for y in 0..out_height {
+        for x in 0..out_width {
+            let [luma, cb, cr] = sample(x * width / out_width, y * height / out_height);
             let luma = (f32::from(luma) - 16.0) * (255.0 / 219.0);
             let cb = (f32::from(cb) - 128.0) * (255.0 / 224.0);
             let cr = (f32::from(cr) - 128.0) * (255.0 / 224.0);

@@ -363,76 +363,7 @@ impl Corners {
     }
 }
 
-/// The dark themes' backgrounds (2026-12-16): the theme's own, or all but black (under half the
-/// theme's brightness) in plain grey or with a hue barely there, at most 2 levels of 255.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BackgroundTint {
-    #[default]
-    Theme,
-    Neutral,
-    Blue,
-    Violet,
-    Green,
-    Teal,
-    Red,
-    Brown,
-}
-
-impl BackgroundTint {
-    pub const ALL: [BackgroundTint; 8] = [
-        BackgroundTint::Theme,
-        BackgroundTint::Neutral,
-        BackgroundTint::Blue,
-        BackgroundTint::Violet,
-        BackgroundTint::Green,
-        BackgroundTint::Teal,
-        BackgroundTint::Red,
-        BackgroundTint::Brown,
-    ];
-
-    pub fn token(self) -> &'static str {
-        match self {
-            BackgroundTint::Theme => "theme",
-            BackgroundTint::Neutral => "neutral",
-            BackgroundTint::Blue => "blue",
-            BackgroundTint::Violet => "violet",
-            BackgroundTint::Green => "green",
-            BackgroundTint::Teal => "teal",
-            BackgroundTint::Red => "red",
-            BackgroundTint::Brown => "brown",
-        }
-    }
-
-    pub fn from_token(token: &str) -> Option<BackgroundTint> {
-        Self::ALL.into_iter().find(|t| t.token() == token)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            BackgroundTint::Theme => "Theme's own",
-            BackgroundTint::Neutral => "Neutral",
-            BackgroundTint::Blue => "Blue",
-            BackgroundTint::Violet => "Violet",
-            BackgroundTint::Green => "Green",
-            BackgroundTint::Teal => "Teal",
-            BackgroundTint::Red => "Red",
-            BackgroundTint::Brown => "Brown",
-        }
-    }
-
-    /// The hue leaned toward, in degrees; None for the theme's own and for neutral grey.
-    pub fn hue(self) -> Option<f32> {
-        match self {
-            BackgroundTint::Theme | BackgroundTint::Neutral => None,
-            BackgroundTint::Blue => Some(220.),
-            BackgroundTint::Violet => Some(265.),
-            BackgroundTint::Green => Some(145.),
-            BackgroundTint::Teal => Some(180.),
-            BackgroundTint::Red => Some(0.),
-            BackgroundTint::Brown => Some(28.),
-        }
-    }
-}
+pub use blackbird_tokens::BackgroundTint;
 
 /// `#rrggbb` (or `rrggbb`) as a colour.
 pub fn parse_hex(text: &str) -> Option<[u8; 3]> {

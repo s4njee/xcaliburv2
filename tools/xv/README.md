@@ -313,7 +313,12 @@ xv server pair 4821       approve the viewer showing 4821
 xv server devices         paired viewers and what each may do
 xv server allow|deny DEVICE view|control|gamepad|audio|clipboard|files|open|apps|wake|curtain|microphone|all
 xv server invite --for 1h  a one-time PIN for a guest, who may only watch; --cancel ends it
+xv server start            start a detached server with the configured options
 xv server revoke|kick|status|stop
+xv server events --json    initial status and changed snapshots, one JSON line each
+xv server pause --for 1h   disconnect viewers and pause sharing until the deadline
+xv server resume          clear a pause early
+xv server agent install|uninstall|status
 xv server log [DEVICE]    who connected in the last 90 days and what they did; --json
 
 xv cp FILE... HOST:PATH   copy into the host's shared folder (Downloads unless set)
@@ -322,13 +327,15 @@ xv get HOST:PATH [DIR]    copy from it
 xv open HOST URL          open a web address in the host's browser
 xv send HOST PATH...     offer files or folders for the host to approve
 xv recv HOST [DIR]       receive the host's offer (defaults to Downloads)
-xv server files status   show file offers and transfer IDs
+xv server files status [--json]   show file offers and transfer IDs
 xv server files approve ID DIR [--rename NAME]
+xv server files cancel ID [--outgoing]
 xv server files offer PATH
 
 xv list [--json]          servers on this network
 xv apps HOST [--json]     app IDs and names announced by a server
 xv play HOST APP          launch an announced app by ID or name and connect
+xv controller-events     local controller connections and button presses as JSON lines
 xv shot HOST FILE.png     save a picture of the screen; --display N|all, --size WIDTHxHEIGHT
 xv record HOST FILE.mp4   record screen and sound; --for 30s, or until Ctrl+C; .mkv works too
 xv last [HOST]            how the last session went; --list shows every one on record, --json
@@ -336,6 +343,7 @@ xv note "TEXT"            write down what went wrong, with that report; `xv note
 xv wake HOST              wake a saved host and wait for its pinned identity
 xv hosts [--json]         saved hosts; also show, rename, set-address, forget
 xv hosts show HOST        effective work profile and the source for each setting
+xv hosts inspect HOST     paired host’s display list and occupancy; --json for scripting
 xv ssh me@studio          view a machine you can ssh to, with no PIN
 xv doctor [HOST]          check this machine, its permissions, and the network path to HOST
   --fix                   open System Settings at each missing macOS permission
@@ -347,6 +355,12 @@ xv completions zsh        shell completions (bash, zsh, fish, powershell)
 fingerprint and short fingerprint. Pairing and trusted reconnects save the
 peer's certificate. The JSON then includes its complete public key in `key`,
 with `key_format` set to `spki-der-hex`.
+
+`xv hosts inspect HOST --json` checks the pinned identity and asks for displays
+and whether anyone is viewing. It creates no video stream. A field is `null`
+when the host cannot answer it. `xv last --json` can include the grants checked
+during the session. Failed and warning checks from `xv doctor --json` also carry
+a `shareable` description that omits addresses and device-specific details.
 
 `xv last` shows frame times, the worst stalls and their causes, the codec, bitrate and path of a
 session. The last 20 sessions with each host are kept in the viewer's own folder. A running session
@@ -369,6 +383,30 @@ Instant replay is off unless a session starts with `--instant-replay` or `instan
 set under `[viewer]` or a host. Ctrl+Alt+Shift+I then saves the last 30 to 40 seconds as an MP4 in
 `replay_folder`, which is "xv" in your videos folder unless set. The clip is held in memory, about
 100 MB at 20 Mbit/s, and nothing is written until you ask. `--kms` has no instant replay.
+
+`xv HOST --save-last-frame` keeps a small PNG of the last displayed picture when the window closes.
+It stays in xv's private viewer directory and is available through `xv hosts --json`.
+`xv hosts forget HOST` removes the picture along with the saved identity. The flag is for paired,
+windowed sessions.
+
+The server's control commands can approve a request without putting its PIN in the command line.
+Start a local server with `xv server start`, or run `xv server` in the terminal.
+Use `xv server events --json` to watch the local control channel for changes.
+`xv server pause --for 1h` ends the current sharing session and records a deadline
+in the server directory. The running server resumes automatically. A server
+restarted before the deadline stays paused. Use `xv server resume` to resume early.
+`xv server agent install` schedules sharing at graphical sign-in on Linux
+(systemd user unit) and macOS (LaunchAgent). `agent uninstall` removes the job,
+and `agent status --json` reports whether it is installed. Starting or stopping
+sharing immediately uses `server start` or `server stop`.
+
+Use the pending fingerprint from `xv server status --json` with
+`xv server pair --stdin --fingerprint FINGERPRINT` and send the PIN on stdin.
+`xv server refuse --fingerprint FINGERPRINT` declines that request. Both commands check that the
+named device is still waiting before acting.
+
+An invited viewer uses a temporary identity and keeps no saved host or session record. Its
+guest window closes when the invitation is withdrawn or expires.
 
 `xv server log` lists each session's device, address, length, what the device was allowed to do,
 what it did, and the files that went either way. It is kept for 90 days in the server's folder.
@@ -453,7 +491,14 @@ viewer access with `xv server allow DEVICE files`. For an upload, run
 `xv server files approve ID DIR` on the host. Add `--rename NAME` to save under
 a different name if the destination already exists. To download, run
 `xv recv HOST [DIR]` on the viewer and `xv server files offer PATH` on the host.
-Press Ctrl+C in the viewer terminal to cancel a transfer.
+Press Ctrl+C in the viewer terminal to cancel a transfer. The local host can also cancel
+or refuse an offer by ID with `xv server files cancel`. Add `--outgoing` for a file
+the host offered to the viewer.
+
+xxv sends through its existing session window. Use its Send files action or
+Ctrl+Alt+Shift+D. With no window open, xxv asks `xv send --json` to report structured
+progress after checking if the host is free. See the [session pipe](docs/session-pipe.md)
+for the command and event fields.
 
 On a windowed macOS-to-macOS session, the experimental drag-out path lets you
 drag a single remote Finder item onto a local destination that accepts file
@@ -462,6 +507,12 @@ The viewer prints progress for transfers of at least 8 MiB.
 
 `xv play` defaults to the play profile. The server controls what it can launch and
 whether a launched app stops when the session ends.
+Catalog clients can add `--paired-only` to avoid pairing prompts and
+`--artwork-dir DIR` with `--json` to store covers supplied by the host. Each
+saved cover is named in the JSON's `artwork_file` field. `xv play --session-pipe`
+opens the standard session protocol in play mode. `xv controller-events`
+uses the play profile's local menu chord and reports button presses as JSON strings.
+
 
 On Linux and Windows, grant discovery and launch of installed Steam games with
 `xv server allow DEVICE apps`. `xv apps HOST --json` includes each game's ID,
@@ -538,6 +589,17 @@ ALSA bridge. macOS servers capture in stereo.
 Override individual settings in `[modes.work]` or `[modes.play]` in `config.toml`.
 The host's settings take priority, followed by the named mode, `[viewer]`, then built-in
 defaults. Run `xv hosts show HOST --mode play` to see the resolved play profile.
+
+Use `xv config show` for the base viewer settings, local sharing settings and
+shortcut bindings as JSON. Mode profiles and machine overrides take precedence
+over the base viewer settings. Add
+`--host NAME` before `show`, `set`, or `reset` to work with a saved machine's
+viewer settings. For example, `xv config --host freya set fps 90` overrides one
+field, and `xv config --host freya reset fps` restores inheritance. Set takes a
+TOML value, so pass strings with literal quotes, as in
+`xv config set scaling '"fill"'`. Changes preserve comments and apply to new
+sessions or the next server start. `xv config path` prints the JSON-encoded
+path to the active config file.
 
 On a Mac that controls a Linux host, `keymap = "mac-to-linux"` swaps Command
 and Control on both sides of the keyboard. Put it under the host's section to
@@ -631,6 +693,12 @@ accepts the arrow keys, Enter, and Escape while the menu is open. In the window 
 menu holds the actions above with their shortcuts. On the KMS console it has Resume
 and Disconnect.
 
+Change the letter in a windowed session's Ctrl+Alt+Shift shortcut in
+`[shortcuts]`, for example `menu = "X"`. Each action needs a unique letter
+from A to Z, including actions with their default letter. The new keys apply
+when a session starts. Escape, display numbers, and session cycling keep their
+existing bindings.
+
 These keys set how a session starts, under `[viewer]` or a host: `mode`, `display`,
 `scaling` ("fit", "fill" or "actual"), `audio_device`, `audio`, `mic`, `view_only`,
 `fullscreen` and `instant_replay`.
@@ -676,6 +744,7 @@ one machine.
 | 6 | No codec both ends can use |
 | 7 | The connection was lost and reconnecting gave up |
 | 10 | The server could not capture or encode |
+| 11 | Another device is viewing the host |
 </details>
 
 ## Connect from outside your network

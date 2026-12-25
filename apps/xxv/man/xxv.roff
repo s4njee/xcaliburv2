@@ -1,0 +1,31 @@
+.SH DESCRIPTION
+xxv opens xv remote desktop sessions and manages saved machines, pairing,
+local sharing, games and file transfers.
+It finds the xv executable on PATH.
+On Windows, the installer puts xv next to xxv.
+.SH PAIRING
+The viewing computer displays a PIN.
+Enter it on the sharing computer to approve that device.
+For a guest invitation, the person sharing their screen generates the PIN,
+and the guest enters it after opening xxv with
+.BR \-\-invited .
+An invitation grants a temporary view-only session.
+.SH KEYBOARD
+Use Tab to move between controls.
+In the machine list, use Up or Down to select a machine, then Return to
+connect or Shift+Return to view without control.
+Shift+F10 opens the machine's actions.
+Use Command+comma on macOS or Control+comma elsewhere to open Settings.
+In a viewer window, Control+Alt+Shift+O opens the session menu by default.
+The Keyboard settings page can change the letter.
+.SH CONFIGURATION
+Appearance is stored in xcalibur's xxv.toml.
+The other Settings pages edit xv's config.toml.
+A per-machine value overrides the active mode and base viewer defaults.
+.SH DIAGNOSTICS
+Choose Copy diagnostics in the launcher's More actions menu to copy a report
+with versions, graphics, the route category and recent launcher and viewer
+events.
+Use the diagnostics subcommand for local diagnostics in a terminal.
+.SH SEE ALSO
+.BR xv (1)

@@ -1,7 +1,7 @@
-// Ported from xxplorer crates/xx-ui/src/theme.rs @ 2a7f19a07d; keep in step.
 //! xxplorer Dark with the near-black red tint and red accent in the reference.
 //! The shared kit supplies text, status colours, font families and metrics.
 
+use blackbird::theme::BackgroundTint;
 pub use blackbird::theme::{Palette, palette};
 use blackbird::{Accent, Scheme};
 use gpui::Rgba;
@@ -11,43 +11,8 @@ pub const BODY_SIZE: f32 = 13.;
 pub const BODY_LINE_HEIGHT: f32 = 20.;
 
 pub fn dark() -> Palette {
-    let mut p = Palette::new(Scheme::MkitDark, Accent::Amber);
-    // xxplorer's tinted() specialized to BackgroundTint::Red (hue 0).
-    // Retain the border brightness, and leave semantic colours alone.
-    let tint = |c: &mut Rgba, depth: f32| {
-        let grey = (c.r + c.g + c.b) / 3. * depth;
-        let red = (0.25 * grey).min(2. / 255.);
-        c.r = grey + red;
-        c.g = grey - red / 2.;
-        c.b = c.g;
-    };
-    for c in [
-        &mut p.bg_canvas,
-        &mut p.bg_app,
-        &mut p.bg_row_alt,
-        &mut p.bg_panel,
-        &mut p.bg_chrome,
-        &mut p.bg_elevated,
-        &mut p.bg_control,
-        &mut p.bg_control_active,
-        &mut p.bg_track,
-        &mut p.bg_track_dim,
-        &mut p.bg_sidebar,
-        &mut p.bg_toolbar,
-    ] {
-        tint(c, 0.45);
-    }
-    for c in [
-        &mut p.border_default,
-        &mut p.border_control,
-        &mut p.border_subtle,
-        &mut p.border_row,
-        &mut p.border_row_dim,
-        &mut p.border_window,
-    ] {
-        tint(c, 1.);
-    }
-    p.with_accent([0xff, 0x45, 0x4d])
+    Palette::new_tinted(Scheme::MkitDark, Accent::Amber, BackgroundTint::Red)
+        .with_accent([0xff, 0x45, 0x4d])
 }
 
 pub fn hover() -> Rgba {
@@ -68,7 +33,6 @@ pub fn selected() -> Rgba {
 mod tests {
     use super::*;
     use blackbird::{Choice, fonts, theme::luminance};
-    use gpui::WindowAppearance;
     use std::collections::BTreeMap;
 
     #[gpui::test]
@@ -76,7 +40,7 @@ mod tests {
         cx.update(|cx| {
             crate::init(cx).unwrap();
             let p = palette(cx);
-            let scheme = Choice::Dark.scheme(WindowAppearance::Light);
+            let scheme = Choice::Dark.scheme(false);
             assert_eq!(p.scheme, scheme);
             assert_eq!(channels(p.bg_sidebar), [5, 3, 3]);
             assert_eq!(channels(p.bg_panel), [12, 9, 9]);

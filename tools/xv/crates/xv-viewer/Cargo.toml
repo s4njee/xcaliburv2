@@ -8,9 +8,12 @@ license = "MIT OR Apache-2.0"
 # Not for crates.io: depends on Streetlight through git.
 publish = false
 [dependencies]
+ab_glyph.workspace = true
+blackbird-tokens.workspace = true
 streetlight-client-core.workspace = true
 streetlight-proto.workspace = true
 xv-clipboard.workspace = true
+xv-ctl.workspace = true
 xv-keymap.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
@@ -25,6 +28,7 @@ opus.workspace = true
 ffmpeg-sys-next = { workspace = true, features = ["avcodec", "avformat"] }
 chrono.workspace = true
 png.workspace = true
+resvg.workspace = true
 libc.workspace = true
 libloading.workspace = true
 

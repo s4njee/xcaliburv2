@@ -1,0 +1,29 @@
+# Build only xxv and its headless core in the xcalibur workspace.
+packages := "-p xxv-core -p xxv"
+
+default: build
+
+build *args:
+    cargo build {{packages}} {{args}}
+
+test *args:
+    cargo test {{packages}} {{args}}
+
+check:
+    cargo fmt {{packages}} --check
+    cargo clippy {{packages}} --all-targets -- -D warnings
+
+run *args:
+    cargo run -p xxv -- {{args}}
+
+# Run on a graphical release-test machine. Pass --host and --profile for reference measurements.
+measure xxv xv *args:
+    python3 scripts/e2e/measure.py "{{xxv}}" "{{xv}}" {{args}}
+
+# Run the ignored xxv-core test against a loopback fake server on a graphical desktop.
+test-fixture xv:
+    XXV_TEST_XV="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "{{xv}}")" cargo test -p xxv-core fake_server_refusal_pairing_and_reconnection -- --ignored
+
+# Check fresh measurements from the three reference desktops before cutting a release.
+release-check +reports:
+    python3 scripts/e2e/check-release.py {{reports}}
