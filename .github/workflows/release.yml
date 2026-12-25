@@ -1,6 +1,6 @@
 name: Release
 
-# Builds xs and xxplorer for Linux and macOS. A pushed tag such as v0.1.0 also puts the files on
+# Builds xs, xtop and xxplorer for Linux and macOS. A pushed tag such as v0.1.0 also puts the files on
 # the release page; a tag with a hyphen (v0.1.0-rc.1) becomes a pre-release. Pull requests that
 # change the packaging, and manual runs, only build and test the files and keep them as artifacts.
 #
@@ -14,6 +14,8 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - '.github/scripts/check-release-versions.sh'
+      - 'tools/xtop/scripts/package.sh'
+      - 'tools/xtop/scripts/try-package.py'
       - 'xs/rs/scripts/**'
       - 'xxplorer/scripts/bundle-macos.sh'
       - 'xxplorer/scripts/fetch-libarchive.sh'
@@ -136,6 +138,63 @@ jobs:
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
 
+  xtop:
+    name: xtop (${{ matrix.name }})
+    needs: versions
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+            zig: x86_64
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+            zig: aarch64
+            zig_sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+          - name: macos-universal
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+          rustc --version
+      # The same Zig and cargo-zigbuild as xs, here to link against an old glibc.
+      - name: Zig
+        if: runner.os == 'Linux'
+        env:
+          PACKAGE: zig-${{ matrix.zig }}-linux-0.17.1
+          SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/0.17.1/$PACKAGE.tar.xz"
+          echo "$SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$PACKAGE" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild --version '=0.24.0'
+      - name: Build and pack
+        run: tools/xtop/scripts/package.sh "${{ matrix.name }}" "$RUNNER_TEMP/out"
+      - name: Install it and start it
+        run: |
+          python3 tools/xtop/scripts/try-package.py "$RUNNER_TEMP/out/xtop-${{ matrix.name }}.tar.gz"
+          if [ "$RUNNER_OS" = Linux ]; then
+            # The oldest system it promises to run on: Debian 10 has glibc 2.28.
+            mkdir "$RUNNER_TEMP/old"
+            tar -C "$RUNNER_TEMP/old" -xzf "$RUNNER_TEMP/out/xtop-${{ matrix.name }}.tar.gz"
+            docker run --rm -v "$RUNNER_TEMP/old:/old:ro" debian:10-slim "/old/xtop-${{ matrix.name }}/xtop" --diagnose
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xtop-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
   xxplorer-linux:
     name: xxplorer (linux-${{ matrix.arch }})
     needs: versions
@@ -224,7 +283,7 @@ jobs:
   publish:
     name: Release page
     if: github.event_name == 'push'
-    needs: [xs, xxplorer-linux, xxplorer-macos]
+    needs: [xs, xtop, xxplorer-linux, xxplorer-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -242,6 +301,7 @@ jobs:
           cd files
           # A release never goes out with a platform missing.
           for file in xs-linux-x86_64.tar.gz xs-linux-aarch64.tar.gz xs-macos-universal.tar.gz \
+              xtop-linux-x86_64.tar.gz xtop-linux-aarch64.tar.gz xtop-macos-universal.tar.gz \
               xxplorer-linux-x86_64.tar.gz xxplorer-linux-aarch64.tar.gz xxplorer-macos-universal.zip; do
             test -s "$file"
           done
@@ -251,11 +311,13 @@ jobs:
           | | Linux (Intel/AMD) | Linux (ARM) | macOS (Apple silicon and Intel) |
           |---|---|---|---|
           | **xs** | `xs-linux-x86_64.tar.gz` | `xs-linux-aarch64.tar.gz` | `xs-macos-universal.tar.gz` |
+          | **xtop** | `xtop-linux-x86_64.tar.gz` | `xtop-linux-aarch64.tar.gz` | `xtop-macos-universal.tar.gz` |
           | **xxplorer** | `xxplorer-linux-x86_64.tar.gz` | `xxplorer-linux-aarch64.tar.gz` | `xxplorer-macos-universal.zip` |
 
           - **xs on Linux** is one static program that runs on any distribution.
+          - **xtop on Linux** needs glibc 2.28 or newer (Debian 10, RHEL 8, Ubuntu 18.10).
           - **xxplorer on Linux** needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and the system's libarchive and SQLite. Unpack it and run `scripts/install-local.sh`.
-          - **macOS:** the files aren't notarized by Apple, so macOS blocks them after a browser download. Clear that with `xattr -dr com.apple.quarantine XXplorer.app` (or `xs`).
+          - **macOS:** the files aren't notarized by Apple, so macOS blocks them after a browser download. Clear that with `xattr -dr com.apple.quarantine XXplorer.app` (or `xs`, `xtop`).
           - `SHA256SUMS` has the checksum of every file.
           NOTES
           args=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes)

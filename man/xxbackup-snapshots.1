@@ -4,30 +4,60 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-snapshots \- List and filter snapshots (not yet implemented)
+xxbackup\-snapshots \- List and filter snapshots
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup snapshots\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup snapshots\fR [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-latest\fR] [\fB\-\-group\-by\fR] [\fB\-c\fR|\fB\-\-compact\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fISNAPSHOT\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-List and filter snapshots (not yet implemented)
+List and filter snapshots
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
 .TP
+\fB\-\-host\fR \fI<NAME>\fR
+Only snapshots of this host
+.TP
+\fB\-\-tag\fR \fI<TAG[,TAG...]>\fR
+Only snapshots with all of these tags ("" for those without)
+.TP
+\fB\-\-path\fR \fI<PATH>\fR
+Only snapshots of this path
+.TP
+\fB\-\-after\fR \fI<TIME>\fR
+Only snapshots made at TIME or later
+.TP
+\fB\-\-before\fR \fI<TIME>\fR
+Only snapshots made at TIME or earlier
+.TP
+\fB\-\-latest\fR \fI<N>\fR
+Only the N newest of each group
+.TP
+\fB\-\-group\-by\fR \fI<FIELDS>\fR
+Show groups that share host, paths or tags
+.TP
+\fB\-c\fR, \fB\-\-compact\fR
+Show one short line per snapshot
+.TP
 \fB\-\-repo\fR \fI<REPO>\fR
-Local repository path or configured name
+Local repository path [environment: XXB_REPO]
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
-Read the password from FILE (reserved, currently unused)
+Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
 .TP
 \fB\-\-password\-command\fR \fI<COMMAND>\fR
-Read the password from COMMAND\*(Aqs stdout (reserved, currently unused)
+Read the password from COMMAND\*(Aqs stdout
+.TP
+\fB\-\-cache\-dir\fR \fI<DIR>\fR
+Keep caches in DIR [environment: XXB_CACHE_DIR]
+.TP
+\fB\-\-retry\-lock\fR \fI<TIME>\fR
+Wait up to TIME (90s, 5m, 2h) for others that use the repository
 .TP
 \fB\-\-json\fR
-Stream one JSON object per job event to stdout
+Print JSON to stdout: a line per job event, or one document for a list
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Suppress human\-readable progress and summaries
@@ -38,7 +68,7 @@ Show job phases (\-vv also shows individual entries)
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-[\fIOPERAND\fR]
-Reserved command arguments
+[\fISNAPSHOT\fR]
+Only these snapshots: IDs, how they start, or latest
 .SH "SEE ALSO"
 .BR xxbackup (1)

@@ -11,7 +11,7 @@ publish = false
 age = { workspace = true, features = ["legacy"] }
 base64.workspace = true
 bech32.workspace = true
-blake3 = { workspace = true, features = ["zeroize"] }
+blake3 = { workspace = true, features = ["rayon", "zeroize"] }
 getrandom.workspace = true
 hex.workspace = true
 jiff.workspace = true

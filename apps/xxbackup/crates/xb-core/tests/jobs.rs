@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::sync::mpsc;
 use std::time::Duration;
+use xb_core::engine::CheckOptions;
 use xb_core::job::*;
+use xb_core::restore::{Overwrite, RestoreOptions};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -12,6 +14,7 @@ fn backup() -> Request {
         repo: "vault".into(),
         sources: vec!["home".into()],
         dry_run: false,
+        options: Box::default(),
     }
 }
 
@@ -63,6 +66,7 @@ fn requests_round_trip_including_raw_path_bytes() {
             repo: "vault".into(),
             sources: vec![raw.clone(), "docs".into()],
             dry_run: true,
+            options: Box::default(),
         },
         Request::Snapshots {
             repo: "vault".into(),
@@ -71,12 +75,16 @@ fn requests_round_trip_including_raw_path_bytes() {
             repo: "vault".into(),
             snapshot: "latest".into(),
             target: raw,
-            conflicts: OnConflict::Ask,
-            dry_run: false,
+            filter: Box::default(),
+            options: Box::new(RestoreOptions {
+                overwrite: Overwrite::IfChanged,
+                ..RestoreOptions::default()
+            }),
         },
         Request::Check {
             repo: "vault".into(),
             read_data: true,
+            options: CheckOptions::default(),
         },
         Request::Forget {
             repo: "vault".into(),
@@ -441,6 +449,7 @@ fn invalid_request_never_starts_work() {
         repo: "vault".into(),
         sources: vec![],
         dry_run: false,
+        options: Box::default(),
     };
     let Err(error) = start(request, |_, _| panic!("invalid request reached worker")) else {
         panic!("invalid job started");

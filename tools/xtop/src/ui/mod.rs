@@ -1,8 +1,10 @@
+mod drives;
 pub mod layout;
 pub mod widgets;
 
 use crate::{
     app::{App, ClickAction, Focus, Overlay, Sort},
+    config::NetworkScale,
     model::{memory, safe_text, truncate},
     theme::Theme,
 };
@@ -88,6 +90,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
         }
     } else if app.expanded && app.focus != Focus::Processes {
+        if app.shows_drives() {
+            // All of the screen but its first and last line.
+            drives::draw(frame, inset(area, 0, 1), app);
+            return;
+        }
         let target = popup(area, 80, 28);
         frame.render_widget(Clear, target);
         match app.focus {
@@ -229,6 +236,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Paragraph::new(safe_text(notice)).style(theme.accent(theme.gpu)),
             area,
         );
+        return;
+    }
+    if app.config.debug && !app.searching {
+        let mut text = format!(" {}ms", app.snapshot.collection_ms);
+        for (stage, micros) in &app.snapshot.stages {
+            text.push_str(&format!(" | {stage} {:.1}", *micros as f64 / 1000.0));
+        }
+        frame.render_widget(Paragraph::new(text).style(theme.muted()), area);
         return;
     }
     if app.searching || !app.query.is_empty() {
@@ -983,21 +998,30 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
             4,
         )
     };
+    let mut label = truncate(&stats.label, 18, theme.ascii);
+    // All drives together say little: name what the busiest one holds.
+    if disk
+        && app.disk_index.is_none()
+        && let Some(drive) = crate::drive_view::busiest(&app.snapshot.drives)
+    {
+        let title = truncate(&drive.title(), 13, theme.ascii);
+        label = format!("{title} {:.0}%", drive.busy.unwrap_or(0.0));
+    }
     let block = panel(
-        format!("{name} / {}", truncate(&stats.label, 18, theme.ascii)),
+        format!("{name} / {label}"),
         color,
         app.focus == focus,
         theme,
     )
     .title_bottom(
-        Line::from(if disk {
-            if area.height > 14 {
-                " D next / z detail / arrows mounts "
-            } else {
-                " D next / z detail "
-            }
+        Line::from(if disk && area.height > 14 {
+            " D next / z detail / arrows mounts ".into()
+        } else if disk {
+            " D next / z detail ".into()
+        } else if app.config.view.network_scale != NetworkScale::Own {
+            format!(" scale {} ", app.config.view.network_scale.name())
         } else {
-            " b/n interface / z detail "
+            " b/n interface / z detail ".to_owned()
         })
         .style(theme.muted()),
     );
@@ -1014,6 +1038,12 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
     let row = if h >= 5 { (graph_space / 2).max(2) } else { 1 };
     let read_scale = io_scale(stats.read_scale, stats.scale);
     let write_scale = io_scale(stats.write_scale, stats.scale);
+    let chosen = app.config.view.network_scale;
+    let (read_scale, write_scale) = if disk {
+        (read_scale, write_scale)
+    } else {
+        chosen.apply(read_scale, write_scale)
+    };
     for (y, label, value, scale) in [
         (0, first, stats.read, read_scale),
         (row, second, stats.write, write_scale),
@@ -1079,12 +1109,13 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
     if h > 12 {
         let mut y = h - 5;
         if !disk {
+            let (received, sent) = app.network_totals();
             kv(
                 frame,
                 inner,
                 y,
                 "session down",
-                bytes(stats.received, theme.ascii),
+                bytes(received, theme.ascii),
                 theme,
             );
             y += 1;
@@ -1093,7 +1124,7 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
                 inner,
                 y,
                 "session up",
-                bytes(stats.transmitted, theme.ascii),
+                bytes(sent, theme.ascii),
                 theme,
             );
             y += 1;
@@ -1136,7 +1167,7 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
         }
     } else if disk
         && h >= 5
-        && let Some(m) = app.snapshot.mounts.first()
+        && let Some(m) = app.telling_mount()
     {
         let used = used_ratio(Some(m.total.saturating_sub(m.free)), Some(m.total));
         kv(
@@ -1152,6 +1183,21 @@ fn draw_io(frame: &mut Frame, area: Rect, app: &App, disk: bool) {
                 theme.accent(theme.usage(used)),
             ),
             theme,
+        );
+    }
+    let old = app.snapshot.mount_status.as_ref().filter(|_| disk);
+    if let Some(status) = old
+        && h >= 5
+    {
+        // In place of the first file system, whose numbers may be old too.
+        let y = if h > 12 { h - 6 } else { h - 1 };
+        let status = truncate(status, inner.width as usize, theme.ascii);
+        let status = format!("{status:width$}", width = inner.width as usize);
+        line(
+            frame,
+            inner,
+            y,
+            Line::from(status).style(theme.accent(theme.usage(Some(1.0)))),
         );
     }
     if stats.read.is_none() {
@@ -1207,7 +1253,15 @@ fn draw_processes(frame: &mut Frame, area: Rect, app: &mut App) {
     let mut tabs = Line::from(vec![
         Span::styled(" ", theme.base()),
         Span::styled(
-            format!("[c CPU{}]", if app.sort == Sort::Cpu { arrow } else { "" }),
+            format!(
+                "[c CPU{}{}]",
+                if app.config.view.average_cpu {
+                    " 10s"
+                } else {
+                    ""
+                },
+                if app.sort == Sort::Cpu { arrow } else { "" }
+            ),
             if app.sort == Sort::Cpu {
                 theme.accent(theme.cpu)
             } else {
@@ -1370,6 +1424,7 @@ fn draw_processes(frame: &mut Frame, area: Rect, app: &mut App) {
     let window_end = app.visible.len().min(offset + body_height.max(1));
     let ram = ram_mib(app);
     let io_scale = process_io_scale(app);
+    let histories = app.histories();
     let rows = app.visible[offset.min(window_end)..window_end]
         .iter()
         .enumerate()
@@ -1415,7 +1470,7 @@ fn draw_processes(frame: &mut Frame, area: Rect, app: &mut App) {
                         && app.config.view.sparklines
                         && name_width > 9
                     {
-                        let mut spans = sparkline(&process.history, theme.ascii)
+                        let mut spans = sparkline(&histories.cpu(process.id), theme.ascii)
                             .map(|(glyph, value)| {
                                 Span::styled(
                                     glyph,
@@ -1632,6 +1687,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, target);
     let lines = [
         "q / Ctrl+C       quit xtop",
+        "Ctrl+Z           to the shell, and back with fg",
         "arrows / j k      select process",
         "pgup pgdn home end navigate list",
         "/                filter name, PID, owner",
@@ -1639,7 +1695,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         "esc              close overlay / clear filter / back to --hosts",
         "tab / shift-tab  cycle panel focus",
         "1 2 3 4 5        toggle CPU / memory / disk / net / GPU",
-        "tab / z          focus panel / expand resource detail",
+        "tab / z          focus panel / expand it; drives: enter = who uses it",
         "g / G            next GPU / show all GPUs when wide",
         "c m d / [ ]      CPU / RSS / I/O / cycle all sorts",
         "r                toggle asc/desc + jump to top",
@@ -1649,7 +1705,9 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         "v / space / A E  tree / collapse branch / all / expand all",
         "s / w            settings / save within settings",
         "x / N            signals / renice selected process",
+        "a                sort by CPU of the last 10 s / of now",
         "b n / D          interface previous/next / next disk",
+        "S / R            network graph scale / network totals to zero",
         "+ - / C          sample interval / total vs core graphs",
         "% / i            process CPU units / inline CPU history",
         "f / L            literal-fuzzy-regex filter / named layout",
@@ -1766,8 +1824,11 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
     }
     let mut metadata_y = 7;
     if inner.height >= 20 {
-        let cpu_max = process
-            .history
+        let (history, memory_history) = (
+            app.histories().cpu(process.id),
+            app.histories().rss(process.id),
+        );
+        let cpu_max = history
             .iter()
             .flatten()
             .copied()
@@ -1782,7 +1843,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
         );
         frame.render_widget(
             History {
-                values: &process.history,
+                values: &history,
                 max: cpu_max,
                 color_max: 100.0,
                 theme,
@@ -1790,8 +1851,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
             },
             Rect::new(inner.x, inner.y + 8, inner.width, 3),
         );
-        let mem_max = process
-            .memory_history
+        let mem_max = memory_history
             .iter()
             .flatten()
             .copied()
@@ -1806,7 +1866,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
         );
         frame.render_widget(
             History {
-                values: &process.memory_history,
+                values: &memory_history,
                 max: mem_max,
                 color_max: ram,
                 theme,
@@ -1923,6 +1983,8 @@ fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
         format!("Memory box  {}", on(v.boxes[2])),
         format!("Disk box    {}", on(v.boxes[3])),
         format!("Network box {}", on(v.boxes[4])),
+        format!("CPU sort 10s {}", on(v.average_cpu)),
+        format!("Network scale {}", v.network_scale.name()),
         format!("Named layout {}", app.preset_name),
     ]);
     let count = inner.height.saturating_sub(3) as usize;

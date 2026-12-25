@@ -23,6 +23,7 @@ use crate::{
     actions::current_uid,
     collectors::{LiveSource, Source},
     config::{Config, SampleKind, parse_interval},
+    drives::Order,
     model::{IoStats, Snapshot},
 };
 
@@ -30,11 +31,9 @@ pub fn run(config: Config, kind: SampleKind) -> io::Result<()> {
     let mut interval = config.interval;
     let (send, orders) = mpsc::channel();
     thread::spawn(move || {
-        // `interval SECONDS`, as the reader's keys change it. Anything else is left for a later
-        // version to mean something by.
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            if let Some(Ok(interval)) = line.strip_prefix("interval ").map(parse_interval)
-                && send.send(interval).is_err()
+            if let Some(order) = Wish::read(&line)
+                && send.send(order).is_err()
             {
                 return;
             }
@@ -54,10 +53,11 @@ pub fn run(config: Config, kind: SampleKind) -> io::Result<()> {
         drop(out);
         loop {
             match orders.recv_timeout(interval.saturating_sub(began.elapsed())) {
-                Ok(changed) => {
+                Ok(Wish::Interval(changed)) => {
                     interval = changed;
                     sampler.set_interval(changed);
                 }
+                Ok(Wish::Drive(drive)) => sampler.look_into(drive),
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -65,10 +65,63 @@ pub fn run(config: Config, kind: SampleKind) -> io::Result<()> {
     }
 }
 
+/// What the reader's keys change. Any other line is left for a later version to mean something by.
+#[derive(Debug, PartialEq)]
+enum Wish {
+    /// `interval SECONDS`
+    Interval(Duration),
+    /// `drive ORDER` to learn who uses it, and `drive` alone to stop.
+    Drive(Option<Order>),
+}
+
+impl Wish {
+    fn read(line: &str) -> Option<Self> {
+        let (what, value) = line.split_once(' ').unwrap_or((line, ""));
+        match what {
+            "interval" => parse_interval(value).ok().map(Self::Interval),
+            "drive" if value.is_empty() => Some(Self::Drive(None)),
+            "drive" => value.parse().ok().map(|order| Self::Drive(Some(order))),
+            _ => None,
+        }
+    }
+}
+
+/// What the busiest drive holds, for the panels of the overview: `tank sdq` and not only `sdq`.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Titles(Option<(Instant, x_block::Map)>);
+
+#[cfg(target_os = "linux")]
+impl Titles {
+    fn name(&mut self, disk: &mut DiskBusy) {
+        if (self.0.as_ref()).is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(10)) {
+            self.0 = x_block::Map::read(std::path::Path::new("/"))
+                .ok()
+                .map(|map| (Instant::now(), map));
+        }
+        let Some((_, map)) = &self.0 else { return };
+        let Some(at) = map.device(&disk.name) else {
+            return;
+        };
+        let title = match map.group(at) {
+            Some(pool) => Some(map.nodes()[pool].name.clone()),
+            None => map.holds(at).into_iter().next(),
+        };
+        if let Some(title) = title {
+            disk.name = format!("{title} {}", disk.name);
+        }
+    }
+}
+
 enum Sampler {
     Full(Box<LiveSource>, Encoder),
     #[cfg(target_os = "linux")]
-    Host(Box<x_hosts::telemetry::HostSampler>, Processes, WallMeter),
+    Host(
+        Box<x_hosts::telemetry::HostSampler>,
+        Processes,
+        WallMeter,
+        Titles,
+    ),
     #[cfg(not(target_os = "linux"))]
     Host(Box<LiveSource>),
 }
@@ -90,7 +143,7 @@ impl Sampler {
                 let mut processes = Processes::default();
                 processes.sample();
                 thread::sleep(Duration::from_millis(250));
-                Self::Host(Box::new(sampler), processes, wall)
+                Self::Host(Box::new(sampler), processes, wall, Titles::default())
             }
             #[cfg(not(target_os = "linux"))]
             SampleKind::Host => {
@@ -112,6 +165,12 @@ impl Sampler {
         }
     }
 
+    fn look_into(&mut self, drive: Option<Order>) {
+        if let Self::Full(source, _) = self {
+            source.look_into(drive);
+        }
+    }
+
     fn line(&mut self) -> io::Result<Vec<u8>> {
         match self {
             Self::Full(source, encoder) => {
@@ -119,10 +178,13 @@ impl Sampler {
                 Ok(encoder.encode(snapshot)?)
             }
             #[cfg(target_os = "linux")]
-            Self::Host(sampler, processes, wall) => {
-                let host = sampler
+            Self::Host(sampler, processes, wall, titles) => {
+                let mut host = sampler
                     .sample()
                     .ok_or_else(|| io::Error::other("/proc/stat cannot be read"))?;
+                if let Some(disk) = &mut host.top_disk {
+                    titles.name(disk);
+                }
                 let gpus = sampler.gpus();
                 Ok(serde_json::to_vec(&Summary {
                     machine: HostSample { host, gpus },
@@ -207,6 +269,22 @@ fn summary(snapshot: &Snapshot) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_wishes_are_left_alone() {
+        let half = Wish::Interval(Duration::from_millis(500));
+        assert_eq!(Wish::read("interval 0.5"), Some(half));
+        assert_eq!(Wish::read("drive "), Some(Wish::Drive(None)));
+        let order = Order {
+            target: "pool:my tank".into(),
+            process: None,
+        };
+        let line = format!("drive {order}");
+        assert_eq!(Wish::read(&line), Some(Wish::Drive(Some(order))));
+        for line in ["interval x", "drive x", "colour red", ""] {
+            assert_eq!(Wish::read(line), None, "{line}");
+        }
+    }
 
     #[test]
     fn xtops_own_readings_make_a_summary() {

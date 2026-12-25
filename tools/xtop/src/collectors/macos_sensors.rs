@@ -52,7 +52,11 @@ struct SmcData {
     index: u32,
     bytes: [u8; 32],
 }
-struct Smc(u32);
+struct Smc {
+    connection: u32,
+    /// The temperatures of Apple Silicon's cores.
+    cores: Vec<[u8; 4]>,
+}
 impl Smc {
     fn new() -> Option<Self> {
         const _: () = assert!(mem::size_of::<SmcData>() == 80);
@@ -70,11 +74,65 @@ impl Smc {
             }
             let service = Object(service);
             let mut connection = 0;
-            (IOServiceOpen(service.0, libc::mach_task_self_, 0, &mut connection) == 0)
-                .then_some(Self(connection))
+            if IOServiceOpen(service.0, libc::mach_task_self_, 0, &mut connection) != 0 {
+                return None;
+            }
+            let mut smc = Self {
+                connection,
+                cores: Vec::new(),
+            };
+            // On Intel `Tp` is the power supply.
+            if cfg!(target_arch = "aarch64") {
+                smc.cores = [*b"Te", *b"Tp"]
+                    .into_iter()
+                    .flat_map(|prefix| smc.keys(prefix))
+                    .filter(|key| smc.read(*key).is_some())
+                    .collect();
+            }
+            Some(smc)
         }
     }
+
+    fn key_at(&self, index: u32) -> Option<[u8; 4]> {
+        let output = self.call(&SmcData {
+            command: 8,
+            index,
+            ..Default::default()
+        })?;
+        Some(output.key.to_be_bytes())
+    }
+
+    /// The keys that begin so. There are thousands, sorted, and asking for each takes long.
+    fn keys(&self, prefix: [u8; 2]) -> Vec<[u8; 4]> {
+        let Some(output) = self.raw(*b"#KEY") else {
+            return Vec::new();
+        };
+        let count = u32::from_be_bytes([
+            output.bytes[0],
+            output.bytes[1],
+            output.bytes[2],
+            output.bytes[3],
+        ]);
+        let first = first_of(count.min(65_536), prefix, |index| self.key_at(index));
+        (first..count)
+            .map_while(|index| self.key_at(index))
+            .take_while(|key| key.starts_with(&prefix))
+            .take(64)
+            .collect()
+    }
+
+    fn hottest_core(&self) -> Option<f64> {
+        (self.cores.iter())
+            .filter_map(|key| self.read(*key))
+            .reduce(f64::max)
+    }
     fn read(&self, key: [u8; 4]) -> Option<f64> {
+        let output = self.raw(key)?;
+        // A sensor that is off says zero.
+        decode(output.kind, &output.bytes).filter(|celsius| *celsius > 0.0)
+    }
+    /// The value of a key, with its type.
+    fn raw(&self, key: [u8; 4]) -> Option<SmcData> {
         let mut input = SmcData {
             key: u32::from_be_bytes(key),
             command: 9,
@@ -86,8 +144,9 @@ impl Smc {
         }
         input.size = info.size;
         input.command = 5;
-        let output = self.call(&input)?;
-        decode(info.kind, &output.bytes)
+        let mut output = self.call(&input)?;
+        output.kind = info.kind;
+        Some(output)
     }
     fn call(&self, input: &SmcData) -> Option<SmcData> {
         let mut output = SmcData::default();
@@ -95,7 +154,7 @@ impl Smc {
         // SAFETY: selector 2's documented SMC ABI uses two 80-byte buffers.
         let result = unsafe {
             IOConnectCallStructMethod(
-                self.0,
+                self.connection,
                 2,
                 (input as *const SmcData).cast(),
                 mem::size_of::<SmcData>(),
@@ -109,9 +168,22 @@ impl Smc {
 impl Drop for Smc {
     fn drop(&mut self) {
         unsafe {
-            IOServiceClose(self.0);
+            IOServiceClose(self.connection);
         }
     }
+}
+/// The first index whose key is not before this prefix.
+fn first_of(count: u32, prefix: [u8; 2], key: impl Fn(u32) -> Option<[u8; 4]>) -> u32 {
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if key(middle).is_some_and(|key| key[..2] < prefix[..]) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 fn decode(kind: u32, bytes: &[u8; 32]) -> Option<f64> {
     let value = match kind.to_be_bytes() {
@@ -206,7 +278,6 @@ impl Hid {
                 let name = CStr::from_ptr(text.as_ptr()).to_string_lossy();
                 if name.starts_with("pACC MTR Temp Sensor")
                     || name.starts_with("eACC MTR Temp Sensor")
-                    || name.starts_with("PMU tdie")
                 {
                     indices.push(i);
                 }
@@ -241,7 +312,25 @@ impl Hid {
     }
 }
 thread_local! {static HID:OnceCell<Option<Hid>>=const{OnceCell::new()};static SMC:OnceCell<Option<Smc>>=const{OnceCell::new()};}
+/// How long a temperature is good for. Apple Silicon has dozens of sensors, and asking them all
+/// can take tens of milliseconds, more than the rest of a sample.
+const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub(super) fn temperature() -> Option<f64> {
+    type Reading = (std::time::Duration, Option<f64>);
+    thread_local! {static LAST: std::cell::Cell<Option<Reading>> = const { std::cell::Cell::new(None) };}
+    let now = continuous_time()?;
+    if let Some((at, value)) = LAST.get()
+        && now.saturating_sub(at) < FRESH
+    {
+        return value;
+    }
+    let value = read_temperature();
+    LAST.set(Some((now, value)));
+    value
+}
+
+fn read_temperature() -> Option<f64> {
     if let Some(value) = HID.with(|cell| {
         cell.get_or_init(Hid::new)
             .as_ref()
@@ -251,6 +340,9 @@ pub(super) fn temperature() -> Option<f64> {
     }
     SMC.with(|cell| {
         cell.get_or_init(Smc::new).as_ref().and_then(|s| {
+            if let Some(core) = s.hottest_core() {
+                return Some(core);
+            }
             [*b"TC0P", *b"TC0D", *b"TC0F", *b"Tp0T"]
                 .into_iter()
                 .find_map(|key| s.read(key))
@@ -260,6 +352,15 @@ pub(super) fn temperature() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keys_are_found_by_their_first_letters() {
+        let keys = [*b"#KEY", *b"TB0T", *b"Te05", *b"Tp01", *b"Tp05", *b"Ts0P"];
+        let find = |prefix| first_of(6, prefix, |index| keys.get(index as usize).copied());
+        assert_eq!(
+            [find(*b"Te"), find(*b"Tp"), find(*b"Tq"), find(*b"Tz")],
+            [2, 3, 5, 6]
+        );
+    }
     #[test]
     fn smc_temperature_types_have_checked_units_and_bounds() {
         let mut b = [0; 32];
