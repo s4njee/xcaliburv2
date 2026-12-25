@@ -8,7 +8,7 @@ xt \- Run commands on a timer, a schedule, or a file change
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxt\fR [\fB\-x \fR] [\fB\-k\fR|\fB\-\-timeout\fR] [\fB\-\-grace\fR] [\fB\-\-awake\fR] [\fB\-\-skip\-missed\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-overlap\fR] [\fB\-\-count\fR] [\fB\-\-until\fR] [\fB\-\-diff\fR] [\fB\-\-exit\-on\-change\fR] [\fB\-\-exit\-on\-success\fR] [\fB\-\-restart\fR] [\fB\-\-all\fR] [\fB\-\-detach\fR] [\fB\-n \fR] [\fB\-\-notify\fR] [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIWHEN\fR] [\fICOMMAND\fR] 
+\fBxt\fR [\fB\-x \fR] [\fB\-k\fR|\fB\-\-timeout\fR] [\fB\-\-grace\fR] [\fB\-\-awake\fR] [\fB\-\-skip\-missed\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-\-overlap\fR] [\fB\-\-count\fR] [\fB\-\-until\fR] [\fB\-\-diff\fR] [\fB\-\-exit\-on\-change\fR] [\fB\-\-exit\-on\-success\fR] [\fB\-\-restart\fR] [\fB\-\-all\fR] [\fB\-\-detach\fR] [\fB\-n \fR] [\fB\-\-notify\fR] [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIWHEN\fR] [\fICOMMAND\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -96,6 +96,9 @@ json
 .TP
 \fB\-\-color\fR \fI<COLOR>\fR [default: auto]
 Choose when to use color
+.TP
+\fB\-\-help\-llm\fR
+Print this tool\*(Aqs page for language models
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

@@ -86,6 +86,7 @@ complete -c xs -l force-device -d 'allow a mounted, busy or non-removable target
 complete -c xs -l no-verify -d 'skip reading the written device back (Linux)'
 complete -c xs -l server -d 'speak the server side on stdin/stdout'
 complete -c xs -l browse -d 'serve a read-only browse session on stdin/stdout (file managers)'
+complete -c xs -l help-llm -d 'print how to use xs, written for a language model'
 complete -c xs -l download -d 'select HTTP(S) mode explicitly for an input list'
 complete -c xs -s c -l continue -d 'resume HTTP(S) downloads from verified partial data (default on)'
 complete -c xs -l allow-overwrite -d 'allow HTTP(S) downloads to replace an existing regular file'

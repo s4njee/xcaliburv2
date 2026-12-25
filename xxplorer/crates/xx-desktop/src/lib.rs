@@ -24,6 +24,8 @@ pub mod servicemenus;
 pub mod uti;
 #[cfg(target_os = "linux")]
 pub mod wallpaper;
+#[cfg(windows)]
+mod windows_types;
 pub mod xdg;
 
 /// Whether a file with this metadata may be run. Windows goes by the name alone.

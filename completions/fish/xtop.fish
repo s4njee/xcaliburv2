@@ -17,4 +17,5 @@ complete -c xtop -l no-preferences -d 'Leave out what was saved from within xtop
 complete -c xtop -l ascii -d 'Use ASCII borders, meters, and graphs'
 complete -c xtop -l no-mouse -d 'Keep the terminal\'s normal mouse behavior'
 complete -c xtop -s h -l help -d 'Show this help'
+complete -c xtop -l help-llm -d 'Print how to use xtop, written for a language model'
 complete -c xtop -s V -l version -d 'Show version'

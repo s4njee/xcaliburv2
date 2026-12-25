@@ -15794,6 +15794,7 @@ dependencies = [
  "x-config",
  "x-docs",
  "x-hosts",
+ "x-term",
 ]
 
 [[package]]
@@ -16390,6 +16391,7 @@ dependencies = [
  "tar",
  "tempfile",
  "x-docs",
+ "x-term",
  "xb-core",
  "xb-format",
  "xb-fuse",
@@ -16447,6 +16449,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "windows-sys 0.61.2",
+ "x-term",
  "xx-core",
  "xx-du",
  "xx-ops",

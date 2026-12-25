@@ -223,6 +223,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Options for the other end | `-M` | Available | `--fake-super` and `--super` only |
 | Filename conversion | `--iconv=LOCAL,REMOTE`, `$RSYNC_ICONV` | Available | Names and link targets travel in UTF-8. One that a side has no way to write is an error and is left out, and `--delete` leaves its folder alone. Both ends need this version; not for `s3://` or between two remote hosts. Filter rules are not converted, as in rsync |
 | Serve a tree to file managers | `--browse` | Available | xxplorer uses it. Read-only |
+| Explain xs to a language model | `--help-llm` | Available | Prints [a page](../../docs/llm/xs.md) |
 | Over iroh, without ssh | `iroh:ID/PATH` | Available | Dials by key, through NAT, with `xs-helper` at both ends ([transports.md](transports.md)) |
 | Data beside the ssh connection | `--direct`, `--no-direct` | Available | ssh signs in, and file data goes over encrypted TCP connections of its own |
 | A server with keys and exports | `xsh:` addresses | Partial (F10) | xsh serves paired computers. Named exports and a log are left |

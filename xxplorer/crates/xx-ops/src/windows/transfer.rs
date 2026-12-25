@@ -24,6 +24,7 @@ use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::rename::RenameStamp;
 use xx_winapi::file_identity::Stamp;
 
+use super::blame::Blame;
 use super::copy::{CopyError, MetadataDifference};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
@@ -663,6 +664,7 @@ impl Job {
             bytes: left,
             resolved: outcome.completed + outcome.skipped,
         })?;
+        let mut blame = Blame::default();
         for index in 0..self.plan.items.len() {
             if self.states[index].done || self.states[index].skipped {
                 continue;
@@ -690,10 +692,13 @@ impl Job {
                     } else {
                         None
                     };
+                    let source = self.item_source(index).unwrap_or_default();
+                    let destination = self.plan.folder().join(self.target_name(index)?);
+                    let error = blame.name(error, &[&source, &destination]);
                     outcome.errors.push(JobError {
                         index,
-                        source: self.item_source(index).unwrap_or_default(),
-                        destination: self.plan.folder().join(self.target_name(index)?),
+                        source,
+                        destination,
                         conflict,
                         conflict_details,
                         unlock: None,

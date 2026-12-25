@@ -27,6 +27,7 @@ _xxbackup() {
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
 '*--verbose[Show job phases (-vv also shows individual entries)]' \
+'--help-llm[Print how to use xxbackup, written for a language model]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

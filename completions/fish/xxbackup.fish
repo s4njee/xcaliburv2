@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xxbackup_global_optspecs
-    string join \n repo= password-file= password-command= identity= cache-dir= retry-lock= limit-upload= json q/quiet v/verbose h/help V/version
+    string join \n repo= password-file= password-command= identity= cache-dir= retry-lock= limit-upload= json q/quiet v/verbose help-llm h/help V/version
 end
 
 function __fish_xxbackup_needs_command
@@ -34,6 +34,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -l limit-upload -d 'Send
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -l help-llm -d 'Print how to use xxbackup, written for a language model'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s V -l version -d 'Print version'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "mount" -d 'Mount snapshots read-only with FUSE (not yet implemented)'

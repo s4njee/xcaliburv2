@@ -15,9 +15,12 @@ use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::trash::Recycled;
 use xx_winapi::errors::FileFailure;
 
+use super::blame::Blame;
+use super::delete::ReadOnlyPolicy;
 use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
+use super::templates::NewTemplate;
 use super::transfer::{Job, look};
 use super::trash::{PreparedTrash, Receipt, Trash};
 use super::{Dir, PinnedDir};
@@ -146,15 +149,24 @@ impl Inverse {
             } => {
                 let name = decode(name)?;
                 let parent = parent.open()?;
-                let live =
+                let stamp =
                     look(&parent, &name)?.with_context(|| format!("{} is gone", name.display()))?;
-                let live = Proof::capture(live)?;
+                let live = Proof::capture(stamp)?;
                 ensure!(
                     live.same_item(*proof),
                     "Something else is called {} now",
                     name.display()
                 );
                 ensure!(!exact || live == *proof, "{} changed since", name.display());
+                // The Recycle Bin takes no links, and a link has nothing in it to keep. This checks
+                // once more that it is the same one.
+                const SYMLINK: u32 = 0xA000_000C;
+                if stamp.reparse_tag == Some(SYMLINK) {
+                    (parent.0)
+                        .delete_confirmed(&name, stamp.stamp, ReadOnlyPolicy::Keep, |_, _| Ok(()))
+                        .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    return Ok(None);
+                }
                 // Whatever was put in it since goes along, and can be taken out again.
                 let entry = trash.recycle(parent.prepare_trash(&name)?)?;
                 Ok(Self::trashed(&entry).ok())
@@ -238,6 +250,41 @@ impl Batch {
         }
         Ok(undone)
     }
+}
+
+/// `a.txt`, or beside something of that name `a - Shortcut.txt`, `a - Shortcut (2).txt`, …. The
+/// link may turn out a `.lnk`, so that name has to be free too.
+fn free_link_name(parent: &Path, target: &Path, name: &OsStr) -> OsString {
+    let taken = |name: &OsStr| {
+        let mut shortcut = name.to_owned();
+        shortcut.push(".lnk");
+        [name, &shortcut]
+            .iter()
+            .any(|name| parent.join(name).symlink_metadata().is_ok())
+    };
+    if !taken(name) {
+        return name.to_owned();
+    }
+    let path = Path::new(name);
+    let (stem, extension) = match (path.file_stem(), path.extension()) {
+        (Some(stem), Some(extension)) if !target.is_dir() => (stem, Some(extension)),
+        _ => (name, None),
+    };
+    (1..)
+        .map(|number| {
+            let mut candidate = stem.to_owned();
+            candidate.push(" - Shortcut");
+            if number > 1 {
+                candidate.push(format!(" ({number})"));
+            }
+            if let Some(extension) = extension {
+                candidate.push(".");
+                candidate.push(extension);
+            }
+            candidate
+        })
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_default()
 }
 
 impl UndoHistory {
@@ -339,6 +386,21 @@ impl UndoHistory {
         Ok(parent.join(name))
     }
 
+    /// A new file from one of Windows' templates. If the name is taken it gets a number.
+    pub fn make_from_template(
+        &self,
+        parent: &Path,
+        name: &OsStr,
+        template: &NewTemplate,
+    ) -> anyhow::Result<PathBuf> {
+        let dir = Dir::open_absolute(parent)?;
+        let made = dir.create_from_template_as(template, name)?;
+        Inverse::created(&dir, &made.name)
+            .and_then(|made| self.record(vec![made], OperationKind::Create, false))
+            .context("File created, but recording Undo failed")?;
+        Ok(parent.join(made.name))
+    }
+
     /// A link to `target`: a symbolic one where Windows allows that, else a `.lnk` shortcut.
     pub fn make_link(&self, parent: &Path, name: &OsStr, target: &Path) -> anyhow::Result<PathBuf> {
         let dir = Dir::open_absolute(parent)?;
@@ -349,6 +411,39 @@ impl UndoHistory {
             .and_then(|link| self.record(vec![link], OperationKind::Create, false))
             .context("Link created, but recording Undo failed")?;
         Ok(parent.join(made.name))
+    }
+
+    /// A link in `parent` to each of `targets`, undoable together. Those that couldn't be made are
+    /// reported.
+    pub fn make_aliases(
+        &self,
+        parent: &Path,
+        targets: &[PathBuf],
+    ) -> anyhow::Result<(Vec<PathBuf>, Vec<anyhow::Error>)> {
+        let dir = Dir::open_absolute(parent)?;
+        let (mut paths, mut made, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+        for target in targets {
+            let link = (|| {
+                let from = target.parent().context("A whole drive can't be linked")?;
+                let leaf = target.file_name().context("Missing target name")?;
+                let name = free_link_name(parent, target, leaf);
+                let stage = format!(".xxpart-link-{}", fresh());
+                let link = dir.create_link(&Dir::open_absolute(from)?, leaf, &name, &stage)?;
+                paths.push(parent.join(&link.name));
+                Inverse::created(&dir, &link.name).context("Link created, but it can't be undone")
+            })();
+            match link {
+                Ok(link) => made.push(link),
+                Err(error) => {
+                    errors.push(error.context(format!("Linking to {}", target.display())))
+                }
+            }
+        }
+        if !made.is_empty() {
+            self.record(made, OperationKind::Create, false)
+                .context("Link created, but recording Undo failed")?;
+        }
+        Ok((paths, errors))
     }
 
     /// An Internet shortcut `name.url`.
@@ -387,6 +482,7 @@ impl UndoHistory {
     ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
+        let mut blame = Blame::default();
         for (done, path) in paths.iter().enumerate() {
             if !go_on(done) {
                 break;
@@ -401,7 +497,7 @@ impl UndoHistory {
             })();
             match result {
                 Ok(inverse) => inverses.push(inverse),
-                Err(error) => errors.push(error),
+                Err(error) => errors.push(blame.name(error, &[path])),
             }
         }
         let count = inverses.len();

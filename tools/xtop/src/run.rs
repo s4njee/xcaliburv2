@@ -40,6 +40,10 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
             print!("{HELP}");
             Ok(())
         }
+        Command::HelpLlm => {
+            x_term::llm::print(include_str!("../../../docs/llm/xtop.md"));
+            Ok(())
+        }
         Command::Version => {
             println!("xtop {}", env!("CARGO_PKG_VERSION"));
             Ok(())
