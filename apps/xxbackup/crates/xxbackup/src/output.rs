@@ -1,11 +1,15 @@
 //! What people and programs see on stdout and stderr.
 
-use crate::cli::Options;
+use crate::cli::{By, Options};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
-use xb_core::job::{Event, JobResult};
-use xb_core::snapshots::{Group, GroupBy, Summary};
+use xb_core::job::{Estimate, Event, JobResult};
+use xb_core::keys::Key;
+use xb_core::prune::Report;
+use xb_core::retention::Decision;
+use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
+use xb_core::stats::{Stats, Totals};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -181,6 +185,268 @@ pub fn snapshots(
     io::stdout().lock().write_all(text.as_bytes())
 }
 
+/// What `forget` keeps and why, and what goes.
+pub fn forget(plan: &[(Group, Vec<Decision>)], dry_run: bool, as_json: bool) -> io::Result<()> {
+    let split = |decisions: &[Decision]| {
+        decisions
+            .iter()
+            .cloned()
+            .partition::<Vec<_>, _>(Decision::is_kept)
+    };
+    if as_json {
+        let groups: Vec<_> = plan
+            .iter()
+            .map(|(group, decisions)| {
+                let (kept, gone) = split(decisions);
+                let kept: Vec<_> = kept
+                    .iter()
+                    .map(|kept| {
+                        serde_json::json!({"snapshot": kept.snapshot, "reasons": kept.reasons})
+                    })
+                    .collect();
+                let gone: Vec<_> = gone.iter().map(|gone| &gone.snapshot).collect();
+                serde_json::json!({"group": group, "keep": kept, "remove": gone})
+            })
+            .collect();
+        return json(&serde_json::json!({"dry_run": dry_run, "groups": groups}));
+    }
+    let mut text = String::new();
+    let mut total = 0;
+    for (group, decisions) in plan {
+        let (kept, gone) = split(decisions);
+        total += gone.len();
+        let _ = writeln!(text, "Snapshots of {}:", title(group));
+        for (word, decisions) in [("Keep", kept), ("Forget", gone)] {
+            if decisions.is_empty() {
+                continue;
+            }
+            let _ = writeln!(text, "{word} {}:", decisions.len());
+            let mut titles = vec!["ID", "Time", "Host", "Tags", "Paths"];
+            if word == "Keep" {
+                titles.push("Reasons");
+            }
+            let mut lines = vec![titles.into_iter().map(str::to_owned).collect::<Vec<_>>()];
+            for Decision { snapshot, reasons } in &decisions {
+                let mut line = vec![
+                    snapshot.short_id().to_owned(),
+                    local(snapshot),
+                    clean(&snapshot.host),
+                    clean(&snapshot.tags.join(",")),
+                    names(snapshot).join(", "),
+                ];
+                if !reasons.is_empty() {
+                    line.push(clean(&reasons.join(", ")));
+                }
+                lines.push(line);
+            }
+            table(&lines, &mut text);
+        }
+        text.push('\n');
+    }
+    let noun = if total == 1 { "snapshot" } else { "snapshots" };
+    let _ = match (total, dry_run) {
+        (0, _) => writeln!(text, "There is nothing to forget"),
+        (_, true) => writeln!(text, "{total} {noun} would be forgotten"),
+        (_, false) => writeln!(text, "Forgot {total} {noun}. Prune frees the space"),
+    };
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
+pub fn count(number: u64, noun: &str) -> String {
+    let s = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{s}")
+}
+
+pub fn keys(keys: &[Key], as_json: bool) -> io::Result<()> {
+    if as_json {
+        return json(&keys);
+    }
+    let mut rows = vec![vec!["ID".to_owned(), "Opened by".to_owned()]];
+    rows.extend(
+        keys.iter()
+            .map(|key| vec![clean(&key.id), clean(&key.kind)]),
+    );
+    let mut text = String::new();
+    table(&rows, &mut text);
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
+fn times(ratio: Option<f64>) -> String {
+    ratio.map_or_else(|| "-".into(), |ratio| format!("{ratio:.2}x"))
+}
+
+fn measured(totals: &Totals) -> Vec<String> {
+    vec![
+        totals.snapshots.to_string(),
+        size(totals.restore_bytes),
+        size(totals.content_bytes),
+        size(totals.stored_bytes),
+        times(totals.deduplication()),
+        times(totals.compression()),
+    ]
+}
+
+pub fn stats(stats: &Stats, by: Option<By>, as_json: bool) -> io::Result<()> {
+    if as_json {
+        let mut value = serde_json::to_value(stats)?;
+        value["total"]["deduplication"] = stats.total.deduplication().into();
+        value["total"]["compression"] = stats.total.compression().into();
+        return json(&value);
+    }
+    let title = |titles: &[&str]| titles.iter().map(|&title| title.to_owned()).collect();
+    let mut text = String::new();
+    match by {
+        Some(By::Host) => {
+            let mut rows: Vec<Vec<String>> = vec![title(&[
+                "Host",
+                "Snapshots",
+                "Restored",
+                "Content",
+                "Stored",
+                "Deduplication",
+                "Compression",
+            ])];
+            for (host, totals) in &stats.hosts {
+                let mut row = vec![clean(host)];
+                row.extend(measured(totals));
+                rows.push(row);
+            }
+            table(&rows, &mut text);
+            text.push('\n');
+        }
+        Some(By::Snapshot) => {
+            let mut rows: Vec<Vec<String>> = vec![title(&[
+                "ID", "Time", "Host", "Restored", "Added", "Stored", "Total",
+            ])];
+            for growth in &stats.history {
+                let id = &growth.snapshot;
+                let random = id.split_once('-').map_or(&**id, |(_, random)| random);
+                let time = parse_time(&growth.time).map_or_else(
+                    |_| clean(&growth.time),
+                    |time| {
+                        let time = time.to_zoned(jiff::tz::TimeZone::system());
+                        time.strftime("%Y-%m-%d %H:%M:%S").to_string()
+                    },
+                );
+                rows.push(vec![
+                    random.get(..8).unwrap_or(random).to_owned(),
+                    time,
+                    clean(&growth.host),
+                    size(growth.restore_bytes),
+                    size(growth.added_content_bytes),
+                    size(growth.added_stored_bytes),
+                    size(growth.stored_bytes),
+                ]);
+            }
+            table(&rows, &mut text);
+            text.push('\n');
+        }
+        None => {}
+    }
+    let total = &stats.total;
+    let _ = writeln!(
+        text,
+        "{} would restore to {}",
+        count(total.snapshots, "snapshot"),
+        size(total.restore_bytes)
+    );
+    let _ = writeln!(
+        text,
+        "They have {} of different content ({} by deduplication)",
+        size(total.content_bytes),
+        times(total.deduplication())
+    );
+    let _ = writeln!(
+        text,
+        "That takes {} in {} ({} by compression)",
+        size(total.stored_bytes),
+        count(total.parts, "part"),
+        times(total.compression())
+    );
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
+fn estimated(estimate: &Estimate) -> String {
+    let Estimate {
+        files,
+        bytes,
+        read_files,
+        read_bytes,
+        new_bytes,
+    } = *estimate;
+    let ratio = (new_bytes > 0).then(|| bytes as f64 / new_bytes as f64);
+    format!(
+        "Would back up {}, {}, and read {} of them, {}\n\
+         New content is about {} before compression ({} by deduplication)\n",
+        count(files, "file"),
+        size(bytes),
+        read_files,
+        size(read_bytes),
+        size(new_bytes),
+        times(ratio)
+    )
+}
+
+fn pruned(report: &Report) -> String {
+    let (delete, pack) = if report.dry_run {
+        ("Would delete", "Would pack again")
+    } else {
+        ("Deleted", "Packed again")
+    };
+    let mut text = String::new();
+    if report.repacked_parts > 0 {
+        let _ = writeln!(
+            text,
+            "{pack} {}, {}. New IDs for {}",
+            count(report.repacked_parts, "part"),
+            size(report.repacked_bytes),
+            count(report.rewritten_snapshots, "snapshot"),
+        );
+    }
+    let _ = writeln!(
+        text,
+        "{delete} {} and {}, {}",
+        count(report.deleted_snapshots, "snapshot"),
+        count(report.deleted_parts, "part"),
+        size(report.deleted_bytes)
+    );
+    if report.deferred > 0 {
+        let _ = writeln!(
+            text,
+            "{} more, {}, and {} in all that storage does not let go yet. Run prune again later",
+            count(report.waiting_parts, "part"),
+            size(report.waiting_bytes),
+            count(report.deferred, "object"),
+        );
+    } else if let Some(until) = &report.waiting_until {
+        let until = until.parse().map_or_else(
+            |_| until.clone(),
+            |time: jiff::Timestamp| {
+                let time = time.to_zoned(jiff::tz::TimeZone::system());
+                time.strftime("%Y-%m-%d %H:%M").to_string()
+            },
+        );
+        let _ = writeln!(
+            text,
+            "{} more, {}, can go when prune runs after {until}",
+            count(report.waiting_parts, "part"),
+            size(report.waiting_bytes)
+        );
+    }
+    let _ = writeln!(
+        text,
+        "{} in {}, {}",
+        count(report.snapshots, "snapshot"),
+        count(report.parts, "part"),
+        size(report.bytes)
+    );
+    if report.extended > 0 {
+        let locked = count(report.extended, "object");
+        let _ = writeln!(text, "Extended the lock of {locked}");
+    }
+    text
+}
+
 /// The events of a job, as JSON or for people.
 pub struct Events<'a> {
     options: &'a Options,
@@ -191,6 +457,8 @@ pub struct Events<'a> {
     entries: u64,
     bytes: u64,
     saved: u64,
+    /// A report came that says more than the summary.
+    reported: bool,
 }
 
 impl<'a> Events<'a> {
@@ -203,6 +471,7 @@ impl<'a> Events<'a> {
             entries: 0,
             bytes: 0,
             saved: 0,
+            reported: false,
         }
     }
 
@@ -250,6 +519,17 @@ impl<'a> Events<'a> {
                 self.clear();
                 writeln!(io::stdout(), "Processing {:?}", path.0)?;
             }
+            Event::Pruned(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(pruned(report).as_bytes())?;
+            }
+            Event::Estimated(estimate) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(estimated(estimate).as_bytes())?;
+            }
+            Event::Finished(_) if self.reported => {}
             Event::Finished(summary) => {
                 self.clear();
                 let noun = if summary.entries == 1 {

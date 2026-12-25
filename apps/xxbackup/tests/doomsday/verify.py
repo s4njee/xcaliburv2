@@ -186,6 +186,20 @@ def verify_parts(repo, identity):
             )
 
 
+def unpack(repo, scratch):
+    """Restore a standalone snapshot with tar and nothing else."""
+    _, metadata = commit(repo, None)
+    target = scratch / "unpacked"
+    target.mkdir(mode=0o700)
+    for info in metadata["parts"]:
+        path, _ = part_paths(repo, info, None)
+        options = ["--xattrs"] if sys.platform.startswith("linux") else []
+        run("tar", "-xpf", str(path), *options, "-C", str(target))
+        (target / ".xxb/part.json").unlink()
+        (target / ".xxb").rmdir()
+    return target
+
+
 def check_mutations(repo, scratch, identity):
     snapshot, metadata = commit(repo, identity)
     damaged = scratch / "damaged"
@@ -222,6 +236,19 @@ def check_mutations(repo, scratch, identity):
         raise AssertionError("mutation escaped stored-part verification")
 
 
+def paper_key(page, scratch):
+    """Type the key and its checksum from the printed recovery kit."""
+    text = page.read_text()
+    key = re.search(r'<pre id="key">([A-Z0-9-]+)</pre>', text)[1]
+    checksum = re.search(r'<code id="sum">([0-9a-f]{16})</code>', text)[1]
+    path = scratch / "repository.key"
+    path.touch(mode=0o600)
+    path.write_text(key + "\n")
+    if not digest(path).startswith(checksum):
+        raise AssertionError("the checksum of the paper key is wrong")
+    return path
+
+
 def check_kit_mutations(snapshot, metadata):
     kit = snapshot / "restore-kit.tar"
     original = kit.read_bytes()
@@ -250,7 +277,11 @@ if __name__ == "__main__":
     )
     with tempfile.TemporaryDirectory(prefix="xxbackup-doomsday-") as tmp:
         scratch = Path(tmp)
+        if identity_file:
+            identity_file = paper_key(identity_file, scratch)
         verify_parts(repository, identity_file)
         compare(recover(repository, scratch, identity_file), repository, identity_file)
+        if not identity_file and commit(repository, None)[1]["standalone"]:
+            compare(unpack(repository, scratch), repository, None)
         check_mutations(repository, scratch, identity_file)
     print("Stock-tool recovery, metadata and mutation checks passed.")

@@ -1,0 +1,102 @@
+name: xxbackup long tests
+
+# A minute of fuzzing for each target when xxbackup changes. Every night an hour of that (QA-2), many
+# random crashes (QA-3), and real servers and file systems in containers.
+
+on:
+  pull_request:
+    paths: ['apps/xxbackup/crates/xb-core/**', 'apps/xxbackup/crates/xb-format/**', 'apps/xxbackup/crates/xb-store/**', 'apps/xxbackup/fuzz/**', '.github/workflows/xxbackup-nightly.yml', 'rust-toolchain.toml']
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xxbackup-nightly-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  LONG: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    # Ten targets on four processors: three times an hour, and the build.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/xxbackup/fuzz
+      # Every run starts from the inputs the last nightly run found.
+      - uses: actions/cache/restore@v4
+        with:
+          path: apps/xxbackup/fuzz/corpus
+          key: xxbackup-fuzz-corpus-${{ github.run_id }}
+          restore-keys: xxbackup-fuzz-corpus-
+      - name: Fuzz
+        run: |
+          if [ "$LONG" = true ]; then seconds=3600; else seconds=60; fi
+          apps/xxbackup/fuzz/fuzz.sh "$seconds"
+      - uses: actions/cache/save@v4
+        if: always() && env.LONG == 'true'
+        with:
+          path: apps/xxbackup/fuzz/corpus
+          key: xxbackup-fuzz-corpus-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failing-inputs
+          path: apps/xxbackup/fuzz/artifacts
+          if-no-files-found: ignore
+
+  crashes:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Storage that fails
+        env:
+          XXB_CRASH_RUNS: 40000
+        # Other faults every night. A failure prints the seed of its repository.
+        run: XXB_CRASH_SEED=$((GITHUB_RUN_NUMBER * 100000)) cargo test --locked -p xb-core --test faults -- --nocapture
+      - name: A killed program
+        env:
+          XXB_KILL_RUNS: 1000
+        run: cargo test --locked -p xxbackup --test killed -- --nocapture
+
+  systems:
+    name: ${{ matrix.script }}
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [test-ssh.sh, test-s3.sh, test-fs-snapshot.sh]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev jq
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: sh apps/xxbackup/scripts/${{ matrix.script }}

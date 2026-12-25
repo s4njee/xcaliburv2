@@ -1,6 +1,6 @@
 use super::{SnapshotId, check_hex};
 use crate::sort::Sorter;
-use crate::{Kind, Metadata, invalid, path_bytes, validate_path};
+use crate::{Kind, Metadata, Sparse, invalid, path_bytes, validate_path};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -163,6 +163,58 @@ impl Entry {
                     .collect()
             }),
         }
+    }
+
+    /// What a tar says about this entry: the reverse of `new`.
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        let device = || {
+            let device = self.device.as_ref();
+            device.ok_or_else(|| invalid("inconsistent entry metadata"))
+        };
+        let target = || {
+            let target = self.target.as_ref().map(|target| target.0.clone());
+            target.ok_or_else(|| invalid("inconsistent entry metadata"))
+        };
+        let name = |name: &Option<ByteName>| name.clone().map(|name| name.0.into_os_string());
+        let mut xattrs = std::collections::BTreeMap::new();
+        for xattr in &self.xattrs {
+            let value = STANDARD.decode(&xattr.value);
+            let value = value.map_err(|_| invalid("invalid base64 value"))?;
+            xattrs.insert(xattr.name.0.clone().into_os_string(), value);
+        }
+        Ok(Metadata {
+            kind: match self.kind {
+                EntryType::File => Kind::File,
+                EntryType::Dir => Kind::Directory,
+                EntryType::Symlink => Kind::Symlink(target()?),
+                EntryType::Hardlink => Kind::Hardlink(target()?),
+                EntryType::Fifo => Kind::Fifo,
+                EntryType::Char => Kind::Char {
+                    major: device()?.major,
+                    minor: device()?.minor,
+                },
+                EntryType::Block => Kind::Block {
+                    major: device()?.major,
+                    minor: device()?.minor,
+                },
+            },
+            mode: self.mode,
+            uid: self.uid,
+            gid: self.gid,
+            uname: name(&self.uname),
+            gname: name(&self.gname),
+            mtime_ns: self.mtime_ns,
+            xattrs,
+            acl_access: self.acl.as_ref().and_then(|acl| acl.access.clone()),
+            acl_default: self.acl.as_ref().and_then(|acl| acl.default.clone()),
+            sparse: self.sparse.as_ref().map(|extents| Sparse {
+                logical_size: self.size,
+                extents: extents
+                    .iter()
+                    .map(|extent| extent.offset..extent.offset.saturating_add(extent.length))
+                    .collect(),
+            }),
+        })
     }
 
     pub fn is_regular(&self) -> bool {
@@ -392,6 +444,21 @@ impl EntryList {
         serde_json::to_writer(&mut self.line, entry)?;
         self.rows
             .push(entry.path.0.as_os_str().as_bytes(), &self.line)
+    }
+
+    /// To read them back, sorted by path. Of one path the first comes first.
+    pub fn finish(self) -> io::Result<Entries> {
+        Ok(Entries(self.rows.finish()?))
+    }
+}
+
+/// Entries that can be read any number of times.
+pub struct Entries(crate::sort::Sorted);
+
+impl Entries {
+    pub fn iter(&self) -> io::Result<impl Iterator<Item = io::Result<Entry>>> {
+        let rows = self.0.iter()?;
+        Ok(rows.map(|row| Ok(serde_json::from_slice(&row?.1)?)))
     }
 }
 

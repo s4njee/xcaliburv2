@@ -17,11 +17,11 @@ use std::cell::RefCell;
 use std::collections::hash_map::Entry::{Occupied, Vacant};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use xb_format::PartReader;
@@ -40,6 +40,10 @@ const RUN: u64 = 32 << 20;
 const MAX_ITEMS: usize = 4096;
 /// Open parts that a worker keeps for chunked files.
 const OPEN_PARTS: usize = 8;
+/// and each thread that helps it.
+const HELPER_PARTS: usize = 2;
+/// Chunks of a file that are read at the same time.
+const AHEAD: usize = 8;
 
 /// What to do with files that are there already.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,31 +94,31 @@ pub struct Counters {
 
 /// An entry to restore and where it goes.
 #[derive(Serialize, Deserialize)]
-struct Item {
-    entry: Entry,
-    path: ByteName,
+pub(crate) struct Item {
+    pub entry: Entry,
+    pub path: ByteName,
     /// Another name of the file here, which comes before this one.
-    link: Option<ByteName>,
+    pub link: Option<ByteName>,
 }
 
 /// Items with their number, in a temporary file.
 #[derive(Default)]
-struct List(Sorter);
+pub(crate) struct List(Sorter);
 
 impl List {
     fn push(&mut self, id: u64, item: &Item) -> Result<()> {
         Ok(self.0.push(&id.to_be_bytes(), &serde_json::to_vec(item)?)?)
     }
 
-    fn finish(self) -> Result<Items> {
+    pub fn finish(self) -> Result<Items> {
         Ok(Items(self.0.finish()?))
     }
 }
 
-struct Items(Sorted);
+pub(crate) struct Items(Sorted);
 
 impl Items {
-    fn iter(&self) -> Result<impl Iterator<Item = Result<(u64, Item)>> + Send> {
+    pub fn iter(&self) -> Result<impl Iterator<Item = Result<(u64, Item)>> + Send> {
         Ok(self.0.iter()?.map(|row| {
             let (key, value) = row?;
             Ok((number(&key)?, serde_json::from_slice(&value)?))
@@ -133,14 +137,14 @@ fn absolute(path: &Path) -> PathBuf {
     Path::new("/").join(path)
 }
 
-struct Selected {
+pub(crate) struct Selected {
     path: PathBuf,
     include: Patterns,
     exclude: Patterns,
 }
 
 impl Selected {
-    fn new(options: &RestoreOptions) -> Result<Self> {
+    pub fn new(options: &RestoreOptions) -> Result<Self> {
         let patterns = |lines: &[String]| Patterns::new(lines.iter().map(|line| (&**line, false)));
         let path = options.path.as_ref().map_or(Path::new(""), |path| &path.0);
         Ok(Self {
@@ -152,6 +156,11 @@ impl Selected {
             include: patterns(&options.include)?,
             exclude: patterns(&options.exclude)?,
         })
+    }
+
+    /// Whether this is the path to restore.
+    pub fn is(&self, path: &Path) -> bool {
+        self.path == path
     }
 
     fn takes(&self, path: &Path, directory: bool) -> bool {
@@ -174,8 +183,8 @@ impl Selected {
 
 /// What `select` found.
 #[derive(Default)]
-struct Chosen {
-    items: List,
+pub(crate) struct Chosen {
+    pub items: List,
     count: u64,
     bytes: u64,
     /// Hashes of all paths that the snapshot has. When two paths have the same
@@ -201,7 +210,7 @@ fn path_hash(path: &Path) -> u64 {
 }
 
 /// Chooses entries as they come in the order of the manifest.
-struct Select<'a> {
+pub(crate) struct Select<'a> {
     selected: &'a Selected,
     /// Whether `Chosen::known` is needed.
     remember: bool,
@@ -213,7 +222,7 @@ struct Select<'a> {
 }
 
 impl<'a> Select<'a> {
-    fn new(selected: &'a Selected, remember: bool) -> Self {
+    pub fn new(selected: &'a Selected, remember: bool) -> Self {
         Self {
             selected,
             remember,
@@ -224,7 +233,7 @@ impl<'a> Select<'a> {
         }
     }
 
-    fn add(&mut self, entry: Entry) -> Result<()> {
+    pub fn add(&mut self, entry: Entry) -> Result<()> {
         let selected = self.selected;
         self.found |= entry.path.0 == selected.path;
         let Some(path) = selected.place(&entry) else {
@@ -263,7 +272,7 @@ impl<'a> Select<'a> {
         self.chosen.push(&item)
     }
 
-    fn finish(self) -> Result<Chosen> {
+    pub fn finish(self) -> Result<Chosen> {
         if !self.found {
             return Err(Error::no_such_member(format!(
                 "the snapshot has no {}",
@@ -274,7 +283,7 @@ impl<'a> Select<'a> {
     }
 }
 
-fn member(item: &Item) -> io::Result<MemberMeta> {
+pub(crate) fn member(item: &Item) -> io::Result<MemberMeta> {
     let entry = &item.entry;
     let device = || {
         entry
@@ -503,20 +512,69 @@ impl<S: Store> Content<'_, S> {
     }
 }
 
+/// Threads that have nothing to do, which can read ahead for a large file.
+#[derive(Default)]
+struct Idle(AtomicUsize);
+
+impl Idle {
+    fn add(&self, count: usize) {
+        self.0.fetch_add(count, Ordering::Relaxed);
+    }
+
+    /// Up to `most` of them, which come back with `add`.
+    fn take(&self, most: usize) -> usize {
+        let taken = self
+            .0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |idle| {
+                Some(idle - idle.min(most))
+            });
+        taken.unwrap_or_default().min(most)
+    }
+}
+
+/// The parts that a thread has open, the last one used at the end.
+type OpenParts = VecDeque<(usize, Part)>;
+
 /// The content of a chunked file, checked chunk by chunk and as a whole.
 struct Chunks<'a, S> {
     content: &'a Content<'a, S>,
-    open: &'a mut VecDeque<(usize, Part)>,
-    left: std::slice::Iter<'a, String>,
+    idle: &'a Idle,
+    /// For each chunk that is read at the same time.
+    open: &'a mut [OpenParts; AHEAD],
+    left: &'a [String],
+    ready: VecDeque<Vec<u8>>,
     data: io::Cursor<Vec<u8>>,
     hasher: blake3::Hasher,
     expected: &'a str,
     checked: bool,
 }
 
-impl<S: Store> Chunks<'_, S> {
+impl<'a, S: Store + Sync> Chunks<'a, S> {
+    fn new(
+        content: &'a Content<'a, S>,
+        idle: &'a Idle,
+        open: &'a mut [OpenParts; AHEAD],
+        chunks: &'a [String],
+        expected: &'a str,
+    ) -> Self {
+        Self {
+            content,
+            idle,
+            open,
+            left: chunks,
+            ready: VecDeque::new(),
+            data: io::Cursor::default(),
+            hasher: blake3::Hasher::new(),
+            expected,
+            checked: false,
+        }
+    }
+
     fn next(&mut self) -> io::Result<bool> {
-        let Some(id) = self.left.next() else {
+        if self.ready.is_empty() {
+            self.fetch()?;
+        }
+        let Some(data) = self.ready.pop_front() else {
             if !self.checked && self.hasher.finalize().to_hex().as_str() != self.expected {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -526,34 +584,68 @@ impl<S: Store> Chunks<'_, S> {
             self.checked = true;
             return Ok(false);
         };
-        let missing = || io::Error::new(io::ErrorKind::InvalidData, "a chunk is missing");
-        let id = chunk_id(id).map_err(io::Error::other)?;
-        let chunks = &self.content.chunks;
-        let first = chunks.partition_point(|at| at.id < id);
-        let at = chunks
-            .get(first)
-            .filter(|at| at.id == id)
-            .ok_or_else(missing)?;
-        let (part, offset, length) = (at.part as usize, at.offset, at.length);
-        let mut reader = match self.open.iter().position(|(open, _)| *open == part) {
-            Some(at) => self.open.remove(at).expect("it was found").1,
-            None => self.content.open(part)?,
-        };
-        let data = self.data.get_mut();
-        data.clear();
-        let result = reader.read_at(offset, length, &mut *data);
-        self.data.set_position(0);
-        self.open.push_back((part, reader));
-        if self.open.len() > OPEN_PARTS {
-            self.open.pop_front();
-        }
-        result?;
-        self.hasher.update(self.data.get_ref());
+        self.hasher.update(&data);
+        self.data = io::Cursor::new(data);
         Ok(true)
+    }
+
+    /// Read the next chunks, as many at once as there are threads.
+    fn fetch(&mut self) -> io::Result<()> {
+        let Some(most) = self.left.len().min(AHEAD).checked_sub(1) else {
+            return Ok(());
+        };
+        let helpers = self.idle.take(most);
+        let (ids, left) = self.left.split_at(1 + helpers);
+        self.left = left;
+        let content = self.content;
+        let (own, others) = self.open.split_first_mut().expect("there are some");
+        let results = thread::scope(|scope| {
+            let others: Vec<_> = ids[1..]
+                .iter()
+                .zip(others)
+                .map(|(id, open)| scope.spawn(move || content.chunk(id, open, HELPER_PARTS)))
+                .collect();
+            let mut results = vec![content.chunk(&ids[0], own, OPEN_PARTS)];
+            results.extend(
+                others
+                    .into_iter()
+                    .map(|other| other.join().expect("reading does not panic")),
+            );
+            results
+        });
+        self.idle.add(helpers);
+        self.ready = results.into_iter().collect::<io::Result<_>>()?;
+        Ok(())
     }
 }
 
-impl<S: Store> Read for Chunks<'_, S> {
+impl<S: Store> Content<'_, S> {
+    fn chunk(&self, id: &str, open: &mut OpenParts, keep: usize) -> io::Result<Vec<u8>> {
+        let missing = || io::Error::new(io::ErrorKind::InvalidData, "a chunk is missing");
+        let id = chunk_id(id).map_err(io::Error::other)?;
+        let first = self.chunks.partition_point(|at| at.id < id);
+        let at = self
+            .chunks
+            .get(first)
+            .filter(|at| at.id == id)
+            .ok_or_else(missing)?;
+        let part = at.part as usize;
+        let mut reader = match open.iter().position(|(open, _)| *open == part) {
+            Some(at) => open.remove(at).expect("it was found").1,
+            None => self.open(part)?,
+        };
+        let mut data = Vec::new();
+        let result = reader.read_at(at.offset, at.length, &mut data);
+        open.push_back((part, reader));
+        if open.len() > keep {
+            open.pop_front();
+        }
+        result?;
+        Ok(data)
+    }
+}
+
+impl<S: Store + Sync> Read for Chunks<'_, S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if buffer.is_empty() {
             return Ok(0);
@@ -564,7 +656,7 @@ impl<S: Store> Read for Chunks<'_, S> {
             // reader stops asking when it has them all.
             if n > 0 {
                 let end = self.data.position() == self.data.get_ref().len() as u64;
-                if end && self.left.len() == 0 {
+                if end && self.left.is_empty() && self.ready.is_empty() {
                     self.next()?;
                 }
                 return Ok(n);
@@ -572,6 +664,192 @@ impl<S: Store> Read for Chunks<'_, S> {
             if !self.next()? {
                 return Ok(0);
             }
+        }
+    }
+}
+
+/// The chunks that these files need.
+pub(crate) fn wanted_chunks<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+) -> Result<Vec<[u8; 32]>> {
+    let mut wanted = Vec::new();
+    for item in items {
+        if let (None, true, Location::Chunks { chunks }) =
+            (&item.link, item.entry.is_regular(), &item.entry.loc)
+        {
+            for id in chunks {
+                wanted.push(chunk_id(id)?);
+            }
+        }
+    }
+    Ok(wanted)
+}
+
+/// A part with the places of its members.
+struct Indexed {
+    number: usize,
+    part: Part,
+    offsets: HashMap<PathBuf, u64>,
+}
+
+/// A standalone snapshot can have files that do not fit into the memory.
+const LARGE: u64 = 64 << 20;
+
+struct Hashing<W> {
+    out: W,
+    hasher: blake3::Hasher,
+}
+
+impl<W: io::Write> io::Write for Hashing<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(data)?;
+        self.hasher.update(&data[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Give `use_it` the content of a member once it is known to be right.
+fn whole(
+    part: &mut Part,
+    offset: u64,
+    entry: &Entry,
+    data: &mut Vec<u8>,
+    use_it: impl FnOnce(&mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    // The member's own digest is right. Is it this file's?
+    let check = |hash: blake3::Hash| {
+        if hash.to_hex().as_str() == entry.b3 {
+            return Ok(());
+        }
+        Err(Error::corrupt(
+            "the content does not have the digest in the manifest",
+        ))
+    };
+    if entry.size <= LARGE {
+        data.clear();
+        part.read_at(offset, entry.size, &mut *data)?;
+        check(blake3::hash(data))?;
+        return use_it(&mut data.as_slice());
+    }
+    let mut out = Hashing {
+        out: tempfile::tempfile()?,
+        hasher: blake3::Hasher::new(),
+    };
+    part.read_at(offset, entry.size, &mut out)?;
+    check(out.hasher.finalize())?;
+    out.out.rewind()?;
+    use_it(&mut out.out)
+}
+
+/// The entries that are chosen, in the order of the manifest.
+pub(crate) fn gather<S: Store>(
+    repo: &Repository<S>,
+    snapshot: &Snapshot,
+    selected: &Selected,
+) -> Result<Items> {
+    let mut select = Select::new(selected, false);
+    let mut failed = None;
+    let read = repo.read_manifest(snapshot, |entry| {
+        select.add(entry).map_err(|error| {
+            let message = error.to_string();
+            failed = Some(error);
+            io::Error::other(message)
+        })
+    });
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    read?;
+    select.finish()?.items.finish()
+}
+
+pub(crate) fn named(item: &Item, error: &Error) -> Error {
+    let message = format!("{}: {}", item.path.0.display(), error.message());
+    Error::new(error.kind().clone(), message)
+}
+
+/// Reads the content of files one after the other.
+pub(crate) struct Fetch<'a, S> {
+    content: Content<'a, S>,
+    numbers: HashMap<&'a str, usize>,
+    whole: VecDeque<Indexed>,
+    chunked: [OpenParts; AHEAD],
+    idle: Idle,
+    data: Vec<u8>,
+}
+
+impl<'a, S: Store + Sync> Fetch<'a, S> {
+    pub fn new(
+        repo: &'a Repository<S>,
+        snapshot: &'a Snapshot,
+        wanted: Vec<[u8; 32]>,
+    ) -> Result<Self> {
+        let parts = &snapshot.parts;
+        Ok(Self {
+            content: Content {
+                repo,
+                parts,
+                chunks: chunk_places(repo, snapshot, wanted)?,
+            },
+            numbers: parts.iter().map(|part| &*part.id).zip(0..).collect(),
+            whole: VecDeque::new(),
+            chunked: Default::default(),
+            idle: Idle(AtomicUsize::new(AHEAD - 1)),
+            data: Vec::new(),
+        })
+    }
+
+    /// Give `use_it` the content of a file. A small file is checked before
+    /// that, and a chunked one chunk by chunk.
+    pub fn read(
+        &mut self,
+        item: &Item,
+        use_it: impl FnOnce(&mut dyn Read) -> Result<()>,
+    ) -> Result<()> {
+        let entry = &item.entry;
+        match &entry.loc {
+            Location::Whole { part, member } => {
+                let number = *self.numbers.get(&**part).ok_or_else(|| {
+                    Error::corrupt(format!("the snapshot does not list the part {part}"))
+                })?;
+                let open = self.whole.iter().position(|open| open.number == number);
+                let mut open = match open {
+                    Some(at) => self.whole.remove(at).expect("it was found"),
+                    None => {
+                        let part = self.content.open(number)?;
+                        let records = part.records().iter();
+                        let offsets = records
+                            .map(|record| (record.member.clone(), record.header_offset))
+                            .collect();
+                        Indexed {
+                            number,
+                            part,
+                            offsets,
+                        }
+                    }
+                };
+                let offset = *open
+                    .offsets
+                    .get(&member.0)
+                    .ok_or_else(|| Error::corrupt("the part does not have the file's content"))?;
+                let result = whole(&mut open.part, offset, entry, &mut self.data, use_it);
+                self.whole.push_back(open);
+                if self.whole.len() > OPEN_PARTS {
+                    self.whole.pop_front();
+                }
+                result
+            }
+            Location::Chunks { chunks } => use_it(&mut Chunks::new(
+                &self.content,
+                &self.idle,
+                &mut self.chunked,
+                chunks,
+                &entry.b3,
+            )),
         }
     }
 }
@@ -584,13 +862,14 @@ enum Word {
 
 struct Shared<'a, S> {
     queue: Queue<'a>,
+    idle: Idle,
     stop: AtomicBool,
     content: Content<'a, S>,
     target: &'a Path,
     policy: RestorePolicy,
 }
 
-fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
+pub(crate) fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
     let notes = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&notes);
     let result = diagnostics::scope(
@@ -600,12 +879,12 @@ fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
     (result, notes.take())
 }
 
-fn work<S: Store>(
+fn work<S: Store + Sync>(
     shared: &Shared<'_, S>,
     words: &mpsc::SyncSender<Word>,
 ) -> Result<Vec<Limitation>> {
     let mut restorer = Restorer::new(shared.target, shared.policy)?;
-    let mut open = VecDeque::new();
+    let mut open = Default::default();
     let mut data = Vec::new();
     // The part of the last task, which the next one often needs too.
     let mut last: Option<(usize, Part)> = None;
@@ -656,29 +935,22 @@ fn work<S: Store>(
                         let offset = *offsets.get(&member.0).ok_or_else(|| {
                             Error::corrupt("the part does not have the file's content")
                         })?;
-                        data.clear();
-                        reader.read_at(offset, item.entry.size, &mut data)?;
-                        // The member's own digest is right. Is it this file's?
-                        if blake3::hash(&data).to_hex().as_str() != item.entry.b3 {
-                            return Err(Error::corrupt(
-                                "the content does not have the digest in the manifest",
-                            ));
-                        }
-                        restorer.restore(&meta, &item.path.0, &mut data.as_slice())?;
+                        whole(reader, offset, &item.entry, &mut data, |data| {
+                            restorer.restore(&meta, &item.path.0, data)?;
+                            Ok(())
+                        })?;
                     }
                     (Location::Whole { .. }, Some(Err(error))) => {
                         return Err(Error::corrupt(error.clone()));
                     }
                     (Location::Chunks { chunks }, _) => {
-                        let mut chunks = Chunks {
-                            content: &shared.content,
-                            open: &mut open,
-                            left: chunks.iter(),
-                            data: io::Cursor::default(),
-                            hasher: blake3::Hasher::new(),
-                            expected: &item.entry.b3,
-                            checked: false,
-                        };
+                        let mut chunks = Chunks::new(
+                            &shared.content,
+                            &shared.idle,
+                            &mut open,
+                            chunks,
+                            &item.entry.b3,
+                        );
                         restorer.restore(&meta, &item.path.0, &mut chunks)?;
                     }
                     (Location::Whole { .. }, None) => {
@@ -710,13 +982,17 @@ fn chunk_places<S: Store>(
     }
     wanted.sort_unstable();
     wanted.dedup();
+    let mut found = HashSet::new();
     for (part, number) in snapshot.parts.iter().zip(0..) {
+        if found.len() == wanted.len() {
+            break;
+        }
         for record in repo.part_records(part)? {
             if !record.member.starts_with(".xxb/c") {
                 continue;
             }
             let id = chunk_id(&record.id)?;
-            if wanted.binary_search(&id).is_ok() {
+            if wanted.binary_search(&id).is_ok() && found.insert(id) {
                 places.push(ChunkAt {
                     id,
                     part: number,
@@ -930,6 +1206,7 @@ fn restore_from<S: Store + Sync>(
         let rows = files.rows.finish()?;
         let shared = Shared {
             queue: Queue(Mutex::new(rows.iter()?.peekable())),
+            idle: Idle::default(),
             stop: AtomicBool::new(false),
             content: Content {
                 repo,
@@ -946,10 +1223,16 @@ fn restore_from<S: Store + Sync>(
         limits = thread::scope(|scope| {
             // Bounded, because each word holds an entry.
             let (sender, words) = mpsc::sync_channel(1024);
-            let workers: Vec<_> = (0..files.count.min(threads as u64))
+            let count = files.count.min(threads as u64);
+            shared.idle.add(threads - count as usize);
+            let workers: Vec<_> = (0..count)
                 .map(|_| {
                     let (shared, sender) = (&shared, sender.clone());
-                    scope.spawn(move || work(shared, &sender))
+                    scope.spawn(move || {
+                        let limits = work(shared, &sender);
+                        shared.idle.add(1);
+                        limits
+                    })
                 })
                 .collect();
             drop(sender);

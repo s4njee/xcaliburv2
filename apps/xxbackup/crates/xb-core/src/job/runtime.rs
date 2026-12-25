@@ -94,9 +94,14 @@ impl JobContext {
         Ok(())
     }
 
+    pub fn mark_partial(&mut self) {
+        self.result.status = Status::Partial;
+    }
+
     /// Report progress. Only the runtime may publish questions and completion.
     pub fn emit(&mut self, event: Event) -> Result<()> {
-        if !matches!(event, Event::SnapshotCommitted { .. }) {
+        // What a job leaves behind is worth knowing even when it is cancelled.
+        if !matches!(event, Event::SnapshotCommitted { .. } | Event::Warning(_)) {
             self.check_cancelled()?;
         }
         let summary = &mut self.result.summary;

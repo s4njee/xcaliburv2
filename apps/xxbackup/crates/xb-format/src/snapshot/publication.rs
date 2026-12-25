@@ -6,10 +6,11 @@ use super::{
 };
 use crate::hash_all;
 use crate::layers::{self, ContentKey};
+use crate::signing::MAX_SIGNATURE;
 use crate::sort::Sorter;
 use crate::{
     END, Index, IndexSource, MAX_INDEX, PartReader, PartWriter, Record, RepositoryIdentity,
-    SealedPart, invalid, padded,
+    SealedPart, SigningKey, TrustedKeys, invalid, padded,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{HashMap, HashSet};
@@ -18,10 +19,13 @@ use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFr
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use tempfile::{SpooledTempFile, spooled_tempfile};
 
-const SPEC: &str = include_str!("../../../../docs/format.md");
+/// The text of the format, which every repository contains.
+pub const SPECIFICATION: &str = include_str!("../../../../docs/format.md");
+pub const SPECIFICATION_KEY: &str = "XXBACKUP-FORMAT.md";
 const RECOVERY: &str = include_str!("../../../../docs/RECOVERY.md");
 const MAX_STORED_INDEX: u64 = MAX_INDEX + (MAX_INDEX >> 4);
 
@@ -34,7 +38,10 @@ impl<T: Read + Seek + Send> Object for T {}
 pub trait Store {
     fn open(&self, key: &str) -> io::Result<Box<dyn Object>>;
     fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()>;
+    /// The directories in `snapshots/`.
     fn snapshot_names(&self) -> io::Result<Vec<String>>;
+    /// The names of the objects directly in `snapshots/`.
+    fn checkpoint_names(&self) -> io::Result<Vec<String>>;
 }
 
 impl<T: Store + ?Sized> Store for Arc<T> {
@@ -47,6 +54,9 @@ impl<T: Store + ?Sized> Store for Arc<T> {
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
         (**self).snapshot_names()
     }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        (**self).checkpoint_names()
+    }
 }
 
 pub struct Repository<S> {
@@ -54,6 +64,7 @@ pub struct Repository<S> {
     config: Config,
     identity: Option<RepositoryIdentity>,
     content_key: Option<ContentKey>,
+    signer: Option<SigningKey>,
 }
 
 type StoredPart = PartReader<Box<dyn Object>>;
@@ -108,10 +119,10 @@ impl<S: Store> Repository<S> {
             );
         put_reusable(
             store,
-            "XXBACKUP-FORMAT.md",
-            &mut SPEC.as_bytes(),
-            SPEC.len() as u64,
-            &blake3::hash(SPEC.as_bytes()).to_string(),
+            SPECIFICATION_KEY,
+            &mut SPECIFICATION.as_bytes(),
+            SPECIFICATION.len() as u64,
+            &blake3::hash(SPECIFICATION.as_bytes()).to_string(),
         )?;
         put_reusable(
             store,
@@ -151,7 +162,59 @@ impl<S: Store> Repository<S> {
             config,
             identity,
             content_key,
+            signer: None,
         })
+    }
+
+    /// The identity that opens everything, if the repository is encrypted.
+    pub fn identity(&self) -> Option<&RepositoryIdentity> {
+        self.identity.as_ref()
+    }
+
+    /// Sign the snapshots that are made from now on.
+    pub fn sign_with(&mut self, key: SigningKey) {
+        self.signer = Some(key);
+    }
+
+    /// Whether the snapshot says that it is signed and has a signature.
+    pub fn has_signature(&self, snapshot: &Snapshot) -> io::Result<bool> {
+        match self
+            .store
+            .open(&self.snapshot_key(&snapshot.snapshot_id, "snapshot.sig"))
+        {
+            Ok(_) => Ok(snapshot.signed),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The name of the trusted key that signed this snapshot. An error if
+    /// none did, or if what is stored is another snapshot.
+    pub fn signer<'k>(&self, snapshot: &Snapshot, trusted: &'k TrustedKeys) -> io::Result<&'k str> {
+        if !snapshot.signed {
+            return Err(invalid("the snapshot is not signed"));
+        }
+        let id = &snapshot.snapshot_id;
+        let object = match self.store.open(&self.snapshot_key(id, "snapshot.sig")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(invalid("the signature is missing"));
+            }
+            object => object?,
+        };
+        let mut signature = String::new();
+        self.decrypt(object)?
+            .take(MAX_SIGNATURE)
+            .read_to_string(&mut signature)?;
+        // The bytes that are verified are the ones that are compared.
+        let mut commit = spooled_tempfile(1 << 20);
+        io::copy(&mut self.store.open(&self.commit_key(id))?, &mut commit)?;
+        let name = trusted.verify(&signature, &mut commit)?;
+        commit.rewind()?;
+        let stored: Snapshot = read_json(self.decrypt(Box::new(commit))?)?;
+        if stored != *snapshot {
+            return Err(invalid("the snapshot changed"));
+        }
+        Ok(name)
     }
 
     pub fn part_writer<F: FnMut(SealedPart) -> io::Result<()>>(
@@ -174,11 +237,32 @@ impl<S: Store> Repository<S> {
         }
     }
 
-    fn snapshot_key(&self, id: &SnapshotId, name: &str) -> String {
+    /// Where an object of a snapshot is that encryption applies to.
+    pub fn snapshot_key(&self, id: &SnapshotId, name: &str) -> String {
         format!("{}{}", key(id, name), self.config.age_suffix())
     }
 
-    fn decrypt(&self, object: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
+    /// Where the commit of a snapshot is.
+    pub fn commit_key(&self, id: &SnapshotId) -> String {
+        self.snapshot_key(id, "snapshot.json")
+    }
+
+    /// Publish a record at `key`, to which encryption adds its suffix.
+    pub fn put_record(&self, key: &str, value: &impl Serialize) -> io::Result<()> {
+        let mut plain = spooled_tempfile(1 << 20);
+        json_line(BufWriter::new(&mut plain), value)?;
+        let mut stored = self.encrypt(plain)?;
+        stored.rewind()?;
+        let key = format!("{key}{}", self.config.age_suffix());
+        self.store.put_once(&key, &mut stored)
+    }
+
+    pub fn read_record<T: DeserializeOwned>(&self, key: &str) -> io::Result<T> {
+        let key = format!("{key}{}", self.config.age_suffix());
+        read_json(self.decrypt(self.store.open(&key)?)?)
+    }
+
+    pub(super) fn decrypt(&self, object: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
         match &self.identity {
             Some(identity) => identity.decrypt(object),
             None => Ok(object),
@@ -210,15 +294,7 @@ impl<S: Store> Repository<S> {
             zstd::stream::copy_encode(part.sidecar.as_slice(), &mut sidecar, 3)?;
         }
         let sidecar = Stored::new(self.encrypt(sidecar)?)?;
-        let tar = if compression == Compression::Off {
-            part.tar
-        } else {
-            let mut stored = spooled_tempfile(1 << 20);
-            part.tar.rewind()?;
-            layers::encode_part(compression, &mut part.tar, &mut stored)?;
-            stored
-        };
-        let mut stored = Stored::new(self.encrypt(tar)?)?;
+        let mut stored = self.seal(part.tar)?;
         let info = PartRef {
             id: stored.hash.clone(),
             size: stored.size,
@@ -234,7 +310,65 @@ impl<S: Store> Repository<S> {
         }))
     }
 
-    fn encrypt(&self, mut input: SpooledTempFile) -> io::Result<SpooledTempFile> {
+    /// Compress, encrypt and hash a tar in one pass. The first step has its
+    /// own threads, and the others work on what it has done.
+    fn seal(&self, mut tar: SpooledTempFile) -> io::Result<Stored> {
+        let compression = self.config.compression;
+        if compression == Compression::Off && self.identity.is_none() {
+            return Stored::new(tar);
+        }
+        tar.rewind()?;
+        let identity = self.identity.as_ref();
+        let (sender, receiver) = mpsc::sync_channel(4);
+        thread::scope(|scope| {
+            let rest = scope.spawn(move || -> io::Result<Stored> {
+                let mut input = Pieces {
+                    receiver,
+                    piece: io::Cursor::default(),
+                };
+                let mut output = HashWriter {
+                    bytes: spooled_tempfile(1 << 20),
+                    size: 0,
+                    hasher: blake3::Hasher::new(),
+                };
+                let mut buffered = BufWriter::with_capacity(1 << 20, &mut output);
+                match identity {
+                    Some(identity) => identity.encrypt(&mut input, &mut buffered)?,
+                    None => drop(io::copy(&mut input, &mut buffered)?),
+                }
+                buffered.flush()?;
+                drop(buffered);
+                output.bytes.rewind()?;
+                Ok(Stored {
+                    hash: output.hasher.finalize().to_string(),
+                    bytes: output.bytes,
+                    size: output.size,
+                })
+            });
+            let mut output = BufWriter::with_capacity(1 << 20, PieceSender(sender));
+            let encoded = layers::encode_part(compression, &mut tar, &mut output)
+                .and_then(|()| output.flush());
+            // The other thread ends when nothing more can come.
+            drop(output.into_parts());
+            let stored = rest.join().expect("sealing does not panic")?;
+            // Without this a part that was cut short would look whole.
+            encoded?;
+            Ok(stored)
+        })
+    }
+
+    /// Publish the index of a part that no snapshot lists yet.
+    pub fn publish_index(&self, part: NewPart) -> io::Result<PartRef> {
+        let Part {
+            info, mut sidecar, ..
+        } = part.0;
+        if let Some(bytes) = &mut sidecar {
+            bytes.put(&self.store, &info.index_key_for(&self.config)?)?;
+        }
+        Ok(info)
+    }
+
+    pub(super) fn encrypt(&self, mut input: SpooledTempFile) -> io::Result<SpooledTempFile> {
         let Some(identity) = &self.identity else {
             return Ok(input);
         };
@@ -344,6 +478,7 @@ impl<S: Store> Repository<S> {
             parts: vec![],
             ids: HashSet::new(),
             records: RecordStore::default(),
+            checkpoints: 0,
         })
     }
 
@@ -377,7 +512,7 @@ impl<S: Store> Repository<S> {
     /// Read the manifest and validate its identity, statistics and checksum lists.
     pub fn manifest(&self, snapshot: &Snapshot) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
-        self.read_manifest(snapshot, |entry| {
+        self.verify_manifest(snapshot, |entry| {
             entries.push(entry);
             Ok(())
         })?;
@@ -386,9 +521,28 @@ impl<S: Store> Repository<S> {
 
     /// The same without all entries in memory. What `each` got is only known to
     /// be right as a whole when this returns `Ok`.
+    pub fn verify_manifest(
+        &self,
+        snapshot: &Snapshot,
+        each: impl FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_manifest(snapshot, true, each)
+    }
+
+    /// The same without the checksum lists, which are for stock tools and can
+    /// be larger than the manifest. The commit has the manifest's own digest.
     pub fn read_manifest(
         &self,
         snapshot: &Snapshot,
+        each: impl FnMut(Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.visit_manifest(snapshot, false, each)
+    }
+
+    fn visit_manifest(
+        &self,
+        snapshot: &Snapshot,
+        lists: bool,
         mut each: impl FnMut(Entry) -> io::Result<()>,
     ) -> io::Result<()> {
         snapshot.validate(&self.config, &snapshot.snapshot_id)?;
@@ -404,12 +558,14 @@ impl<S: Store> Repository<S> {
         // files.b3 needs a name that no entry has before its first row.
         let mut root = AliasRoot::default();
         let mut line = Vec::new();
-        let mut input = BufReader::new(zstd::stream::read::Decoder::new(&mut compressed)?);
-        while read_line(&mut input, &mut line)? {
-            root.add_line(&line)?;
+        if lists {
+            let mut input = BufReader::new(zstd::stream::read::Decoder::new(&mut compressed)?);
+            while read_line(&mut input, &mut line)? {
+                root.add_line(&line)?;
+            }
+            drop(input);
+            compressed.rewind()?;
         }
-        drop(input);
-        compressed.rewind()?;
 
         let mut input = BufReader::new(zstd::stream::read::Decoder::new(compressed)?);
         if !read_line(&mut input, &mut line)? {
@@ -425,11 +581,16 @@ impl<S: Store> Repository<S> {
         while read_line(&mut input, &mut line)? {
             let entry: Entry = read_json(line.as_slice())?;
             checker.add(&entry)?;
-            sums.add(&mut files, &entry)?;
+            if lists {
+                sums.add(&mut files, &entry)?;
+            }
             each(entry)?;
         }
         if checker.finish()? != snapshot.stats {
             return Err(invalid("manifest statistics mismatch"));
+        }
+        if !lists {
+            return Ok(());
         }
         files.flush()?;
         let mut parts = blake3::Hasher::new();
@@ -516,15 +677,17 @@ struct Part {
 /// Publishes tar objects as they are added, then indexes and snapshot objects
 /// at commit. Dropping the writer can leave unreachable objects for prune.
 pub struct SnapshotWriter<'a, S> {
-    repo: &'a Repository<S>,
-    info: SnapshotInfo,
-    parts: Vec<Listed>,
+    pub(super) repo: &'a Repository<S>,
+    pub(super) info: SnapshotInfo,
+    pub(super) parts: Vec<Listed>,
     ids: HashSet<String>,
     records: RecordStore,
+    /// How many there are of this snapshot.
+    pub(super) checkpoints: u64,
 }
 
-struct Listed {
-    info: PartRef,
+pub(super) struct Listed {
+    pub(super) info: PartRef,
     /// Where the records are in the file.
     records: Range<u64>,
     sidecar: Option<Stored>,
@@ -571,6 +734,21 @@ impl<S: Store> SnapshotWriter<'_, S> {
         })
     }
 
+    /// The same for a part whose index the caller has just read.
+    pub fn reference_known_part(&mut self, info: PartRef, records: Vec<Record>) -> io::Result<()> {
+        if self.info.standalone {
+            return Err(invalid(
+                "standalone snapshot cannot reference historical parts",
+            ));
+        }
+        self.check_part(&info)?;
+        self.add(Part {
+            info,
+            records,
+            sidecar: None,
+        })
+    }
+
     fn add(&mut self, part: Part) -> io::Result<()> {
         let records = self.records.put(&part.records)?;
         self.ids.insert(part.info.id.clone());
@@ -592,6 +770,20 @@ impl<S: Store> SnapshotWriter<'_, S> {
         check_part(info)?;
         if self.ids.contains(&info.id) {
             return Err(invalid("duplicate part"));
+        }
+        Ok(())
+    }
+
+    /// Publish the indexes of the new parts that have none yet.
+    pub(super) fn publish_indexes(&mut self) -> io::Result<()> {
+        for part in &mut self.parts {
+            if let Some(bytes) = &mut part.sidecar {
+                bytes.put(
+                    &self.repo.store,
+                    &part.info.index_key_for(&self.repo.config)?,
+                )?;
+                part.sidecar = None;
+            }
         }
         Ok(())
     }
@@ -639,7 +831,17 @@ impl<S: Store> SnapshotWriter<'_, S> {
             .finish()?;
 
         let mut kit = Kit::new(lists)?;
-        let used = references.compare(|part, names| kit.members(part, names))?;
+        let used = references.compare(|part, records, uses| {
+            let mut names = Vec::new();
+            for (row, _) in records
+                .iter()
+                .zip(uses)
+                .filter(|(_, member)| **member == Use::Selected)
+            {
+                restore_kit::path(&mut names, &row.member)?;
+            }
+            kit.members(part, &names)
+        })?;
         let mut used = used.into_iter();
         self.parts
             .retain(|_| used.next().expect("there is one for each part"));
@@ -651,14 +853,7 @@ impl<S: Store> SnapshotWriter<'_, S> {
         }
         let restore_kit = kit.finish(&self.info.snapshot_id, &names, &sums.aliases, &suffix)?;
 
-        for part in &mut self.parts {
-            if let Some(bytes) = &mut part.sidecar {
-                bytes.put(
-                    &self.repo.store,
-                    &part.info.index_key_for(&self.repo.config)?,
-                )?;
-            }
-        }
+        self.publish_indexes()?;
         let parts: Vec<_> = self.parts.into_iter().map(|p| p.info).collect();
         let mut list = spooled_tempfile(1 << 20);
         parts_list(&self.repo.config, &parts, &mut list)?;
@@ -702,12 +897,26 @@ impl<S: Store> SnapshotWriter<'_, S> {
             stats,
             parts,
             hashes,
-            signed: false,
+            signed: self.repo.signer.is_some(),
         };
         let mut commit = spooled_tempfile(1 << 20);
         json_line(&mut commit, &snapshot)?;
         let mut commit = self.repo.encrypt(commit)?;
         commit.rewind()?;
+        // A signature without a commit is an incomplete snapshot. The other
+        // way around it would be a wrong one.
+        if let Some(signer) = &self.repo.signer {
+            let comment = format!(
+                "xxbackup snapshot {} of repository {}",
+                snapshot.snapshot_id.as_str(),
+                snapshot.repo_id
+            );
+            let mut bytes = spooled_tempfile(1 << 20);
+            bytes.write_all(signer.sign(&mut commit, &comment)?.as_bytes())?;
+            commit.rewind()?;
+            self.repo
+                .install(&snapshot.snapshot_id, "snapshot.sig", bytes)?;
+        }
         store.put_once(
             &self
                 .repo
@@ -759,6 +968,15 @@ struct ChunkAt {
 /// A place in the kit is wanted for the member.
 const SELECTED: u8 = 1;
 
+/// What a snapshot does with a member of a part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    None,
+    /// Only hard links need it, and the kit makes those from their primary.
+    Linked,
+    Selected,
+}
+
 /// Checks that every entry finds its content in the parts of a snapshot. Only
 /// one part index is in memory at a time.
 pub struct References<'a> {
@@ -805,7 +1023,11 @@ impl<'a> References<'a> {
     pub fn add(&mut self, entry: &Entry) -> io::Result<()> {
         match &entry.loc {
             Location::Whole { part, member } => {
-                if self.standalone && member != &entry.path {
+                // A hard link can name its primary, which is in the same place.
+                if self.standalone
+                    && member != &entry.path
+                    && (entry.kind != EntryType::Hardlink || entry.target.as_ref() != Some(member))
+                {
                     return Err(invalid("whole member does not match entry"));
                 }
                 // The kit makes hard links from their primary.
@@ -849,15 +1071,29 @@ impl<'a> References<'a> {
                 self.chunks[i].used |= self.chunks[i - 1].used;
             }
         }
-        if self.compare(|_, _| Ok(()))?.contains(&false) {
+        if self.compare(|_, _, _| Ok(()))?.contains(&false) {
             return Err(invalid("the snapshot lists a part that it does not use"));
         }
         Ok(())
     }
 
-    /// Give `each` the part IDs in their order with the NUL-terminated names of
-    /// the members to take. Returns which parts are needed.
-    fn compare(self, mut each: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<Vec<bool>> {
+    /// Tell `each` which members of a part are needed, in the order of its
+    /// index. It does not hear of parts without any.
+    pub fn uses(self, mut each: impl FnMut(&str, &[bool])) -> io::Result<()> {
+        self.compare(|part, _, uses| {
+            let used: Vec<_> = uses.iter().map(|member| *member != Use::None).collect();
+            each(part, &used);
+            Ok(())
+        })
+        .map(drop)
+    }
+
+    /// Give `each` the part IDs in their order with their members and what
+    /// these are for. Returns which parts are needed.
+    fn compare(
+        self,
+        mut each: impl FnMut(&str, &[Record], &[Use]) -> io::Result<()>,
+    ) -> io::Result<Vec<bool>> {
         let missing = || invalid("missing whole member");
         let mut chunked = vec![false; self.parts.len()];
         for at in self.chunks.iter().filter(|at| at.used) {
@@ -895,31 +1131,31 @@ impl<'a> References<'a> {
                 continue;
             }
             used[i] = true;
-            let mut names = Vec::new();
-            for row in self.records.get(range)? {
-                let selected = if is_chunk(&row) {
+            let records = self.records.get(range)?;
+            let mut uses = Vec::with_capacity(records.len());
+            for row in &records {
+                uses.push(if is_chunk(row) {
                     let id = id_bytes(&row.id)?;
-                    self.chunks
+                    let used = self
+                        .chunks
                         .binary_search_by_key(&(id, i as u32), |at| (at.id, at.part))
-                        .is_ok_and(|at| self.chunks[at].used)
+                        .is_ok_and(|at| self.chunks[at].used);
+                    if used { Use::Selected } else { Use::None }
                 } else if let Some((b3, selected)) =
                     members.remove(row.member.as_os_str().as_bytes())
                 {
                     if b3 != row.b3.as_bytes() {
                         return Err(invalid("whole member does not match entry"));
                     }
-                    selected
+                    if selected { Use::Selected } else { Use::Linked }
                 } else {
-                    false
-                };
-                if selected {
-                    restore_kit::path(&mut names, &row.member)?;
-                }
+                    Use::None
+                });
             }
             if !members.is_empty() {
                 return Err(missing());
             }
-            each(part, &names)?;
+            each(part, &records, &uses)?;
         }
         if rows.next().transpose()?.is_some() {
             return Err(missing());
@@ -973,9 +1209,12 @@ fn json(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(super) fn invalid_data(error: serde_json::Error) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, error)
+}
+
 pub(super) fn read_json<T: DeserializeOwned>(input: impl Read) -> io::Result<T> {
-    serde_json::from_reader(BufReader::new(input))
-        .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+    serde_json::from_reader(BufReader::new(input)).map_err(invalid_data)
 }
 
 fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
@@ -1048,6 +1287,59 @@ fn put_reusable(
             verify(&mut store.open(key)?, Some(size), hash)
         }
         result => result,
+    }
+}
+
+/// Hands what is written to another thread.
+struct PieceSender(mpsc::SyncSender<Vec<u8>>);
+
+impl Write for PieceSender {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .send(bytes.to_vec())
+            .map_err(|_| io::Error::from(ErrorKind::BrokenPipe))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Pieces {
+    receiver: mpsc::Receiver<Vec<u8>>,
+    piece: io::Cursor<Vec<u8>>,
+}
+
+impl Read for Pieces {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let n = self.piece.read(buffer)?;
+            if n > 0 || buffer.is_empty() {
+                return Ok(n);
+            }
+            match self.receiver.recv() {
+                Ok(piece) => self.piece = io::Cursor::new(piece),
+                Err(_) => return Ok(0),
+            }
+        }
+    }
+}
+
+struct HashWriter {
+    bytes: SpooledTempFile,
+    size: u64,
+    hasher: blake3::Hasher,
+}
+
+impl Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.bytes.write(bytes)?;
+        self.hasher.update(&bytes[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.bytes.flush()
     }
 }
 

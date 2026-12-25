@@ -1,31 +1,44 @@
 //! The CLI consumes the same job stream as the daemon.
 
+mod browse;
 mod cli;
 mod fake;
 mod output;
 
 use clap::{ArgMatches, FromArgMatches};
-use cli::{Options, Outcome, Select};
+use cli::{KeyCommand, Options, Outcome, Select};
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use xb_core::engine::{self, Access, BackupOptions, CheckOptions};
+use std::sync::{Arc, Mutex};
+use xb_core::dump::{self, Archive};
+use xb_core::engine::{self, Access, BackupOptions, CheckOptions, ImportOptions};
+use xb_core::hooks::Hooks;
 use xb_core::job::{
-    Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Request, Result,
-    Secret, Status,
+    Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
+    Request, Result, Secret, Status,
 };
+use xb_core::keys::{self, Prompts};
+use xb_core::prune::PruneOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
+use xb_core::retention::Policy;
+use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
-use xb_core::{lock, password, repository};
-use xb_format::snapshot::Compression;
+use xb_core::stdin::Input;
+use xb_core::{ledger, lock, password, repository, signing};
+use xb_format::SecretString;
+use xb_format::snapshot::{Compression, LockMode, ObjectLock};
 #[cfg(feature = "fuse")]
 use xb_fuse as _;
+use xc_core::cancel::{self, CancelToken};
+use xc_core::envelope::PluginPrompts;
 
 fn main() -> ExitCode {
     let matches = match cli::command().try_get_matches() {
@@ -75,8 +88,20 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "init" => init(&parsed(args), options),
         "backup" => backup(parsed(args), options),
         "snapshots" => list(&parsed(args), options),
+        "ls" => browse::ls(&parsed(args), options),
+        "find" => browse::find(&parsed(args), options),
+        "diff" => browse::diff(&parsed(args), options),
+        "dump" => dump(&parsed(args), options),
         "restore" => restore(parsed(args), options),
+        "export" => copy_out(&parsed(args), options),
+        "import-tar" => import_tar(parsed(args), options),
         "check" => check(&parsed(args), options),
+        "forget" => forget(&parsed(args), options),
+        "prune" => prune(&parsed(args), options),
+        "key" => key(&parsed(args), options),
+        "serve" => serve(parsed(args)),
+        "role" => role(&parsed(args), options),
+        "stats" => stats(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
         "fake-job" => {
             let path = args.get_one::<PathBuf>("PATH").expect("default entry");
@@ -109,9 +134,15 @@ fn access(options: &Options, no_lock: bool) -> Access {
     };
     Access {
         password: given,
+        identity: options
+            .identity
+            .clone()
+            .or_else(|| std::env::var_os("XXB_IDENTITY_FILE").map(PathBuf::from)),
+        prompts: Some(Prompts(Arc::new(Terminal))),
         cache: options.cache_dir.clone(),
         retry_lock: options.retry_lock.unwrap_or_default(),
         no_lock,
+        limit_upload: options.limit_upload,
     }
 }
 
@@ -155,29 +186,82 @@ fn init(args: &cli::Init, options: &Options) -> Result<ExitCode> {
             None => new_password()?,
         }),
     };
-    let compression = match args.compression {
-        cli::Compression::Auto => Compression::Auto,
-        cli::Compression::Zstd => Compression::Zstd,
-        cli::Compression::Off => Compression::Off,
-    };
-    let made = repository::create(&path, compression, password.as_ref())?;
+    if args.recovery_kit.is_some() && password.is_none() {
+        return Err(Error::invalid_request(
+            "a repository without encryption has no key for a recovery kit",
+        ));
+    }
+    let lock = args
+        .object_lock
+        .zip(args.retain)
+        .map(|(mode, days)| ObjectLock {
+            mode: match mode {
+                cli::ObjectLock::Governance => LockMode::Governance,
+                cli::ObjectLock::Compliance => LockMode::Compliance,
+            },
+            days,
+        });
+    let made = repository::create(&path, args.compression.into(), password.as_ref(), lock)?;
     let config = made.config();
     if options.json {
         output::json(&serde_json::json!({
-            "repo": JobPath(path),
+            "repo": JobPath(path.clone()),
             "repo_id": config.repo_id,
             "encrypted": password.is_some(),
         }))?;
     } else if !options.quiet {
-        let path = output::clean(&path.to_string_lossy());
-        println!("Created the repository {} in {path}", config.repo_id);
+        let shown = output::clean(&path.to_string_lossy());
+        println!("Created the repository {} in {shown}", config.repo_id);
         if password.is_some() {
             println!("Keep the password safe. Without it nobody can read the backups.");
         } else {
             println!("It is not encrypted. Anyone who can read it can read the backups.");
         }
     }
+    if let Some(file) = &args.recovery_kit {
+        export(&made, &path, file, options)?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+impl From<cli::Compression> for Compression {
+    fn from(compression: cli::Compression) -> Self {
+        match compression {
+            cli::Compression::Auto => Self::Auto,
+            cli::Compression::Zstd => Self::Zstd,
+            cli::Compression::Off => Self::Off,
+        }
+    }
+}
+
+/// What age plugins ask and say.
+struct Terminal;
+
+impl PluginPrompts for Terminal {
+    fn message(&self, plugin: &str, message: &str) {
+        eprintln!("{plugin}: {message}");
+    }
+
+    fn confirm(&self, plugin: &str, message: &str, yes: &str, no: Option<&str>) -> Option<bool> {
+        let no = no.unwrap_or("cancel");
+        let answer = self.text(plugin, &format!("{message} (y: {yes}, n: {no})"))?;
+        Some(answer.trim().eq_ignore_ascii_case("y"))
+    }
+
+    fn text(&self, plugin: &str, message: &str) -> Option<String> {
+        if !io::stdin().is_terminal() {
+            return None;
+        }
+        eprint!("{plugin}: {message}: ");
+        let mut line = String::new();
+        let read = io::stdin().read_line(&mut line).ok()?;
+        (read > 0).then(|| line.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    fn secret(&self, plugin: &str, message: &str) -> Option<SecretString> {
+        let typed = prompt(&format!("{plugin}: {message}: "))?;
+        str::from_utf8(typed.expose()).ok().map(SecretString::from)
+    }
 }
 
 fn new_password() -> Result<Secret> {
@@ -209,7 +293,11 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             });
         }
     }
-    if sources.is_empty() {
+    let input = (args.stdin || args.stdin_from_command).then(|| Input {
+        name: args.stdin_filename.into(),
+        command: job_paths(std::mem::take(&mut sources)),
+    });
+    if sources.is_empty() && input.is_none() {
         return Err(Error::invalid_request("There is nothing to back up"));
     }
     let request = Request::Backup {
@@ -237,9 +325,130 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             group_by: Some(args.group_by),
             files_cache: Some(args.files_cache),
             threads: args.threads,
+            input,
+            fs_snapshot: args.fs_snapshot,
+            hooks: Hooks {
+                before: args.run_before,
+                after: args.run_after,
+                on_error: args.run_on_error,
+                timeout: Some(args.hook_timeout.as_secs().max(1)),
+            },
+            standalone: args.standalone,
+            sign: signing_file(args.sign),
         }),
     };
     follow(engine::start(request, access(options, false))?, options)
+}
+
+fn serve(args: cli::Serve) -> Result<ExitCode> {
+    if io::stdin().is_terminal() {
+        return Err(Error::invalid_request(
+            "A client starts this through ssh. Use --repo ssh://USER@HOST/PATH on the other computer",
+        ));
+    }
+    let options = xb_core::ServeOptions {
+        append_only: args.append_only,
+        read_only: args.read_only,
+        restrict: args.restrict_to_path,
+        quota: args.quota,
+    };
+    // Rust's stdout looks for line ends in everything.
+    let served = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|output| xb_core::serve(io::stdin().lock(), File::from(output), &options));
+    served.map_err(|error| Error::io(error, "serve", Path::new("the client")))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn role(args: &cli::Role, options: &Options) -> Result<ExitCode> {
+    let cli::RoleCommand::Print {
+        role,
+        ssh_key,
+        object_lock,
+    } = &args.command;
+    let address = repo(options)?;
+    let address = address
+        .to_str()
+        .ok_or_else(|| Error::invalid_request("The address is not text"))?;
+    let key = ssh_key
+        .as_ref()
+        .map(|file| std::fs::read_to_string(file).map_err(|error| Error::io(error, "read", file)))
+        .transpose()?;
+    let role = match role {
+        cli::RoleName::Backup => Role::Backup,
+        cli::RoleName::Maintenance => Role::Maintenance,
+        cli::RoleName::Auditor => Role::Auditor,
+    };
+    println!(
+        "{}",
+        role::policy(role, address, key.as_deref(), *object_lock)?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn signing_file(given: Option<PathBuf>) -> Option<JobPath> {
+    given
+        .or_else(|| std::env::var_os("XXB_SIGNING_KEY").map(PathBuf::from))
+        .map(Into::into)
+}
+
+fn import_tar(args: cli::ImportTar, options: &Options) -> Result<ExitCode> {
+    let request = Request::ImportTar {
+        repo: repo(options)?.into(),
+        tar: args.file.into(),
+        options: Box::new(ImportOptions {
+            host: args.host,
+            tags: args.tag,
+            time: args.time,
+            description: args.description,
+            sign: signing_file(args.sign),
+        }),
+    };
+    follow(engine::start(request, access(options, false))?, options)
+}
+
+/// Export a snapshot. Unlike a job this asks for two passwords, and first.
+fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let path = repo(options)?;
+    let from_access = access(options, args.no_lock);
+    let from = from_access.open(&path, &mut |attempt| Ok(ask(&path, attempt)))?;
+    // Only what is meant for the other repository may open it.
+    let to_access = Access {
+        password: args.dest_password_file.clone().map(password::Source::File),
+        identity: None,
+        ..access(options, false)
+    };
+    let destination = &args.destination;
+    let to = if repository::exists(destination)? {
+        to_access.open(destination, &mut |attempt| Ok(ask(destination, attempt)))?
+    } else {
+        let password = match (args.encryption, &to_access.password) {
+            (cli::Encryption::Off, _) => None,
+            (cli::Encryption::Age, Some(source)) => Some(source.read()?),
+            (cli::Encryption::Age, None) => Some(new_password()?),
+        };
+        repository::create(
+            destination,
+            args.compression.into(),
+            password.as_ref(),
+            None,
+        )?;
+        // Now with the limit for uploads.
+        to_access.open(destination, &mut |_| {
+            Ok(password
+                .as_ref()
+                .map(|password| Secret::new(password.expose())))
+        })?
+    };
+    let request = Request::Export {
+        repo: path.into(),
+        snapshot: args.snapshot.clone(),
+        destination: destination.clone().into(),
+    };
+    let job = engine::start_export(request, (from_access, from), (to_access, to), filter)?;
+    follow(job, options)
 }
 
 fn filter(select: &Select) -> Result<Filter> {
@@ -253,33 +462,220 @@ fn filter(select: &Select) -> Result<Filter> {
     });
     Ok(Filter {
         hosts: select.host.clone(),
-        tags: select
-            .tag
-            .iter()
-            .map(|set| set.split(',').map(Into::into).collect())
-            .collect(),
+        tags: tag_sets(&select.tag),
         paths: job_paths(paths),
         after: time(&select.after)?,
         before: time(&select.before)?,
     })
 }
 
-fn list(args: &cli::Snapshots, options: &Options) -> Result<ExitCode> {
-    let filter = filter(&args.select)?;
-    let (access, repo) = open(options)?;
-    let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+fn tag_sets(sets: &[String]) -> Vec<Vec<String>> {
+    sets.iter()
+        .map(|set| set.split(',').map(Into::into).collect())
+        .collect()
+}
+
+/// The snapshots that fit, or of those only the ones that are named.
+fn chosen(
+    access: &Access,
+    repo: &Repository,
+    filter: &Filter,
+    names: &[String],
+) -> Result<Vec<snapshots::Summary>> {
+    let mut found = snapshots::list(repo, access.caches(repo).ok().as_ref())?;
     found.retain(|snapshot| filter.matches(snapshot));
-    if !args.snapshots.is_empty() {
+    if !names.is_empty() {
         let mut named = Vec::new();
-        for name in &args.snapshots {
+        for name in names {
             named.push(snapshots::resolve(&found, name)?.id.clone());
         }
         found.retain(|snapshot| named.contains(&snapshot.id));
     }
+    Ok(found)
+}
+
+fn key(args: &cli::Key, options: &Options) -> Result<ExitCode> {
+    let new = |file: &Option<PathBuf>| match file {
+        Some(file) => password::Source::File(file.clone()).read(),
+        None => new_password(),
+    };
+    let said = |text: String| {
+        if !options.quiet {
+            println!("{text}");
+        }
+    };
+    match &args.command {
+        KeyCommand::Signing { file } => return signing_key(file),
+        KeyCommand::List => {
+            let (_, repo) = open(options)?;
+            output::keys(&keys::list(&repo)?, options.json)?;
+        }
+        KeyCommand::Add {
+            recipient,
+            new_password_file,
+        } => {
+            let (access, repo) = open(options)?;
+            let _lease = access.lock_shared(&repo)?;
+            if recipient.is_empty() {
+                let id = keys::add_password(&repo, &new(new_password_file)?)?;
+                said(format!("Added the key {id}"));
+            }
+            for recipient in recipient {
+                let id = keys::add_recipient(&repo, recipient, access.prompts.as_ref())?;
+                said(format!("Added the key {id}"));
+            }
+        }
+        KeyCommand::Remove { id } => {
+            let (access, repo) = open(options)?;
+            let _lease = access.lock_exclusive(&repo)?;
+            let id = keys::remove(&repo, id)?;
+            said(format!("Removed the key {id}"));
+        }
+        KeyCommand::Passwd { new_password_file } => {
+            let path = repo(options)?;
+            let mut access = access(options, false);
+            // The old password is needed itself, to find what it opens.
+            access.identity = None;
+            let mut old = None;
+            let source = access.password.take();
+            let repo = access.open(&path, &mut |attempt| {
+                let password = match &source {
+                    Some(_) if attempt > 1 => None,
+                    Some(source) => Some(source.read()?),
+                    None => ask(&path, attempt),
+                };
+                old = password.as_ref().map(|old| Secret::new(old.expose()));
+                Ok(password)
+            })?;
+            let _lease = access.lock_exclusive(&repo)?;
+            let old = old.ok_or_else(|| {
+                Error::invalid_request("the repository is not encrypted and has no password")
+            })?;
+            let id = keys::change_password(&repo, &old, &new(new_password_file)?)?;
+            said(format!("Changed the password. The new key is {id}"));
+        }
+        KeyCommand::Export { file } => {
+            let (_, repo) = open(options)?;
+            export(&repo, &self::repo(options)?, file, options)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Write the recovery kit. Its text says what to do with it.
+fn export(repo: &Repository, location: &Path, file: &Path, options: &Options) -> Result<()> {
+    keys::export(repo, location, file)?;
+    if !options.quiet && !options.json {
+        println!(
+            "Wrote the recovery kit to {}. Print it, keep it safe and delete the file.",
+            output::clean(&file.to_string_lossy())
+        );
+    }
+    Ok(())
+}
+
+fn signing_key(file: &Path) -> Result<ExitCode> {
+    let key = if file.try_exists().unwrap_or(true) {
+        signing::read(file)?
+    } else {
+        signing::create(file)?
+    };
+    let name = format!("xxbackup key of {}", engine::host_name());
+    io::stdout().write_all(key.public_text(&name)?.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn stats(args: &cli::Stats, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let (access, repo) = open(options)?;
+    let found = chosen(&access, &repo, &filter, &args.snapshots)?;
+    let live = !options.json && !options.quiet && io::stderr().is_terminal();
+    let stats = xb_core::stats::stats(&repo, &found, &|done, total| {
+        if live && done == total {
+            eprint!("\r\x1b[K");
+        } else if live && done % 16 == 1 {
+            eprint!("\r\x1b[KReading indexes: {done} of {total}");
+        }
+    })?;
+    output::stats(&stats, args.by, options.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list(args: &cli::Snapshots, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let (access, repo) = open(options)?;
+    let mut found = chosen(&access, &repo, &filter, &args.snapshots)?;
     if let Some(count) = args.latest {
         found = snapshots::latest(found, args.group_by.unwrap_or_default(), count);
     }
     output::snapshots(found, args.group_by, args.compact, options.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Shows warnings, and stops when a signal came.
+struct Warnings<'a> {
+    token: &'a CancelToken,
+    options: &'a Options,
+}
+
+impl Reporter for Warnings<'_> {
+    fn report(&mut self, event: Event) -> Result<()> {
+        if let Event::Warning(warning) = event
+            && !self.options.quiet
+        {
+            eprintln!("{}", output::clean(&warning.message));
+        }
+        Ok(())
+    }
+
+    fn cancelled(&self) -> Result<()> {
+        cancel::scope(self.token, cancel::check).map_err(Into::into)
+    }
+}
+
+/// Standard output has the content, so this is no job with events there.
+fn dump(args: &cli::Dump, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    let (access, repo) = open(options)?;
+    let token = CancelToken::new();
+    let stop = token.clone();
+    // In order, so that no lock or temporary file stays.
+    let _ = ctrlc::set_handler(move || {
+        if stop.is_cancelled() {
+            std::process::exit(1);
+        }
+        stop.cancel();
+    });
+    let _lease = (!args.no_lock)
+        .then(|| access.lock_shared(&repo))
+        .transpose()?;
+    let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+    found.retain(|snapshot| filter.matches(snapshot));
+    let id = snapshots::resolve(&found, &args.snapshot)?.id.parse()?;
+    let snapshot = repo
+        .snapshot(&id)?
+        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+    let archive = args.archive.map(|archive| match archive {
+        cli::Archive::Tar => Archive::Tar,
+        cli::Archive::TarZst => Archive::TarZst,
+        cli::Archive::Zip => Archive::Zip,
+        cli::Archive::SevenZip => Archive::SevenZip,
+    });
+    let mut out = io::BufWriter::with_capacity(256 << 10, io::stdout().lock());
+    let mut reporter = Warnings {
+        token: &token,
+        options,
+    };
+    cancel::scope(&token, || {
+        dump::dump(
+            &repo,
+            &snapshot,
+            &args.place,
+            archive,
+            &mut out,
+            &mut reporter,
+        )
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -324,10 +720,91 @@ fn check(args: &cli::Check, options: &Options) -> Result<ExitCode> {
         read_data: args.read_data || args.read_data_subset.is_some(),
         options: CheckOptions {
             subset: args.read_data_subset,
+            storage: args.storage,
+            signatures: args.signatures.clone().map(Into::into),
         },
     };
     let access = access(options, args.no_lock);
     follow(engine::start(request, access)?, options)
+}
+
+fn forget(args: &cli::Forget, options: &Options) -> Result<ExitCode> {
+    let keep = &args.keep;
+    let policy = Policy {
+        last: keep.keep_last,
+        hourly: keep.keep_hourly,
+        daily: keep.keep_daily,
+        weekly: keep.keep_weekly,
+        monthly: keep.keep_monthly,
+        yearly: keep.keep_yearly,
+        within: keep.keep_within.unwrap_or_default(),
+        within_hourly: keep.keep_within_hourly.unwrap_or_default(),
+        within_daily: keep.keep_within_daily.unwrap_or_default(),
+        within_weekly: keep.keep_within_weekly.unwrap_or_default(),
+        within_monthly: keep.keep_within_monthly.unwrap_or_default(),
+        within_yearly: keep.keep_within_yearly.unwrap_or_default(),
+        tags: tag_sets(&keep.keep_tag),
+    };
+    let filter = filter(&args.select)?;
+    if args.unsafe_allow_remove_all && filter == Filter::default() {
+        return Err(Error::invalid_request(
+            "--unsafe-allow-remove-all needs --host, --tag, --path, --after or --before",
+        ));
+    }
+    let (access, repo) = open(options)?;
+    let lease = (!args.dry_run)
+        .then(|| access.lock_shared(&repo))
+        .transpose()?;
+    let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+    found.retain(|snapshot| filter.matches(snapshot));
+    let plan = if args.snapshots.is_empty() {
+        policy.plan(found, args.group_by, args.unsafe_allow_remove_all)?
+    } else {
+        let mut named = Vec::new();
+        for name in &args.snapshots {
+            let snapshot = snapshots::resolve(&found, name)?;
+            if !named.contains(snapshot) {
+                named.push(snapshot.clone());
+            }
+        }
+        // Without rules nothing gets a reason to stay.
+        let one: snapshots::GroupBy = "".parse().expect("this is no group");
+        Policy::default().plan(named, one, true)?
+    };
+    let gone = plan
+        .iter()
+        .flat_map(|(_, decisions)| decisions)
+        .filter(|decision| !decision.is_kept())
+        .map(|decision| Ok(decision.snapshot.id.parse()?))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(lease) = lease {
+        ledger::forget(&repo, &gone, lease.timestamp()?)?;
+    }
+    if options.json || !options.quiet {
+        output::forget(&plan, args.dry_run, options.json)?;
+    }
+    if args.prune {
+        let path = self::repo(options)?.into();
+        let job = engine::start_prune(path, repo, access, prune_options(&args.pruning))?;
+        return follow(job, options);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn prune_options(args: &cli::Pruning) -> PruneOptions {
+    PruneOptions {
+        max_unused: args.max_unused,
+        grace: args.grace.as_secs(),
+    }
+}
+
+fn prune(args: &cli::Prune, options: &Options) -> Result<ExitCode> {
+    let request = Request::Prune {
+        repo: repo(options)?.into(),
+        dry_run: args.dry_run,
+        options: prune_options(&args.pruning),
+    };
+    follow(engine::start(request, access(options, false))?, options)
 }
 
 fn unlock(args: &cli::Unlock, options: &Options) -> Result<ExitCode> {

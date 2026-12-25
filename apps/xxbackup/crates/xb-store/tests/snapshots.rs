@@ -170,6 +170,9 @@ impl Store for Interrupt<'_> {
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
         self.inner.snapshot_names()
     }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.inner.checkpoint_names()
+    }
 }
 
 #[test]
