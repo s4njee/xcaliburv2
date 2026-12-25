@@ -70,6 +70,7 @@ members = [
     "apps/xxbackup/crates/xb-ui",
     "apps/xxbackup/crates/xxbackup",
     "apps/xxbackup/crates/xxbackup-desktop",
+    "apps/xxbackup/crates/xxbackup-tray",
     "apps/xxbackup/crates/xxbackupd",
     "apps/xview/crates/xview",
     "apps/xview/crates/xview-core",
@@ -162,6 +163,7 @@ default-members = [
     "apps/xxbackup/crates/xb-ui",
     "apps/xxbackup/crates/xxbackup",
     "apps/xxbackup/crates/xxbackup-desktop",
+    "apps/xxbackup/crates/xxbackup-tray",
     "apps/xxbackup/crates/xxbackupd",
     "apps/xview/crates/xview",
     "apps/xview/crates/xview-core",
@@ -262,6 +264,7 @@ insta = { version = "1", default-features = false }
 iroh = { version = "=1.4.2", default-features = false }
 jiff = { version = "0.2" }
 kamadak-exif = { version = "0.6" }
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
 libc = { version = "0.2" }
 libloading = { version = "0.8.9" }
 lofty = { version = "0.25" }

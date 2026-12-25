@@ -64,9 +64,64 @@ fn save(file: &std::path::Path, percent: u32) -> std::io::Result<()> {
     std::fs::rename(new, file)
 }
 
+fn autostart() -> Option<PathBuf> {
+    let folder = x_config::config_home_in(&x_config::process_env)?;
+    Some(folder.join("autostart/dev.xxbackup.Tray.desktop"))
+}
+
+/// Whether the tray icon comes with each login.
+pub(crate) fn has_tray() -> bool {
+    autostart().is_some_and(|file| file.exists())
+}
+
+/// Let the tray icon come with each login and now, or no more.
+pub(crate) fn set_tray(on: bool) -> Result<(), String> {
+    let file = autostart().ok_or("HOME is not set, so this cannot be kept")?;
+    let program = crate::link::program("xxbackup-tray");
+    let failed = |error| format!("{}: {error}", file.display());
+    if !on {
+        return std::fs::remove_file(&file).map_err(failed);
+    }
+    let mut child = std::process::Command::new(&program)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("{}: {error}", program.display()))?;
+    std::thread::spawn(move || child.wait());
+    let write = || {
+        std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+        std::fs::write(&file, entry(&program.to_string_lossy()))
+    };
+    write().map_err(failed)
+}
+
+/// An entry for the start of the desktop.
+fn entry(program: &str) -> String {
+    // First as an argument in quotes, and then as text of the file.
+    let mut exec = String::new();
+    for c in program.chars() {
+        match c {
+            '\\' => exec.push_str(r"\\\\"),
+            '"' | '`' | '$' => exec.extend(['\\', '\\', c]),
+            '%' => exec.push_str("%%"),
+            c if c.is_control() => {}
+            c => exec.push(c),
+        }
+    }
+    format!(
+        "[Desktop Entry]\nType=Application\nName=xxbackup tray icon\nExec=\"{exec}\"\n\
+         Icon=dev.xxbackup.Xxbackup\nNoDisplay=true\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_is_quoted_for_the_desktop() {
+        assert!(entry("/opt/x y/tray").contains("Exec=\"/opt/x y/tray\"\n"));
+        assert!(entry("/a$b%").contains(r#"Exec="/a\\$b%%""#));
+    }
 
     #[test]
     fn the_size_is_kept() {

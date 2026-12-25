@@ -857,10 +857,27 @@ impl SettingsPage {
                 this.said = Some((false, error));
             }
         });
+        // Only there a program can have an icon in the tray.
+        let tray = cfg!(target_os = "linux").then(|| {
+            let options = [("Off".into(), false), ("On".into(), true)];
+            let set = |this: &mut Self, on, _: &mut Context<Self>| {
+                if on != look::has_tray()
+                    && let Err(error) = look::set_tray(on)
+                {
+                    this.said = Some((false, error));
+                }
+            };
+            row()
+                .gap(px(12.))
+                .px(px(12.))
+                .pb(px(12.))
+                .child(div().w(px(260.)).child("Icon in the tray after login"))
+                .child(Self::choice("Tray", options, look::has_tray(), p, cx, set))
+        });
         card(p)
             .flex_none()
             .bg(p.bg_panel)
-            .child(card_title("Appearance", "only this window", p))
+            .child(card_title("Appearance", "of this app", p))
             .child(
                 row()
                     .gap(px(12.))
@@ -868,6 +885,7 @@ impl SettingsPage {
                     .child(div().w(px(260.)).child("Size of text and controls"))
                     .child(choice),
             )
+            .children(tray)
     }
 
     fn about(&self, p: Palette) -> Div {

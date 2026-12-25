@@ -2354,6 +2354,18 @@ test with the owner).
 StatusNotifierItem with state (ok/running/warning/failed), "Back up now", open app.
 **Done when:** works on KDE Plasma Wayland.
 
+**Status report · 2026-12-25 · Implemented; not yet seen on KDE Plasma**
+
+- [`xxbackup-tray`](crates/xxbackup-tray) is a program of its own without a window or graphics libraries. Its icon
+  has a shape for each state. The menu says in words how the backups are, runs a plan, and opens the app. An error
+  of a click comes as a message of the desktop. The messages about jobs are those of DMN-5.
+- The Settings page of the app lets it start after each login, with an entry in `~/.config/autostart`.
+- `scripts/test-tray.sh` runs it in a Debian container on a D-Bus session of its own with the real daemon and a
+  stand-in for the tray: it starts before both, says each state, runs a backup, shows one that failed, opens the
+  app and ends. It passes on Linux arm64.
+- **Open:** a look at it in KDE Plasma on Wayland, which the story asks for, and in GNOME, which needs an
+  extension for tray icons. Only the daemon of one user or of the computer is shown, not both.
+
 **GUI-11 — Global search** · M4 · M · GUI-5, RES-2
 Title bar search across all snapshots (name, path, hash), results grouped by file with version
 count, open in browser or restore directly.
@@ -2645,3 +2657,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-8: settings cross the socket as `Settings` and `Channel` of xb-proto, which the daemon also reads its files with, and need the right to manage, because the address of a channel can be a secret. Bandwidth stays a limit of each repository. |
 | 2026-12-25 | GUI-9: the guide does not choose databases that it finds, and accepts a word of the user that the recovery kit is safe. Saving the file alone would prove less, since it is on the same computer. |
 | 2026-12-25 | RET-1: a snapshot that an interrupted prune has packed again counts once, and both versions stay or go together. A test that kills commands found that the second version pushed out another snapshot. |
+| 2026-12-25 | GUI-10: the tray is a program of its own, with `ksni`, since a tray that lives in the app would be gone with its window or keep all of GPUI in memory. |
