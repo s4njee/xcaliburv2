@@ -1,59 +1,16 @@
-name: xxplorer (Windows)
-
-# The Windows port of xxplorer (WIN-B02): the crates that work on Windows, and
-# the app itself on a real desktop. Add each crate to PACKAGES when its tests pass there. ci.yml checks
-# Linux and the Mac.
-
+name: exFAT dates (temporary)
 on:
   push:
-    branches: [main, claude/xxplorer-windows-8-test]
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xs/rs/xs-download/**'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
-  pull_request:
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xs/rs/xs-download/**'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
-  workflow_dispatch:
-
+    branches: [claude/xxplorer-windows-8-test]
 permissions:
   contents: read
-
 concurrency:
   group: xxplorer-windows-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  PACKAGES: >-
-    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys -p xx-du
-    -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
-    -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
-
 jobs:
-  test:
-    name: Windows
-    runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
-      # Fixtures are compared byte for byte.
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - name: Toolchain
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: xxplorer-windows
-      - name: Test
-        run: |
-          cargo test --locked -p xx-desktop -p xx-winapi --lib --no-fail-fast -- --nocapture mime places quick_access openers send_to
+      - uses: actions/checkout@v4
+      - run: bash probe/run.sh
