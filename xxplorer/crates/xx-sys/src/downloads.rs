@@ -59,10 +59,17 @@ trait Provider {
 }
 
 #[cfg(unix)]
-#[derive(Default)]
 struct System;
+
+#[cfg(unix)]
+fn system() -> System {
+    System
+}
+
 #[cfg(windows)]
-use windows::System;
+fn system() -> windows::System {
+    windows::System::default()
+}
 
 /// Whether copying `path` could need a download. Asks about the item only, so it's quick.
 pub fn may_need(path: &Path) -> bool {
@@ -81,7 +88,7 @@ pub fn fetch(
     paths: &[PathBuf],
     report: &mut dyn FnMut(Progress) -> io::Result<()>,
 ) -> anyhow::Result<Fetched> {
-    fetch_from(&System::default(), paths, report)
+    fetch_from(&system(), paths, report)
 }
 
 /// Remove the copies on this computer; the items stay in the cloud. Says what couldn't be removed.
@@ -95,7 +102,7 @@ pub fn remove(
         let removed = if is_kept(path) {
             Err(anyhow::anyhow!("It is set to be kept downloaded"))
         } else {
-            System::default().remove(path)
+            system().remove(path)
         };
         if let Err(error) = removed {
             failed.push((path.clone(), format!("{error:#}")));
