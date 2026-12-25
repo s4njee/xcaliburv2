@@ -702,11 +702,15 @@ mod tests {
             e
         };
         // Windows itself registers these, and the table doesn't have them.
-        for name in ["a.library-ms", "b.contact", "c.cpl"] {
+        for name in ["a.library-ms", "c.cpl"] {
             assert!(db.guess_from_name(name).is_none(), "{name}");
             let kind = entry(name).type_name.unwrap();
             assert!(!kind.ends_with(" file") && kind.len() > 4, "{name}: {kind}");
         }
+        // Windows has a type for it, and no word but its extension.
+        let contact = entry("b.contact");
+        assert_eq!(contact.type_name.as_deref(), Some("CONTACT file"));
+        assert_eq!(contact.mime.as_deref(), Some("text/x-ms-contact"));
         assert_eq!(entry("c.rs").type_name.as_deref(), Some("Rust source code"));
         assert_eq!(entry("f.zzq").mime.as_deref(), Some("text/plain"));
     }
