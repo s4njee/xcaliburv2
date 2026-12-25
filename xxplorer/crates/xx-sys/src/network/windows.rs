@@ -85,29 +85,37 @@ fn ask(server: &Server, supplied: Option<&Credentials>) -> Authentication {
     }
 }
 
-fn sign_in(server: &Server, share: &OsStr, credentials: &Credentials) -> io::Result<()> {
-    if credentials.guest {
-        return shares::connect(share, Some("Guest"), Some(""));
-    }
+/// The account to sign in as, as Windows writes it.
+fn account(server: &Server, credentials: &Credentials) -> Option<String> {
     let named = |given: &str, own: Option<String>| match given.is_empty() {
         true => own,
         false => Some(given.to_owned()),
     };
-    let user = named(&credentials.username, server.user());
-    let user = match (user, named(&credentials.domain, server.domain())) {
-        (Some(user), Some(domain)) => Some(format!(r"{domain}\{user}")),
-        (user, _) => user,
-    };
-    shares::connect(share, user.as_deref(), Some(&credentials.password))?;
-    if credentials.remember
-        && let Some(user) = &user
+    let user = named(&credentials.username, server.user())?;
+    Some(match named(&credentials.domain, server.domain()) {
+        Some(domain) => format!(r"{domain}\{user}"),
+        None => user,
+    })
+}
+
+fn sign_in(server: &Server, share: &OsStr, credentials: &Credentials) -> io::Result<()> {
+    if credentials.guest {
+        return shares::connect(share, Some("Guest"), Some(""));
+    }
+    let user = account(server, credentials);
+    shares::connect(share, user.as_deref(), Some(&credentials.password))
+}
+
+/// Keep a password that has worked, if the user wants that.
+fn keep(server: &Server, credentials: Option<&Credentials>) {
+    if let Some(credentials) = credentials.filter(|given| given.remember && !given.guest)
+        && let Some(user) = account(server, credentials)
         && let Ok(host) = host(server)
-        && let Err(error) = shares::remember(&host[2..], user, &credentials.password)
+        && let Err(error) = shares::remember(&host[2..], &user, &credentials.password)
     {
         // It is open all the same.
         tracing::warn!("Credential Manager didn't take the password: {error}");
     }
-    Ok(())
 }
 
 /// Connect without asking. A name in the address goes along, unless Credential Manager has the
@@ -144,8 +152,22 @@ pub fn mount_smb(server: &Server, supplied: Option<Credentials>) -> anyhow::Resu
         ),
         Err(error) => return Err(error).with_context(|| format!("Can't connect to {label}")),
     }
+    // Windows connects to a share even where the account may not open it. A folder in the share may
+    // be open to one who can't list the share itself.
+    let opened = match server.uri.path().trim_matches('/').contains('/') {
+        true => std::fs::metadata(&folder).map(drop),
+        false => std::fs::read_dir(&folder).map(drop),
+    };
+    if opened.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+        // Another account can't sign in while this one is connected.
+        let _ = shares::leave(&share);
+        return Ok(MountResult::Authentication(ask(server, supplied.as_ref())));
+    }
     match std::fs::metadata(&folder) {
-        Ok(meta) if meta.is_dir() => Ok(MountResult::Mounted(folder)),
+        Ok(meta) if meta.is_dir() => {
+            keep(server, supplied.as_ref());
+            Ok(MountResult::Mounted(folder))
+        }
         Ok(_) => bail!("{label} is not a folder"),
         Err(error) => Err(error).with_context(|| format!("Can't open {label}")),
     }
@@ -173,6 +195,7 @@ pub fn list_smb_shares(
         }
         listed => listed.context("Could not list the server's shares")?,
     };
+    keep(server, supplied.as_ref());
     let mut shares: Vec<Share> = listed
         .into_iter()
         .map(|(name, special)| {
