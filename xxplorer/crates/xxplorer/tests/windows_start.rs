@@ -247,6 +247,52 @@ fn a_file_is_dragged_to_another_window() {
     assert_eq!(fs::read(from.join(name)).unwrap(), b"text");
 }
 
+/// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
+/// It writes into this account's own xxplorer folder, so only a test machine asks for it.
+#[test]
+#[ignore = "changes the account's xxplorer folder"]
+fn files_of_a_newer_version_are_refused() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let folder = xx_core::paths::state_home().join("xxplorer");
+    let file = folder.join(xx_core::data_format::FILE);
+    let session = folder.join(xx_core::session::SessionStore::FILE);
+    let before = fs::read(&file).expect("the tests before started the app");
+    let saved = fs::read(&session).unwrap();
+    assert!(String::from_utf8_lossy(&before).starts_with("format = "));
+    let newer = "format = 99\nwritten_by = \"9.9.9\"\n";
+    fs::write(&file, newer).unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let mut app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let process = app.0.id();
+    let start = Instant::now();
+    let titles = loop {
+        let titles: Vec<_> = windows_of(process).into_iter().map(|w| w.1).collect();
+        if !titles.is_empty() || start.elapsed() > Duration::from_secs(40) {
+            break titles;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    picture("newer files");
+    let waiting = app.0.try_wait().unwrap().is_none();
+    let left = fs::read_to_string(&file).unwrap();
+    drop(app);
+    fs::write(&file, before).unwrap();
+    assert_eq!(titles, ["xxplorer can't start"]);
+    assert!(waiting, "it ended before the message was read");
+    assert_eq!(left, newer);
+    assert_eq!(fs::read(&session).unwrap(), saved);
+}
+
 #[test]
 fn the_programs_have_their_icon_and_details() {
     for (program, id, title) in [

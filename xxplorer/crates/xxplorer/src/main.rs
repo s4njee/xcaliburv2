@@ -182,6 +182,19 @@ fn start_logging() {
     );
 }
 
+/// Upgrade the app's files to this version's format, or say why it can't go on with them.
+#[cfg(windows)]
+fn ready_files() -> Result<(), xx_core::data_format::Refusal> {
+    let folders = xx_core::data_format::Folders {
+        roaming: xx_core::paths::config_home().join("xxplorer"),
+        local: xx_core::paths::state_home().join("xxplorer"),
+    };
+    if let Some(error) = xx_core::data_format::prepare(&folders, xx_ui::VERSION)? {
+        tracing::warn!("the version of the saved files: {error}");
+    }
+    Ok(())
+}
+
 fn main() {
     #[cfg(windows)]
     xx_winapi::console::attach_to_parent();
@@ -294,6 +307,16 @@ fn main() {
     } else {
         None
     };
+
+    // Alone now, and nothing has read the app's files yet (WIN-C03).
+    #[cfg(windows)]
+    if let Err(refusal) = ready_files() {
+        // A later start gets this message too, not silence.
+        drop(_pipe);
+        tracing::error!("{refusal}");
+        xx_winapi::message::error("xxplorer can't start", &refusal.to_string());
+        std::process::exit(1);
+    }
 
     // The Mac's end-to-end checks (MAC-T3).
     #[cfg(all(target_os = "macos", feature = "test-socket"))]

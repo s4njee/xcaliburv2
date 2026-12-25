@@ -17,6 +17,7 @@ pub mod instance_pipe;
 mod journal_lock;
 pub mod known_folders;
 pub mod limits;
+pub mod message;
 pub mod names;
 pub mod openers;
 pub mod owner;
