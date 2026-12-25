@@ -57,7 +57,13 @@ jobs:
       - name: libarchive
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Clippy
-        run: cargo clippy --locked -p xx-archive --lib --tests -- -D warnings
+        run: cargo clippy --locked -p xx-archive -p xx-core -p xx-winapi -p xx-ops --lib --tests -- -D warnings
       - name: Test
         if: success() || failure()
-        run: cargo test --locked -p xx-archive --lib --tests
+        run: cargo test --locked --no-fail-fast -p xx-archive --lib --tests
+      - name: Engine
+        if: success() || failure()
+        run: |
+          cargo test --locked --no-fail-fast -p xx-core --lib windows_path
+          cargo test --locked --no-fail-fast -p xx-ops --lib archive
+          cargo test --locked --no-fail-fast -p xx-ops --test archives --test extract --test windows_archives

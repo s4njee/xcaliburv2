@@ -40,7 +40,7 @@ typedef struct {
 int BZ2_bzCompressInit(bz_stream *, int blockSize100k, int verbosity, int workFactor);
 int BZ2_bzCompress(bz_stream *, int action);
 int BZ2_bzCompressEnd(bz_stream *);
-int BZ2_bzDecompressInit(bz_stream *, int verbosity, int small);
+int BZ2_bzDecompressInit(bz_stream *, int verbosity, int low_memory);
 int BZ2_bzDecompress(bz_stream *);
 int BZ2_bzDecompressEnd(bz_stream *);
 const char *BZ2_bzlibVersion(void);

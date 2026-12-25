@@ -230,7 +230,10 @@ impl Directory {
     }
 }
 
-fn rename_stamp(item: &MetadataHandle, exact_name: Option<&OsStr>) -> io::Result<RenameStamp> {
+pub(super) fn rename_stamp(
+    item: &MetadataHandle,
+    exact_name: Option<&OsStr>,
+) -> io::Result<RenameStamp> {
     let stamp = item.stamp()?;
     if !stamp.reliability.is_tracked() || stamp.delete_pending {
         return Err(unsupported(

@@ -540,7 +540,7 @@ impl UndoHistory {
         };
         if let Some(expected) = expected {
             ensure!(
-                path.file_name() == expected.file_name(),
+                path.file_name() == expected.file_name() || is_note_of(&path, expected),
                 "A newer file operation would be undone instead; nothing was changed"
             );
         }
@@ -673,6 +673,41 @@ pub(super) fn open(folder: &PinnedDir) -> anyhow::Result<Dir> {
         .with_context(|| format!("“{}” was moved or removed", redo::shown(&folder.path)))
 }
 
+/// What an archive job made can be undone, by a record beside its journal. Writing it twice
+/// leaves one.
+#[cfg(feature = "archives")]
+pub(crate) fn note_archive(
+    journal: &Path,
+    parent: &Dir,
+    name: &OsStr,
+    kind: OperationKind,
+) -> anyhow::Result<()> {
+    let batch = Batch {
+        version: VERSION,
+        kind,
+        completed_at: SystemTime::now(),
+        for_items: false,
+        items: vec![Item {
+            inverse: Inverse::created(parent, name)?,
+            done: false,
+        }],
+    };
+    batch.save(&journal.with_extension(EXTENSION))
+}
+
+#[cfg(feature = "archives")]
+pub(crate) fn forget_archive(journal: &Path) -> io::Result<()> {
+    match fs::remove_file(journal.with_extension(EXTENSION)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// `record` was written by [`note_archive`] for this journal.
+fn is_note_of(record: &Path, journal: &Path) -> bool {
+    journal.with_extension(EXTENSION).file_name() == record.file_name()
+}
+
 fn is_batch(path: &Path) -> bool {
     path.extension() == Some(OsStr::new(EXTENSION))
 }
@@ -683,7 +718,7 @@ fn in_use(error: &anyhow::Error) -> bool {
         .is_some_and(|code| FileFailure::from_win32(code).is_lock())
 }
 
-fn fresh() -> String {
+pub(crate) fn fresh() -> String {
     format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 
