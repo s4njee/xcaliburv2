@@ -4,6 +4,7 @@ use crate::conditions::{Computer, Sensors};
 use crate::config::Config;
 use crate::jobs::Jobs;
 use crate::log::{Level, log};
+use crate::notify::{AGAIN, Notice, Notifier};
 use crate::plan::Ready;
 use crate::schedule::Run;
 use crate::store::{PlanState, Store};
@@ -23,6 +24,8 @@ const GRACE: Duration = Duration::from_secs(120);
 pub struct Outlook {
     pub next: Option<Zoned>,
     pub waiting: Option<String>,
+    /// Repositories whose last good backup is too old.
+    pub overdue: Vec<String>,
 }
 
 pub type Outlooks = Arc<Mutex<BTreeMap<String, Outlook>>>;
@@ -33,6 +36,7 @@ pub trait Runner {
     /// Whether this repository is on the other side of a network.
     fn is_remote(&self, repository: &str) -> bool;
     fn run(&self, plan: &Ready, repository: &str, full: bool);
+    fn overdue(&self, notice: &Notice);
 }
 
 struct Daemon {
@@ -56,6 +60,10 @@ impl Runner for Daemon {
             let message = format!("cannot run the plan {name}: {}", error.message);
             log(Level::Error, message);
         }
+    }
+
+    fn overdue(&self, notice: &Notice) {
+        self.jobs.overdue(notice);
     }
 }
 
@@ -102,7 +110,8 @@ impl Scheduler {
     }
 
     /// Until the other end of `wake` is gone.
-    pub fn run(mut self, config: Config, jobs: Jobs, wake: &Receiver<()>) {
+    pub fn run(mut self, config: Config, jobs: Jobs, notifier: &Notifier, wake: &Receiver<()>) {
+        let mut last = x_time::now();
         let runner = Daemon {
             config: config.clone(),
             jobs,
@@ -117,7 +126,10 @@ impl Scheduler {
                         }
                         self.broken = broken;
                     }
-                    self.tick(&plans, &x_time::now(), &runner, &Computer);
+                    let now = x_time::now();
+                    self.tick(&plans, &now, &runner, &Computer);
+                    notifier.digests(&last, &now, |start| self.store.since(start));
+                    last = now;
                 }
                 Err(error) => log(Level::Error, error.message),
             }
@@ -138,7 +150,10 @@ impl Scheduler {
             .iter()
             .map(|plan| {
                 let name = plan.plan.name.clone();
-                (name, self.look(plan, now, runner, sensors))
+                // First, or a run that starts now would hide that it is late.
+                let overdue = self.overdue(plan, now, runner);
+                let outlook = self.look(plan, now, runner, sensors);
+                (name, Outlook { overdue, ..outlook })
             })
             .collect();
         self.waiting.retain(|name| outlooks.contains_key(name));
@@ -154,6 +169,37 @@ impl Scheduler {
         let now = now.timestamp();
         self.store.update(name, now, |state| state.last = now);
         self.store.get(name).expect("it was just put there")
+    }
+
+    /// Whether or not any job ran (DMN-8).
+    fn overdue(&self, plan: &Ready, now: &Zoned, runner: &dyn Runner) -> Vec<String> {
+        let name = &plan.plan.name;
+        let state = self.state(name, now);
+        let (Some(rpo), true) = (plan.rpo, plan.plan.enabled) else {
+            return Vec::new();
+        };
+        let passed = |since: Timestamp, limit: Duration| {
+            let time = since.duration_until(now.timestamp());
+            !time.is_negative() && time.unsigned_abs() > limit
+        };
+        let mut late = Vec::new();
+        for repository in plan.repositories() {
+            let last = state.success.get(repository);
+            if !passed(*last.unwrap_or(&state.seen), rpo) {
+                continue;
+            }
+            late.push(repository.to_owned());
+            let told = state.told.get(repository);
+            if told.is_none_or(|told| passed(*told, AGAIN)) {
+                self.store.update(name, now.timestamp(), |state| {
+                    state.told.insert(repository.into(), now.timestamp());
+                });
+                let last = last.map(|last| zoned(*last, now));
+                let rpo = plan.plan.rpo.as_deref().unwrap_or_default();
+                runner.overdue(&Notice::overdue(name, repository, last.as_ref(), rpo));
+            }
+        }
+        late
     }
 
     fn look(
@@ -173,6 +219,7 @@ impl Scheduler {
         let next = |last: &Zoned| Outlook {
             next: timing.next(last).map(|run| run.start),
             waiting: None,
+            overdue: Vec::new(),
         };
         let last = zoned(state.last, now);
         if runner.is_busy(name) {
@@ -196,6 +243,7 @@ impl Scheduler {
             return Outlook {
                 next: Some(run.start),
                 waiting: None,
+                overdue: Vec::new(),
             };
         }
         let late = run.start.duration_until(now).unsigned_abs();
@@ -220,6 +268,7 @@ impl Scheduler {
             return Outlook {
                 next: Some(run.start),
                 waiting: Some(reason.into()),
+                overdue: Vec::new(),
             };
         }
         self.waiting.remove(name);
@@ -264,6 +313,7 @@ mod tests {
         idle: Cell<Duration>,
         busy: Cell<bool>,
         started: RefCell<Vec<(String, bool)>>,
+        notices: RefCell<Vec<String>>,
     }
 
     impl Sensors for Fake {
@@ -287,6 +337,9 @@ mod tests {
         }
         fn run(&self, _: &Ready, repository: &str, full: bool) {
             self.started.borrow_mut().push((repository.into(), full));
+        }
+        fn overdue(&self, notice: &Notice) {
+            self.notices.borrow_mut().push(notice.text.clone());
         }
     }
 
@@ -480,6 +533,44 @@ mod tests {
         assert_eq!(world.pass(61), 1);
         world.plan.plan.enabled = false;
         assert_eq!(world.pass(3 * 60), 0);
+    }
+
+    #[test]
+    fn a_backup_that_is_too_old() {
+        let mut home = home();
+        home.rpo = Some("3h".into());
+        let mut world = World::new(home);
+        world.pass(5 * 60);
+        assert_eq!(world.fake.notices.take().len(), 0);
+        // The scheduler is off for longer than that.
+        world.sleep(4 * 60);
+        world.restart();
+        world.tick();
+        let notices = world.fake.notices.take();
+        assert!(notices[0].contains("2026-12-23 17:"), "{notices:?}");
+        world.end(State::Failed, false);
+        world.pass(1);
+        // Nothing runs, and people hear of it once a day.
+        world.fake.battery.set(true);
+        world.plan.plan.conditions.ac_power = true;
+        world
+            .scheduler
+            .store
+            .update("home", world.now.timestamp(), |state| {
+                let old = world.now.checked_sub(30.hours()).unwrap().timestamp();
+                state.success.insert("nas".into(), old);
+                state.told.clear();
+            });
+        world.pass(47 * 60);
+        assert_eq!(world.fake.notices.take().len(), 2);
+        let outlook = world.scheduler.outlooks.lock().unwrap()["home"].clone();
+        assert_eq!(outlook.overdue, ["nas"]);
+        world.fake.battery.set(false);
+        assert_eq!(world.pass(1), 1);
+        world.pass(1);
+        assert_eq!(world.fake.notices.take().len(), 0);
+        let outlook = world.scheduler.outlooks.lock().unwrap()["home"].clone();
+        assert_eq!(outlook.overdue, [""; 0]);
     }
 
     #[test]

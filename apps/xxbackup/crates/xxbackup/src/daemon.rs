@@ -58,6 +58,9 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
         DaemonCommand::Add { name } => Some(Call::PutRepository(repository(name, options)?)),
         DaemonCommand::Remove { name } => Some(Call::RemoveRepository { name: name.clone() }),
         DaemonCommand::Cancel { job } => Some(Call::Cancel { job: *job }),
+        DaemonCommand::Notify { channel } => Some(Call::TestChannel {
+            name: channel.clone(),
+        }),
         _ => None,
     };
     let mut client = connect(system)?;
@@ -182,7 +185,10 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
             }
             return follow(client, job.map(|job| BTreeSet::from([job])), options);
         }
-        DaemonCommand::Add { .. } | DaemonCommand::Remove { .. } | DaemonCommand::Cancel { .. } => {
+        DaemonCommand::Notify { .. }
+        | DaemonCommand::Add { .. }
+        | DaemonCommand::Remove { .. }
+        | DaemonCommand::Cancel { .. } => {
             unreachable!("answered above")
         }
     }
@@ -272,6 +278,9 @@ fn about(status: &PlanStatus) -> String {
             clean(&destination.repository),
             clean(&last)
         ));
+        if status.overdue.contains(&destination.repository) {
+            text.push_str(", which is too old");
+        }
     }
     text
 }
@@ -357,6 +366,9 @@ fn follow(
                 eprintln!("job {job}: {}", clean(message));
             }
             Push::Log { job, .. } if concerns(&only, *job) => output::json(&push)?,
+            Push::Overdue { message, .. } if only.is_none() && !options.json => {
+                eprintln!("{}", clean(message));
+            }
             Push::Stopping if !options.json => eprintln!("The daemon is stopping"),
             _ => {}
         }

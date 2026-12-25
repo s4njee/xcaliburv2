@@ -21,6 +21,7 @@ pub struct Ready {
     pub plan: Plan,
     pub timing: Option<Timing>,
     pub idle: Option<Duration>,
+    pub rpo: Option<Duration>,
     options: BackupOptions,
     policy: Option<Policy>,
 }
@@ -134,12 +135,12 @@ impl Ready {
                 return Err(format!("the destination `{name}` is there twice"));
             }
         }
-        plan.rpo.as_deref().map(duration).transpose()?;
         let seed = (&plan.name, host_name());
         let timing = plan.schedule.as_ref();
         Ok(Self {
             timing: timing.map(|it| Timing::new(it, &seed)).transpose()?,
             idle: plan.conditions.idle.as_deref().map(duration).transpose()?,
+            rpo: plan.rpo.as_deref().map(duration).transpose()?,
             options: options(&plan)?,
             policy: plan.retention.as_ref().map(policy).transpose()?,
             plan,

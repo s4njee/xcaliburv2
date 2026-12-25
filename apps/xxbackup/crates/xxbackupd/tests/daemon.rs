@@ -615,3 +615,70 @@ fn plans_with_mistakes() {
     }
     assert_eq!(plans(&mut client), Plans::default());
 }
+
+/// The events that a webhook gets.
+fn webhook() -> (String, std::sync::mpsc::Receiver<Value>) {
+    use std::io::{BufRead, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let (sender, events) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut length) = (String::new(), 0);
+            while line != "\r\n" {
+                line.clear();
+                input.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            input.read_exact(&mut body).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            let _ = sender.send(serde_json::from_slice(&body).unwrap());
+        }
+    });
+    (url, events)
+}
+
+#[test]
+fn people_hear_of_backups_and_of_their_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, events) = webhook();
+    let event = || {
+        let event = events.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(event["plan"], "home");
+        event["event"].as_str().unwrap().to_owned()
+    };
+    fs::create_dir(dir.path().join("config")).unwrap();
+    let on = "[\"start\", \"success\", \"overdue\"]";
+    let text =
+        format!("[[channel]]\nname = \"it\"\nkind = \"webhook\"\nurl = \"{url}\"\non = {on}");
+    fs::write(dir.path().join("config/notify.toml"), text).unwrap();
+
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    plan(dir.path(), &mut client, |plan| plan.rpo = Some("1d".into()));
+    let name = "home".into();
+    client.call::<Value>(Call::RunPlan { name }).unwrap();
+    let mut both = [event(), event()];
+    both.sort();
+    assert_eq!(both, ["start", "success"]);
+    let name = "other".into();
+    let test = Call::TestChannel { name };
+    assert_eq!(refused(client.call::<Value>(test)), FailureKind::NotFound);
+    assert!(daemon.stop().success());
+
+    // Two days pass without a daemon.
+    let file = dir.path().join("state/plans.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let old = jiff::Timestamp::now() - Duration::from_secs(2 * 86_400);
+    state["home"]["success"]["local"] = old.to_string().into();
+    fs::write(&file, state.to_string()).unwrap();
+    let daemon = Daemon::start(dir.path());
+    assert_eq!(event(), "overdue");
+    assert_eq!(plans(&mut daemon.client()).plans[0].overdue, ["local"]);
+}

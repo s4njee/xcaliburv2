@@ -5,6 +5,7 @@
 
 use crate::config::{Config, Result, access, failure};
 use crate::log::{Level as Severity, log};
+use crate::notify::{Notice, Notifier};
 use crate::plan::Ready;
 use crate::store::Store;
 use crate::systemd::Awake;
@@ -191,10 +192,11 @@ struct Shared {
     /// A job ended.
     ended: Condvar,
     store: Arc<Store>,
+    notifier: Notifier,
 }
 
 impl Jobs {
-    pub fn new(store: Arc<Store>, most: usize) -> Result<Self> {
+    pub fn new(store: Arc<Store>, notifier: Notifier, most: usize) -> Result<Self> {
         let mut ended = store
             .history(None, None, ENDED)
             .map_err(|error| failure(FailureKind::Other, error))?;
@@ -220,6 +222,7 @@ impl Jobs {
             }),
             ended: Condvar::new(),
             store,
+            notifier,
         })))
     }
 
@@ -365,6 +368,9 @@ impl Jobs {
                 }
             }
             let job = entry.job.clone();
+            if job.state == State::Running {
+                self.tell(&job);
+            }
             inner.push(&Push::Job(Box::new(job)));
             if inner.awake.is_none() && inner.running() > 0 {
                 inner.awake = Some(Awake::new());
@@ -372,9 +378,30 @@ impl Jobs {
         }
     }
 
+    fn tell(&self, job: &Job) {
+        if let Some(notice) = Notice::of(job) {
+            self.0.notifier.tell(&notice);
+        }
+    }
+
+    /// People hear of it, and clients show it.
+    pub fn overdue(&self, notice: &Notice) {
+        log(
+            Severity::Warning,
+            format!("{}. {}", notice.title, notice.text),
+        );
+        self.0.notifier.tell(notice);
+        self.lock().push(&Push::Overdue {
+            plan: notice.plan.clone(),
+            repository: notice.repository.clone(),
+            message: notice.text.clone(),
+        });
+    }
+
     /// Remember how a job ended.
     fn record(&self, job: &Job, full: bool, stopped: bool) {
         self.0.store.ended(job);
+        self.tell(job);
         if job.kind == "backup" {
             self.0.store.backed_up(job, full, stopped);
         }

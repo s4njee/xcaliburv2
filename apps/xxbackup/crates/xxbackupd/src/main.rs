@@ -6,6 +6,7 @@ mod config;
 mod edit;
 mod jobs;
 mod log;
+mod notify;
 mod peer;
 mod plan;
 mod schedule;
@@ -18,6 +19,7 @@ use clap::Parser;
 use config::Config;
 use jobs::Jobs;
 use log::{Level, log};
+use notify::Notifier;
 use scheduler::{Outlooks, Scheduler};
 use server::{PROGRAM, Server};
 use std::fs::{self, DirBuilder, Permissions};
@@ -144,7 +146,13 @@ fn run(options: Options) -> io::Result<ExitCode> {
     let settings = config.settings().map_err(failed)?;
     let store = Store::open(state, settings.history_days, &x_time::now())?;
     let store = Arc::new(store);
-    let jobs = Jobs::new(Arc::clone(&store), settings.concurrent_jobs).map_err(failed)?;
+    let notifier = Notifier::new(config.clone(), system);
+    let jobs = Jobs::new(
+        Arc::clone(&store),
+        notifier.clone(),
+        settings.concurrent_jobs,
+    )
+    .map_err(failed)?;
     let outlooks = Outlooks::default();
     let (wake, woken) = mpsc::channel();
     let server = Arc::new(Server {
@@ -152,14 +160,15 @@ fn run(options: Options) -> io::Result<ExitCode> {
         jobs: jobs.clone(),
         store: Arc::clone(&store),
         outlooks: Arc::clone(&outlooks),
+        notifier: notifier.clone(),
         wake,
         system,
         since: jiff::Timestamp::now().to_string(),
     });
     thread::spawn(move || server::listen(&listener, &server));
     let scheduler = Scheduler::new(store, outlooks);
-    let queue = jobs.clone();
-    thread::spawn(move || scheduler.run(config, queue, &woken));
+    let (queue, teller) = (jobs.clone(), notifier.clone());
+    thread::spawn(move || scheduler.run(config, queue, &teller, &woken));
     log(
         Level::Info,
         format!("{PROGRAM} listens on {}", socket.display()),
@@ -188,6 +197,7 @@ fn run(options: Options) -> io::Result<ExitCode> {
     let _ = fs::remove_file(&socket);
     // The clients are still being told how their jobs ended.
     thread::sleep(Duration::from_millis(200));
+    notifier.finish(Duration::from_secs(10));
     if !done {
         log(Level::Warning, "stopped while jobs were running");
         return Ok(ExitCode::FAILURE);

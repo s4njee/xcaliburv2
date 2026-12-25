@@ -257,6 +257,9 @@ pub struct PlanStatus {
     /// By repository, when the last good backup started, in RFC 3339.
     #[serde(default)]
     pub last_success: std::collections::BTreeMap<String, String>,
+    /// Repositories whose last good backup is too old.
+    #[serde(default)]
+    pub overdue: Vec<String>,
 }
 
 /// The answer to `Call::PreviewPlan`: the next times in RFC 3339.

@@ -998,6 +998,25 @@ _arguments "${_arguments_options[@]}" : \
 ':plan:_default' \
 && ret=0
 ;;
+(notify)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':channel:_default' \
+&& ret=0
+;;
 (jobs)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -1180,6 +1199,7 @@ _xxbackup__subcmd__daemon_commands() {
 'backup:Start a backup that goes on without this command' \
 'plans:List the plans, when they run next and when their backups last succeeded' \
 'run:Run a plan now, whatever its schedule and conditions' \
+'notify:Send a test message to a channel of notify.toml' \
 'jobs:List the jobs that wait or run and the last that ended' \
 'history:List jobs that ended, the newest first' \
 'watch:Show what jobs do. With JOB until that one ends' \
@@ -1211,6 +1231,11 @@ _xxbackup__subcmd__daemon__subcmd__history_commands() {
 _xxbackup__subcmd__daemon__subcmd__jobs_commands() {
     local commands; commands=()
     _describe -t commands 'xxbackup daemon jobs commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__notify_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__notify_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon notify commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__daemon__subcmd__plans_commands] )) ||
 _xxbackup__subcmd__daemon__subcmd__plans_commands() {

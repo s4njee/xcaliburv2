@@ -59,6 +59,10 @@ pub enum Call {
     },
     /// Check a plan without saving it. Answered with [`Preview`].
     PreviewPlan(Box<Plan>),
+    /// Send a test message to a channel of `notify.toml`, and wait until it is there.
+    TestChannel {
+        name: String,
+    },
     /// Start a job. `request` is what `xb_core::job::Request` reads, with the
     /// name of a repository as its `repo`. Answered with the [`Job`].
     Start {
@@ -138,6 +142,12 @@ pub enum Push {
     Question {
         job: u64,
         question: Value,
+    },
+    /// The last good backup is older than the plan allows.
+    Overdue {
+        plan: String,
+        repository: String,
+        message: String,
     },
     /// The daemon ends. Its jobs go on from their checkpoints next time.
     Stopping,

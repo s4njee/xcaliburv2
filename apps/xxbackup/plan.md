@@ -2001,6 +2001,15 @@ ntfy, Healthchecks.io-style start/success/fail pings; per-plan rules (on failure
 digest).
 **Done when:** each channel has an integration test against a local stub.
 
+**Status report · 2026-12-25 · Implemented**
+
+- [`notify.rs`](crates/xxbackupd/src/notify.rs) reads `notify.toml` ([docs/daemon.md](docs/daemon.md)). Channels
+  choose plans and events, or get one message a day. `xxbackup daemon notify CHANNEL` sends a test.
+- Tests run the real `curl` against HTTP and SMTP stubs on this computer. An address goes to curl on
+  its standard input, and errors do not repeat it.
+- **Open:** nothing was sent to the real services, and TLS, a login at a mail server and desktop messages
+  were not tried. The form for Teams follows Microsoft's examples for webhooks.
+
 **DMN-6 — Metrics and logs** · M4 · S · DMN-1
 Prometheus endpoint (last success time, duration, bytes, dedup, errors per plan), OTLP traces,
 JSON logs to journald with structured fields; Grafana dashboard JSON in `docs/`.
@@ -2015,6 +2024,12 @@ JSON logs to journald with structured fields; Grafana dashboard JSON in `docs/`.
 Each plan has an RPO; the daemon (and console) alert when the last successful snapshot is older,
 regardless of whether a job ran.
 **Done when:** stopping the scheduler for longer than the RPO raises an alert.
+
+**Status report · 2026-12-25 · Implemented for the daemon; the console comes with its own epic**
+
+- The scheduler compares each destination with the `rpo` of its plan every ten seconds, whether or not a job
+  ran, tells people once a day while it is too old, and shows it in `xxbackup daemon plans`. Before the first
+  good backup the time counts from when the daemon first saw the plan.
 
 ### Epic GUI — Desktop app
 
@@ -2347,3 +2362,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | SEC-5: roles are printed, not installed. The S3 policies deny every PutObject that could replace an object. |
 | 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
+| 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |

@@ -364,6 +364,11 @@ pub enum DaemonCommand {
         #[arg(long)]
         follow: bool,
     },
+    /// Send a test message to a channel of notify.toml
+    Notify {
+        #[arg(value_name = "CHANNEL")]
+        channel: String,
+    },
     /// List the jobs that wait or run and the last that ended
     Jobs,
     /// List jobs that ended, the newest first

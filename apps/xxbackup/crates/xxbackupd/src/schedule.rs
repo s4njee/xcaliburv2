@@ -38,7 +38,7 @@ pub fn duration(text: &str) -> Result<Duration, String> {
     }
 }
 
-fn clock(text: &str) -> Result<Time, String> {
+pub fn clock(text: &str) -> Result<Time, String> {
     Time::strptime("%H:%M", text.trim())
         .map_err(|_| format!("`{text}` is not a time of day such as 02:00"))
 }

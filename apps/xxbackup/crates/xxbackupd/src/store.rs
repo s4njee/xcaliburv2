@@ -15,6 +15,8 @@ use xb_proto::{Job, State};
 pub struct PlanState {
     /// What the next run counts from.
     pub last: Timestamp,
+    /// When the daemon first saw the plan.
+    pub seen: Timestamp,
     /// Repositories whose scheduled backup has not come to its end.
     #[serde(default)]
     pub unfinished: BTreeSet<String>,
@@ -24,6 +26,9 @@ pub struct PlanState {
     /// By repository, when all files were last read.
     #[serde(default)]
     pub full: BTreeMap<String, Timestamp>,
+    /// By repository, when people were last told that the backup is too old.
+    #[serde(default)]
+    pub told: BTreeMap<String, Timestamp>,
 }
 
 pub struct Store {
@@ -75,9 +80,11 @@ impl Store {
         let mut plans = self.plans.lock().unwrap();
         let state = plans.entry(plan.to_owned()).or_insert_with(|| PlanState {
             last: now,
+            seen: now,
             unfinished: BTreeSet::new(),
             success: BTreeMap::new(),
             full: BTreeMap::new(),
+            told: BTreeMap::new(),
         });
         change(state);
         self.save(&plans);
@@ -116,6 +123,16 @@ impl Store {
             }
         }
         Ok(jobs)
+    }
+
+    /// Jobs that ended after this time, the oldest first.
+    pub fn since(&self, start: Timestamp) -> Vec<Job> {
+        let mut jobs = self.read().unwrap_or_default();
+        jobs.retain(|job| {
+            let ended = job.finished.as_ref().and_then(|time| time.parse().ok());
+            ended.is_some_and(|time: Timestamp| time > start)
+        });
+        jobs
     }
 
     fn clean(&self, days: u32, now: &Zoned) -> io::Result<()> {
@@ -187,6 +204,7 @@ impl Store {
             }
             if good {
                 state.success.insert(job.repository.clone(), started);
+                state.told.remove(&job.repository);
                 if full || !state.full.contains_key(&job.repository) {
                     state.full.insert(job.repository.clone(), started);
                 }

@@ -80,6 +80,48 @@ history-days = 365     # how long `xxbackup daemon history` goes back
 
 The daemon reads `daemon.toml` when it starts.
 
+## Messages
+
+`notify.toml` says who hears how backups went. Send a test with `xxbackup daemon notify phone`.
+
+```toml
+[[channel]]
+name = "phone"
+kind = "ntfy"
+url = "https://ntfy.sh/my-secret-topic"
+
+[[channel]]
+name = "mail"
+kind = "email"
+url = "smtps://mail.example.org"        # smtp:// must offer STARTTLS
+from = "backup@example.org"
+to = ["me@example.org"]
+user = "backup"
+password-file = "/home/me/.config/xxbackup/mail.password"
+digest = "08:00"                        # one message each day in the place of many
+
+[[channel]]
+name = "watchdog"
+kind = "ping"                           # as Healthchecks.io: /start, /fail or the address itself
+url-file = "/home/me/.config/xxbackup/ping.url"
+plans = ["home"]                        # all plans unless given
+
+[[channel]]
+name = "screen"
+kind = "desktop"                        # only the daemon of a user
+on = ["success", "warning", "failure", "overdue"]
+```
+
+- The kinds are `desktop`, `email`, `ntfy`, `ping`, `slack`, `teams`, `discord` and `webhook`, which gets the
+  event as JSON.
+- `on` chooses the events: `start`, `success`, `warning` (some files failed), `failure` and `overdue`. It is
+  the last three unless given.
+- `overdue` comes when the last good backup is older than the `rpo` of the plan, whether or not anything ran, and
+  again each day until there is one.
+- An address can be a secret. Keep the file to yourself with `chmod 600`, or use `url-file`.
+- `curl` sends all but `desktop`, which needs `notify-send` on Linux. A message that cannot be sent is tried
+  three more times within four minutes. Only jobs of plans send messages.
+
 ## Passwords
 
 The daemon asks nobody for a password. It reads it from the file or the command that `daemon add` got, or

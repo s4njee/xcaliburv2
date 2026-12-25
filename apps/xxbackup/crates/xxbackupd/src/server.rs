@@ -3,6 +3,7 @@
 use crate::config::{Config, Result, failure};
 use crate::jobs::{Jobs, Subscriber};
 use crate::log::{Level, log};
+use crate::notify::Notifier;
 use crate::peer::{Peer, Right};
 use crate::plan::Ready;
 use crate::scheduler::Outlooks;
@@ -32,6 +33,7 @@ pub struct Server {
     pub jobs: Jobs,
     pub store: Arc<Store>,
     pub outlooks: Outlooks,
+    pub notifier: Notifier,
     /// Tells the scheduler that plans changed.
     pub wake: Sender<()>,
     pub system: bool,
@@ -227,6 +229,7 @@ impl Connection<'_> {
             | Call::RemovePlan { .. }
             | Call::RunPlan { .. }
             | Call::PreviewPlan(_)
+            | Call::TestChannel { .. }
             | Call::Start { .. }
             | Call::Cancel { .. }
             | Call::Answer { .. } => Right::Manage,
@@ -264,6 +267,7 @@ impl Connection<'_> {
                 Ok(Value::Null)
             }
             Call::RunPlan { name } => value(&self.server.run(&name)?),
+            Call::TestChannel { name } => self.server.notifier.test(&name).map(|()| Value::Null),
             Call::PreviewPlan(plan) => value(&preview(*plan)?),
             Call::History {
                 plan,
@@ -334,6 +338,7 @@ impl Server {
             PlanStatus {
                 next: outlook.next.map(|time| time.timestamp().to_string()),
                 waiting: outlook.waiting,
+                overdue: outlook.overdue,
                 last_success: success
                     .into_iter()
                     .map(|(name, time)| (name, time.to_string()))

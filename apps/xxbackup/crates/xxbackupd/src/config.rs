@@ -1,6 +1,7 @@
 //! The settings on disk. They are read again each time, so an editor or a
 //! configuration management tool can change them too.
 
+use crate::notify::Channels;
 use crate::plan::Ready;
 use crate::store::write;
 use nix::fcntl::{Flock, FlockArg};
@@ -93,6 +94,20 @@ impl Config {
             )));
         }
         Ok(settings)
+    }
+
+    /// Who hears how backups went.
+    pub fn channels(&self, system: bool) -> Result<Channels> {
+        let path = self.root.join("notify.toml");
+        let channels: Channels = match fs::read_to_string(&path) {
+            Ok(text) => parse(&path, &text)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Channels::default(),
+            Err(error) => return Err(other(&path, error)),
+        };
+        channels
+            .check(system)
+            .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
+        Ok(channels)
     }
 
     fn file(&self, kind: Kind, name: &str) -> Result<PathBuf> {
@@ -492,5 +507,7 @@ repository = "nas"
         Ready::new(plan).unwrap();
         let settings: Settings = toml::from_str(examples[1]).unwrap();
         assert_eq!(settings, Settings::default());
+        let channels: Channels = toml::from_str(examples[2]).unwrap();
+        channels.check(false).unwrap();
     }
 }
