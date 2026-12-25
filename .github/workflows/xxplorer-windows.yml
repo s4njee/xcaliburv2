@@ -71,3 +71,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored
+          Get-Disk | Out-Host
+          Get-Volume | Out-Host
+          Get-DiskImage $image | Out-Host
+          exit 1
