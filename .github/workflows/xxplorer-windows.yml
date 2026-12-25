@@ -106,6 +106,7 @@ jobs:
             'assign letter=V') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+          $env:XXPLORER_TEST_EJECT_IMAGE = $image
           cargo test --locked -p xx-sys --test windows_eject -- --ignored
       - name: Network
         if: success() || failure()
@@ -124,7 +125,44 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
-          cargo test --locked -p xx-sys --test windows_share -- --ignored
+          cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
+          $failed += $LASTEXITCODE
+          # A Linux server beside this machine: Windows never uses a saved password for its own shares.
+          $password = [guid]::NewGuid().ToString()
+          echo "::add-mask::$password"
+          $env:WSL_UTF8 = 1
+          $d = 'Ubuntu-24.04'
+          foreach ($try in 1..5) {
+            wsl --install $d --no-launch | Out-Host
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep 20
+          }
+          if ($LASTEXITCODE -ne 0) {
+            echo "::warning::No Linux to be had, so remembered passwords were not tested"
+            exit $failed
+          }
+          $script = @'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q >/dev/null
+          apt-get install -qy --no-install-recommends samba >/dev/null
+          useradd -M xxshare
+          printf '%s\n%s\n' "$XXPASS" "$XXPASS" | smbpasswd -a -s xxshare
+          mkdir -p /srv/xx; chown xxshare /srv/xx
+          printf '[global]\nserver role = standalone server\n[xxprivate]\npath = /srv/xx\nvalid users = xxshare\nread only = no\n' > /etc/samba/smb.conf
+          testparm -s 2>&1 | tail -8
+          '@
+          $env:XXPASS = $password
+          $env:WSLENV = 'XXPASS'
+          ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+          wsl -d $d -u root -- bash ./setup.sh | Out-Host
+          Remove-Item setup.sh
+          # Linux stops when nothing of it runs.
+          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+          wsl -d $d -u root -- bash -c 'systemctl restart smbd; sleep 3' | Out-Host
+          $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+          $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
+          cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
           $failed += $LASTEXITCODE
           exit $failed
       - name: App

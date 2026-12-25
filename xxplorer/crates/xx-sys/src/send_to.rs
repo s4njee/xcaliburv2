@@ -38,17 +38,28 @@ pub enum Target {
     Bluetooth,
     /// A new message in the default email app, with the files attached.
     Email,
+    /// An item of Windows' own Send to folder.
+    #[cfg(windows)]
+    Own(Own),
 }
+
+#[cfg(windows)]
+pub use xx_winapi::send_to::{Goes, Item as Own, items as own, send};
 
 impl Target {
     pub fn label(&self) -> String {
         match self {
             Target::Drive { label, .. } => label.clone(),
             Target::OtherPane => "Other pane".into(),
+            #[cfg(windows)]
+            Target::DesktopLink { .. } => "Desktop (create shortcut)".into(),
+            #[cfg(unix)]
             Target::DesktopLink { .. } => "Desktop (create link)".into(),
             Target::Device(d) => d.name.clone(),
             Target::Bluetooth => "Bluetooth device…".into(),
             Target::Email => "Email…".into(),
+            #[cfg(windows)]
+            Target::Own(item) => item.name.clone(),
         }
     }
 }
@@ -69,6 +80,9 @@ pub struct Situation<'a> {
     pub bluetooth: bool,
     /// Whether `xdg-email` is installed, on Linux (the Mac has its share sheet).
     pub email: bool,
+    /// What Windows' own Send to folder has.
+    #[cfg(windows)]
+    pub own: &'a [Own],
     /// Whether every selected item is a file (devices, Bluetooth and email take no folders).
     pub only_files: bool,
 }
@@ -110,6 +124,8 @@ pub fn targets(s: &Situation) -> Vec<Target> {
             out.push(Target::Email);
         }
     }
+    #[cfg(windows)]
+    out.extend(s.own.iter().cloned().map(Target::Own));
     out
 }
 

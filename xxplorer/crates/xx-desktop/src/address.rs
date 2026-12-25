@@ -7,6 +7,7 @@
 //! - `xdg:NAME` names a well-known folder, optionally followed by `/more/path`: the XDG user
 //!   directories from `user-dirs.dirs` (`xdg:downloads`) and the base directories
 //!   (`xdg:config`, `xdg:data`, …).
+//! - On Windows `shell:NAME` is the folder Explorer opens for it.
 //!
 //! A real file or folder of the same name wins over a command word, so a folder called `code`
 //! still opens; `xdg:` is checked first because no one names a folder that.
@@ -111,6 +112,13 @@ pub fn resolve_xdg(
         return Some(Err(name.to_string()));
     };
     Some(Ok(if more.is_empty() { dir } else { dir.join(more) }))
+}
+
+/// The folder of a name Explorer knows, such as `shell:startup`; none if `typed` isn't one.
+#[cfg(windows)]
+pub fn resolve_shell(typed: &str) -> Option<std::io::Result<PathBuf>> {
+    let named = (typed.get(..6)).is_some_and(|head| head.eq_ignore_ascii_case("shell:"));
+    named.then(|| xx_winapi::shell_item::named_folder(typed))
 }
 
 /// Tab completion of an `xdg:` name: `xdg:dow` becomes `xdg:downloads/`; several matches

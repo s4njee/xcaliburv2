@@ -35,7 +35,7 @@ pub enum TemplateOrigin {
     BuiltIn,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Seed {
     Empty,
     Data(Vec<u8>),
@@ -48,7 +48,7 @@ enum Seed {
     Explorer,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NewTemplate {
     label: String,
     origin: TemplateOrigin,
@@ -212,21 +212,25 @@ impl Dir {
         &self,
         template: &NewTemplate,
     ) -> Result<CreatedTemplate, CopyError> {
-        validate_new_name(&template.suggested_name).map_err(invalid_name)?;
+        self.create_from_template_as(template, &template.suggested_name)
+    }
+
+    /// [`create_from_template`](Self::create_from_template) with a name of the user's.
+    pub fn create_from_template_as(
+        &self,
+        template: &NewTemplate,
+        preferred: &OsStr,
+    ) -> Result<CreatedTemplate, CopyError> {
+        validate_new_name(preferred).map_err(invalid_name)?;
         let source = seed_source(&template.seed)?;
         let (stage_name, stage) = self.new_template_stage()?;
         let item = OsStr::new(TEMPLATE_ITEM);
         let result = match source {
-            Some((parent, name, expected)) => self.copy_template(
-                &stage,
-                item,
-                &parent,
-                &name,
-                expected,
-                &template.suggested_name,
-            ),
+            Some((parent, name, expected)) => {
+                self.copy_template(&stage, item, &parent, &name, expected, preferred)
+            }
             None => self
-                .write_inline_template(&stage, item, template)
+                .write_inline_template(&stage, item, template, preferred)
                 .map(|name| (name, Vec::new(), None))
                 .map_err(CopyError::from),
         };
@@ -289,13 +293,14 @@ impl Dir {
         stage: &Dir,
         item: &OsStr,
         template: &NewTemplate,
+        preferred: &OsStr,
     ) -> io::Result<OsString> {
         let mut writer = stage.0.create_staged_file(item)?;
         if let Seed::Data(bytes) = &template.seed {
             writer.write_all(bytes)?;
         }
         let stamp = writer.finish()?.stamp();
-        let result = next_name(&template.suggested_name, |name| {
+        let result = next_name(preferred, |name| {
             self.publish_from(stage, item, stamp, name)
         });
         if result.is_err() {

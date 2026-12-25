@@ -110,7 +110,13 @@ fn fixed() -> Vec<(
             "New folder with selection",
             &["folder-with-selection"],
         ),
-        (MAC, Items, "make-alias", "Make alias", &["make-alias"]),
+        (
+            MAC || cfg!(windows),
+            Items,
+            "make-alias",
+            crate::shell::alias::MAKE,
+            &["make-alias"],
+        ),
         (
             UNIX,
             Items,
