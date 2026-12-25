@@ -86,3 +86,17 @@ Take a file out of all snapshots and delete its data now.
 xxbackup rewrite \-\-exclude /home/me/keys.txt \-\-forget
 xxbackup prune \-\-max\-unused 0% \-\-grace 0s
 .fi
+.PP
+Back up a PostgreSQL server with its settings, and put one database into another server.
+.PP
+.nf
+xxbackup backup /etc/postgresql \-\-app postgres
+xxbackup dump latest /xxbackup\-apps/postgres/shop.dump | pg_restore \-\-create \-d postgres
+.fi
+.PP
+Somebody has the password who should not. Take a new one and a new key, also for old backups.
+.PP
+.nf
+xxbackup key rotate \-\-rewrite \-\-remove\-others \-\-new\-password\-file new
+xxbackup prune
+.fi

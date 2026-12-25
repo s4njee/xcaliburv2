@@ -5,12 +5,34 @@
   "description": "A TOML file in plans/ of the settings. The name of the file is the name of the plan. docs/daemon.md describes it, and `xxbackup plan validate` also finds mistakes that this schema cannot express.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["sources", "destination"],
+  "required": ["destination"],
+  "anyOf": [{"required": ["sources"]}, {"required": ["app"]}],
   "properties": {
     "name": {"type": "string", "description": "Ignored. The name of the file counts."},
     "description": {"type": "string"},
     "enabled": {"type": "boolean", "default": true, "description": "Without it the plan runs only when somebody asks."},
-    "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/path"}},
+    "sources": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+    "app": {
+      "type": "array",
+      "description": "Databases and containers to back up with the sources.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "kind": {"enum": ["postgres", "postgresql", "mysql", "mariadb", "sqlite", "container"]},
+          "name": {"type": "string", "minLength": 1, "description": "Its directory in the snapshot."},
+          "databases": {"$ref": "#/$defs/texts", "description": "All that the server has unless given."},
+          "files": {"type": "array", "items": {"$ref": "#/$defs/path"}, "description": "The database files of SQLite."},
+          "container": {"type": "string", "minLength": 1},
+          "engine": {"enum": ["docker", "podman"], "default": "docker"},
+          "host": {"type": "string"},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "user": {"type": "string"},
+          "config": {"type": "string", "description": "An option file of MySQL with the password."}
+        }
+      }
+    },
     "one-file-system": {"type": "boolean", "default": false},
     "fs-snapshot": {"enum": ["auto", "btrfs", "zfs", "lvm"], "description": "Read from a snapshot of the file system."},
     "tags": {"$ref": "#/$defs/texts"},

@@ -255,7 +255,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__backup)
-            opts="-e -x -n -q -v -h --files-from --files-from-raw --stdin --stdin-from-command --stdin-filename --sign --exclude --iexclude --exclude-file --exclude-caches --exclude-if-present --exclude-larger-than --exclude-preset --one-file-system --numeric-ids --fs-snapshot --run-before --run-after --run-on-error --hook-timeout --read-special --standalone --host --tag --description --parent --group-by --time --files-cache --threads --dry-run --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
+            opts="-e -x -n -q -v -h --files-from --files-from-raw --stdin --stdin-from-command --stdin-filename --app --sign --exclude --iexclude --exclude-file --exclude-caches --exclude-if-present --exclude-larger-than --exclude-preset --one-file-system --numeric-ids --fs-snapshot --run-before --run-after --run-on-error --hook-timeout --read-special --standalone --host --tag --description --parent --group-by --time --files-cache --threads --dry-run --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -292,6 +292,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --stdin-filename)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --app)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

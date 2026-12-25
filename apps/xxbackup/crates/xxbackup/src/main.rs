@@ -312,7 +312,7 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
         name: args.stdin_filename.into(),
         command: job_paths(std::mem::take(&mut sources)),
     });
-    if sources.is_empty() && input.is_none() {
+    if sources.is_empty() && input.is_none() && args.app.is_empty() {
         return Err(Error::invalid_request("There is nothing to back up"));
     }
     let request = Request::Backup {
@@ -341,6 +341,7 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             files_cache: Some(args.files_cache),
             threads: args.threads,
             input,
+            apps: args.app,
             fs_snapshot: args.fs_snapshot,
             hooks: Hooks {
                 before: args.run_before,

@@ -91,6 +91,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--files-from=[Also back up the paths in FILE, one per line (- for standard input)]:FILE:_files' \
 '*--files-from-raw=[The same with a NUL byte after each path]:FILE:_files' \
 '--stdin-filename=[The name of that file in the snapshot]:NAME:_files' \
+'(--stdin --stdin-from-command)*--app=[Also back up a database or the volumes of a container, with KIND postgres, mysql, sqlite or container and options such as db=NAME, file=PATH, container=NAME, host=HOST and user=NAME]:KIND[,OPTION=VALUE...]:_default' \
 '--sign=[Sign the snapshot with the key in FILE, which \`key signing\` makes \[environment\: XXB_SIGNING_KEY\]]:FILE:_files' \
 '*-e+[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
 '*--exclude=[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \

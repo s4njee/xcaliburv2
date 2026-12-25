@@ -173,11 +173,11 @@ impl Request {
         let repo = match self {
             Self::Backup {
                 sources, options, ..
-            } if options.input.is_some() != sources.is_empty()
+            } if options.apps.is_empty() && options.input.is_some() != sources.is_empty()
                 || sources.iter().any(JobPath::is_empty) =>
             {
                 return Err(Error::invalid_request(
-                    "backup needs nonempty source paths or one input",
+                    "backup needs nonempty source paths, applications or one input",
                 ));
             }
             Self::Restore {

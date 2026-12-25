@@ -22,8 +22,12 @@ pub struct Plan {
     /// Without it the plan runs only when somebody asks.
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub enabled: bool,
-    /// Paths from the root.
+    /// Paths from the root. A plan can do without if it has an `app`.
+    #[serde(default)]
     pub sources: Vec<String>,
+    /// Databases and containers to back up with them.
+    #[serde(rename = "app", default, skip_serializing_if = "is_default")]
+    pub apps: Vec<App>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub one_file_system: bool,
     /// `auto`, `btrfs`, `zfs` or `lvm`: read from a snapshot of the file system.
@@ -62,6 +66,20 @@ pub struct Plan {
     pub destinations: Vec<Destination>,
 }
 
+impl Plan {
+    /// Its sources and applications in one line.
+    pub fn what(&self) -> String {
+        let apps = self.apps.iter().map(|app| app.kind.as_str());
+        let all: Vec<_> = self
+            .sources
+            .iter()
+            .map(String::as_str)
+            .chain(apps)
+            .collect();
+        all.join(" ")
+    }
+}
+
 impl Default for Plan {
     fn default() -> Self {
         Self {
@@ -69,6 +87,7 @@ impl Default for Plan {
             description: String::new(),
             enabled: true,
             sources: Vec::new(),
+            apps: Vec::new(),
             one_file_system: false,
             fs_snapshot: None,
             tags: Vec::new(),
@@ -85,6 +104,37 @@ impl Default for Plan {
             destinations: Vec::new(),
         }
     }
+}
+
+/// The options of `xxbackup backup --app`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct App {
+    /// `postgres`, `mysql`, `sqlite` or `container`.
+    pub kind: String,
+    /// Its directory in the snapshot.
+    #[serde(skip_serializing_if = "is_default")]
+    pub name: Option<String>,
+    /// All that the server has unless given.
+    #[serde(skip_serializing_if = "is_default")]
+    pub databases: Vec<String>,
+    /// The database files of SQLite.
+    #[serde(skip_serializing_if = "is_default")]
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub container: Option<String>,
+    /// `docker` or `podman`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub engine: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub user: Option<String>,
+    /// An option file of MySQL with the password.
+    #[serde(skip_serializing_if = "is_default")]
+    pub config: Option<String>,
 }
 
 /// The options of `xxbackup backup` with these names.

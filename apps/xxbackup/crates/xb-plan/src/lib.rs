@@ -8,6 +8,7 @@ use schedule::{Timing, duration};
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::time::Duration;
+use xb_core::apps::App;
 use xb_core::drill::DrillOptions;
 use xb_core::engine::{BackupOptions, host_name};
 use xb_core::files_cache::Mode;
@@ -119,6 +120,36 @@ fn policy(retention: &Retention) -> Result<Policy> {
     Ok(policy)
 }
 
+fn apps(plan: &Plan) -> Result<Vec<App>> {
+    let mut names = Vec::new();
+    let mut apps = Vec::new();
+    for (index, app) in plan.apps.iter().enumerate() {
+        let setting = |name: &str| format!("app.{index}.{name}");
+        let kind = at(&setting("kind"), Some(app.kind.as_str()), str::parse)?;
+        let app = App {
+            name: app.name.clone(),
+            databases: app.databases.clone(),
+            files: app.files.iter().map(JobPath::from).collect(),
+            container: app.container.clone(),
+            engine: app.engine.clone(),
+            host: app.host.clone(),
+            port: app.port,
+            user: app.user.clone(),
+            config: app.config.clone(),
+            ..App::new(kind.expect("there is a kind"))
+        };
+        app.check()
+            .map_err(|(name, message)| Mistake::new(setting(name), message))?;
+        if names.contains(&app.name().to_owned()) {
+            let message = format!("another one is called {}, too", app.name());
+            return Err(Mistake::new(setting("name"), message));
+        }
+        names.push(app.name().to_owned());
+        apps.push(app);
+    }
+    Ok(apps)
+}
+
 fn options(plan: &Plan) -> Result<BackupOptions> {
     let exclude = &plan.exclude;
     let larger_than = at(
@@ -167,6 +198,7 @@ fn options(plan: &Plan) -> Result<BackupOptions> {
             on_error: hooks.on_error.clone(),
             timeout: timeout.map(|time| time.as_secs().max(1)),
         },
+        apps: apps(plan)?,
         sign: at("sign", plan.sign.as_deref(), absolute)?,
         ..BackupOptions::default()
     })
@@ -249,7 +281,7 @@ impl Ready {
     }
 
     pub fn check(plan: Plan) -> Result<Self> {
-        if plan.sources.is_empty() {
+        if plan.sources.is_empty() && plan.apps.is_empty() {
             return Err(Mistake::new("sources", "a plan needs at least one source"));
         }
         for (index, source) in plan.sources.iter().enumerate() {
@@ -477,6 +509,38 @@ mod tests {
             request["options"],
             serde_json::json!({"full": false, "bytes": 2u64 << 30, "timeout": 300})
         );
+    }
+
+    #[test]
+    fn applications() {
+        let mut plan = home();
+        plan.sources.clear();
+        let app = xb_proto::App {
+            kind: "postgres".into(),
+            container: Some("db".into()),
+            databases: vec!["shop".into()],
+            ..xb_proto::App::default()
+        };
+        plan.apps = vec![app.clone()];
+        let ready = Ready::new(plan.clone()).unwrap();
+        let backup = serde_json::to_value(ready.backup("nas", false)).unwrap();
+        assert_eq!(
+            backup["options"]["apps"],
+            serde_json::json!([{"kind": "postgres", "databases": ["shop"], "container": "db"}])
+        );
+        assert!(serde_json::from_value::<Request>(backup).is_ok());
+        type Change = fn(&mut Plan);
+        let changes: [(Change, &str); 4] = [
+            (|it| it.apps[0].kind = "x".into(), "app.0.kind"),
+            (|it| it.apps[0].files = vec!["/x".into()], "app.0.files"),
+            (|it| it.apps[0].name = Some("/".into()), "app.0.name"),
+            (|it| it.apps.push(it.apps[0].clone()), "app.1.name"),
+        ];
+        for (change, setting) in changes {
+            let mut plan = plan.clone();
+            change(&mut plan);
+            assert_eq!(Ready::check(plan).unwrap_err().at, setting);
+        }
     }
 
     #[test]

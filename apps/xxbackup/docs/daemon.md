@@ -48,6 +48,11 @@ idle = "10m"
 before = "/usr/local/bin/pause-sync"
 timeout = "5m"
 
+[[app]]                         # see docs/apps.md
+kind = "postgres"               # or mysql, sqlite, container
+container = "db"
+databases = ["shop"]            # without it all
+
 [retention]                     # without it all snapshots stay
 last = 24
 daily = 14

@@ -579,7 +579,7 @@ impl MainWindow {
                     .font_family(p.mono)
                     .text_size(px(11.5))
                     .text_color(p.text_secondary)
-                    .child(plan.sources.join(" "))
+                    .child(plan.what())
                     .into_any_element(),
                 text(protect::schedule(status), p.text_muted),
                 text(to.join(", "), p.text_muted),

@@ -1,6 +1,7 @@
 //! Runs requests: opens the repository, takes the lock, calls the right
 //! operation and reports to the job. The CLI and the daemon both use it.
 
+use crate::apps::{self, App};
 use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
 use crate::dedup::{DedupIndex, MemoryIndex};
@@ -79,6 +80,9 @@ pub struct BackupOptions {
     /// Back up this instead of files. There are no sources then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
+    /// Databases and containers to back up with the files.
+    #[serde(skip_serializing_if = "is_default")]
+    pub apps: Vec<App>,
     /// Read files from a snapshot of their file system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fs_snapshot: Option<Provider>,
@@ -766,6 +770,21 @@ fn run_backup(
             })
             .collect::<Result<Vec<_>>>()?,
     };
+    let trees = {
+        let disks: Vec<_> = sources.iter().map(|source| source.disk.as_path()).collect();
+        apps::check(&options.apps, &disks)?
+    };
+    if options.input.is_some() && !options.apps.is_empty() {
+        return Err(Error::invalid_request(
+            "a backup is of one input or of applications",
+        ));
+    }
+    let volumes = |app: &App| app.kind == apps::Kind::Container;
+    if options.standalone && options.apps.iter().any(volumes) {
+        return Err(Error::invalid_request(
+            "a standalone snapshot cannot have the volumes of a container",
+        ));
+    }
     let time = snapshot_time(options.time.as_deref())?;
     let cache_mode = match options.files_cache.as_deref() {
         None => Some(CacheMode::default()),
@@ -794,6 +813,7 @@ fn run_backup(
         paths: sources
             .iter()
             .map(|source| source.disk.clone().into())
+            .chain(trees.iter().map(|tree| Path::new("/").join(tree).into()))
             .collect(),
         tags: options.tags.clone(),
         description: options.description.clone(),
@@ -869,7 +889,7 @@ fn run_backup(
     let report = if let Some(input) = &options.input {
         let (stream, _guard) = input.open()?;
         backup::backup_stream(&repo, &spec, stream, &mut index, ctx, &mut || lease.check())
-    } else {
+    } else if options.apps.is_empty() {
         backup::backup(
             &repo,
             &spec,
@@ -879,6 +899,40 @@ fn run_backup(
             ctx,
             &mut || lease.check(),
         )
+    } else {
+        let asked: &[App] = if dry_run {
+            ctx.report(Event::Warning(Warning {
+                path: None,
+                message: "a dry run asks no databases and stops no containers, \
+                          so they are missing in the numbers"
+                    .into(),
+            }))?;
+            &[]
+        } else {
+            &options.apps
+        };
+        let plan = apps::plan(asked, trees, &|| ctx.cancelled());
+        plan.and_then(|plan| {
+            let report = backup::backup_with(
+                &repo,
+                &spec,
+                &InterimScanner,
+                files.as_ref(),
+                plan.trees,
+                plan.pieces,
+                &mut index,
+                ctx,
+                &mut || lease.check(),
+            );
+            for message in plan.notes.take() {
+                ctx.incomplete();
+                let _ = ctx.report(Event::Warning(Warning {
+                    path: None,
+                    message,
+                }));
+            }
+            report
+        })
     };
     for message in frozen.remove() {
         // Then the backup's own result still counts.

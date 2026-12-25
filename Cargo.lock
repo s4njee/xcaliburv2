@@ -16399,6 +16399,7 @@ dependencies = [
  "jiff 0.2.46",
  "regex",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "tar",

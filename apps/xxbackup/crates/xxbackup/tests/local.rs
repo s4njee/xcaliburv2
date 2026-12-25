@@ -2054,3 +2054,206 @@ fn a_drill_restores_compares_and_cleans_up() {
         assert!(empty());
     }
 }
+
+#[test]
+fn a_database_that_is_written_to_comes_back_whole() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let file = place.path("app.db");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+         CREATE TABLE t(a INTEGER PRIMARY KEY, b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO t SELECT i, randomblob(1000) FROM n;",
+    )
+    .unwrap();
+    // These two rows belong together, and the last ones are only in the log.
+    db.execute_batch("CREATE TABLE pair(a, b); INSERT INTO pair VALUES (0, 0);")
+        .unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let stop = stop.clone();
+        move || {
+            let mut i = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                i += 1;
+                db.execute_batch(&format!(
+                    "BEGIN; UPDATE pair SET a = {i}; UPDATE t SET b = randomblob(1000) \
+                     WHERE a = {i} % 3000; UPDATE pair SET b = {i}; COMMIT;"
+                ))
+                .unwrap();
+            }
+            i
+        }
+    });
+    let app = format!("sqlite,file={}", file.display());
+    place.run(&["backup", "src", "--app", &app, "-q"], 0);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(writer.join().unwrap() > 0);
+
+    let listed = place.json(&["snapshots", "--json"]);
+    let paths = listed[0]["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths.contains(&"/xxbackup-apps/sqlite".into()));
+    place.run(&["restore", "latest", "-t", "out", "--verify", "-q"], 0);
+    let copy = place
+        .path("out/xxbackup-apps/sqlite")
+        .join(file.strip_prefix("/").unwrap());
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o7777, 0o600);
+    let copy = rusqlite::Connection::open(copy).unwrap();
+    let ask = |sql: &str| -> String {
+        copy.query_row(sql, [], |row| row.get::<_, rusqlite::types::Value>(0))
+            .map(|value| format!("{value:?}"))
+            .unwrap()
+    };
+    assert_eq!(ask("PRAGMA integrity_check"), "Text(\"ok\")");
+    assert_eq!(ask("SELECT count(*) FROM t"), "Integer(3000)");
+    assert_eq!(ask("SELECT a = b FROM pair"), "Integer(1)");
+    // The files are there, too.
+    assert!(
+        place
+            .path("out")
+            .join(place.path("src").strip_prefix("/").unwrap())
+            .exists()
+    );
+
+    // Without a database there is no snapshot, and none is made in its place.
+    let args = ["backup", "src", "--app", "sqlite,file=/no/such.db", "-q"];
+    place.run(&args, 1);
+    fs::write(place.path("text.db"), "not a database at all").unwrap();
+    let app = format!("sqlite,file={}", place.path("text.db").display());
+    place.run(&["backup", "--app", &app, "-q"], 1);
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    place.run(&["check", "--read-data", "-q"], 0);
+}
+
+/// The stand-in writes down what it is asked to do.
+#[test]
+fn a_container_goes_on_whatever_happens() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    fs::create_dir_all(place.path("bin")).unwrap();
+    fs::create_dir_all(place.path("vol/data/deep")).unwrap();
+    fs::create_dir_all(place.path("vol/logs")).unwrap();
+    fs::write(place.path("vol/data/deep/file"), "content").unwrap();
+    fs::hard_link(
+        place.path("vol/data/deep/file"),
+        place.path("vol/data/link"),
+    )
+    .unwrap();
+    fs::write(place.path("vol/logs/log"), "a line").unwrap();
+    let engine = place.path("bin/docker");
+    let script = r#"#!/bin/sh
+here=$(dirname "$0")/..
+echo "$1" >> "$here/calls"
+case "$*" in
+*Mounts*) echo '[{"Type":"volume","Destination":"/srv/data"},{"Type":"bind","Destination":"/host"},{"Type":"volume","Destination":"/logs"}]' ;;
+*Running*) echo "true false" ;;
+pause*) [ ! -e "$here/no-pause" ] ;;
+unpause*) ;;
+cp*) [ ! -e "$here/broken" ] || { echo "no space" >&2; exit 3; }
+    [ ! -e "$here/slow" ] || { : > "$here/copying"; sleep 300; }
+    COPYFILE_DISABLE=1 tar -C "$here/vol" -cf - "$(basename "${2#*:}")" ;;
+esac
+"#;
+    fs::write(&engine, script).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        place.path("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let backup = || {
+        let mut command = place.cli();
+        command.env("PATH", &path).args([
+            "backup",
+            "src",
+            "--app",
+            "container,container=web",
+            "-q",
+        ]);
+        command
+    };
+    let calls = || {
+        let calls = fs::read_to_string(place.path("calls")).unwrap();
+        fs::remove_file(place.path("calls")).unwrap();
+        calls
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let out = backup().output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        calls(),
+        ["inspect", "inspect", "pause", "cp", "cp", "unpause"]
+    );
+    place.run(&["restore", "latest", "-t", "out", "--verify", "-q"], 0);
+    let top = place.path("out/xxbackup-apps/web");
+    let first = fs::metadata(top.join("srv/data/deep/file")).unwrap();
+    assert_eq!(
+        fs::read(top.join("srv/data/deep/file")).unwrap(),
+        b"content"
+    );
+    let link = fs::metadata(top.join("srv/data/link")).unwrap();
+    assert_eq!(first.ino(), link.ino());
+    assert_eq!(fs::read(top.join("logs/log")).unwrap(), b"a line");
+    place.run(&["check", "--read-data", "-q"], 0);
+
+    fs::write(place.path("broken"), "").unwrap();
+    let out = backup().output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(error.contains("no space"), "{error}");
+    assert_eq!(calls().last().unwrap(), "unpause");
+    fs::remove_file(place.path("broken")).unwrap();
+
+    fs::write(place.path("no-pause"), "").unwrap();
+    assert_eq!(backup().status().unwrap().code(), Some(1));
+    assert!(!calls().contains(&"cp".to_owned()));
+    fs::remove_file(place.path("no-pause")).unwrap();
+
+    fs::write(place.path("slow"), "").unwrap();
+    let mut child = backup().spawn().unwrap();
+    let started = std::time::Instant::now();
+    while !place.path("copying").exists() {
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let id = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &id])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(started.elapsed().as_secs() < 60);
+    assert_eq!(calls().last().unwrap(), "unpause");
+
+    // A dry run stops nothing.
+    let mut dry = backup();
+    assert!(dry.arg("-n").status().unwrap().success());
+    assert!(!place.path("calls").exists());
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

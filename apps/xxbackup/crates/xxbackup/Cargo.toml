@@ -27,6 +27,7 @@ xb-fuse = { workspace = true, optional = true }
 xc-core.workspace = true
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
 blake3.workspace = true
 regex.workspace = true
 x-docs.workspace = true

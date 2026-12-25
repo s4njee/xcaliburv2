@@ -1,10 +1,12 @@
 //! One command tree for the parser, help, man pages and completions.
 
 use clap::{
-    Args, Command, Subcommand, ValueEnum, ValueHint, arg, builder::OsStringValueParser,
+    Args, Command, Subcommand, ValueEnum, ValueHint, arg,
+    builder::{OsStringValueParser, TypedValueParser},
     value_parser,
 };
-use std::{ffi::OsString, path::PathBuf, time::Duration};
+use std::{ffi::OsString, io, path::PathBuf, time::Duration};
+use xb_core::apps::App;
 use xb_core::check::Subset;
 use xb_core::fs_snapshot::Provider;
 use xb_core::prune::MaxUnused;
@@ -92,7 +94,7 @@ pub enum ObjectLock {
 #[derive(Args)]
 pub struct Backup {
     /// Files and directories to back up, or a command with --stdin-from-command
-    #[arg(value_name = "PATH", required_unless_present_any = ["files_from", "files_from_raw", "stdin"], value_hint = ValueHint::AnyPath)]
+    #[arg(value_name = "PATH", required_unless_present_any = ["files_from", "files_from_raw", "stdin", "app"], value_hint = ValueHint::AnyPath)]
     pub paths: Vec<PathBuf>,
     /// Also back up the paths in FILE, one per line (- for standard input)
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
@@ -109,6 +111,10 @@ pub struct Backup {
     /// The name of that file in the snapshot
     #[arg(long, value_name = "NAME", default_value = "stdin")]
     pub stdin_filename: PathBuf,
+    /// Also back up a database or the volumes of a container, with KIND postgres, mysql, sqlite
+    /// or container and options such as db=NAME, file=PATH, container=NAME, host=HOST and user=NAME
+    #[arg(long, value_name = "KIND[,OPTION=VALUE...]", value_parser = app(), conflicts_with_all = ["stdin", "stdin_from_command"])]
+    pub app: Vec<App>,
     /// Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub sign: Option<PathBuf>,
@@ -1012,6 +1018,10 @@ fn days(text: &str) -> Result<u32, String> {
         .and_then(|digits| digits.parse().ok())
         .filter(|days| (1..=36_500).contains(days))
         .ok_or_else(|| "this is not a number of days such as 30d".into())
+}
+
+fn app() -> impl TypedValueParser<Value = App> {
+    OsStringValueParser::new().try_map(|text| App::parse(&text).map_err(io::Error::other))
 }
 
 fn size(text: &str) -> Result<u64, String> {

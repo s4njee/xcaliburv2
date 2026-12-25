@@ -3,6 +3,7 @@
 use xb_format as _;
 pub use xb_store::serve::{ServeOptions, serve};
 
+pub mod apps;
 mod attributes;
 pub mod backup;
 pub mod browse;

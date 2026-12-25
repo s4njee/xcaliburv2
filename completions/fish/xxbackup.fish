@@ -97,6 +97,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand init" -s h -l help -d 
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l files-from -d 'Also back up the paths in FILE, one per line (- for standard input)' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l files-from-raw -d 'The same with a NUL byte after each path' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l stdin-filename -d 'The name of that file in the snapshot' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l app -d 'Also back up a database or the volumes of a container, with KIND postgres, mysql, sqlite or container and options such as db=NAME, file=PATH, container=NAME, host=HOST and user=NAME' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l sign -d 'Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -s e -l exclude -d 'Leave out what matches PATTERN (gitignore syntax, or re:REGEX)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand backup" -l iexclude -d 'The same without regard to case' -r

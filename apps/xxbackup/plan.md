@@ -1383,6 +1383,21 @@ Built-in recipes: PostgreSQL (`pg_basebackup` or `pg_dump -Fc` per DB), MySQL/Ma
 **Done when:** each recipe has an e2e test restoring into a fresh server and comparing a checksum
 query.
 
+**Status report · 2026-12-25 · Implemented; tested with real servers on macOS with Linux arm64 containers**
+
+- `backup --app KIND[,OPTION=VALUE...]` and `[[app]]` in plans take [recipes](crates/xb-core/src/apps.rs) for
+  `postgres`, `mysql` (also MariaDB), `sqlite` and `container`, together with files. [Usage and restores](docs/apps.md).
+- With `container=` the server's own tools run in its container. Passwords stay in there, or in the files that
+  the tools read anyway.
+- A recipe that fails prevents the snapshot. A paused container goes on after success, failure and cancel.
+- `scripts/test-apps.sh` fills PostgreSQL 17, MySQL 8.4 and MariaDB 11.8, backs them up while they are written to,
+  restores into new servers and compares checksums. The same for the volumes of a container. SQLite is in the
+  normal tests, with a writer running.
+- **Open:** `pg_basebackup` and `mariadb-backup`, which copy whole servers and suit very large ones, are not
+  there. Podman has not run. Dumps are read in full each time, so only what is stored is incremental.
+  SQLite needs room for a copy in the temporary directory. The app shows `[[app]]` and cannot edit it.
+  CI does not run the script.
+
 **BAK-11 — Dry run and estimates** · M2 · S · BAK-2
 `--dry-run` reports files and bytes that would be read, new data estimate, and dedup ratio, writing
 nothing.
@@ -2500,6 +2515,7 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
 | 2026-12-25 | SEC-7: a rotation deletes the wrappers of the old identity, as `key remove` does, and wraps the old identity for the new one. No objects of a new kind, so format v1 stays, with a note in its specification. |
+| 2026-12-25 | BAK-10: recipes store logical dumps, uncompressed so that they deduplicate, below `/xxbackup-apps`. A failed recipe prevents the whole snapshot, because one without its database looks complete. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
 | 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |
 | 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |

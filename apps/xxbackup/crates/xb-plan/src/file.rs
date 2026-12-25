@@ -281,6 +281,25 @@ repository = "cloud"
             description: "all".into(),
             enabled: false,
             sources: list("/home"),
+            apps: vec![
+                xb_proto::App {
+                    kind: "mysql".into(),
+                    name: text("shop"),
+                    databases: list("shop"),
+                    files: Vec::new(),
+                    container: text("db"),
+                    engine: text("podman"),
+                    host: text("localhost"),
+                    port: Some(3306),
+                    user: text("backup"),
+                    config: text("/etc/backup.cnf"),
+                },
+                xb_proto::App {
+                    kind: "sqlite".into(),
+                    files: list("/x.db"),
+                    ..xb_proto::App::default()
+                },
+            ],
             one_file_system: true,
             fs_snapshot: text("btrfs"),
             tags: list("a"),
@@ -384,6 +403,10 @@ repository = "cloud"
         }
         let destination = &schema["properties"]["destination"]["items"];
         pairs.push((destination, &plan["destination"][0]));
+        // No kind of application can have all settings.
+        let mut app = plan["app"][0].clone();
+        app["files"] = plan["app"][1]["files"].clone();
+        pairs.push((&schema["properties"]["app"]["items"], &app));
         for (schema, value) in pairs {
             let mut known = names(schema);
             let mut used: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
