@@ -18,7 +18,8 @@ pub use xc_core::questions::{
 use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
 use crate::restore::RestoreOptions;
-use crate::snapshots::Filter;
+use crate::retention::Policy;
+use crate::snapshots::{Filter, GroupBy};
 use serde::{Deserialize, Serialize};
 
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -65,6 +66,17 @@ pub enum Request {
     Forget {
         repo: JobPath,
         snapshots: Vec<String>,
+    },
+    /// Forget what a policy does not keep.
+    Retain {
+        repo: JobPath,
+        /// Only these snapshots. The policy sees no others.
+        filter: Box<Filter>,
+        group_by: GroupBy,
+        policy: Box<Policy>,
+        /// Then delete what nothing needs any more.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prune: Option<PruneOptions>,
     },
     Prune {
         repo: JobPath,
@@ -131,6 +143,9 @@ impl Request {
             Self::Copy { destination, .. } if destination.is_empty() => {
                 return Err(Error::invalid_request("copy needs a destination"));
             }
+            Self::Retain { policy, .. } if policy.is_empty() => {
+                return Err(Error::invalid_request("the policy would keep nothing"));
+            }
             Self::Forget { snapshots, .. } if snapshots.is_empty() => {
                 return Err(Error::invalid_request("forget needs at least one snapshot"));
             }
@@ -146,6 +161,7 @@ impl Request {
             | Self::Check { repo, .. }
             | Self::Forget { repo, .. }
             | Self::Prune { repo, .. }
+            | Self::Retain { repo, .. }
             | Self::Export { repo, .. }
             | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
@@ -209,6 +225,11 @@ pub enum Event {
     },
     SnapshotCommitted {
         snapshot: String,
+    },
+    /// What a policy did.
+    Forgotten {
+        kept: u64,
+        forgotten: u64,
     },
     Pruned(prune::Report),
     /// What a dry run of a backup found.

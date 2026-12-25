@@ -8,9 +8,11 @@
 
 mod client;
 mod line;
+mod plan;
 
 pub use client::{Client, Error, Result, socket};
 pub use line::{MAX_LINE, read_line, write_line};
+pub use plan::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,13 +45,36 @@ pub enum Call {
     RemoveRepository {
         name: String,
     },
+    /// Answered with [`Plans`].
+    Plans,
+    /// Add a plan, or change the one of this name.
+    PutPlan(Box<Plan>),
+    /// Its snapshots stay.
+    RemovePlan {
+        name: String,
+    },
+    /// Run a plan now, whatever its conditions. Answered with a list of [`Job`].
+    RunPlan {
+        name: String,
+    },
+    /// Check a plan without saving it. Answered with [`Preview`].
+    PreviewPlan(Box<Plan>),
     /// Start a job. `request` is what `xb_core::job::Request` reads, with the
     /// name of a repository as its `repo`. Answered with the [`Job`].
     Start {
         request: Value,
     },
-    /// The jobs that run, and the last that ended, as a list of [`Job`].
+    /// The jobs that wait or run, and the last that ended, as a list of [`Job`].
     Jobs,
+    /// Jobs that ended, the newest first, as a list of [`Job`]. No more than 500.
+    History {
+        #[serde(default)]
+        plan: Option<String>,
+        /// Only jobs with a lower ID, for the next page.
+        #[serde(default)]
+        before: Option<u64>,
+        limit: usize,
+    },
     Cancel {
         job: u64,
     },
@@ -144,6 +169,8 @@ pub struct Status {
     /// RFC 3339.
     pub since: String,
     pub running: usize,
+    #[serde(default)]
+    pub queued: usize,
     pub repositories: usize,
 }
 
@@ -183,12 +210,18 @@ pub fn valid_name(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub id: u64,
-    /// `backup`, `restore`, `check`, `prune` or `import_tar`.
+    /// `backup`, `restore`, `check`, `retain`, `prune` or `import_tar`.
     pub kind: String,
     /// The name of the repository.
     pub repository: String,
+    /// The plan that it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Whether the time had come, and nobody asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
     pub state: State,
-    /// RFC 3339.
+    /// RFC 3339. While it waits, when it was asked for.
     pub started: String,
     #[serde(default)]
     pub finished: Option<String>,
@@ -208,6 +241,8 @@ pub struct Job {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    /// It waits for other jobs.
+    Queued,
     Running,
     Succeeded,
     /// It ended, and some entries failed.
@@ -216,6 +251,12 @@ pub enum State {
     Cancelled,
     #[serde(other)]
     Unknown,
+}
+
+impl State {
+    pub fn is_over(self) -> bool {
+        !matches!(self, Self::Queued | Self::Running)
+    }
 }
 
 /// Counters since the start of the job. Bytes unless the name says otherwise.

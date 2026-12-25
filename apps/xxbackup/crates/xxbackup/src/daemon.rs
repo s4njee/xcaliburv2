@@ -3,11 +3,14 @@
 use crate::cli::{DaemonCommand, Options};
 use crate::output::{self, clean, size};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 use xb_core::job::{Error, ErrorKind, JobPath, Result};
-use xb_proto::{Call, Client, FailureKind, Job, Push, Repository, State, Status};
+use xb_proto::{
+    Call, Client, FailureKind, Job, PlanStatus, Plans, Push, Repository, State, Status,
+};
 
 fn failed(error: xb_proto::Error) -> Error {
     match error {
@@ -68,11 +71,19 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
             if options.json {
                 output::json(&status)?;
             } else {
-                println!("{} since {}", clean(&status.server), clean(&status.since));
-                println!(
-                    "{} repositories, {} jobs running",
-                    status.repositories, status.running
-                );
+                writeln!(
+                    io::stdout(),
+                    "{} since {}",
+                    clean(&status.server),
+                    clean(&status.since)
+                )?;
+                writeln!(
+                    io::stdout(),
+                    "{} repositories, {} jobs running, {} waiting",
+                    status.repositories,
+                    status.running,
+                    status.queued
+                )?;
             }
         }
         DaemonCommand::Repositories => {
@@ -81,19 +92,58 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
                 output::json(&all)?;
             } else {
                 for one in all {
-                    println!("{}  {}", one.name, clean(&one.url));
+                    writeln!(io::stdout(), "{}  {}", one.name, clean(&one.url))?;
+                }
+            }
+        }
+        DaemonCommand::Plans => {
+            let all: Plans = client.call(Call::Plans).map_err(failed)?;
+            if options.json {
+                output::json(&all)?;
+            } else {
+                for plan in &all.plans {
+                    writeln!(io::stdout(), "{}", about(plan))?;
+                }
+                for message in &all.broken {
+                    eprintln!("{}", clean(message));
+                }
+            }
+        }
+        DaemonCommand::Run { plan, follow: wait } => {
+            if *wait {
+                client.call::<Vec<Job>>(Call::Subscribe).map_err(failed)?;
+            }
+            let call = Call::RunPlan { name: plan.clone() };
+            let jobs: Vec<Job> = client.call(call).map_err(failed)?;
+            if *wait {
+                let ids = jobs.iter().map(|job| job.id).collect();
+                return follow(client, Some(ids), options);
+            }
+            if options.json {
+                output::json(&jobs)?;
+            } else {
+                for job in &jobs {
+                    writeln!(
+                        io::stdout(),
+                        "Started job {} to {}",
+                        job.id,
+                        clean(&job.repository)
+                    )?;
                 }
             }
         }
         DaemonCommand::Jobs => {
             let jobs: Vec<Job> = client.call(Call::Jobs).map_err(failed)?;
-            if options.json {
-                output::json(&jobs)?;
-            } else {
-                for job in &jobs {
-                    println!("{}", line(job));
-                }
-            }
+            list(&jobs, options)?;
+        }
+        DaemonCommand::History { plan, limit } => {
+            let call = Call::History {
+                plan: plan.clone(),
+                before: None,
+                limit: usize::from(*limit),
+            };
+            let jobs: Vec<Job> = client.call(call).map_err(failed)?;
+            list(&jobs, options)?;
         }
         DaemonCommand::Backup {
             repository,
@@ -111,12 +161,12 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
             }
             let job: Job = client.call(Call::Start { request }).map_err(failed)?;
             if *wait {
-                return follow(client, Some(job.id), options);
+                return follow(client, Some(BTreeSet::from([job.id])), options);
             }
             if options.json {
                 output::json(&job)?;
             } else {
-                println!("Started job {}", job.id);
+                writeln!(io::stdout(), "Started job {}", job.id)?;
             }
         }
         DaemonCommand::Watch { job } => {
@@ -125,12 +175,12 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
                 let found = jobs.iter().find(|job| job.id == *id).ok_or_else(|| {
                     Error::invalid_request(format!("the daemon knows no job {id}"))
                 })?;
-                if found.state != State::Running {
+                if found.state.is_over() {
                     show(found, options)?;
                     return Ok(code(found.state));
                 }
             }
-            return follow(client, *job, options);
+            return follow(client, job.map(|job| BTreeSet::from([job])), options);
         }
         DaemonCommand::Add { .. } | DaemonCommand::Remove { .. } | DaemonCommand::Cancel { .. } => {
             unreachable!("answered above")
@@ -171,7 +221,7 @@ fn is_address(url: &Path) -> bool {
 
 fn code(state: State) -> ExitCode {
     match state {
-        State::Running | State::Succeeded => ExitCode::SUCCESS,
+        State::Queued | State::Running | State::Succeeded => ExitCode::SUCCESS,
         State::Partial => ExitCode::from(3),
         _ => ExitCode::FAILURE,
     }
@@ -179,12 +229,60 @@ fn code(state: State) -> ExitCode {
 
 fn state(state: State) -> &'static str {
     match state {
+        State::Queued => "waiting",
         State::Running => "running",
         State::Succeeded => "succeeded",
         State::Partial => "ended, some entries failed",
         State::Failed => "failed",
         State::Cancelled => "cancelled",
         State::Unknown => "unknown",
+    }
+}
+
+fn list(jobs: &[Job], options: &Options) -> io::Result<()> {
+    if options.json {
+        return output::json(&jobs);
+    }
+    for job in jobs {
+        writeln!(io::stdout(), "{}", line(job))?;
+    }
+    Ok(())
+}
+
+fn about(status: &PlanStatus) -> String {
+    let plan = &status.plan;
+    let mut text = plan.name.clone();
+    match (&status.next, &status.waiting) {
+        (_, Some(waiting)) => {
+            text.push_str(": waits because ");
+            text.push_str(&clean(waiting));
+        }
+        (Some(next), None) => {
+            text.push_str(": next at ");
+            text.push_str(&clean(&local(next)));
+        }
+        (None, None) if !plan.enabled => text.push_str(": off"),
+        (None, None) => text.push_str(": no schedule"),
+    }
+    for destination in plan.destinations.iter().filter(|it| it.enabled) {
+        let last = status.last_success.get(&destination.repository);
+        let last = last.map_or_else(|| "never".into(), |time| local(time));
+        text.push_str(&format!(
+            "\n  {}: last good backup {}",
+            clean(&destination.repository),
+            clean(&last)
+        ));
+    }
+    text
+}
+
+fn local(time: &str) -> String {
+    match time.parse::<jiff::Timestamp>() {
+        Ok(at) => {
+            let at = at.to_zoned(jiff::tz::TimeZone::system());
+            at.strftime("%Y-%m-%d %H:%M").to_string()
+        }
+        Err(_) => time.to_owned(),
     }
 }
 
@@ -201,6 +299,10 @@ fn line(job: &Job) -> String {
     );
     if job.kind != "backup" {
         text = text.replacen(" to ", " with ", 1);
+    }
+    if let Some(plan) = &job.plan {
+        text.push_str(", plan ");
+        text.push_str(&clean(plan));
     }
     for more in [&job.snapshot, &job.error].into_iter().flatten() {
         text.push_str(", ");
@@ -219,30 +321,48 @@ fn show(job: &Job, options: &Options) -> io::Result<()> {
     }
 }
 
-/// Until this job ends, or the daemon does.
-fn follow(mut client: Client, only: Option<u64>, options: &Options) -> Result<ExitCode> {
-    let concerns = |id| only.is_none_or(|only| only == id);
+/// Until these jobs end, or the daemon does.
+fn follow(
+    mut client: Client,
+    mut only: Option<BTreeSet<u64>>,
+    options: &Options,
+) -> Result<ExitCode> {
+    // The worst end of them.
+    let mut worst = State::Succeeded;
     let mut shown = None;
     loop {
         let push = client.push().map_err(failed)?;
         match &push {
-            Push::Job(job) if concerns(job.id) => {
-                let ended = job.state != State::Running;
+            Push::Job(job) if concerns(&only, job.id) => {
+                let ended = job.state.is_over();
                 let now = (job.id, job.progress.phase.clone());
                 if options.json || ended || shown.as_ref() != Some(&now) {
                     show(job, options)?;
                     shown = Some(now);
                 }
-                if ended && only.is_some() {
-                    return Ok(code(job.state));
+                if ended && let Some(only) = &mut only {
+                    only.remove(&job.id);
+                    if job.state != State::Succeeded && worst != State::Failed {
+                        worst = match job.state {
+                            State::Partial => State::Partial,
+                            _ => State::Failed,
+                        };
+                    }
+                    if only.is_empty() {
+                        return Ok(code(worst));
+                    }
                 }
             }
-            Push::Log { job, message, .. } if concerns(*job) && !options.json => {
+            Push::Log { job, message, .. } if concerns(&only, *job) && !options.json => {
                 eprintln!("job {job}: {}", clean(message));
             }
-            Push::Log { job, .. } if concerns(*job) => output::json(&push)?,
+            Push::Log { job, .. } if concerns(&only, *job) => output::json(&push)?,
             Push::Stopping if !options.json => eprintln!("The daemon is stopping"),
             _ => {}
         }
     }
+}
+
+fn concerns(only: &Option<BTreeSet<u64>>, id: u64) -> bool {
+    only.as_ref().is_none_or(|only| only.contains(&id))
 }

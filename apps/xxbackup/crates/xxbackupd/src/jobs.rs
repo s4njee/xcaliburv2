@@ -1,7 +1,12 @@
-//! The jobs of the daemon and who watches them.
+//! The jobs of the daemon, which of them runs next (DMN-4), and who watches.
+//!
+//! A repository has one job at a time that writes, and a prune has it alone.
+//! Other computers and commands are kept away by the locks in the repository.
 
 use crate::config::{Config, Result, access, failure};
 use crate::log::{Level as Severity, log};
+use crate::plan::Ready;
+use crate::store::Store;
 use crate::systemd::Awake;
 use jiff::Timestamp;
 use serde_json::Value;
@@ -10,12 +15,12 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
-use xb_core::engine;
+use xb_core::engine::{self, Access};
 use xb_core::job::{
     Answer, Event, JobControl, JobHandle, JobPath, JobResult, QuestionId, QuestionKind, Request,
     Status,
 };
-use xb_proto::{FailureKind, Job, Level, Line, Progress, Push, State};
+use xb_proto::{FailureKind, Job, Level, Line, Progress, Push, Repository, State};
 
 /// How many ended jobs are kept.
 const ENDED: usize = 100;
@@ -28,13 +33,83 @@ pub struct Subscriber {
     pub close: Box<dyn Fn() + Send>,
 }
 
-#[derive(Default)]
+/// What a job does to its repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Read,
+    Write,
+    /// Nobody else may even read.
+    Alone,
+}
+
+impl Use {
+    fn of(request: &Request) -> Self {
+        match request {
+            Request::Restore { .. } | Request::Check { .. } => Self::Read,
+            Request::Prune { dry_run: true, .. } => Self::Read,
+            Request::Prune { .. } | Request::Retain { prune: Some(_), .. } => Self::Alone,
+            _ => Self::Write,
+        }
+    }
+
+    fn goes_with(self, other: Self) -> bool {
+        self != Self::Alone && other != Self::Alone && (self == Self::Read || other == Self::Read)
+    }
+}
+
+/// A request with the address of its repository.
+struct Work {
+    name: String,
+    url: String,
+    request: Request,
+    access: Access,
+    /// Reads every file.
+    full: bool,
+    /// Comes after a good end.
+    then: Option<Box<Work>>,
+}
+
+impl Work {
+    fn new(config: &Config, request: Value) -> Result<Self> {
+        let (repository, request) = resolve(config, request)?;
+        request
+            .validate()
+            .map_err(|error| failure(FailureKind::Invalid, error))?;
+        if kind(&request) == "other" {
+            return Err(failure(FailureKind::Invalid, "this request is not a job"));
+        }
+        Ok(Self {
+            access: access(&repository),
+            name: repository.name,
+            url: repository.url,
+            request,
+            full: false,
+            then: None,
+        })
+    }
+}
+
+enum Stage {
+    Queued(Box<Work>),
+    Running(JobControl),
+    Ended,
+}
+
+struct Entry {
+    job: Job,
+    url: String,
+    using: Use,
+    stage: Stage,
+}
+
 struct Inner {
     last: u64,
-    jobs: BTreeMap<u64, (Job, Option<JobControl>)>,
+    jobs: BTreeMap<u64, Entry>,
     subscribers: Vec<Subscriber>,
     awake: Option<Awake>,
     stopping: bool,
+    /// How many may write at the same time.
+    most: usize,
 }
 
 impl Inner {
@@ -54,39 +129,100 @@ impl Inner {
 
     fn running(&self) -> usize {
         let jobs = self.jobs.values();
-        jobs.filter(|(_, control)| control.is_some()).count()
+        jobs.filter(|it| matches!(it.stage, Stage::Running(_)))
+            .count()
     }
 
     fn list(&self) -> Vec<Job> {
-        self.jobs.values().map(|(job, _)| job.clone()).collect()
+        self.jobs.values().map(|it| it.job.clone()).collect()
     }
 
-    fn control(&self, id: u64) -> Result<&JobControl> {
-        match self.jobs.get(&id) {
-            Some((_, Some(control))) => Ok(control),
-            Some(_) => Err(failure(
+    fn entry(&mut self, id: u64) -> Result<&mut Entry> {
+        let entry = self
+            .jobs
+            .get_mut(&id)
+            .ok_or_else(|| failure(FailureKind::NotFound, format!("there is no job {id}")))?;
+        if matches!(entry.stage, Stage::Ended) {
+            return Err(failure(
                 FailureKind::Invalid,
                 format!("job {id} has ended already"),
-            )),
-            None => Err(failure(
-                FailureKind::NotFound,
-                format!("there is no job {id}"),
-            )),
+            ));
         }
+        Ok(entry)
+    }
+
+    /// The job that can start now: what people asked for comes first, then
+    /// what waits longest. A job that waits for its repository keeps later
+    /// ones out of it, or prune would never have its turn.
+    fn next(&self) -> Option<u64> {
+        let mut writing = 0;
+        let mut taken: Vec<(&str, Use)> = Vec::new();
+        let mut queue: Vec<(u64, &Entry)> = Vec::new();
+        for (&id, entry) in &self.jobs {
+            match entry.stage {
+                Stage::Running(_) => {
+                    writing += usize::from(entry.using != Use::Read);
+                    taken.push((&entry.url, entry.using));
+                }
+                Stage::Queued(_) => queue.push((id, entry)),
+                Stage::Ended => {}
+            }
+        }
+        queue.sort_by_key(|(id, entry)| (entry.job.scheduled, *id));
+        for (id, entry) in queue {
+            let free = taken
+                .iter()
+                .all(|(url, using)| *url != entry.url || using.goes_with(entry.using));
+            // Nobody has to wait for backups elsewhere to restore a file.
+            if free && (entry.using == Use::Read || writing < self.most) {
+                return Some(id);
+            }
+            taken.push((&entry.url, entry.using));
+        }
+        None
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Jobs(Arc<Shared>);
 
-#[derive(Default)]
 struct Shared {
     inner: Mutex<Inner>,
     /// A job ended.
     ended: Condvar,
+    store: Arc<Store>,
 }
 
 impl Jobs {
+    pub fn new(store: Arc<Store>, most: usize) -> Result<Self> {
+        let mut ended = store
+            .history(None, None, ENDED)
+            .map_err(|error| failure(FailureKind::Other, error))?;
+        ended.reverse();
+        let entry = |job: Job| {
+            let entry = Entry {
+                url: String::new(),
+                using: Use::Read,
+                stage: Stage::Ended,
+                job,
+            };
+            (entry.job.id, entry)
+        };
+        let jobs: BTreeMap<_, _> = ended.into_iter().map(entry).collect();
+        Ok(Self(Arc::new(Shared {
+            inner: Mutex::new(Inner {
+                last: jobs.keys().last().copied().unwrap_or(0),
+                jobs,
+                subscribers: Vec::new(),
+                awake: None,
+                stopping: false,
+                most,
+            }),
+            ended: Condvar::new(),
+            store,
+        })))
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.inner.lock().unwrap()
     }
@@ -95,8 +231,22 @@ impl Jobs {
         self.lock().list()
     }
 
-    pub fn running(&self) -> usize {
-        self.lock().running()
+    /// How many run, and how many wait.
+    pub fn count(&self) -> (usize, usize) {
+        let inner = self.lock();
+        let queued = inner.jobs.values();
+        let queued = queued.filter(|it| matches!(it.stage, Stage::Queued(_)));
+        (inner.running(), queued.count())
+    }
+
+    /// Whether a scheduled backup of this plan has not ended.
+    pub fn is_busy(&self, plan: &str) -> bool {
+        self.lock().jobs.values().any(|it| {
+            !matches!(it.stage, Stage::Ended)
+                && it.job.scheduled
+                && it.job.kind == "backup"
+                && it.job.plan.as_deref() == Some(plan)
+        })
     }
 
     /// The state now, after which `subscriber` gets every change.
@@ -107,21 +257,44 @@ impl Jobs {
     }
 
     pub fn start(&self, config: &Config, request: Value) -> Result<Job> {
-        let (name, request) = resolve(config, request)?;
-        let access = access(&config.repository(&name)?);
-        let kind = kind(&request).to_owned();
+        self.add(Work::new(config, request)?, None, false)
+    }
+
+    /// Back up one destination of a plan, and then keep what its retention says.
+    pub fn run(
+        &self,
+        config: &Config,
+        plan: &Ready,
+        repository: &str,
+        full: bool,
+        scheduled: bool,
+    ) -> Result<Job> {
+        let work = |request: Request| {
+            let request = serde_json::to_value(request);
+            Work::new(
+                config,
+                request.map_err(|error| failure(FailureKind::Other, error))?,
+            )
+        };
+        let mut backup = work(plan.backup(repository, full))?;
+        backup.full = full;
+        backup.then = plan.retain(repository).map(work).transpose()?.map(Box::new);
+        self.add(backup, Some(plan.plan.name.clone()), scheduled)
+    }
+
+    fn add(&self, work: Work, plan: Option<String>, scheduled: bool) -> Result<Job> {
         let mut inner = self.lock();
         if inner.stopping {
             return Err(failure(FailureKind::Other, "the daemon is stopping"));
         }
-        let handle =
-            engine::start(request, access).map_err(|error| failure(FailureKind::Invalid, error))?;
         inner.last += 1;
         let job = Job {
             id: inner.last,
-            kind,
-            repository: name,
-            state: State::Running,
+            kind: kind(&work.request).to_owned(),
+            repository: work.name.clone(),
+            plan,
+            scheduled,
+            state: State::Queued,
             started: Timestamp::now().to_string(),
             finished: None,
             progress: Progress::default(),
@@ -130,24 +303,107 @@ impl Jobs {
             warnings: 0,
             failed: 0,
         };
+        let plan = job
+            .plan
+            .as_ref()
+            .map(|plan| format!(" for the plan {plan}"));
         log(
             Severity::Info,
-            format!("job {}: {} with {}", job.id, job.kind, job.repository),
+            format!(
+                "job {}: {} with {}{}",
+                job.id,
+                job.kind,
+                job.repository,
+                plan.unwrap_or_default()
+            ),
         );
-        inner
-            .jobs
-            .insert(job.id, (job.clone(), Some(handle.control())));
-        inner.push(&Push::Job(Box::new(job.clone())));
-        if inner.awake.is_none() {
-            inner.awake = Some(Awake::new());
+        let entry = Entry {
+            job: job.clone(),
+            url: work.url.clone(),
+            using: Use::of(&work.request),
+            stage: Stage::Queued(Box::new(work)),
+        };
+        inner.jobs.insert(job.id, entry);
+        self.advance(&mut inner);
+        let job = inner.jobs.get(&job.id).map_or(job, |it| it.job.clone());
+        if job.state == State::Queued {
+            inner.push(&Push::Job(Box::new(job.clone())));
         }
-        let (jobs, following) = (self.clone(), job.clone());
-        thread::spawn(move || jobs.follow(following, handle));
         Ok(job)
     }
 
+    /// Start all that can start.
+    fn advance(&self, inner: &mut Inner) {
+        while !inner.stopping
+            && let Some(id) = inner.next()
+        {
+            let entry = inner.jobs.get_mut(&id).expect("it is in the queue");
+            let Stage::Queued(work) = std::mem::replace(&mut entry.stage, Stage::Ended) else {
+                unreachable!("only jobs in the queue come next");
+            };
+            let Work {
+                request,
+                access,
+                full,
+                then,
+                ..
+            } = *work;
+            entry.job.started = Timestamp::now().to_string();
+            match engine::start(request, access) {
+                Ok(handle) => {
+                    entry.stage = Stage::Running(handle.control());
+                    entry.job.state = State::Running;
+                    let (jobs, job) = (self.clone(), entry.job.clone());
+                    thread::spawn(move || jobs.follow(job, handle, full, then));
+                }
+                Err(error) => {
+                    entry.job.state = State::Failed;
+                    entry.job.error = Some(error.message());
+                    entry.job.finished = Some(Timestamp::now().to_string());
+                    let job = entry.job.clone();
+                    self.record(&job, full, false);
+                }
+            }
+            let job = entry.job.clone();
+            inner.push(&Push::Job(Box::new(job)));
+            if inner.awake.is_none() && inner.running() > 0 {
+                inner.awake = Some(Awake::new());
+            }
+        }
+    }
+
+    /// Remember how a job ended.
+    fn record(&self, job: &Job, full: bool, stopped: bool) {
+        self.0.store.ended(job);
+        if job.kind == "backup" {
+            self.0.store.backed_up(job, full, stopped);
+        }
+    }
+
+    /// End a job that has not started.
+    fn drop_queued(&self, inner: &mut Inner, id: u64, why: Option<&str>) {
+        let Some(entry) = inner.jobs.get_mut(&id) else {
+            return;
+        };
+        entry.stage = Stage::Ended;
+        entry.job.state = State::Cancelled;
+        entry.job.finished = Some(Timestamp::now().to_string());
+        entry.job.error = why.map(str::to_owned);
+        let job = entry.job.clone();
+        log(Severity::Info, format!("job {id}: Cancelled"));
+        self.record(&job, false, why.is_some());
+        inner.push(&Push::Job(Box::new(job)));
+    }
+
     pub fn cancel(&self, id: u64) -> Result<()> {
-        self.lock().control(id)?.cancel();
+        let mut inner = self.lock();
+        if let Stage::Running(control) = &inner.entry(id)?.stage {
+            control.cancel();
+        } else {
+            self.drop_queued(&mut inner, id, None);
+            // It can have kept others waiting.
+            self.advance(&mut inner);
+        }
         Ok(())
     }
 
@@ -155,7 +411,15 @@ impl Jobs {
         // The type has no form for a password, so none can come this way.
         let answer: Answer =
             serde_json::from_value(answer).map_err(|error| failure(FailureKind::Invalid, error))?;
-        let control = self.lock().control(id)?.clone();
+        let control = match &self.lock().entry(id)?.stage {
+            Stage::Running(control) => control.clone(),
+            _ => {
+                return Err(failure(
+                    FailureKind::Invalid,
+                    format!("job {id} has not started"),
+                ));
+            }
+        };
         control
             .answer(QuestionId(question), answer)
             .map_err(|error| failure(FailureKind::Invalid, error))
@@ -166,10 +430,16 @@ impl Jobs {
         let mut inner = self.lock();
         inner.stopping = true;
         inner.push(&Push::Stopping);
-        for (_, control) in inner.jobs.values() {
-            if let Some(control) = control {
-                control.cancel();
+        let mut queued = Vec::new();
+        for (&id, entry) in &inner.jobs {
+            match &entry.stage {
+                Stage::Running(control) => control.cancel(),
+                Stage::Queued(_) => queued.push(id),
+                Stage::Ended => {}
             }
+        }
+        for id in queued {
+            self.drop_queued(&mut inner, id, Some("the daemon stopped before it began"));
         }
     }
 
@@ -186,8 +456,8 @@ impl Jobs {
 
     fn update(&self, job: &Job) {
         let mut inner = self.lock();
-        if let Some((known, _)) = inner.jobs.get_mut(&job.id) {
-            known.clone_from(job);
+        if let Some(entry) = inner.jobs.get_mut(&job.id) {
+            entry.job.clone_from(job);
         }
         inner.push(&Push::Job(Box::new(job.clone())));
     }
@@ -206,7 +476,7 @@ impl Jobs {
         self.lock().push(&push);
     }
 
-    fn follow(&self, mut job: Job, handle: JobHandle) {
+    fn follow(&self, mut job: Job, handle: JobHandle, full: bool, then: Option<Box<Work>>) {
         let mut told = Instant::now();
         // Whether there is news that waits for its time.
         let mut news = false;
@@ -263,22 +533,33 @@ impl Jobs {
             },
             message,
         );
-        self.update(&job);
         let mut inner = self.lock();
-        if let Some((_, control)) = inner.jobs.get_mut(&job.id) {
-            *control = None;
+        // Before anybody hears of it, so that they find it in the history.
+        let stopping = inner.stopping;
+        self.record(&job, full, stopping);
+        if let Some(entry) = inner.jobs.get_mut(&job.id) {
+            entry.job.clone_from(&job);
+            entry.stage = Stage::Ended;
         }
-        let ended = inner.jobs.len() - inner.running();
-        let old: Vec<u64> = inner
+        inner.push(&Push::Job(Box::new(job.clone())));
+        let ended: Vec<u64> = inner
             .jobs
             .iter()
-            .filter(|(_, (_, control))| control.is_none())
+            .filter(|(_, it)| matches!(it.stage, Stage::Ended))
             .map(|(&id, _)| id)
-            .take(ended.saturating_sub(ENDED))
             .collect();
-        for id in old {
-            inner.jobs.remove(&id);
+        for id in &ended[..ended.len().saturating_sub(ENDED)] {
+            inner.jobs.remove(id);
         }
+        self.advance(&mut inner);
+        drop(inner);
+        if matches!(job.state, State::Succeeded | State::Partial)
+            && let Some(then) = then
+        {
+            // Only a stop can refuse it, and the next backup makes up for it.
+            let _ = self.add(*then, job.plan.clone(), job.scheduled);
+        }
+        let mut inner = self.lock();
         let awake = (inner.running() == 0).then(|| inner.awake.take());
         drop(inner);
         self.0.ended.notify_all();
@@ -349,18 +630,20 @@ fn kind(request: &Request) -> &'static str {
         Request::Restore { .. } => "restore",
         Request::Check { .. } => "check",
         Request::Prune { .. } => "prune",
+        Request::Retain { .. } => "retain",
         Request::ImportTar { .. } => "import_tar",
         _ => "other",
     }
 }
 
 /// Put the address of the repository in the place of its name.
-fn resolve(config: &Config, mut request: Value) -> Result<(String, Request)> {
+fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)> {
     let invalid = |message: String| failure(FailureKind::Invalid, message);
     let Some(Value::String(name)) = request.get("repo").cloned() else {
         return Err(invalid("the request names no repository".into()));
     };
-    request["repo"] = config.repository(&name)?.url.into();
+    let repository = config.repository(&name)?;
+    request["repo"] = repository.url.clone().into();
     let request: Request =
         serde_json::from_value(request).map_err(|error| invalid(error.to_string()))?;
     let mut paths: Vec<&JobPath> = Vec::new();
@@ -387,5 +670,116 @@ fn resolve(config: &Config, mut request: Value) -> Result<(String, Request)> {
             "the daemon has no standard input to back up".into(),
         ));
     }
-    Ok((name, request))
+    Ok((repository, request))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inner(most: usize) -> Inner {
+        Inner {
+            last: 0,
+            jobs: BTreeMap::new(),
+            subscribers: Vec::new(),
+            awake: None,
+            stopping: false,
+            most,
+        }
+    }
+
+    fn job(id: u64, scheduled: bool, state: State) -> Job {
+        Job {
+            id,
+            kind: String::new(),
+            repository: String::new(),
+            plan: None,
+            scheduled,
+            state,
+            started: String::new(),
+            finished: None,
+            progress: Progress::default(),
+            snapshot: None,
+            error: None,
+            warnings: 0,
+            failed: 0,
+        }
+    }
+
+    impl Inner {
+        fn queue(&mut self, url: &str, using: Use, scheduled: bool) -> u64 {
+            self.last += 1;
+            let work = Work {
+                name: String::new(),
+                url: url.into(),
+                request: Request::Unlock { repo: url.into() },
+                access: Access::default(),
+                full: false,
+                then: None,
+            };
+            let entry = Entry {
+                job: job(self.last, scheduled, State::Queued),
+                url: url.into(),
+                using,
+                stage: Stage::Queued(Box::new(work)),
+            };
+            self.jobs.insert(self.last, entry);
+            self.last
+        }
+
+        /// Start all that can start.
+        fn begin(&mut self) -> Vec<u64> {
+            let mut begun = Vec::new();
+            while let Some(id) = self.next() {
+                // This one is never cancelled or asked.
+                let request = Request::Unlock { repo: "x".into() };
+                let handle = xb_core::job::start(request, |_, _| Ok(())).unwrap();
+                self.jobs.get_mut(&id).unwrap().stage = Stage::Running(handle.control());
+                begun.push(id);
+            }
+            begun
+        }
+
+        fn end(&mut self, id: u64) {
+            self.jobs.get_mut(&id).unwrap().stage = Stage::Ended;
+        }
+    }
+
+    #[test]
+    fn one_job_writes_and_a_prune_is_alone() {
+        let mut inner = inner(10);
+        let backup = inner.queue("a", Use::Write, true);
+        let second = inner.queue("a", Use::Write, true);
+        let other = inner.queue("b", Use::Write, true);
+        let restore = inner.queue("a", Use::Read, false);
+        assert_eq!(inner.begin(), [restore, backup, other]);
+        let prune = inner.queue("a", Use::Alone, true);
+        inner.end(backup);
+        assert_eq!(inner.begin(), [second]);
+        inner.end(second);
+        // Later jobs must not keep prune from its turn.
+        let check = inner.queue("a", Use::Read, true);
+        assert_eq!(inner.begin(), [0; 0]);
+        inner.end(restore);
+        assert_eq!(inner.begin(), [prune]);
+        let restore = inner.queue("a", Use::Read, false);
+        assert_eq!(inner.begin(), [0; 0]);
+        inner.end(prune);
+        assert_eq!(inner.begin(), [restore, check]);
+    }
+
+    #[test]
+    fn people_come_first_and_restores_wait_for_no_other_repository() {
+        let mut inner = inner(1);
+        let first = inner.queue("a", Use::Write, true);
+        assert_eq!(inner.begin(), [first]);
+        let scheduled = inner.queue("b", Use::Write, true);
+        let asked = inner.queue("c", Use::Write, false);
+        let restore = inner.queue("d", Use::Read, true);
+        assert_eq!(inner.begin(), [restore]);
+        inner.end(first);
+        assert_eq!(inner.begin(), [asked]);
+        inner.end(asked);
+        assert_eq!(inner.begin(), [scheduled]);
+    }
 }

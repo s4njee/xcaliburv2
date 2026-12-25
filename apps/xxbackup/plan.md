@@ -1969,10 +1969,31 @@ drills, RPO. Missed runs catch up after sleep/boot.
 **Done when:** a plan file round-trips through the GUI editor unchanged; catch-up and conditions
 are tested with a fake clock.
 
+**Status report · 2026-12-25 · Implemented; the editor comes with GUI-3**
+
+- A plan is [`xb_proto::Plan`](crates/xb-proto/src/plan.rs), a file in `plans/`; [docs/daemon.md](docs/daemon.md)
+  describes it. When a client saves a plan, only what is different changes in the file, so comments stay.
+- The [scheduler](crates/xxbackupd/src/scheduler.rs) looks at the clock and the files every ten seconds. Its
+  tests set the clock, the battery, the network and the idle time: missed runs, a run that was stopped or cut
+  off, windows, summer time, and a clock that was set back.
+- AC power comes from `/sys` or `pmset`, a metered network from NetworkManager, idle time from logind or
+  `ioreg`. What cannot be found out does not hold up a backup.
+- `Request::Retain` forgets and prunes as one job after each good backup of a plan.
+- **Open:** drills come with RES-8. The conditions were not tried on a laptop with Linux. A failed run waits
+  for the next time in the schedule. Destinations are all backed up directly; copies between repositories are not
+  in the plan yet.
+
 **DMN-4 — Job queue** · M3 · S · DMN-3
 Per-repository serialisation, global concurrency, priorities (manual > scheduled), cancel, history
 with retention.
 **Done when:** two plans to the same repository never run prune concurrently with backup.
+
+**Status report · 2026-12-25 · Implemented**
+
+- One job at a time writes to a repository, and a prune has it alone. Restores and checks may run beside a
+  backup, and do not count for the limit of two writing jobs (`concurrent-jobs`). What people ask for comes first.
+- Jobs that ended are lines in `history.jsonl`, for 365 days unless `history-days` says otherwise.
+- **Open:** a job that a power cut ended is not in the history.
 
 **DMN-5 — Notifications** · M3 · M · DMN-4
 Desktop (freedesktop), email (SMTP via `lettre`), webhooks (JSON, Slack/Teams/Discord formats),
@@ -2325,3 +2346,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | STO-5: the server accepts no ledger from an append-only client. Forgetting needs the maintenance role. |
 | 2026-12-24 | SEC-5: roles are printed, not installed. The S3 policies deny every PutObject that could replace an object. |
 | 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |
+| 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |

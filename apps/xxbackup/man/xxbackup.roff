@@ -7,6 +7,23 @@ Each snapshot is made of tar parts and text files, so that tar, zstd, b3sum and 
 restore it without xxbackup.
 .PP
 Commands marked "not yet implemented" exit with an error. The repository format can still change.
+.SH BACKGROUND SERVICE
+\fBxxbackupd\fR runs backups when nobody is there.
+\fBxxbackup daemon add\fR saves a repository under a name for it. A plan is a file
+\fBplans/\fINAME\fB.toml\fR in \fI~/.config/xxbackup\fR, or in \fI/etc/xxbackup\fR for the
+whole computer. A small one:
+.PP
+.nf
+sources = ["/home/me"]
+[schedule]
+cron = "0 2 * * *"
+[retention]
+daily = 14
+[[destination]]
+repository = "nas"
+.fi
+.PP
+\fBxxbackup daemon plans\fR shows when plans run next, and what is wrong with their files.
 .SH OUTPUT
 With \fB\-\-json\fR, each line on standard output contains one job event.
 The \fBevent\fR field identifies the event and \fBdata\fR holds its payload.

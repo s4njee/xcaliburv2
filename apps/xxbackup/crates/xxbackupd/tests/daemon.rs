@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
-    Call, Client, Error, FailureKind, Job, Line, Push, Repository, State, Status, read_line,
+    Call, Client, Destination, Error, FailureKind, Job, Keep, Line, Plan, Plans, Preview, Push,
+    Repository, Retention, Role, Schedule, State, Status, read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -31,6 +32,8 @@ fn command(root: &Path) -> Command {
         .arg(root.join("config"))
         .arg("--socket")
         .arg(root.join("run/daemon.sock"))
+        .arg("--state")
+        .arg(root.join("state"))
         .env_remove("NOTIFY_SOCKET")
         .env_remove("WATCHDOG_USEC")
         .stdin(Stdio::null());
@@ -125,7 +128,7 @@ fn wait(client: &mut Client, id: u64) -> Job {
     loop {
         if let Push::Job(job) = client.push().unwrap()
             && job.id == id
-            && job.state != State::Running
+            && job.state.is_over()
         {
             return *job;
         }
@@ -398,4 +401,217 @@ fn systemd_hears_that_it_is_ready_alive_and_stopping() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(daemon.stop().success());
     while !next().starts_with("STOPPING=1") {}
+}
+
+/// Two files, and a plan for them that runs when asked.
+fn plan(root: &Path, client: &mut Client, change: impl FnOnce(&mut Plan)) -> PathBuf {
+    let source = root.join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("a"), "one").unwrap();
+    let mut plan = Plan {
+        name: "home".into(),
+        sources: vec![source.to_str().unwrap().into()],
+        destinations: vec![Destination {
+            repository: "local".into(),
+            role: Role::Primary,
+            enabled: true,
+        }],
+        ..Plan::default()
+    };
+    change(&mut plan);
+    client.call::<Value>(Call::PutPlan(Box::new(plan))).unwrap();
+    source
+}
+
+fn plans(client: &mut Client) -> Plans {
+    client.call(Call::Plans).unwrap()
+}
+
+fn history(client: &mut Client, limit: usize) -> Vec<Job> {
+    client
+        .call(Call::History {
+            plan: Some("home".into()),
+            before: None,
+            limit,
+        })
+        .unwrap()
+}
+
+/// Until `count` jobs of the plan ended.
+fn wait_for(client: &mut Client, count: usize) -> Vec<Job> {
+    let started = Instant::now();
+    loop {
+        let jobs = history(client, 500);
+        if jobs.len() >= count {
+            return jobs;
+        }
+        assert!(started.elapsed() < PATIENCE, "{jobs:?}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_plan_backs_up_and_keeps_what_it_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    let source = plan(dir.path(), &mut client, |plan| {
+        plan.exclude.patterns = vec!["*.tmp".into()];
+        plan.retention = Some(Retention {
+            last: Some(Keep::Count(2)),
+            prune: true,
+            ..Retention::default()
+        });
+    });
+    // Another snapshot of the same files, which is no business of the plan.
+    subscribe(&mut client);
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+    for round in 1..=3 {
+        fs::write(source.join("a"), format!("round {round}")).unwrap();
+        let jobs: Vec<Job> = client
+            .call(Call::RunPlan {
+                name: "home".into(),
+            })
+            .unwrap();
+        assert_eq!(jobs[0].plan.as_deref(), Some("home"));
+        assert!(!jobs[0].scheduled);
+        let jobs = wait_for(&mut client, round * 2);
+        assert_eq!(jobs[0].kind, "retain");
+        assert_eq!(jobs[1].kind, "backup");
+        assert!(
+            jobs.iter().all(|job| job.state == State::Succeeded),
+            "{jobs:?}"
+        );
+    }
+    let repo =
+        xb_core::repository::open(&dir.path().join("repo"), None, &mut |_| Ok(None)).unwrap();
+    let mut left = xb_core::snapshots::list(&repo, None).unwrap();
+    left.retain(|snapshot| snapshot.tags == ["plan:home"]);
+    assert_eq!(left.len(), 2);
+    assert_eq!(xb_core::snapshots::list(&repo, None).unwrap().len(), 3);
+    let status = &plans(&mut client).plans[0];
+    assert!(status.last_success.contains_key("local"));
+    assert_eq!(status.next, None);
+
+    // Another daemon knows what this one did.
+    assert!(daemon.stop().success());
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    assert_eq!(history(&mut client, 500).len(), 6);
+    let jobs: Vec<Job> = client.call(Call::Jobs).unwrap();
+    assert_eq!(jobs.len(), 7);
+    let job = backup(&mut client, &source);
+    assert_eq!(job.id, 8);
+}
+
+#[test]
+fn a_run_that_was_due_when_the_daemon_was_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    plan(dir.path(), &mut client, |plan| {
+        plan.schedule = Some(Schedule {
+            every: Some("1d".into()),
+            ..Schedule::default()
+        });
+    });
+    let started = Instant::now();
+    while plans(&mut client).plans[0].next.is_none() {
+        assert!(started.elapsed() < PATIENCE);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(daemon.stop().success());
+    // Two days pass.
+    let file = dir.path().join("state/plans.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let last: jiff::Timestamp = state["home"]["last"].as_str().unwrap().parse().unwrap();
+    let last = last - Duration::from_secs(2 * 86_400);
+    state["home"]["last"] = last.to_string().into();
+    fs::write(&file, state.to_string()).unwrap();
+
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    let jobs = wait_for(&mut client, 1);
+    assert_eq!(jobs[0].state, State::Succeeded);
+    assert!(jobs[0].scheduled);
+    let next = plans(&mut client).plans[0].next.clone().unwrap();
+    assert!(next.parse::<jiff::Timestamp>().unwrap() > jiff::Timestamp::now());
+}
+
+#[test]
+fn two_plans_never_prune_while_the_other_backs_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    subscribe(&mut client);
+    let mut watcher = daemon.client();
+    let retention = Some(Retention {
+        last: Some(Keep::Count(1)),
+        prune: true,
+        ..Retention::default()
+    });
+    for name in ["home", "work"] {
+        plan(dir.path(), &mut watcher, |plan| {
+            plan.name = name.into();
+            plan.retention = retention.clone();
+        });
+    }
+    for _ in 0..5 {
+        for name in ["home", "work"] {
+            let name = name.into();
+            watcher.call::<Vec<Job>>(Call::RunPlan { name }).unwrap();
+        }
+    }
+    let (mut running, mut ended) = (std::collections::BTreeSet::new(), 0);
+    while ended < 20 {
+        let Push::Job(job) = client.push().unwrap() else {
+            continue;
+        };
+        if job.state == State::Running {
+            running.insert(job.id);
+            assert_eq!(running.len(), 1, "{running:?}");
+        } else if job.state.is_over() {
+            assert_eq!(job.state, State::Succeeded, "{job:?}");
+            running.remove(&job.id);
+            ended += 1;
+        }
+    }
+}
+
+#[test]
+fn plans_with_mistakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    plan(dir.path(), &mut client, |_| {});
+    let mut plan = plans(&mut client).plans[0].plan.clone();
+    plan.schedule = Some(Schedule {
+        cron: Some("0 2 * * *".into()),
+        ..Schedule::default()
+    });
+    let call = Call::PreviewPlan(Box::new(plan.clone()));
+    let preview: Preview = client.call(call).unwrap();
+    assert_eq!(preview.next.len(), 5);
+    plan.schedule = Some(Schedule::default());
+    let call = Call::PreviewPlan(Box::new(plan));
+    assert_eq!(refused(client.call::<Preview>(call)), FailureKind::Invalid);
+
+    let name = || "local".to_owned();
+    let remove = Call::RemoveRepository { name: name() };
+    assert_eq!(refused(client.call::<Value>(remove)), FailureKind::Invalid);
+    fs::write(dir.path().join("config/plans/bad.toml"), "sources = 3").unwrap();
+    let all = plans(&mut client);
+    assert_eq!((all.plans.len(), all.broken.len()), (1, 1));
+    let run = Call::RunPlan { name: name() };
+    assert_eq!(refused(client.call::<Value>(run)), FailureKind::NotFound);
+    for name in ["home", "bad"] {
+        let name = name.into();
+        client.call::<Value>(Call::RemovePlan { name }).unwrap();
+    }
+    assert_eq!(plans(&mut client), Plans::default());
 }

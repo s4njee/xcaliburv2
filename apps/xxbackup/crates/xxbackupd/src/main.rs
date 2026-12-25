@@ -1,17 +1,24 @@
 //! The backup service (DMN-1): it runs jobs for clients that connect to its
 //! socket, and goes on when they leave.
 
+mod conditions;
 mod config;
+mod edit;
 mod jobs;
 mod log;
 mod peer;
+mod plan;
+mod schedule;
+mod scheduler;
 mod server;
+mod store;
 mod systemd;
 
 use clap::Parser;
 use config::Config;
 use jobs::Jobs;
 use log::{Level, log};
+use scheduler::{Outlooks, Scheduler};
 use server::{PROGRAM, Server};
 use std::fs::{self, DirBuilder, Permissions};
 use std::io;
@@ -22,6 +29,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+use store::Store;
 use systemd::Notify;
 
 /// How long jobs have to end in order. Commands after a backup count too.
@@ -40,6 +48,9 @@ struct Options {
     /// Where to listen [/run/xxbackup or $XDG_RUNTIME_DIR/xxbackup, daemon.sock]
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,
+    /// Where to remember what ran [/var/lib/xxbackup or ~/.local/state/xxbackup]
+    #[arg(long, value_name = "DIR")]
+    state: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -56,9 +67,20 @@ fn settings(system: bool) -> Option<PathBuf> {
     if system {
         return Some("/etc/xxbackup".into());
     }
+    home("XDG_CONFIG_HOME", ".config")
+}
+
+fn state(system: bool) -> Option<PathBuf> {
+    if system {
+        return Some("/var/lib/xxbackup".into());
+    }
+    home("XDG_STATE_HOME", ".local/state")
+}
+
+fn home(name: &str, usual: &str) -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
-    let base = set("XDG_CONFIG_HOME").map(PathBuf::from);
-    let base = base.or_else(|| Some(Path::new(&set("HOME")?).join(".config")));
+    let base = set(name).map(PathBuf::from);
+    let base = base.or_else(|| Some(Path::new(&set("HOME")?).join(usual)));
     Some(base?.join("xxbackup"))
 }
 
@@ -92,6 +114,10 @@ fn run(options: Options) -> io::Result<ExitCode> {
         .socket
         .or_else(|| xb_proto::socket(system))
         .ok_or_else(|| missing("the socket, HOME is not set"))?;
+    let state = options
+        .state
+        .or_else(|| state(system))
+        .ok_or_else(|| missing("what ran, HOME is not set"))?;
     let folder = socket.parent().ok_or_else(|| missing("the socket"))?;
     prepare(folder, system)?;
     let _lock = config::lock(&socket.with_extension("lock"))?;
@@ -113,14 +139,27 @@ fn run(options: Options) -> io::Result<ExitCode> {
     let mode = if system { 0o666 } else { 0o600 };
     fs::set_permissions(&socket, Permissions::from_mode(mode))?;
 
-    let jobs = Jobs::default();
+    let config = Config::new(config);
+    let failed = |failure: xb_proto::Failure| io::Error::other(failure.message);
+    let settings = config.settings().map_err(failed)?;
+    let store = Store::open(state, settings.history_days, &x_time::now())?;
+    let store = Arc::new(store);
+    let jobs = Jobs::new(Arc::clone(&store), settings.concurrent_jobs).map_err(failed)?;
+    let outlooks = Outlooks::default();
+    let (wake, woken) = mpsc::channel();
     let server = Arc::new(Server {
-        config: Config::new(config),
+        config: config.clone(),
         jobs: jobs.clone(),
+        store: Arc::clone(&store),
+        outlooks: Arc::clone(&outlooks),
+        wake,
         system,
         since: jiff::Timestamp::now().to_string(),
     });
     thread::spawn(move || server::listen(&listener, &server));
+    let scheduler = Scheduler::new(store, outlooks);
+    let queue = jobs.clone();
+    thread::spawn(move || scheduler.run(config, queue, &woken));
     log(
         Level::Info,
         format!("{PROGRAM} listens on {}", socket.display()),
@@ -131,8 +170,10 @@ fn run(options: Options) -> io::Result<ExitCode> {
     let beat = systemd::watchdog().map_or(Duration::from_secs(3600), |time| time / 3);
     while signals.recv_timeout(beat).is_err() {
         // This waits for the lock on the jobs, so it does not come when that hangs.
-        let running = jobs.running();
-        notify.send(&format!("WATCHDOG=1\nSTATUS={running} jobs"));
+        let (running, queued) = jobs.count();
+        notify.send(&format!(
+            "WATCHDOG=1\nSTATUS={running} jobs running, {queued} waiting"
+        ));
     }
 
     notify.send("STOPPING=1\nSTATUS=Ending jobs");

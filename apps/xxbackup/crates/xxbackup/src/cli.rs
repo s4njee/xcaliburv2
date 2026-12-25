@@ -354,8 +354,27 @@ pub enum DaemonCommand {
         #[arg(long)]
         follow: bool,
     },
-    /// List the jobs that run and the last that ended
+    /// List the plans, when they run next and when their backups last succeeded
+    Plans,
+    /// Run a plan now, whatever its schedule and conditions
+    Run {
+        #[arg(value_name = "PLAN")]
+        plan: String,
+        /// Show what the backups do until they end
+        #[arg(long)]
+        follow: bool,
+    },
+    /// List the jobs that wait or run and the last that ended
     Jobs,
+    /// List jobs that ended, the newest first
+    History {
+        /// Only those of this plan
+        #[arg(value_name = "PLAN")]
+        plan: Option<String>,
+        /// No more than this
+        #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=500))]
+        limit: u16,
+    },
     /// Show what jobs do. With JOB until that one ends
     Watch {
         #[arg(value_name = "JOB")]

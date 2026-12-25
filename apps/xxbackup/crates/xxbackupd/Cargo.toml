@@ -10,12 +10,14 @@ publish = false
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
 ctrlc = { workspace = true, features = ["termination"] }
-jiff.workspace = true
+jiff = { workspace = true, features = ["serde"] }
 nix = { workspace = true, features = ["socket", "user", "fs"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 toml = { workspace = true, features = ["std", "serde", "parse", "display"] }
+toml_edit.workspace = true
+x-time.workspace = true
 xb-core.workspace = true
 xb-proto.workspace = true
 

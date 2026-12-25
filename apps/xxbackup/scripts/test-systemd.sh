@@ -115,6 +115,27 @@ xxbackup daemon --system backup disk /data --follow > /tmp/second || fail "the s
 tail -1 /tmp/second
 xxbackup --repo /mnt/backup/repo --password-file /root/password check --read-data -q || fail "the repository is damaged"
 
+echo "A plan runs when its time comes"
+mkdir -p /etc/xxbackup/plans
+cat > /etc/xxbackup/plans/ann.toml <<'PLAN'
+sources = ["/home/ann"]
+[schedule]
+cron = "* * * * *"
+[conditions]
+ac-power = true
+unmetered = true
+[retention]
+last = 1
+prune = true
+[[destination]]
+repository = "disk"
+PLAN
+# shellcheck disable=SC2329 # within runs it
+planned() { xxbackup daemon --system history ann | grep -q "retain with disk: succeeded"; }
+within 150 planned || { xxbackup daemon --system plans; fail "the plan did not run"; }
+xxbackup daemon --system plans
+rm /etc/xxbackup/plans/ann.toml
+
 echo "A service that hangs is started again"
 old=$(systemctl show -P MainPID xxbackupd)
 kill -STOP "$old"

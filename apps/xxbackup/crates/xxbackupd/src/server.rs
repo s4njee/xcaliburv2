@@ -4,18 +4,21 @@ use crate::config::{Config, Result, failure};
 use crate::jobs::{Jobs, Subscriber};
 use crate::log::{Level, log};
 use crate::peer::{Peer, Right};
+use crate::plan::Ready;
+use crate::scheduler::Outlooks;
+use crate::store::Store;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use xb_proto::{
-    Call, Failure, FailureKind, Line, Message, Reply, Status, VERSION, Welcome, read_line,
-    write_line,
+    Call, Failure, FailureKind, Job, Line, Message, Plan, PlanStatus, Plans, Preview, Reply,
+    Status, VERSION, Welcome, read_line, write_line,
 };
 
 /// For each user, so that nobody can keep the others out.
@@ -27,6 +30,10 @@ pub const PROGRAM: &str = concat!("xxbackupd ", env!("CARGO_PKG_VERSION"));
 pub struct Server {
     pub config: Config,
     pub jobs: Jobs,
+    pub store: Arc<Store>,
+    pub outlooks: Outlooks,
+    /// Tells the scheduler that plans changed.
+    pub wake: Sender<()>,
     pub system: bool,
     pub since: String,
 }
@@ -210,10 +217,16 @@ impl Connection<'_> {
             Call::Hello { .. }
             | Call::Status
             | Call::Repositories
+            | Call::Plans
+            | Call::History { .. }
             | Call::Jobs
             | Call::Subscribe => Right::Read,
             Call::PutRepository(_)
             | Call::RemoveRepository { .. }
+            | Call::PutPlan(_)
+            | Call::RemovePlan { .. }
+            | Call::RunPlan { .. }
+            | Call::PreviewPlan(_)
             | Call::Start { .. }
             | Call::Cancel { .. }
             | Call::Answer { .. } => Right::Manage,
@@ -225,13 +238,42 @@ impl Connection<'_> {
         let Server { config, jobs, .. } = self.server;
         match call {
             Call::Hello { .. } => Err(failure(FailureKind::Invalid, "hello comes only once")),
-            Call::Status => value(&Status {
-                server: PROGRAM.into(),
-                system: self.server.system,
-                since: self.server.since.clone(),
-                running: jobs.running(),
-                repositories: config.repositories()?.0.len(),
-            }),
+            Call::Status => {
+                let (running, queued) = jobs.count();
+                value(&Status {
+                    server: PROGRAM.into(),
+                    system: self.server.system,
+                    since: self.server.since.clone(),
+                    running,
+                    queued,
+                    repositories: config.repositories()?.0.len(),
+                })
+            }
+            Call::Plans => self.server.plans(),
+            Call::PutPlan(plan) => {
+                config.put_plan(&plan)?;
+                log(Level::Info, format!("saved the plan {}", plan.name));
+                let _ = self.server.wake.send(());
+                Ok(Value::Null)
+            }
+            Call::RemovePlan { name } => {
+                config.remove_plan(&name)?;
+                self.server.store.remove(&name);
+                log(Level::Info, format!("removed the plan {name}"));
+                let _ = self.server.wake.send(());
+                Ok(Value::Null)
+            }
+            Call::RunPlan { name } => value(&self.server.run(&name)?),
+            Call::PreviewPlan(plan) => value(&preview(*plan)?),
+            Call::History {
+                plan,
+                before,
+                limit,
+            } => {
+                let limit = limit.min(500);
+                let jobs = self.server.store.history(plan.as_deref(), before, limit);
+                value(&jobs.map_err(|error| failure(FailureKind::Other, error))?)
+            }
             Call::Repositories => {
                 let (good, bad) = config.repositories()?;
                 for failure in bad {
@@ -278,4 +320,58 @@ impl Connection<'_> {
             close: Box::new(move || drop(stream.shutdown(Shutdown::Both))),
         }))
     }
+}
+
+impl Server {
+    fn plans(&self) -> Result<Value> {
+        let (plans, broken) = self.config.plans()?;
+        let outlooks = self.outlooks.lock().unwrap().clone();
+        let plans = plans.into_iter().map(|ready| {
+            let name = &ready.plan.name;
+            let outlook = outlooks.get(name).cloned().unwrap_or_default();
+            let state = self.store.get(name);
+            let success = state.map(|it| it.success).unwrap_or_default();
+            PlanStatus {
+                next: outlook.next.map(|time| time.timestamp().to_string()),
+                waiting: outlook.waiting,
+                last_success: success
+                    .into_iter()
+                    .map(|(name, time)| (name, time.to_string()))
+                    .collect(),
+                plan: ready.plan,
+            }
+        });
+        value(&Plans {
+            plans: plans.collect(),
+            broken: broken.into_iter().map(|it| it.message).collect(),
+        })
+    }
+
+    /// All destinations, or none when one of them cannot be used.
+    fn run(&self, name: &str) -> Result<Vec<Job>> {
+        let plan = self.config.plan(name)?;
+        for repository in plan.repositories() {
+            self.config.repository(repository)?;
+        }
+        // So that it is known when the backup ends.
+        self.store.update(name, jiff::Timestamp::now(), |_| {});
+        plan.repositories()
+            .map(|repository| self.jobs.run(&self.config, &plan, repository, false, false))
+            .collect()
+    }
+}
+
+fn preview(plan: Plan) -> Result<Preview> {
+    let ready = Ready::new(plan)?;
+    let mut next = Vec::new();
+    if let Some(timing) = ready.timing {
+        let mut last = x_time::now();
+        while next.len() < 5
+            && let Some(run) = timing.next(&last)
+        {
+            next.push(run.start.timestamp().to_string());
+            last = run.planned;
+        }
+    }
+    Ok(Preview { next })
 }

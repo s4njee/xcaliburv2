@@ -12,11 +12,13 @@ use crate::job::{
     Result, Secret, Warning, is_default,
 };
 use crate::keys::{Identities, Prompts};
+use crate::ledger;
 use crate::lock::{Lease, Mode};
 use crate::password;
 use crate::prune::{self, PruneOptions};
 use crate::repository::{self, Caches, Repository};
 use crate::restore::{self, RestoreOptions};
+use crate::retention;
 use crate::scan::{InterimScanner, ScanOptions};
 use crate::select::{Excludes, Selection};
 use crate::signing;
@@ -222,6 +224,7 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             | Request::Restore { .. }
             | Request::Check { .. }
             | Request::Prune { .. }
+            | Request::Retain { .. }
             | Request::ImportTar { .. }
     ) {
         return Err(Error::invalid_request("this request is not a job"));
@@ -276,6 +279,34 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         } => {
             let repo = access.open_for(&repo, ctx)?;
             run_prune(&access, &repo, dry_run, options, ctx)
+        }
+        Request::Retain {
+            repo,
+            filter,
+            group_by,
+            policy,
+            prune,
+        } => {
+            let repo = access.open_for(&repo, ctx)?;
+            let lease = access.lock(&repo, Mode::Shared, ctx)?;
+            let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+            found.retain(|snapshot| filter.matches(snapshot));
+            let plan = policy.plan(found, group_by, false)?;
+            let gone = retention::gone(&plan)?;
+            ctx.check_cancelled()?;
+            if !gone.is_empty() {
+                ledger::forget(&repo, &gone, lease.timestamp()?)?;
+            }
+            drop(lease);
+            let all: usize = plan.iter().map(|(_, decisions)| decisions.len()).sum();
+            ctx.emit(Event::Forgotten {
+                kept: (all - gone.len()) as u64,
+                forgotten: gone.len() as u64,
+            })?;
+            match prune {
+                Some(options) => run_prune(&access, &repo, false, options, ctx),
+                None => Ok(()),
+            }
         }
         Request::ImportTar { repo, tar, options } => {
             run_import(&access, &repo, &tar.0, &options, ctx)

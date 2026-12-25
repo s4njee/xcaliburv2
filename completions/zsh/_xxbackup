@@ -960,6 +960,44 @@ _arguments "${_arguments_options[@]}" : \
 '*::paths:_files' \
 && ret=0
 ;;
+(plans)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--follow[Show what the backups do until they end]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':plan:_default' \
+&& ret=0
+;;
 (jobs)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -976,6 +1014,26 @@ _arguments "${_arguments_options[@]}" : \
 '*--verbose[Show job phases (-vv also shows individual entries)]' \
 '-h[Print help]' \
 '--help[Print help]' \
+&& ret=0
+;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+'--limit=[No more than this]:N:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::plan -- Only those of this plan:_default' \
 && ret=0
 ;;
 (watch)
@@ -1120,7 +1178,10 @@ _xxbackup__subcmd__daemon_commands() {
 'add:Save the repository of --repo and its password options under NAME' \
 'remove:Forget a repository. Nothing in it changes' \
 'backup:Start a backup that goes on without this command' \
-'jobs:List the jobs that run and the last that ended' \
+'plans:List the plans, when they run next and when their backups last succeeded' \
+'run:Run a plan now, whatever its schedule and conditions' \
+'jobs:List the jobs that wait or run and the last that ended' \
+'history:List jobs that ended, the newest first' \
 'watch:Show what jobs do. With JOB until that one ends' \
 'cancel:Stop a job. A backup goes on from there the next time' \
     )
@@ -1141,10 +1202,20 @@ _xxbackup__subcmd__daemon__subcmd__cancel_commands() {
     local commands; commands=()
     _describe -t commands 'xxbackup daemon cancel commands' commands "$@"
 }
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__history_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__history_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon history commands' commands "$@"
+}
 (( $+functions[_xxbackup__subcmd__daemon__subcmd__jobs_commands] )) ||
 _xxbackup__subcmd__daemon__subcmd__jobs_commands() {
     local commands; commands=()
     _describe -t commands 'xxbackup daemon jobs commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__plans_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__plans_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon plans commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__daemon__subcmd__remove_commands] )) ||
 _xxbackup__subcmd__daemon__subcmd__remove_commands() {
@@ -1155,6 +1226,11 @@ _xxbackup__subcmd__daemon__subcmd__remove_commands() {
 _xxbackup__subcmd__daemon__subcmd__repositories_commands() {
     local commands; commands=()
     _describe -t commands 'xxbackup daemon repositories commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__run_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon run commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__daemon__subcmd__status_commands] )) ||
 _xxbackup__subcmd__daemon__subcmd__status_commands() {

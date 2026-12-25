@@ -28,7 +28,7 @@ use xb_core::keys::{self, Prompts};
 use xb_core::prune::PruneOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
-use xb_core::retention::Policy;
+use xb_core::retention::{self, Policy};
 use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
@@ -777,12 +777,7 @@ fn forget(args: &cli::Forget, options: &Options) -> Result<ExitCode> {
         let one: snapshots::GroupBy = "".parse().expect("this is no group");
         Policy::default().plan(named, one, true)?
     };
-    let gone = plan
-        .iter()
-        .flat_map(|(_, decisions)| decisions)
-        .filter(|decision| !decision.is_kept())
-        .map(|decision| Ok(decision.snapshot.id.parse()?))
-        .collect::<Result<Vec<_>>>()?;
+    let gone = retention::gone(&plan)?;
     if let Some(lease) = lease {
         ledger::forget(&repo, &gone, lease.timestamp()?)?;
     }
