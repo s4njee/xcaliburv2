@@ -112,6 +112,19 @@ impl Cloud {
         self.placeholder(name, b"folder", true, CF_PLACEHOLDER_CREATE_FLAG_NONE)
     }
 
+    /// Make a placeholder an ordinary file or folder.
+    pub fn revert(path: &Path) -> io::Result<()> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0x0002 | 0x0080 | 0x0100)
+            .custom_flags(0x0220_0000)
+            .open(path)?;
+        // SAFETY: a live handle, used without overlapped I/O.
+        check(unsafe {
+            CfRevertPlaceholder(file.as_raw_handle(), CF_REVERT_FLAG_NONE, ptr::null_mut())
+        })
+    }
+
     /// How often Windows asked for a file's contents.
     pub fn downloads(&self) -> usize {
         self.asked.downloads.load(Ordering::SeqCst)

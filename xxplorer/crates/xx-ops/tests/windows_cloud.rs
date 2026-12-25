@@ -227,6 +227,113 @@ fn deletes(f: &Fixture) -> Result {
     Ok(())
 }
 
+/// TEMPORARY: what Windows allows.
+#[test]
+fn experiments() -> Result {
+    let shown = |path: &Path| -> String {
+        let mut said = String::new();
+        let mut left = vec![path.to_owned()];
+        while let Some(at) = left.pop() {
+            use std::os::windows::fs::MetadataExt;
+            match fs::symlink_metadata(&at) {
+                Ok(meta) => {
+                    said += &format!(
+                        " {}={:x}/{:?}",
+                        at.file_name().unwrap().to_string_lossy(),
+                        meta.file_attributes(),
+                        xx_winapi::file_identity::is_cloud_item(&at)
+                    );
+                    if meta.is_dir() {
+                        left.extend(
+                            fs::read_dir(&at)
+                                .into_iter()
+                                .flatten()
+                                .flatten()
+                                .map(|e| e.path()),
+                        );
+                    }
+                }
+                Err(e) => said += &format!(" {e}"),
+            }
+        }
+        said
+    };
+    for shape in [
+        "cloud+plain",
+        "cloud+here",
+        "cloud+away",
+        "plain+plain",
+        "plain+here",
+        "plain+away",
+        "reverted+plain",
+        "reverted+here",
+        "reverted+away",
+    ] {
+        for way in ["rename", "recycle", "explorer", "job"] {
+            let f = fixture()?;
+            let (folder, inside) = shape.split_once('+').unwrap();
+            let path = f.root.join("Test");
+            if folder == "plain" {
+                fs::create_dir(&path)?;
+            } else {
+                f.cloud.folder("Test")?;
+            }
+            let file = path.join("a.txt");
+            if inside == "plain" {
+                fs::write(&file, b"text")?;
+            } else {
+                f.cloud.file("Test/a.txt", b"text")?;
+                if inside == "here" {
+                    fs::read(&file)?;
+                }
+            }
+            if folder == "reverted" {
+                println!("  revert: {:?}", Cloud::revert(&path));
+            }
+            let before = f.cloud.downloads();
+            println!("{shape} {way}: from{}", shown(&path));
+            match way {
+                "rename" => {
+                    let to = f.out.join("Test");
+                    println!("  {:?}", fs::rename(&path, &to));
+                    println!("  to{}", shown(&to));
+                    println!("  reads {:?}", fs::read(to.join("a.txt")));
+                }
+                "recycle" => {
+                    let mut root = OsString::from(r"\\?\");
+                    root.push(
+                        fs::canonicalize(&f.root)?
+                            .to_string_lossy()
+                            .trim_start_matches(r"\\?\"),
+                    );
+                    let dir = xx_winapi::directory::Directory::open_verbatim(Path::new(&root))?;
+                    let done = dir
+                        .inspect_rename("Test".as_ref())
+                        .and_then(|seen| dir.recycle_staged("Test".as_ref(), seen));
+                    match done {
+                        Ok(done) => {
+                            println!("  in the bin{}", shown(done.path()));
+                            println!("  reads {:?}", fs::read(done.path().join("a.txt")));
+                        }
+                        Err(e) => println!("  {e:?}"),
+                    }
+                }
+                "explorer" => println!("  {}", explorer(&path)?),
+                _ => {
+                    println!("  {:?}", transfer(&f, "Test", &f.out, Transfer::Move));
+                    println!("  to{}", shown(&f.out.join("Test")));
+                }
+            }
+            println!(
+                "  left{}; {} downloads",
+                shown(&path),
+                f.cloud.downloads() - before
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn cloud_files_are_handled_like_others() {
     type Step = fn(&Fixture) -> Result;
