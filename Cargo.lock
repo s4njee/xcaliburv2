@@ -15574,6 +15574,7 @@ dependencies = [
  "xc-core",
  "xs-browse",
  "xs-download",
+ "xs-scan",
  "xs-wire",
  "xx-image",
  "xxhash-rust",
@@ -15592,6 +15593,7 @@ dependencies = [
  "noq",
  "qrcode",
  "rustls",
+ "tempfile",
  "tokio",
  "xs-access",
  "xs-wire",
@@ -15600,6 +15602,14 @@ dependencies = [
 [[package]]
 name = "xs-rs-workspace"
 version = "0.0.0"
+
+[[package]]
+name = "xs-scan"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "xs-wire"
