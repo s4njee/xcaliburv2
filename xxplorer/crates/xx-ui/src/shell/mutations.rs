@@ -1084,9 +1084,12 @@ impl Shell {
             Intent::RenameDrive { label, fs, .. } => (
                 "Rename drive",
                 Some(format!(
-                    "The new name for {label} ({}). Where it mounts changes the next time it's \
-                     plugged in.",
-                    fs.name()
+                    "The new name for {label} ({}).{}",
+                    fs.name(),
+                    crate::words::on_windows(
+                        "",
+                        " Where it mounts changes the next time it's plugged in."
+                    )
                 )),
                 "Rename",
                 vec![("Name", label.clone())],
@@ -1935,7 +1938,7 @@ impl Shell {
         };
         let intent = Intent::RenameDrive {
             block,
-            label: v.label.clone(),
+            label: v.name().to_owned(),
             fs,
             mount: v.mount_point.clone(),
         };

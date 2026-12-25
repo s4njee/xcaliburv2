@@ -24,7 +24,14 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
         "{one:?} {two:?}"
     );
     assert_eq!(one.drive, two.drive);
+    assert_eq!(one.name(), "XXONE");
     let block = one.block.unwrap();
+
+    // Each filesystem takes another name, and the rest of the disk keeps its own.
+    xx_sys::drives::rename(&block, "Other name", None).unwrap();
+    xx_sys::drives::rename(two.block.as_ref().unwrap(), "", None).unwrap();
+    assert_eq!(volume(first).unwrap().label, "Other name (U:)");
+    assert_eq!(volume(second).unwrap().label, "Local Disk (V:)");
 
     // Another program works in a folder of the one that isn't asked for.
     let folder = Path::new(second).join("folder");
