@@ -1949,7 +1949,12 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     if cli.options.checksum && cli.checksum_choice.no_checksum {
         return Err(format!("{}none", rsync_options::BAD_CHECKSUM_CHOICE));
     }
-    // xs compares with XXH3-128 whatever the choice, which only `%C` shows.
+    if cli.checksum_choice.blake3 {
+        cli.options.blake3 = true;
+        // rsync has none, and a weaker check would go unnoticed.
+        cli.fallback = Some(false);
+    }
+    // For other names xs compares with XXH3-128, which only `%C` shows.
     let shows_checksum = |format: Option<&[u8]>| format.is_some_and(|format| has_escape(format, b'C'));
     if cli.checksum_choice.other
         && (shows_checksum(Some(&cli.options.out_format)) || shows_checksum(cli.log_file_format.as_deref()))

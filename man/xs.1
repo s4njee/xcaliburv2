@@ -89,7 +89,7 @@ skip names that are there, and check a new file named after its BLAKE3 against i
 do not send large files (over 1M) again that were only moved in the source
 .TP
 \fB\-\-checksum\-choice\fR \fI<NAME>\fR
-xxh128, xxh3 or auto, which all mean what xs uses
+blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto
 .TP
 \fB\-4\fR, \fB\-\-ipv4\fR
 connect over IPv4 only (ssh)

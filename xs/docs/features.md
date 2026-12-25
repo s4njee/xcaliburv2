@@ -89,7 +89,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Quick check (size and mtime) | default | Available | Unchanged files are never asked for |
-| Full-content comparison | `-c`, `--checksum` | Available | Both ends hash |
+| Full-content comparison | `-c`, `--checksum` | Available | Both ends hash, with XXH3-128 or, with `--checksum-choice=blake3`, BLAKE3 |
 | Skip newer destination files | `-u`, `--update` | Available | |
 | Size only | `--size-only` | Available | |
 | Time tolerance | `--modify-window=N` | Available | |
@@ -170,14 +170,14 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 
 | Feature | Use | Status | Notes |
 |---|---|---|---|
-| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
+| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
 | Large files resume by default | `--no-partial` turns it off | Available | A file of 64 MiB or more whose copy stops leaves its verified start (8 MiB or more) in a hidden `.xs-partial` folder beside it. The next run says `resuming NAME`, sends the rest and removes the folder. Not when run as `rsync`, with an xs without this on the other end, over an older version of the file (delta sends only what differs), or after a full disk |
 | Delta transfer | default above 1 MiB | Available | The receiver sends block signatures; the sender sends what doesn't match |
 | Write in place | `--inplace` | Available | |
 | Append | `--append`, `--append-verify` | Available | |
 | Partial directory, temp directory | `--partial-dir`, `-T` | Available | |
 | Delayed updates | `--delay-updates` | Available | |
-| Delta tuning | `-B`, `--checksum-choice` | Available | Blocks of 1K to 256K; `xxh128` and `xxh3` only |
+| Delta tuning | `-B`, `--checksum-choice` | Available | Blocks of 1K to 256K; `blake3` stands up to files made to collide, and is slower. The other names mean XXH3 |
 | Fuzzy basis | `-y` | Available | Same size and time, else the most alike name in the folder |
 | Delta chosen per file by cost | | Planned (W4) | Weighs link time saved against the receiver's basis read |
 | Going on after a crash or a lost connection | `--reconnect`; large files by default | Available | See section 16. xs has no command to pause a run |
