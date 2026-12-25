@@ -678,6 +678,7 @@ fn names_go_up_and_down_as_between_folders() {
     let (_store, endpoint) = stand_in();
     let root = scratch("names");
     make_tree(&root.join("t"));
+    fs::write(root.join("t/sub/deeper/big.bin"), vec![7; 1 << 20]).unwrap();
     fs::write(root.join("names"), "sub/text.txt\n./empty\nsub/deeper/\na.txt\nlink\n").unwrap();
     fs::write(root.join("some"), "a.txt\nnot-there\nsub\n").unwrap();
     fs::write(root.join("one"), "a.txt\n").unwrap();
@@ -751,6 +752,66 @@ fn names_go_up_and_down_as_between_folders() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// FEAT-F12: from one prefix to another, and between a bucket and a host.
+#[test]
+fn from_bucket_to_bucket_and_host() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("between");
+    let src = root.join("src");
+    make_tree(&src);
+    let ssh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fakessh.sh");
+    let program = format!("--rsync-path={}", env!("CARGO_BIN_EXE_xs"));
+    let there = |path: &str| format!("fake:{}/", root.join(path).display());
+    let bucket = |path: &str| format!("s3://{BUCKET}/{path}/");
+    let copy = |options: &[&str], from: &str, to: &str| {
+        let mut args = vec!["-e", ssh.to_str().unwrap(), &program];
+        args.extend(options);
+        args.extend([from, to]);
+        run_in(&root, &endpoint, &args)
+    };
+    for (from, to) in [(there("src"), bucket("one")), (bucket("one"), bucket("two")), (bucket("two"), there("back"))] {
+        let first = copy(&["-ai", "--stats"], &from, &to);
+        assert_eq!((first.code, first.stderr.as_str()), (Some(0), ""), "{from} to {to}");
+        assert!(first.stdout.contains("+++++++++ sub/deeper/big.bin\n"), "{from} to {to}: {}", first.stdout);
+        let size: u64 = ["a.txt", "with space/p+q é.txt", "sub/deeper/big.bin", "sub/mid.bin", "sub/text.txt"]
+            .iter()
+            .map(|name| fs::metadata(src.join(name)).unwrap().len())
+            .sum();
+        let sent = first.stdout.lines().find(|line| line.starts_with("Total transferred file size: ")).unwrap();
+        assert_eq!(sent.replace(',', ""), format!("Total transferred file size: {size} bytes"), "{from} to {to}");
+        assert!(first.stdout.contains("\nNumber of files: 12 (reg: 6, dir: 5, link: 1)\n"), "{from} to {to}: {}", first.stdout);
+        let puts = store.count("PUT") + store.count("PUT part");
+        let again = copy(&["-ai"], &from, &to);
+        assert_eq!((again.code, again.stdout.as_str(), again.stderr.as_str()), (Some(0), "", ""), "{from} to {to}");
+        assert!(store.count("PUT") + store.count("PUT part") <= puts + 1, "{from} to {to}: only the index may be written");
+    }
+    assert_eq!(describe(&root.join("back")), describe(&src));
+
+    // Changes, deletions, a selection and a dry run, all of it between two prefixes.
+    fs::write(src.join("a.txt"), "changed\n").unwrap();
+    fs::remove_file(src.join("sub/text.txt")).unwrap();
+    assert_eq!(copy(&["-a", "--delete"], &there("src"), &bucket("one")).code, Some(0));
+    let before = store.keys();
+    let dry = copy(&["-ain", "--delete"], &bucket("one"), &bucket("two"));
+    assert_eq!(dry.code, Some(0), "{}", dry.stderr);
+    assert!(dry.stdout.contains("*deleting   sub/text.txt\n"), "{}", dry.stdout);
+    assert_eq!(store.keys(), before);
+    let part = copy(&["-aR"], &format!("s3://{BUCKET}/one/./sub"), &bucket("part"));
+    assert_eq!(part.code, Some(0), "{}", part.stderr);
+    assert_eq!(copy(&["-a", "--delete"], &bucket("one"), &bucket("two")).code, Some(0));
+    for (name, tree) in [("two", src.clone()), ("part/sub", src.join("sub"))] {
+        let got = root.join("got").join(name);
+        assert_eq!(copy(&["-a"], &bucket(name), &format!("{}/", got.display())).code, Some(0));
+        assert_eq!(describe(&got), describe(&tree), "{name}");
+    }
+    // Into a part of itself, once: what was there when it began.
+    let inside = copy(&["-a"], &bucket("part"), &bucket("part/again"));
+    assert_eq!(inside.code, Some(0), "{}", inside.stderr);
+    assert!(store.keys().contains(&"part/again/sub/mid.bin".to_string()));
+    assert!(!store.keys().iter().any(|key| key.contains("again/again")));
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn one_file_and_what_cannot_be_done() {
     let (store, endpoint) = stand_in();
@@ -781,8 +842,8 @@ fn one_file_and_what_cannot_be_done() {
     let bucket = run(Some(&endpoint), &["-a", &slash(&src), "s3://other-bucket/x/"]);
     assert_eq!(bucket.code, Some(10), "{}", bucket.stderr);
     assert!(bucket.stderr.contains("no such bucket"), "{}", bucket.stderr);
-    let both = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/a/"), &format!("s3://{BUCKET}/b/")]);
-    assert_eq!(both.code, Some(1), "{}", both.stderr);
+    let two = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/a/"), &format!("s3://{BUCKET}/b/"), &slash(&back)]);
+    assert_eq!(two.code, Some(1), "{}", two.stderr);
     let links = run(Some(&endpoint), &["-a", "-H", &slash(&src), &format!("s3://{BUCKET}/h/")]);
     assert_eq!(links.code, Some(4), "{}", links.stderr);
     let _ = fs::remove_dir_all(&root);

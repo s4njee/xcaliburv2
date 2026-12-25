@@ -321,7 +321,9 @@ jobs:
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
         # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
-        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
+        run: |
+          python3 xs/tests/differences.py
+          python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
       - name: Memory does not grow with the tree
         if: matrix.project == 'xs'
         run: python3 xs/tests/memory.py --xs "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs"
@@ -398,15 +400,9 @@ jobs:
         # xs links the system xxhash and zstd; its build script finds them with pkg-config.
         run: brew install xxhash zstd pkgconf
       - name: Test
-        # The download tests need the fix in #5 to pass on a Mac; add them once it is in.
         run: |
-          suites=()
-          for file in xs/rs/xs-rs/tests/*.rs; do
-            suite=$(basename "$file" .rs)
-            [ "$suite" = download ] || suites+=(--test "$suite")
-          done
           cargo test --locked -p xs-wire -p xs-browse -p xs-engine --no-fail-fast
-          cargo test --locked -p xs "${suites[@]}" --no-fail-fast
+          cargo test --locked -p xs --no-fail-fast
 
   # xv's server and viewer on Apple silicon: capture, encode and input are per-OS code.
   xv-macos:
