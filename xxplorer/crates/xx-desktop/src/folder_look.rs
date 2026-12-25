@@ -111,7 +111,9 @@ fn gray(icon: &str) -> Option<&'static str> {
 
 /// How the folder `dir` asks to be drawn. Blocking.
 pub fn read(dir: &Path) -> Option<FolderLook> {
-    let text = String::from_utf8(contents(&dir.join(FILE)).ok()??).ok()?;
+    let file = dir.join(FILE);
+    xx_core::cloud::local(&file).ok()?;
+    let text = String::from_utf8(contents(&file).ok()??).ok()?;
     let values = crate::kde::KdeGlobals::parse(&text);
     FolderLook::parse(dir, values.get("Desktop Entry", "Icon")?)
 }

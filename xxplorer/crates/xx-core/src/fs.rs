@@ -169,6 +169,12 @@ fn entry_of(path: PathBuf, meta: &std::fs::Metadata) -> Entry {
     const DIRECTORY: u32 = 0x10;
     let is_dir = meta.file_attributes() & DIRECTORY != 0;
     let mut e = Entry::new(path, is_dir, meta.len(), meta.modified().ok());
+    // A cloud provider's mark says nothing that the user has to know: its items aren't links.
+    const REPARSE: u32 = 0x400;
+    e.attributes = meta.file_attributes();
+    if !meta.file_type().is_symlink() {
+        e.attributes &= !REPARSE;
+    }
     // Only what kind of item it is: Windows has no permission bits.
     e.mode = if is_dir { 0o040_000 } else { 0o100_000 };
     e.created = meta.created().ok();
@@ -487,7 +493,9 @@ fn read_hidden_file_for(dir: &Path, opts: &ListOptions) -> HashSet<String> {
 /// Names listed in the folder's `.hidden` file (freedesktop/GNOME convention Dolphin honours).
 fn read_hidden_file(dir: &Path) -> HashSet<String> {
     let _local = crate::cloud::no_downloads();
-    std::fs::read_to_string(dir.join(".hidden"))
+    let file = dir.join(".hidden");
+    crate::cloud::local(&file)
+        .and_then(|()| std::fs::read_to_string(&file))
         .map(|s| {
             s.lines()
                 .map(str::trim)

@@ -8,12 +8,22 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+x-time.workspace = true
+async-channel.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 xb-proto.workspace = true
 blackbird.workspace = true
 gpui.workspace = true
-mkit.workspace = true
+mkit = { workspace = true, features = ["switch", "text-area", "text-field"] }
+
+[features]
+# `xxbackup-desktop --shots` draws pictures of itself for the comparison with design/.
+shots = ["gpui/test-support"]
 
 [dev-dependencies]
+tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 resvg.workspace = true
 roxmltree.workspace = true

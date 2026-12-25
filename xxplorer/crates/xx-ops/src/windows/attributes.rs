@@ -88,7 +88,7 @@ pub fn pending_attribute_jobs(jobs: &Dir) -> io::Result<AttributeJobs> {
         match AttributeJob::open(jobs, name) {
             Ok(job) if job.ending.is_none() => result.pending.push(PendingAttributeJob {
                 name: name.to_owned(),
-                root_hint: job.plan.parent.path.join(&job.plan.items[0].name),
+                root_hint: job.root_hint(),
                 items: job.item_count(),
                 outcome: job.outcome(),
             }),
@@ -172,6 +172,11 @@ impl AttributeJob {
         }
         job.journal.seek(SeekFrom::Start(valid))?;
         Ok(job)
+    }
+
+    /// Where the item was when the job was made.
+    pub fn root_hint(&self) -> PathBuf {
+        self.plan.parent.path.join(&self.plan.items[0].name)
     }
 
     pub fn item_count(&self) -> usize {

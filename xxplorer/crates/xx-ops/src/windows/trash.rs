@@ -101,9 +101,13 @@ impl Dir {
                 "This Windows reparse point cannot be recycled safely",
             ));
         }
+        let display_folder = self.0.recycle_display_folder()?;
+        if xx_winapi::cloud::provider(&display_folder).is_some() {
+            refuse_online_only(&display_folder.join(name))?;
+        }
         Ok(PreparedTrash {
             parent: self.pin()?,
-            display_folder: self.0.recycle_display_folder()?,
+            display_folder,
             name: name.to_owned(),
             stamp,
             disk_usage: false,
@@ -128,6 +132,26 @@ impl Dir {
         prepared.disk_usage = true;
         Ok(prepared)
     }
+}
+
+/// The Recycle Bin would hold only the names: once an item has left its provider's folder, its
+/// contents can no longer be downloaded, not even after it is put back.
+fn refuse_online_only(path: &Path) -> io::Result<()> {
+    let mut left = vec![path.to_owned()];
+    while let Some(path) = left.pop() {
+        let kind = std::fs::symlink_metadata(&path)?.file_type();
+        if kind.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                left.push(entry?.path());
+            }
+        } else if kind.is_file() && xx_core::cloud::online_only(&path) {
+            return Err(io::Error::other(format!(
+                "{} is online only. Download it first.",
+                path.file_name().unwrap_or_default().display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Trash {

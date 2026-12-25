@@ -37,12 +37,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -s v -l verbose -d 'Show
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s V -l version -d 'Print version'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "mount" -d 'Mount snapshots read-only with FUSE (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "repair" -d 'Rebuild an index or repair damaged snapshots (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "copy" -d 'Copy snapshots between repositories (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "replicate" -d 'Continuously replicate a repository (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "rewrite" -d 'Create a revised snapshot with selected paths removed (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "drill" -d 'Run a verification restore (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "daemon" -d 'Control the backup daemon (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "plan" -d 'Validate, import, export or compare backup plans (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "init" -d 'Create a repository'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "backup" -d 'Back up files and directories'
@@ -52,15 +47,20 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "find" -d 'Search 
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "diff" -d 'Compare two snapshots'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "dump" -d 'Write a file or directory from a snapshot to standard output'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "restore" -d 'Restore a snapshot or selected paths'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "export" -d 'Copy a snapshot into another repository, for tar alone'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "export" -d 'How to open the repository that gets a copy'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "rewrite" -d 'Take files out of snapshots, such as a password that was saved by accident'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "copy" -d 'How to open the repository that gets a copy'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "replicate" -d 'Keep a second copy of the whole repository up to date'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "import-tar" -d 'Make a snapshot of what is in a tar'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "check" -d 'Verify repository structure and stored data'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "forget" -d 'A snapshot stays if any of these wants it'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "prune" -d 'Free the space of data that no snapshot needs'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "repair" -d 'Bring a damaged repository back to use'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "key" -d 'Manage keys'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "serve" -d 'Started by ssh for a client, so there is nobody to read or type here'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "role" -d 'Print access policies that let a computer do only its part'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "stats" -d 'Show what snapshots take, save and add'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "daemon" -d 'Run backups in the background with xxbackupd'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "unlock" -d 'Remove stale repository locks'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "fake-job" -d 'Simulate a backup to test progress and exit codes without accessing files'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
@@ -74,50 +74,6 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
@@ -129,17 +85,6 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
@@ -367,6 +312,66 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s e -l exclude -d 'Take out what matches the pattern, as with backup' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l iexclude -d 'The same without regard to case' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l exclude-file -d 'Take out what the patterns in FILE match' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l exclude-larger-than -d 'Take out files larger than SIZE' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l sign -d 'Rewrite the snapshots that the key in FILE has signed, and not the others' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l host -d 'Only snapshots of this host' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l tag -d 'Only snapshots with all of these tags ("" for those without)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l path -d 'Only snapshots of this path' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l after -d 'Only snapshots made at TIME or later' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l before -d 'Only snapshots made at TIME or earlier' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s n -l dry-run -d 'Show how much would go from each snapshot'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l forget -d 'Forget the snapshots that were replaced. Without this they stay'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l encryption -d 'How a new repository is encrypted' -r -f -a "age\t'Encrypt with age and open with a password'
+off\t'Anyone who can read the repository can read the backups'"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l compression -d 'How the parts of a new repository are compressed' -r -f -a "auto\t'Compress unless the content does not get smaller'
+zstd\t'Always compress'
+off\t''"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l dest-password-file -d 'Read the password of DEST from FILE' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l host -d 'Only snapshots of this host' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l tag -d 'Only snapshots with all of these tags ("" for those without)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l path -d 'Only snapshots of this path' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l after -d 'Only snapshots made at TIME or later' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l before -d 'Only snapshots made at TIME or earlier' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l no-lock -d 'Do not lock the repository that is read, for one that cannot be written to'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l every -d 'Go on until interrupted, and look for new snapshots after each TIME (30s, 10m, 1h)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s n -l dry-run -d 'Show what would be copied'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l no-lock -d 'Do not lock the repository that is read, for one that cannot be written to'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand replicate" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l sign -d 'Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l host -d 'The host in the snapshot, if not this computer\'s name' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand import-tar" -l tag -d 'Add tags' -r
@@ -448,6 +453,46 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand prune" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -f -a "index" -d 'Make lost indexes of parts again'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and not __fish_seen_subcommand_from index snapshots" -f -a "snapshots" -d 'Replace damaged snapshots by some that have all that can be saved, and list the files that cannot'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -s n -l dry-run -d 'Show what would be done'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from index" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l sign -d 'Repair the snapshots that the key in FILE has signed, and not the others' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -s n -l dry-run -d 'Show what would be done, and which files are lost'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l read-data -d 'Read all parts in full, to also find data that has changed'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l forget -d 'Forget the damaged snapshots. Without this they stay'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand repair; and __fish_seen_subcommand_from snapshots" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key; and not __fish_seen_subcommand_from list add remove passwd export signing" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key; and not __fish_seen_subcommand_from list add remove passwd export signing" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key; and not __fish_seen_subcommand_from list add remove passwd export signing" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
@@ -592,6 +637,165 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand stats" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l system -d 'Speak to the daemon of the whole computer, not to that of this user'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "status" -d 'Show whether the daemon runs and what it does'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "repositories" -d 'List the repositories that the daemon knows'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "add" -d 'Save the repository of --repo and its password options under NAME'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "remove" -d 'Forget a repository. Nothing in it changes'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "backup" -d 'Start a backup that goes on without this command'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "plans" -d 'List the plans, when they run next and when their backups last succeeded'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "run" -d 'Run a plan now, whatever its schedule and conditions'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "notify" -d 'Send a test message to a channel of notify.toml'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "jobs" -d 'List the jobs that wait or run and the last that ended'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "history" -d 'List jobs that ended, the newest first'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "watch" -d 'Show what jobs do. With JOB until that one ends'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and not __fish_seen_subcommand_from status repositories add remove backup plans run notify jobs history watch cancel" -f -a "cancel" -d 'Stop a job. A backup goes on from there the next time'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from status" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from repositories" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from remove" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l follow -d 'Show what the backup does until it ends'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from backup" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from plans" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l follow -d 'Show what the backups do until they end'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from run" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from notify" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from jobs" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l limit -d 'No more than this' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from history" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from watch" -s h -l help -d 'Print help'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand daemon; and __fish_seen_subcommand_from cancel" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand unlock" -l password-command -d 'Read the password from COMMAND\'s stdout' -r

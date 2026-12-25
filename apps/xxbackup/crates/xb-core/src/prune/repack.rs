@@ -11,7 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 use tempfile::spooled_tempfile;
 use xb_format::snapshot::{EntryList, Location, PartRef, RecordStore, References, SnapshotId};
-use xb_format::{Kind, PartWriter, Record, SealedPart};
+use xb_format::{Kind, Metadata, PartWriter, Record, SealedPart};
 
 /// Headers and padding of a member, about.
 const OVERHEAD: u64 = 3 * 512 + 256;
@@ -40,12 +40,13 @@ impl Used {
             all += size;
             unused += if *used { 0 } else { size };
         }
-        Ok((u128::from(self.info.size) * unused / all.max(1)) as u64)
+        // Never nothing, or `--max-unused 0%` would leave it.
+        Ok(((u128::from(self.info.size) * unused / all.max(1)) as u64).max(1))
     }
 }
 
 /// Which part of a writer: the number of the writer and of its part.
-type Place = (usize, usize);
+pub(crate) type Place = (usize, usize);
 
 type Publish<'a> = Box<dyn FnMut(SealedPart) -> io::Result<()> + 'a>;
 
@@ -57,7 +58,7 @@ struct Writer<'a> {
 }
 
 /// Writes members to new parts.
-struct Packer<'a> {
+pub(crate) struct Packer<'a> {
     repo: &'a Repository,
     writers: VecDeque<Writer<'a>>,
     opened: usize,
@@ -65,7 +66,7 @@ struct Packer<'a> {
 }
 
 impl<'a> Packer<'a> {
-    fn new(repo: &'a Repository) -> Self {
+    pub(crate) fn new(repo: &'a Repository) -> Self {
         Self {
             repo,
             writers: VecDeque::new(),
@@ -116,7 +117,7 @@ impl<'a> Packer<'a> {
     }
 
     /// Copy a member, which checks its content.
-    fn copy<R: Read + Seek>(
+    pub(crate) fn copy<R: Read + Seek>(
         &mut self,
         from: &mut xb_format::PartReader<R>,
         record: &Record,
@@ -151,7 +152,19 @@ impl<'a> Packer<'a> {
         Ok((writer.number, sealed))
     }
 
-    fn finish(self) -> io::Result<HashMap<Place, PartRef>> {
+    /// Write a member that has no content, and return its name too.
+    pub(crate) fn append_empty(
+        &mut self,
+        path: &Path,
+        meta: Metadata,
+    ) -> io::Result<(Place, Record)> {
+        let writer = self.writer(path)?;
+        let record = writer.parts.append(path, meta, io::empty())?;
+        let sealed = *writer.sealed.borrow();
+        Ok(((writer.number, sealed), record))
+    }
+
+    pub(crate) fn finish(self) -> io::Result<HashMap<Place, PartRef>> {
         for writer in self.writers {
             writer.parts.finish()?;
         }
@@ -160,7 +173,7 @@ impl<'a> Packer<'a> {
 }
 
 /// Stands for a member of a part that is packed again.
-fn member_key(part: &str, member: &Path) -> [u8; 16] {
+pub(crate) fn member_key(part: &str, member: &Path) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(part.as_bytes());
     hasher.update(member.as_os_str().as_encoded_bytes());

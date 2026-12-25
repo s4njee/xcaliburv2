@@ -242,6 +242,8 @@ fn rename_stamp(item: &MetadataHandle, exact_name: Option<&OsStr>) -> io::Result
             | FILE_ATTRIBUTE_RECALL_ON_OPEN
             | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
         != 0
+        // What a cloud provider keeps can change its name without its contents.
+        && !item.is_cloud_item()?
     {
         return Err(unsupported(
             "Refusing to change a recalled or offline entry",

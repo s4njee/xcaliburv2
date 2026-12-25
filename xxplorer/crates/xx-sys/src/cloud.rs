@@ -163,6 +163,15 @@ pub fn place_of(path: &Path, home: &Path) -> Option<CloudPlace> {
     })
 }
 
+/// The provider's own folder that `path` is in, such as OneDrive's.
+#[cfg(windows)]
+pub fn sync_root(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|at| xx_winapi::file_identity::is_cloud_item(at).unwrap_or(false))
+        .last()
+}
+
 /// "GoogleDrive-ann@example.com" is Google Drive, for ann@example.com.
 fn provider(folder: &str) -> (String, String) {
     let (name, account) = folder.split_once('-').unwrap_or((folder, ""));
@@ -215,6 +224,17 @@ pub fn is_cloud_folder(folder: &Path) -> bool {
 
 /// The provider that has any of `paths`, so that deleting them deletes them everywhere. Asks
 /// about each folder once.
+#[cfg(windows)]
+pub fn provider_of(paths: &[PathBuf], _: &Path) -> Option<String> {
+    let mut folders: Vec<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
+    folders.sort_unstable();
+    folders.dedup();
+    folders.into_iter().find_map(xx_winapi::cloud::provider)
+}
+
+/// The provider that has any of `paths`, so that deleting them deletes them everywhere. Asks
+/// about each folder once.
+#[cfg(not(windows))]
 pub fn provider_of(paths: &[PathBuf], home: &Path) -> Option<String> {
     if !available() {
         return None;
@@ -628,6 +648,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn the_provider_is_named_for_its_folders() {
         let temp = tempfile::tempdir().unwrap();

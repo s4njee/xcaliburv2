@@ -300,8 +300,14 @@ impl SortSpec {
             }
             SortKey::Column(Column::Created) => a.created.cmp(&b.created),
             SortKey::Column(Column::Accessed) => a.accessed.cmp(&b.accessed),
+            SortKey::Column(Column::Permissions) if cfg!(windows) => {
+                a.permissions().cmp(&b.permissions())
+            }
             SortKey::Column(Column::Permissions) => a.mode.cmp(&b.mode),
-            SortKey::Column(Column::Owner) => a.owner.cmp(&b.owner),
+            SortKey::Column(Column::Owner) => {
+                let named = |e: &Entry| e.owner_name.as_deref().unwrap_or_default().to_lowercase();
+                (a.owner.cmp(&b.owner)).then_with(|| named(a).cmp(&named(b)))
+            }
             SortKey::Column(Column::Group) => a.group.cmp(&b.group),
             SortKey::Column(Column::Path) => a.path.cmp(&b.path),
             SortKey::Column(Column::OriginalLocation) => {
@@ -501,7 +507,12 @@ impl Column {
 
     /// Columns this system has values for.
     pub fn is_available(self) -> bool {
-        self != Column::CloudStatus || cfg!(target_os = "macos")
+        match self {
+            Column::CloudStatus => cfg!(target_os = "macos"),
+            // Windows keeps a group with each item, but nothing uses it.
+            Column::Group => !cfg!(windows),
+            _ => true,
+        }
     }
 
     /// The columns the header menu offers at its top level, in its order; the media ones are
@@ -524,6 +535,7 @@ impl Column {
             Column::Modified => "Date modified",
             Column::Size => "Size",
             Column::Kind => "Kind",
+            Column::Permissions if cfg!(windows) => "Attributes",
             Column::Permissions => "Permissions",
             Column::Extension => "Extension",
             Column::Created => "Date created",
@@ -557,6 +569,8 @@ impl Column {
             Column::Permissions => 110,
             Column::Extension => 80,
             Column::Created | Column::Accessed => 190,
+            // "COMPUTER\\ann"
+            Column::Owner if cfg!(windows) => 180,
             Column::Owner | Column::Group => 90,
             Column::Path => 200,
             Column::OriginalLocation => 260,
