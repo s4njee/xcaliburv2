@@ -16121,6 +16121,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "windows-sys 0.61.2",
+ "x-term",
  "xx-core",
  "xx-du",
  "xx-ops",

@@ -61,6 +61,7 @@ fn every_tool_runs_by_its_link_and_by_name() {
         ("xt", &["--version"][..], "xt "),
         ("xtop", &["--version"][..], "xtop "),
         ("xd", &["--xd-help"][..], "xd:"),
+        ("xc", &["--help-llm"][..], "# xc: "),
         ("xdu", &["--help-llm"][..], "# xdu: "),
         ("xon", &["--help-llm"][..], "# xon: "),
         ("xq", &["--help-llm"][..], "# xq: "),

@@ -8,6 +8,14 @@ use crate::exit;
 /// Where the pages are on the web, for the ones that are not in this tool.
 const PAGES: &str = "https://raw.githubusercontent.com/s4njee/xcaliburv2/main/docs/llm/";
 
+/// The option, in tools that answer it before they read their command line. There it stands alone.
+pub const OPTION: &str = "--help-llm";
+
+/// Whether this program was started with [`OPTION`] and nothing else.
+pub fn asked() -> bool {
+    std::env::args_os().skip(1).eq([OPTION])
+}
+
 /// The page as `--help-llm` prints it: links to other pages lead to the web, and the last line
 /// names the index.
 pub fn page(text: &str) -> String {

@@ -29,6 +29,7 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 '*--verbose[Print processed entries to stderr. Repeat to explain decisions]' \
 '--strict[Fail if the operation encounters any warnings]' \
 '--no-config[Ignore the configuration file. XC_* variables still apply]' \
+'--help-llm[Print how to use xc, written for a language model]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
