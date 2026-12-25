@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 use xb_core::job::{Error, ErrorKind, JobPath, Result};
 use xb_proto::{
-    Call, Client, FailureKind, Job, PlanStatus, Plans, Push, Repository, State, Status,
+    Call, Client, FailureKind, Job, Level, PlanStatus, Plans, Push, Repository, State, Status,
 };
 
 fn failed(error: xb_proto::Error) -> Error {
@@ -362,6 +362,11 @@ fn follow(
                     }
                 }
             }
+            // Too many to read.
+            Push::Log {
+                level: Level::Detail,
+                ..
+            } if !options.json => {}
             Push::Log { job, message, .. } if concerns(&only, *job) && !options.json => {
                 eprintln!("job {job}: {}", clean(message));
             }

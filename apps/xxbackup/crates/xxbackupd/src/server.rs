@@ -220,6 +220,7 @@ impl Connection<'_> {
             | Call::Status
             | Call::Repositories
             | Call::Plans
+            | Call::Sizes
             | Call::History { .. }
             | Call::Jobs
             | Call::Subscribe => Right::Read,
@@ -253,6 +254,7 @@ impl Connection<'_> {
                 })
             }
             Call::Plans => self.server.plans(),
+            Call::Sizes => value(&self.server.store.sizes()),
             Call::PutPlan(plan) => {
                 config.put_plan(&plan)?;
                 log(Level::Info, format!("saved the plan {}", plan.name));

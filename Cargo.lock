@@ -14884,11 +14884,17 @@ dependencies = [
 name = "xb-ui"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "blackbird",
  "gpui-pre",
+ "jiff 0.2.46",
  "mkit",
  "resvg",
  "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "x-time",
  "xb-proto",
 ]
 

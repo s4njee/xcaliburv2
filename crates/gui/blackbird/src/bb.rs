@@ -3,7 +3,7 @@
 
 use crate::{scale::px, theme::Palette};
 use gpui::{
-    Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, Stateful,
+    Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, div, prelude::*, relative,
 };
 
@@ -17,12 +17,14 @@ pub enum Button {
 }
 
 pub fn button(
-    id: &'static str,
-    text: &'static str,
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
     variant: Button,
     large: bool,
     p: Palette,
 ) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let text: SharedString = text.into();
     let (fill, border, fg, hovered) = match variant {
         Button::Default => (
             Some(p.bg_control),
@@ -51,10 +53,10 @@ pub fn button(
         ),
     };
     div()
-        .id(id)
-        .debug_selector(|| id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::Button)
-        .aria_label(text)
+        .aria_label(text.clone())
         .flex()
         .flex_none()
         .items_center()
@@ -89,12 +91,14 @@ pub enum Tone {
 }
 
 pub fn chip(
-    id: &'static str,
-    text: &'static str,
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
     tone: Tone,
     pill: bool,
     p: Palette,
 ) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let text: SharedString = text.into();
     let (bg, fg) = match tone {
         Tone::Default => (p.bg_track, p.text_muted),
         Tone::Accent => (p.accent_tint, p.accent_text),
@@ -105,10 +109,10 @@ pub fn chip(
         Tone::Skip => (p.bg_track_dim, p.text_muted),
     };
     div()
-        .id(id)
-        .debug_selector(|| id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::Label)
-        .aria_label(text)
+        .aria_label(text.clone())
         .flex()
         .flex_none()
         .items_center()
@@ -136,16 +140,32 @@ pub struct ProgressStyle {
 }
 
 pub fn progress(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     fraction: f32,
     state: Progress,
     style: ProgressStyle,
     p: Palette,
 ) -> impl IntoElement {
+    let value = format!("{:.0}%", fraction.clamp(0., 1.) * 100.);
+    progress_with(id, label, fraction, state, style, value, p)
+}
+
+/// The same with other words than the percentage on the bar.
+pub fn progress_with(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    fraction: f32,
+    state: Progress,
+    style: ProgressStyle,
+    value: impl Into<SharedString>,
+    p: Palette,
+) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    let value: SharedString = value.into();
     let ProgressStyle { thin, show_text } = style;
     let fraction = fraction.clamp(0., 1.);
-    let value = format!("{:.0}%", fraction * 100.);
     let fill = match state {
         Progress::Active => p.progress_active,
         Progress::Complete => p.progress_complete,
@@ -153,8 +173,8 @@ pub fn progress(
         Progress::Error => p.status_error,
     };
     div()
-        .id(id)
-        .debug_selector(|| id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::ProgressIndicator)
         .aria_label(label)
         .aria_value(value.clone())
@@ -199,11 +219,13 @@ pub enum Dot {
 }
 
 pub fn status_dot(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     state: Dot,
     p: Palette,
 ) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let color = match state {
         Dot::Idle => p.accent,
         Dot::Downloading => p.progress_active,
@@ -215,8 +237,8 @@ pub fn status_dot(
         Dot::Dht => p.rate_up,
     };
     div()
-        .id(id)
-        .debug_selector(|| id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::Status)
         .aria_label(label)
         .size(px(7.))
@@ -233,24 +255,29 @@ pub enum Rate {
 }
 
 pub fn stat_card(
-    id: &'static str,
-    label: &'static str,
-    value: &'static str,
-    subtitle: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
     rate: Rate,
     p: Palette,
 ) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    let value: SharedString = value.into();
+    let subtitle: SharedString = subtitle.into();
     let color = match rate {
         Rate::Neutral => p.text_primary,
         Rate::Down => p.accent,
         Rate::Up => p.rate_up,
     };
     div()
-        .id(id)
-        .debug_selector(|| id.into())
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::Group)
-        .aria_label(label)
+        .aria_label(label.clone())
         .aria_description(format!("{value}, {subtitle}"))
+        .flex_1()
         .min_w(px(160.))
         .p(px(p.space_12))
         .flex()

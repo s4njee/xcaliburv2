@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use xb_proto::{Job, State};
+use xb_proto::{Job, Size, State};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanState {
@@ -34,6 +34,8 @@ pub struct PlanState {
 pub struct Store {
     folder: PathBuf,
     plans: Mutex<BTreeMap<String, PlanState>>,
+    /// By repository. They can be measured again, so nothing is lost with the file.
+    sizes: Mutex<BTreeMap<String, Size>>,
     /// Held while the history is written.
     history: Mutex<()>,
 }
@@ -62,7 +64,9 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error),
         };
+        let sizes = fs::read(folder.join("sizes.json")).unwrap_or_default();
         let store = Self {
+            sizes: Mutex::new(serde_json::from_slice(&sizes).unwrap_or_default()),
             folder,
             plans: Mutex::new(plans),
             history: Mutex::new(()),
@@ -101,6 +105,20 @@ impl Store {
         let text = serde_json::to_vec_pretty(plans).expect("this has only text in it");
         if let Err(error) = write(&self.folder.join("plans.json"), &text) {
             let message = format!("cannot remember when plans ran: {error}");
+            log(Level::Error, message);
+        }
+    }
+
+    pub fn sizes(&self) -> BTreeMap<String, Size> {
+        self.sizes.lock().unwrap().clone()
+    }
+
+    pub fn measured(&self, repository: &str, size: Size) {
+        let mut sizes = self.sizes.lock().unwrap();
+        sizes.insert(repository.to_owned(), size);
+        let text = serde_json::to_vec(&*sizes).expect("this has only text in it");
+        if let Err(error) = write(&self.folder.join("sizes.json"), &text) {
+            let message = format!("cannot remember how big {repository} is: {error}");
             log(Level::Error, message);
         }
     }

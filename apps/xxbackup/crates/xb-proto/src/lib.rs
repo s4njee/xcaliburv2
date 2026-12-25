@@ -45,6 +45,9 @@ pub enum Call {
     RemoveRepository {
         name: String,
     },
+    /// How big the repositories are, as far as the daemon has measured them.
+    /// Answered with a map from names to [`Size`].
+    Sizes,
     /// Answered with [`Plans`].
     Plans,
     /// Add a plan, or change the one of this name.
@@ -159,6 +162,8 @@ pub enum Push {
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Warning,
+    /// Only for those who watch. The daemon's own log does not have it.
+    Detail,
     #[serde(other)]
     Info,
 }
@@ -205,6 +210,23 @@ pub struct Repository {
     /// Bytes per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_upload: Option<u64>,
+}
+
+/// A repository as it was after a job.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Size {
+    /// RFC 3339.
+    pub measured: String,
+    pub snapshots: u64,
+    /// The files of all snapshots.
+    pub restore_bytes: u64,
+    /// Their content without what is there twice.
+    pub content_bytes: u64,
+    /// What the repository takes up.
+    pub stored_bytes: u64,
+    /// Times and what it took up then, the oldest first.
+    pub growth: Vec<(String, u64)>,
 }
 
 /// Whether this can name a repository or a plan, and so a file.

@@ -12,6 +12,7 @@ use crate::systemd::Awake;
 use jiff::Timestamp;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -21,12 +22,17 @@ use xb_core::job::{
     Answer, Event, JobControl, JobHandle, JobPath, JobResult, QuestionId, QuestionKind, Request,
     Status,
 };
-use xb_proto::{FailureKind, Job, Level, Line, Progress, Push, Repository, State};
+use xb_core::{snapshots, stats};
+use xb_proto::{FailureKind, Job, Level, Line, Progress, Push, Repository, Size, State};
 
 /// How many ended jobs are kept.
 const ENDED: usize = 100;
 /// Between two reports of progress.
 const PACE: Duration = Duration::from_millis(100);
+/// Between two times that a repository is measured, which reads its indexes.
+const MEASURE: Duration = Duration::from_secs(6 * 3600);
+/// How many points of the growth are kept.
+const POINTS: usize = 200;
 
 /// A connection that wants to know. `close` ends one that does not read.
 pub struct Subscriber {
@@ -345,19 +351,25 @@ impl Jobs {
                 unreachable!("only jobs in the queue come next");
             };
             let Work {
+                name,
+                url,
                 request,
                 access,
                 full,
                 then,
-                ..
             } = *work;
+            let measure = Measure {
+                name,
+                url,
+                access: access.clone(),
+            };
             entry.job.started = Timestamp::now().to_string();
             match engine::start(request, access) {
                 Ok(handle) => {
                     entry.stage = Stage::Running(handle.control());
                     entry.job.state = State::Running;
                     let (jobs, job) = (self.clone(), entry.job.clone());
-                    thread::spawn(move || jobs.follow(job, handle, full, then));
+                    thread::spawn(move || jobs.follow(job, handle, full, then, &measure));
                 }
                 Err(error) => {
                     entry.job.state = State::Failed;
@@ -492,9 +504,13 @@ impl Jobs {
     fn say(&self, job: u64, level: Level, message: String) {
         let severity = match level {
             Level::Warning => Severity::Warning,
-            Level::Info => Severity::Info,
+            Level::Info | Level::Detail => Severity::Info,
         };
         log(severity, format!("job {job}: {message}"));
+        self.push_log(job, level, message);
+    }
+
+    fn push_log(&self, job: u64, level: Level, message: String) {
         let push = Push::Log {
             job,
             level,
@@ -503,7 +519,14 @@ impl Jobs {
         self.lock().push(&push);
     }
 
-    fn follow(&self, mut job: Job, handle: JobHandle, full: bool, then: Option<Box<Work>>) {
+    fn follow(
+        &self,
+        mut job: Job,
+        handle: JobHandle,
+        full: bool,
+        then: Option<Box<Work>>,
+        measure: &Measure,
+    ) {
         let mut told = Instant::now();
         // Whether there is news that waits for its time.
         let mut news = false;
@@ -537,7 +560,14 @@ impl Jobs {
                         });
                     }
                 }
-                event => count(&mut job, event),
+                event => {
+                    if let Event::PartUploaded { part, bytes } = &event {
+                        let part = part.get(..12).unwrap_or(part);
+                        let message = format!("stored part {part}, {bytes} bytes");
+                        self.push_log(job.id, Level::Detail, message);
+                    }
+                    count(&mut job, event);
+                }
             }
             if phase || told.elapsed() >= PACE {
                 self.update(&job);
@@ -580,11 +610,16 @@ impl Jobs {
         }
         self.advance(&mut inner);
         drop(inner);
+        let last = then.is_none();
         if matches!(job.state, State::Succeeded | State::Partial)
             && let Some(then) = then
         {
             // Only a stop can refuse it, and the next backup makes up for it.
             let _ = self.add(*then, job.plan.clone(), job.scheduled);
+        }
+        // A prune comes next, or the size is known well enough.
+        if last && matches!(job.state, State::Succeeded | State::Partial) {
+            self.measure(measure, &job.kind);
         }
         let mut inner = self.lock();
         let awake = (inner.running() == 0).then(|| inner.awake.take());
@@ -593,6 +628,57 @@ impl Jobs {
         // This waits for a process, so nobody else should have to.
         drop(awake);
     }
+}
+
+/// What it takes to look into a repository again.
+struct Measure {
+    name: String,
+    url: String,
+    access: Access,
+}
+
+impl Jobs {
+    fn measure(&self, what: &Measure, kind: &str) {
+        let known = self.0.store.sizes().remove(&what.name);
+        let time = known.and_then(|size| size.measured.parse::<Timestamp>().ok());
+        let recent = time.is_some_and(|time| {
+            let age = time.duration_until(Timestamp::now());
+            !age.is_negative() && age.unsigned_abs() < MEASURE
+        });
+        if matches!(kind, "restore" | "check") || (recent && kind == "backup") {
+            return;
+        }
+        match size(what) {
+            Ok(size) => self.0.store.measured(&what.name, size),
+            // Another job can have deleted something meanwhile. The next one measures again.
+            Err(error) => log(
+                Severity::Info,
+                format!("cannot tell how big {} is: {error}", what.name),
+            ),
+        }
+    }
+}
+
+fn size(what: &Measure) -> xb_core::job::Result<Size> {
+    let access = &what.access;
+    let repo = access.open(Path::new(&what.url), &mut |_| Ok(None))?;
+    let all = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+    let stats = stats::stats(&repo, &all, &|_, _| {})?;
+    let every = stats.history.len().div_ceil(POINTS).max(1);
+    // With the last one.
+    let mut growth: Vec<_> = stats.history.iter().rev().step_by(every).collect();
+    growth.reverse();
+    Ok(Size {
+        measured: Timestamp::now().to_string(),
+        snapshots: stats.total.snapshots,
+        restore_bytes: stats.total.restore_bytes,
+        content_bytes: stats.total.content_bytes,
+        stored_bytes: stats.total.stored_bytes,
+        growth: growth
+            .into_iter()
+            .map(|it| (it.time.clone(), it.stored_bytes))
+            .collect(),
+    })
 }
 
 fn count(job: &mut Job, event: Event) {
