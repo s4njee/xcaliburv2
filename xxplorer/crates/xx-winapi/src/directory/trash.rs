@@ -225,13 +225,12 @@ impl Directory {
         if !valid_component(name) {
             return Err(invalid("Expected a literal Windows recycle name"));
         }
-        let root: Vec<_> = ordinary
-            .as_os_str()
-            .encode_wide()
-            .take(3)
+        // The volume itself: it may be mounted in a folder of a drive of another kind.
+        let volume = self.volume_path()?;
+        let root: Vec<_> = (volume.as_os_str().encode_wide().take(49))
             .chain([0])
             .collect();
-        // SAFETY: root is a DOS drive prefix followed by a backslash and NUL.
+        // SAFETY: root is `\\?\Volume{…}\`, which `volume_path` checked, and NUL.
         if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
             return Err(unsupported(
                 "This drive has no verified Windows Recycle Bin",
@@ -328,6 +327,8 @@ struct ShellFolder {
     path: PathBuf,
     /// No ancestor binding is released while the Shell is using its path.
     chain: Vec<Directory>,
+    /// The folders on the way that a drive is mounted in.
+    _mounts: Vec<MetadataHandle>,
 }
 
 impl ShellFolder {
@@ -360,12 +361,9 @@ impl ShellFolder {
         };
         let mut root = prefix.as_os_str().to_os_string();
         root.push("\\");
-        let root = OpenOptions::new()
-            .access_mode(DIRECTORY_ACCESS)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(Path::new(&root))?;
-        let mut chain = vec![Directory::from_file(root)?];
+        const HELD: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        let mut chain = vec![Directory::open_root(Path::new(&root), HELD)?];
+        let mut mounts = Vec::new();
         for component in components {
             match component {
                 Component::RootDir => (),
@@ -374,12 +372,20 @@ impl ShellFolder {
                     let child = parent.relative(
                         name,
                         DIRECTORY_ACCESS,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        HELD,
                         FILE_DIRECTORY_FILE,
                         FILE_OPEN,
                         0,
-                    )?;
-                    chain.push(Directory::from_file(child)?);
+                    );
+                    let child = match child.and_then(Directory::from_file) {
+                        Err(error) if is_link_refusal(&error) => {
+                            let (folder, root) = parent.drive_in(name, HELD)?.ok_or(error)?;
+                            mounts.push(folder);
+                            Directory::open_root(&root, HELD)?
+                        }
+                        child => child?,
+                    };
+                    chain.push(child);
                 }
                 _ => return Err(invalid("Expected a literal Windows recycle directory")),
             }
@@ -387,6 +393,7 @@ impl ShellFolder {
         let guarded = Self {
             path: ordinary,
             chain,
+            _mounts: mounts,
         };
         let actual = shell_recycle::drive_path(&guarded.dir().0.diagnostic_drive_path()?)?;
         if actual != guarded.path {

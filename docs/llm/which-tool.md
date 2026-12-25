@@ -9,7 +9,7 @@ the classic tool is already installed and the job is small, use the classic tool
 |---|---|---|
 | Copy or sync a folder, here or over ssh | `xs -a SRC/ DST/` | `xsend`: it needs someone at the other end |
 | Make a folder identical to another, deleting extras | `xs mirror SRC/ DST/` | `xs --delete`, which has fewer guards |
-| Keep dated backups | `xs backup SRC/ DST/` | `xxbackup`: it isn't finished |
+| Keep dated backups | `xs backup SRC/ DST/` | `xxbackup`: its format can still change |
 | Move files and check the copy first | `xs mv SRC DST/` | |
 | Fetch the same path from many machines | `xs get HOST:PATH... FOLDER` | |
 | Send one small script to many machines and run it | `xon HOSTS --put FILE -- ./FILE` | |

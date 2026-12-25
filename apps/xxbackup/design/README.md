@@ -37,5 +37,6 @@ local stylesheet, typography and selection states when refreshing the canvas. Th
 - The canvas uses glyphs (▶ ⌕ ✕ ▸ ▲ ▼). In GPUI use [the stroke icons](../assets/icons/)
   via `xb_ui::assets::Icon`. Keep ▲/▼ for rates. The [coverage test](../crates/xb-ui/tests/assets.rs)
   maps the artboard controls to their icons.
-- Not drawn yet: Jobs list, Settings, onboarding wizard (GUI-9), Hosts and Reports (fleet, M5).
-  Draw them on the canvas before their stories start.
+- Not drawn yet: Hosts and Reports (fleet, M5). Draw them on the canvas before their stories start.
+- The jobs list, Settings (GUI-8) and the guide (GUI-9) were built without an artboard, from the parts of the
+  other pages.

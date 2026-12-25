@@ -834,6 +834,9 @@ pub fn current_system_mounts(_listed: &[Volume]) -> Vec<Volume> {
     Vec::new()
 }
 
+#[cfg(windows)]
+pub use xx_winapi::volumes::root_of;
+
 /// Set by a change made here that no drive letter tells of.
 #[cfg(windows)]
 pub(crate) static CHANGED: std::sync::atomic::AtomicBool =

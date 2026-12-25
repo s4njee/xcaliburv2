@@ -6,16 +6,24 @@ use crate::{
     bb,
     editor::Editor,
     gallery,
+    guide::{Guide, Wish},
     jobs::Shown,
     link::{Connection, Model, Scope, Started},
     overview::Range,
-    protect, say,
+    protect,
+    restore::{self, Restorer},
+    say,
+    search::{self, Search},
+    settings::SettingsPage,
+    snapshots::{Browser, Wanted},
+    storage::{Storage, Task},
+    storage_dialog::{self, StorageDialog},
     theme::{self, Palette},
 };
 use blackbird::{csd, scale::px, widgets};
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Render, Role,
-    Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    App, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Render,
+    Role, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, div, prelude::*, size, svg,
 };
 use jiff::Timestamp;
@@ -28,8 +36,31 @@ pub enum Mode {
 
 gpui::actions!(
     xxbackup,
-    [FocusNext, FocusPrevious, CloseWindow, CloseDialog]
+    [
+        FocusNext,
+        FocusPrevious,
+        CloseWindow,
+        CloseDialog,
+        StartSearch,
+        BackUp,
+        ShowKeys
+    ]
 );
+
+/// The sections that a key opens: Ctrl and the number of its place.
+const SECTIONS: [&str; 7] = [
+    "Overview",
+    "Plans",
+    "Snapshots",
+    "Restore",
+    "Repositories",
+    "Jobs",
+    "Settings",
+];
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = xxbackup, no_json)]
+struct Open(usize);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(mkit::text_field::default_key_bindings());
@@ -39,8 +70,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("tab", FocusNext, Some("Xxbackup")),
         gpui::KeyBinding::new("shift-tab", FocusPrevious, Some("Xxbackup")),
         gpui::KeyBinding::new("escape", CloseDialog, Some("Xxbackup")),
+        gpui::KeyBinding::new("ctrl-f", StartSearch, Some("Xxbackup")),
+        gpui::KeyBinding::new("ctrl-b", BackUp, Some("Xxbackup")),
+        gpui::KeyBinding::new("f1", ShowKeys, Some("Xxbackup")),
         gpui::KeyBinding::new("ctrl-w", CloseWindow, Some("Xxbackup")),
     ]);
+    cx.bind_keys(
+        (0..SECTIONS.len()).map(|at| {
+            gpui::KeyBinding::new(&format!("ctrl-{}", at + 1), Open(at), Some("Xxbackup"))
+        }),
+    );
 }
 
 fn options(mode: Mode, cx: &App) -> WindowOptions {
@@ -89,11 +128,26 @@ pub(crate) struct MainWindow {
     /// The job whose view is open.
     pub(crate) shown: Option<Shown>,
     pub(crate) editor: Option<(Entity<Editor>, Subscription)>,
+    pub(crate) search: Entity<Search>,
+    /// The section from which somebody began to search.
+    before: &'static str,
+    /// Of snapshots, once somebody has looked at them.
+    pub(crate) browser: Option<(Entity<Browser>, Subscription)>,
+    pub(crate) restorer: Option<(Entity<Restorer>, Subscription)>,
+    /// Of repositories, once somebody has looked at them.
+    pub(crate) storage: Option<(Entity<Storage>, Subscription)>,
+    pub(crate) storage_dialog: Option<(Entity<StorageDialog>, [Subscription; 2])>,
+    pub(crate) settings: Option<Entity<SettingsPage>>,
+    pub(crate) guide: Option<(Entity<Guide>, Subscription)>,
+    /// The guide opens by itself only once.
+    offered: bool,
+    /// The shortcuts are open.
+    pub(crate) sheet: bool,
     /// Of the dialog that is open.
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
     pub(crate) refocus: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl MainWindow {
@@ -105,8 +159,45 @@ impl MainWindow {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let search = {
+            let model = model.clone();
+            cx.new(|cx| Search::new(model, cx))
+        };
         let _subscriptions = [
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |this, _, wish: &search::Wish, cx| match wish {
+                search::Wish::Show(true) => this.go("Search", cx),
+                search::Wish::Show(false) => {
+                    if this.section == "Search" {
+                        this.go(this.before, cx);
+                    }
+                }
+                search::Wish::Open {
+                    repository,
+                    snapshot,
+                    found,
+                } => {
+                    this.go("Snapshots", cx);
+                    if let Some((browser, _)) = &this.browser {
+                        browser.update(cx, |browser, cx| {
+                            browser.reveal(repository, snapshot, &found.entry, cx);
+                        });
+                    }
+                }
+                search::Wish::Restore(wanted) => this.restore(wanted, cx),
+            }),
+            cx.observe(&model, |this, model, cx| {
+                let model = model.read(cx);
+                let none = model.plans.plans.is_empty()
+                    && model.plans.broken.is_empty()
+                    && model.repositories.is_empty();
+                if model.known && !this.offered {
+                    this.offered = true;
+                    if none && this.section == "Overview" && !this.is_open() {
+                        this.go("Set up", cx);
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&model, |this, _, started: &Started, cx| {
                 this.show_job(started.0, cx);
             }),
@@ -120,6 +211,16 @@ impl MainWindow {
             range: Range::Day,
             shown: None,
             editor: None,
+            search,
+            before: "Overview",
+            browser: None,
+            restorer: None,
+            storage: None,
+            storage_dialog: None,
+            settings: None,
+            guide: None,
+            offered: false,
+            sheet: false,
             dialog: cx.focus_handle(),
             refocus: false,
             _subscriptions,
@@ -127,13 +228,124 @@ impl MainWindow {
     }
 
     pub(crate) fn go(&mut self, section: &'static str, cx: &mut Context<Self>) {
+        if section == "Search" && self.section != section {
+            self.before = self.section;
+        }
         self.section = section;
+        if section == "Snapshots" && self.browser.is_none() {
+            let model = self.model.clone();
+            let browser = cx.new(|cx| Browser::new(model, cx));
+            let wanted = cx.subscribe(&browser, |this, _, wanted: &Wanted, cx| {
+                this.restore(wanted, cx);
+            });
+            self.browser = Some((browser, wanted));
+        }
+        if section == "Set up" && self.guide.is_none() {
+            let model = self.model.clone();
+            let guide = cx.new(|cx| Guide::new(model, cx));
+            let wish = cx.subscribe(&guide, |this, _, wish: &Wish, cx| match wish {
+                Wish::Dialog(task, begin) => {
+                    this.manage(task.clone(), cx);
+                    if let (Some((dialog, _)), Some((name, url))) = (&this.storage_dialog, begin) {
+                        dialog.update(cx, |it, cx| it.begin(name, url, cx));
+                    }
+                }
+                Wish::Leave => {
+                    this.guide = None;
+                    this.go("Overview", cx);
+                }
+            });
+            self.guide = Some((guide, wish));
+        }
+        if section == "Settings" {
+            match &self.settings {
+                Some(settings) => settings.update(cx, |it, cx| it.load(cx)),
+                None => {
+                    let model = self.model.clone();
+                    self.settings = Some(cx.new(|cx| SettingsPage::new(model, cx)));
+                }
+            }
+        }
+        if section == "Repositories" && self.storage.is_none() {
+            let model = self.model.clone();
+            let storage = cx.new(|cx| Storage::new(model, cx));
+            let task = cx.subscribe(&storage, |this, _, task: &Task, cx| {
+                this.manage(task.clone(), cx);
+            });
+            self.storage = Some((storage, task));
+        }
         cx.notify();
+    }
+
+    /// Open the dialog for something that can be done with a repository.
+    pub(crate) fn manage(&mut self, task: Task, cx: &mut Context<Self>) {
+        if self.is_open() {
+            return;
+        }
+        let model = self.model.clone();
+        let dialog = cx.new(|cx| StorageDialog::new(model, task, cx));
+        let closed = cx.subscribe(&dialog, |this, _, closed: &storage_dialog::Closed, cx| {
+            this.storage_dialog = None;
+            this.refocus = true;
+            if let Some((guide, _)) = &this.guide
+                && this.section == "Set up"
+            {
+                let made = closed.0.clone();
+                guide.update(cx, |guide, cx| guide.changed(made, cx));
+            }
+            if let Some((storage, _)) = &this.storage {
+                let made = closed.0.clone();
+                storage.update(cx, |storage, cx| storage.changed(made, cx));
+            }
+            cx.notify();
+        });
+        let moved = cx.subscribe(&dialog, |this, _, _: &storage_dialog::Moved, cx| {
+            this.refocus = true;
+            cx.notify();
+        });
+        self.storage_dialog = Some((dialog, [closed, moved]));
+        self.refocus = true;
+        cx.notify();
+    }
+
+    fn restore(&mut self, wanted: &Wanted, cx: &mut Context<Self>) {
+        if self.is_open() {
+            return;
+        }
+        let (model, wanted) = (self.model.clone(), wanted.clone());
+        let restorer = cx.new(|cx| Restorer::new(model, wanted, cx));
+        let closed = cx.subscribe(&restorer, |this, _, _: &restore::Closed, cx| {
+            this.restorer = None;
+            this.refocus = true;
+            cx.notify();
+        });
+        self.restorer = Some((restorer, closed));
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// From anywhere: what is chosen in the snapshots, once they are there.
+    fn start_restore(&mut self, cx: &mut Context<Self>) {
+        match &self.browser {
+            Some((browser, _)) if self.section == "Snapshots" => {
+                browser.update(cx, |browser, cx| browser.restore(false, cx));
+            }
+            _ => self.go("Snapshots", cx),
+        }
+    }
+
+    /// Whether there is a dialog.
+    fn is_open(&self) -> bool {
+        self.sheet
+            || self.shown.is_some()
+            || self.editor.is_some()
+            || self.restorer.is_some()
+            || self.storage_dialog.is_some()
     }
 
     /// To the next control. What is behind a dialog is not among them.
     fn step(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.shown.is_some() || self.editor.is_some();
+        let open = self.is_open();
         let editor = self.editor.as_ref().map(|(editor, _)| editor.clone());
         if let Some(editor) = &editor {
             editor.update(cx, |editor, cx| editor.swap_focus(true, window, cx));
@@ -348,7 +560,7 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
-            let open = self.shown.is_some() || self.editor.is_some();
+            let open = self.is_open();
             window.focus(if open { &self.dialog } else { &self.focus }, cx);
         }
         let p = theme::palette(cx);
@@ -392,11 +604,34 @@ impl Render for MainWindow {
             .key_context("Xxbackup")
             .on_action(cx.listener(|this, _: &FocusNext, w, cx| this.step(true, w, cx)))
             .on_action(cx.listener(|this, _: &FocusPrevious, w, cx| this.step(false, w, cx)))
+            .on_action(cx.listener(|this, _: &StartSearch, w, cx| {
+                if !this.is_open() {
+                    let field = this.search.read(cx).field.clone();
+                    w.focus(&field.focus_handle(cx), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, open: &Open, _, cx| {
+                if !this.is_open() {
+                    this.go(SECTIONS[open.0], cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &BackUp, _, cx| {
+                if !this.is_open() {
+                    this.back_up(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowKeys, _, cx| this.show_keys(cx)))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
-                match &this.editor {
-                    Some((editor, _)) => editor.update(cx, |editor, cx| editor.leave(cx)),
-                    None => {
+                if let Some((dialog, _)) = &this.storage_dialog {
+                    dialog.update(cx, |dialog, cx| dialog.leave(cx));
+                    return;
+                }
+                match (&this.editor, &this.restorer) {
+                    (Some((editor, _)), _) => editor.update(cx, |editor, cx| editor.leave(cx)),
+                    (_, Some((restorer, _))) => restorer.update(cx, |it, cx| it.leave(cx)),
+                    _ => {
+                        this.sheet = false;
                         this.shown = None;
                         this.refocus = true;
                     }
@@ -406,7 +641,10 @@ impl Render for MainWindow {
             .when(shell, |d| d.child(self.sidebar(p, cx)))
             .child(panel)
             .children(self.job_dialog(p, cx))
-            .children(self.plan_dialog());
+            .children(self.plan_dialog())
+            .children(self.restore_dialog())
+            .children(self.storage_dialog())
+            .children(self.sheet_dialog(p, cx));
         csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
@@ -485,46 +723,39 @@ impl MainWindow {
                         .child(if compact { short } else { words }),
                 )
                 .child(
-                    row()
+                    div()
                         .id("search")
                         .debug_selector(|| "search".into())
-                        .role(Role::TextInput)
-                        .aria_label("Search all snapshots")
-                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                        .role(Role::Search)
                         .on_mouse_down(MouseButton::Left, widgets::stop)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // Back to what was found before.
+                            if !this.search.read(cx).field.read(cx).text().is_empty() {
+                                this.go("Search", cx);
+                            }
+                        }))
+                        .relative()
                         .flex_1()
                         .flex_basis(px(300.))
                         .min_w(px(80.))
                         .max_w(px(560.))
-                        .h(px(26.))
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .border_1()
-                        .border_color(p.border_control)
-                        .rounded(px(p.radius_control))
-                        .bg(p.bg_control)
-                        .text_color(p.text_dim)
-                        .overflow_hidden()
+                        .child(self.search.read(cx).field.clone())
                         .child(
                             svg()
                                 .path(Icon::Search.path())
-                                .flex_none()
-                                .size(px(16.))
+                                .absolute()
+                                .left(px(8.))
+                                .top(px(6.))
+                                .size(px(14.))
                                 .text_color(p.text_muted),
-                        )
-                        .child(div().truncate().child(if compact {
-                            "Search snapshots…"
-                        } else {
-                            "Search all snapshots — name, path or BLAKE3…"
-                        })),
+                        ),
                 )
                 .child(div().min_w(px(8.)).flex_grow_1())
                 .child(self.back_up_button(p, cx))
-                .child(widgets::unavailable(
-                    bb::button("restore", "Restore…", bb::Button::Disabled, true, p)
-                        .text_color(p.text_dim),
-                    "Restore",
-                    "Comes with the snapshot browser",
+                .child(bb::activate(
+                    bb::button("restore", "Restore…", bb::Button::Default, true, p),
+                    p,
+                    Self::act(cx, |this, _, cx| this.start_restore(cx)),
                 ))
             })
             .child(
@@ -555,7 +786,28 @@ impl MainWindow {
             )
     }
 
+    fn show_keys(&mut self, cx: &mut Context<Self>) {
+        if !self.is_open() {
+            self.sheet = true;
+            self.refocus = true;
+            cx.notify();
+        }
+    }
+
     /// Runs the only plan, or shows all of them.
+    fn back_up(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if !model.is_online() {
+            return;
+        }
+        if let [only] = model.plans.plans.as_slice() {
+            let name = only.plan.name.clone();
+            self.model.update(cx, |model, cx| model.run_plan(name, cx));
+        } else {
+            self.go("Plans", cx);
+        }
+    }
+
     fn back_up_button(&self, p: Palette, cx: &Context<Self>) -> gpui::AnyElement {
         let model = self.model.read(cx);
         if !model.is_online() || model.plans.plans.is_empty() {
@@ -569,15 +821,7 @@ impl MainWindow {
                 .into_any_element();
         }
         let button = bb::button("backup", "Back up now", bb::Button::Default, true, p);
-        let act = Self::act(cx, |this, _, cx| {
-            let plans = &this.model.read(cx).plans.plans;
-            if let [only] = plans.as_slice() {
-                let name = only.plan.name.clone();
-                this.model.update(cx, |model, cx| model.run_plan(name, cx));
-            } else {
-                this.go("Plans", cx);
-            }
-        });
+        let act = Self::act(cx, |this, _, cx| this.back_up(cx));
         bb::activate(button, p, act).into_any_element()
     }
 
@@ -630,13 +874,39 @@ impl MainWindow {
             "Overview" => self.overview(p, cx).into_any_element(),
             "Plans" => self.plans(p, cx).into_any_element(),
             "Jobs" => self.jobs(p, cx).into_any_element(),
-            "Snapshots" => later(Icon::Snapshots, "Until then use `xxbackup snapshots`."),
-            "Restore" => later(Icon::Restore, "Until then use `xxbackup restore`."),
-            "Repositories" => later(
-                Icon::Repositories,
-                "Until then use `xxbackup daemon add` and `xxbackup daemon repositories`.",
-            ),
-            "Settings" => later(Icon::Settings, "Until then edit daemon.toml."),
+            "Snapshots" => match &self.browser {
+                Some((browser, _)) => browser.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            "Search" => self.search.clone().into_any_element(),
+            "Restore" => {
+                let text = "Choose files or a folder in a snapshot. Before anything is written \
+                            you see what a restore would do.";
+                let title = "Bring files back";
+                let button = bb::button(
+                    "open-snapshots",
+                    "Choose a snapshot",
+                    bb::Button::Primary,
+                    true,
+                    p,
+                );
+                let act = Self::act(cx, |this, _, cx| this.go("Snapshots", cx));
+                empty(Icon::Restore, title, Some(text.into()), p)
+                    .child(row().mt(px(10.)).child(bb::activate(button, p, act)))
+                    .into_any_element()
+            }
+            "Repositories" => match &self.storage {
+                Some((storage, _)) => storage.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            "Set up" => match &self.guide {
+                Some((guide, _)) => guide.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            "Settings" => match &self.settings {
+                Some(settings) => settings.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             _ => later(Icon::Hosts, "It belongs to the console for many computers."),
         }
     }
@@ -696,6 +966,18 @@ impl MainWindow {
             .child(server)
             .child(next)
             .child(div().flex_1())
+            .child(bb::activate(
+                div()
+                    .id("show-keys")
+                    .debug_selector(|| "show-keys".into())
+                    .role(Role::Button)
+                    .aria_label("Keyboard shortcuts")
+                    .rounded(px(2.))
+                    .hover(|s| s.text_color(p.text_secondary))
+                    .child("Shortcuts  F1"),
+                p,
+                Self::act(cx, |this, _, cx| this.show_keys(cx)),
+            ))
             .child(div().text_color(p.rate_up).child(upload))
     }
 }
@@ -882,6 +1164,803 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("it took too long");
+    }
+
+    #[gpui::test]
+    fn snapshots_are_browsed(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use xb_proto::Call;
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let snapshot = |id: &str, time: &str, previous: Option<&str>| {
+            json!({"id": id, "time": time, "host": "here", "paths": ["/home"],
+                   "tags": ["plan:home"], "previous": previous})
+        };
+        let all = json!([
+            snapshot("new", "2026-12-25T10:00:00Z", Some("old")),
+            snapshot("old", "2026-12-24T10:00:00Z", None),
+        ]);
+        let file = |name: &str, size: u64| json!({"name": name, "kind": "file", "size": size});
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Repositories => json!([{"name": "nas", "url": "/nas"}]),
+            Call::Snapshots { .. } => all.clone(),
+            Call::Folder { path, after, .. } => match (&*path.text(), after) {
+                ("/home", None) => {
+                    json!({"entries": [{"name": "docs", "kind": "dir"}], "more": true})
+                }
+                ("/home", Some(last)) => {
+                    assert_eq!(last.text(), "docs");
+                    json!({"entries": [file("a", 5)], "more": false})
+                }
+                ("/home/docs", _) => json!({"entries": [file("b", 7)], "more": false}),
+                (path, _) => panic!("{path}"),
+            },
+            Call::Changes { deep: true, .. } => {
+                json!({"entries": [
+                    {"name": "/home/gone", "kind": "file", "size": 1, "change": "removed"},
+                ], "more": false})
+            }
+            Call::Changes { .. } => {
+                json!({"entries": [
+                    {"name": "gone", "kind": "file", "size": 1, "change": "removed"},
+                ], "more": false})
+            }
+            Call::Versions { snapshot, path, .. } => {
+                assert_eq!((&*snapshot, &*path.text()), ("new", "/home/a"));
+                json!({"versions": [
+                    {"snapshot": "new", "since": "2026-12-24T10:00:00Z",
+                     "until": "2026-12-25T10:00:00Z", "count": 2, "entry": file("a", 5)},
+                ], "snapshots": 2, "unread": 0})
+            }
+            Call::Plans => json!({"plans": [], "broken": []}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        click(cx, "Snapshots");
+        // The folder comes in two pages, and what is gone after them.
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+        click(cx, "file-1");
+        until(cx, |cx| cx.debug_bounds("version-new").is_some());
+        assert_eq!(cx.debug_bounds("details").unwrap().size.width, px(310.));
+        click(cx, "check-0");
+        let browser = view.read_with(cx, |view, _| view.browser.as_ref().unwrap().0.clone());
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(wanted.snapshot.id, "new");
+        assert_eq!(wanted.folder.text(), "/home");
+        assert_eq!(wanted.items, ["docs".into()]);
+        // The check box did not open the folder. The rest of the row does.
+        click(cx, "file-0");
+        until(cx, |cx| cx.debug_bounds("crumb-2").is_some());
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(
+            (&*wanted.folder.text(), wanted.items.len()),
+            ("/home/docs", 0)
+        );
+        click(cx, "crumb-1");
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+        click(cx, "diff");
+        until(cx, |cx| {
+            cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
+        });
+        click(cx, "diff");
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+
+        // A key on what is beside the list is not for the list.
+        for _ in 0..40 {
+            let at = browser.read_with(cx, |it, _| (it.cursor.at, it.moments.at));
+            cx.simulate_keystrokes("end tab");
+            let lists = browser.read_with(cx, |it, _| {
+                [&it.cursor, &it.moments].map(|it| it.focus.clone())
+            });
+            let on = cx.update(|window, _| lists.iter().any(|it| it.is_focused(window)));
+            assert!(browser.read_with(cx, |it, _| (it.cursor.at, it.moments.at)) == at || on);
+            if on {
+                break;
+            }
+        }
+
+        // The same without the mouse.
+        let folder = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |it, _| it.wanted().unwrap().folder.text().into_owned())
+        };
+        tab_to(cx, |cx| {
+            browser.read_with(cx, |it, _| it.cursor.focus.clone())
+        });
+        cx.simulate_keystrokes("home space");
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(wanted.items, ["docs".into()]);
+        cx.simulate_keystrokes("enter");
+        until(cx, |cx| cx.debug_bounds("crumb-2").is_some());
+        assert_eq!(folder(cx), "/home/docs");
+        cx.simulate_keystrokes("backspace");
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+        assert_eq!(folder(cx), "/home");
+        // On the folder from which it came back.
+        assert_eq!(browser.read_with(cx, |it, _| it.cursor.at), 0);
+        cx.simulate_keystrokes("down enter");
+        until(cx, |cx| cx.debug_bounds("version-new").is_some());
+        tab_to(cx, |cx| {
+            browser.read_with(cx, |it, _| it.moments.focus.clone())
+        });
+        cx.simulate_keystrokes("end enter");
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(wanted.snapshot.id, "old");
+    }
+
+    /// Press Tab until something has the keyboard.
+    fn tab_to(
+        cx: &mut VisualTestContext,
+        wanted: impl Fn(&mut VisualTestContext) -> gpui::FocusHandle,
+    ) {
+        for _ in 0..100 {
+            let wanted = wanted(cx);
+            if cx.update(|window, _| wanted.is_focused(window)) {
+                return;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        panic!("the Tab key does not get there");
+    }
+
+    #[gpui::test]
+    fn keys_open_sections_and_the_sheet(cx: &mut TestAppContext) {
+        // The pages ask a service that is not there.
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let (view, cx) = cx.add_window_view(|w, cx| shell(online(Vec::new()), w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        for (at, section) in SECTIONS.iter().enumerate() {
+            cx.simulate_keystrokes(&format!("ctrl-{}", at + 1));
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |view, _| view.section), *section);
+        }
+        cx.simulate_keystrokes("f1");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_some());
+        // What is behind it waits.
+        cx.simulate_keystrokes("ctrl-1 tab enter");
+        // A control is pressed once the key is up again.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_none());
+        assert_eq!(view.read_with(cx, |view, _| view.section), "Settings");
+        cx.simulate_keystrokes("f1 escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_none());
+    }
+
+    #[gpui::test]
+    fn a_page_follows_the_keyboard(cx: &mut TestAppContext) {
+        cx.update(|app| crate::init(app).unwrap());
+        struct Long(gpui::FocusHandle);
+        impl Render for Long {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let p = theme::palette(cx);
+                let page = div()
+                    .id("page")
+                    .debug_selector(|| "page".into())
+                    .size_full();
+                let button = |at: usize| {
+                    let button = bb::button(format!("b{at}"), "B", bb::Button::Default, false, p);
+                    let button = button.debug_selector(move || format!("b-{at}"));
+                    div().h(px(90.)).child(bb::activate(button, p, |_, _| {}))
+                };
+                div()
+                    .size_full()
+                    .key_context("Xxbackup")
+                    .track_focus(&self.0)
+                    .on_action(|_: &FocusNext, w, cx| w.focus_next(cx))
+                    .on_action(|_: &FocusPrevious, w, cx| w.focus_prev(cx))
+                    .child(crate::keys::scroll(page).children((0..20).map(button)))
+            }
+        }
+        let (view, cx) = cx.add_window_view(|_, cx| Long(cx.focus_handle()));
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.update(|window, cx| window.focus(&view.read(cx).0.clone(), cx));
+        cx.run_until_parked();
+        let is_seen = |cx: &mut VisualTestContext, id: &'static str| {
+            let page = cx.debug_bounds("page").unwrap();
+            let it = cx.debug_bounds(id).unwrap();
+            it.top() >= page.top() && it.bottom() <= page.bottom()
+        };
+        assert!(is_seen(cx, "b-0") && !is_seen(cx, "b-9"));
+        cx.simulate_keystrokes("tab ".repeat(10).trim_end());
+        cx.run_until_parked();
+        assert!(is_seen(cx, "b-9") && !is_seen(cx, "b-0"));
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert!(!is_seen(cx, "b-9"));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert!(is_seen(cx, "b-8"));
+    }
+
+    #[gpui::test]
+    fn all_repositories_are_searched(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use xb_proto::Call;
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let snapshot = json!({"id": "x-new", "time": "2026-12-25T10:00:00Z", "host": "here",
+                              "paths": ["/home"]});
+        let unread = AtomicU64::new(2);
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Repositories => json!([
+                {"name": "far", "url": "/far"}, {"name": "nas", "url": "/nas"},
+            ]),
+            Call::Search { repository, text } => {
+                // Only what was typed at last.
+                assert_eq!(text, "rep");
+                if repository == "far" {
+                    return json!({"snapshots": 1});
+                }
+                let left = unread.load(Ordering::Relaxed);
+                unread.store(left.saturating_sub(1), Ordering::Relaxed);
+                json!({"matches": [
+                    {"entry": {"name": "/home/docs/report", "kind": "file", "size": 5},
+                     "snapshot": "x-new", "versions": 2, "snapshots": 3},
+                ], "within": [snapshot], "snapshots": 3, "unread": left})
+            }
+            Call::Snapshots { .. } => json!([snapshot]),
+            Call::Folder { path, .. } if path.text() == "/home/docs" => {
+                json!({"entries": [{"name": "report", "kind": "file", "size": 5}]})
+            }
+            Call::Folder { .. } => json!({"entries": []}),
+            Call::Changes { .. } => json!({"entries": []}),
+            Call::Versions { path, .. } => {
+                assert_eq!(path.text(), "/home/docs/report");
+                json!({"versions": [], "snapshots": 3})
+            }
+            Call::Plans => json!({"plans": [], "broken": []}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| it.repositories.len() == 2)
+        });
+        click(cx, "Jobs");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("r");
+        cx.simulate_input("ep");
+        until(cx, |cx| cx.debug_bounds("match-nas-0").is_some());
+        assert!(cx.debug_bounds("match-far-0").is_none());
+        // It goes on by itself until all snapshots were read.
+        let search = view.read_with(cx, |view, _| view.search.clone());
+        until(cx, |cx| {
+            search.read_with(cx, |it, _| it.state() == "1 match in 4 snapshots")
+        });
+        click(cx, "restore-match-nas-0");
+        let restorer = view.read_with(cx, |view, _| view.restorer.is_some());
+        assert!(restorer && view.read_with(cx, |view, _| view.section == "Search"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        click(cx, "match-nas-0");
+        until(cx, |cx| {
+            cx.debug_bounds("file-0").is_some() && cx.debug_bounds("details").is_some()
+        });
+        let browser = view.read_with(cx, |view, _| view.browser.as_ref().unwrap().0.clone());
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(
+            (&*wanted.repository, &*wanted.folder.text()),
+            ("nas", "/home/docs")
+        );
+        // From the field to the list, past its heading, without the mouse.
+        cx.simulate_keystrokes("ctrl-f");
+        click(cx, "search");
+        cx.simulate_keystrokes("tab");
+        tab_to(cx, |cx| {
+            search.read_with(cx, |it, _| it.cursor.focus.clone())
+        });
+        cx.simulate_keystrokes("r");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.restorer.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // What was found is still there. Without words it goes back.
+        click(cx, "search");
+        assert!(cx.debug_bounds("match-nas-0").is_some());
+        cx.simulate_keystrokes("ctrl-a backspace");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.section), "Snapshots");
+    }
+
+    #[gpui::test]
+    fn the_guide_leads_to_a_plan(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Plan, Push, Role, State};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        // The plan, and what was asked for.
+        let kept = Arc::new(Mutex::new((None::<Plan>, Vec::new(), Vec::new())));
+        let all = kept.clone();
+        crate::link::tests::service(&socket, move |call| {
+            let mut all = all.lock().unwrap();
+            let run = |kind: &str, first: u64| {
+                json!([
+                    {"id": first, "kind": kind, "repository": "near", "plan": "home",
+                     "state": "running", "started": "2026-12-25T00:00:00Z"},
+                    {"id": first + 1, "kind": kind, "repository": "far", "plan": "home",
+                     "state": "running", "started": "2026-12-25T00:00:00Z"},
+                ])
+            };
+            match call {
+                Call::Suggest => json!({"disks": ["/mnt/Disk"], "sources": [
+                    {"path": "/home/me", "usual": true}, {"path": "/etc"},
+                    {"app": {"kind": "postgres"}},
+                ]}),
+                Call::Repositories => json!(all.1),
+                Call::ProbeRepository(_) => json!(false),
+                Call::CreateRepository { repository, .. } => {
+                    all.1.push(repository);
+                    json!(null)
+                }
+                Call::AboutRepository { repository } => match &*repository {
+                    "far" => json!({"encrypted": true, "immutable":
+                        {"mode": "governance", "days": 30}}),
+                    _ => json!({"encrypted": false}),
+                },
+                Call::PutPlan(plan) => {
+                    all.0 = Some(*plan);
+                    json!(null)
+                }
+                Call::Plans => {
+                    let time = "2026-12-25T00:00:00Z";
+                    let plans = all.0.iter().map(
+                        |plan| json!({"plan": plan, "last_success": {"near": time, "far": time}}),
+                    );
+                    json!({"plans": plans.collect::<Vec<_>>()})
+                }
+                Call::RunPlan { .. } => {
+                    all.2.push("backup");
+                    run("backup", 1)
+                }
+                Call::DrillPlan { .. } => {
+                    all.2.push("drill");
+                    run("drill", 3)
+                }
+                Call::Sizes => json!({}),
+                _ => json!([]),
+            }
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(1200.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        // It opens by itself, since there is nothing yet.
+        until(cx, |cx| cx.debug_bounds("source-2").is_some());
+        let guide = view.read_with(cx, |it, _| it.guide.as_ref().unwrap().0.clone());
+
+        // Without anything to protect it does not go on.
+        click(cx, "source-0");
+        click(cx, "guide-next");
+        assert!(cx.debug_bounds("source-0").is_some());
+        click(cx, "source-0");
+        guide.update(cx, |guide, cx| guide.type_folder("/srv", cx));
+        cx.run_until_parked();
+        click(cx, "add-folder");
+        click(cx, "guide-next");
+
+        // The disk that is there gives the address.
+        let make = |cx: &mut VisualTestContext, names: Option<(&str, &str)>, encrypted: bool| {
+            let dialog = view.read_with(cx, |it, _| it.storage_dialog.as_ref().unwrap().0.clone());
+            if let Some((name, url)) = names {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.fill(0, name, cx);
+                    dialog.fill(1, url, cx);
+                });
+                cx.run_until_parked();
+            }
+            if encrypted {
+                for index in [3, 4] {
+                    dialog.update(cx, |dialog, cx| dialog.fill(index, "secret", cx));
+                }
+                cx.run_until_parked();
+            } else {
+                click(cx, "Encryption-Not encrypted");
+            }
+            click(cx, "test-place");
+            until(cx, |cx| dialog.read_with(cx, |it, _| it.is_tested()));
+            click(cx, "storage-go");
+        };
+        click(cx, "disk-/mnt/Disk");
+        let dialog = view.read_with(cx, |it, _| it.storage_dialog.as_ref().unwrap().0.clone());
+        dialog.update(cx, |dialog, cx| dialog.fill(0, "near", cx));
+        make(cx, None, false);
+        until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
+        assert_eq!(kept.lock().unwrap().1[0].url, "/mnt/Disk/xxbackup");
+        until(cx, |cx| cx.debug_bounds("Place-near").is_some());
+        click(cx, "guide-next");
+        click(cx, "add-place");
+        make(cx, Some(("far", "/net/far")), true);
+        // The kit is the next step of the guide too.
+        until(cx, |cx| cx.debug_bounds("test-place").is_none());
+        click(cx, "storage-back");
+        until(cx, |cx| cx.debug_bounds("Place-far").is_some());
+        until(cx, |cx| {
+            click(cx, "guide-next");
+            cx.debug_bounds("kept-far").is_some()
+        });
+        assert!(cx.debug_bounds("kept-near").is_none(), "it has no key");
+        click(cx, "guide-next");
+        assert!(cx.debug_bounds("guide-start").is_none());
+        click(cx, "kept-far");
+        click(cx, "guide-next");
+        click(cx, "guide-start");
+        until(cx, |_| kept.lock().unwrap().2 == ["backup"]);
+        let plan = kept.lock().unwrap().0.clone().unwrap();
+        assert_eq!(plan.sources, ["/home/me", "/srv"]);
+        assert!(plan.apps.is_empty());
+        let roles: Vec<_> = plan.destinations.iter().map(|it| it.role).collect();
+        assert_eq!(roles, [Role::Primary, Role::Immutable]);
+
+        // The drill waits for all backups.
+        let ended = |cx: &mut VisualTestContext, id, kind: &str, repository: &str| {
+            let job = xb_proto::Job {
+                kind: kind.into(),
+                repository: repository.into(),
+                ..crate::link::tests::job(id, State::Succeeded)
+            };
+            model.update(cx, |model, cx| {
+                model.apply(Event::Push(Push::Job(Box::new(job))));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        ended(cx, 1, "backup", "near");
+        assert_eq!(kept.lock().unwrap().2, ["backup"]);
+        ended(cx, 2, "backup", "far");
+        until(cx, |_| kept.lock().unwrap().2 == ["backup", "drill"]);
+        ended(cx, 3, "drill", "near");
+        ended(cx, 4, "drill", "far");
+        until(cx, |cx| guide.read_with(cx, |it, _| it.is_done()));
+        until(cx, |cx| cx.debug_bounds("guide-score").is_some());
+        click(cx, "guide-done");
+        assert_eq!(view.read_with(cx, |it, _| it.section), "Overview");
+    }
+
+    #[gpui::test]
+    fn settings_are_saved(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Channel, On, Service, Settings};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let calls = made.clone();
+        let service = |settings| {
+            json!(Service {
+                settings,
+                ..Service::default()
+            })
+        };
+        let channels = Mutex::new(Vec::<Channel>::new());
+        crate::link::tests::service(&socket, move |call| match &call {
+            Call::Repositories => json!([{"name": "nas", "url": "/nas"}]),
+            Call::Settings => service(Settings::default()),
+            Call::Channels => json!({"channel": *channels.lock().unwrap()}),
+            Call::Plans => json!({"plans": [], "broken": []}),
+            Call::Sizes => json!({}),
+            Call::PutSettings(settings) => {
+                let answer = service(settings.clone());
+                calls.lock().unwrap().push(call);
+                answer
+            }
+            Call::PutChannel(channel) => {
+                channels.lock().unwrap().push(*channel.clone());
+                calls.lock().unwrap().push(call);
+                json!(null)
+            }
+            Call::PutRepository(_) | Call::RemoveChannel { .. } => {
+                calls.lock().unwrap().push(call);
+                json!(null)
+            }
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(1400.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| !it.repositories.is_empty())
+        });
+        click(cx, "Settings");
+        until(cx, |cx| cx.debug_bounds("save-settings").is_some());
+        let page = view.read_with(cx, |it, _| it.settings.clone().unwrap());
+        let fill = |cx: &mut VisualTestContext, key: &str, text: &str| {
+            page.update(cx, |page, cx| page.fill(key, text, cx));
+            cx.run_until_parked();
+        };
+        let next = |cx: &mut VisualTestContext| {
+            until(cx, |_| !made.lock().unwrap().is_empty());
+            // The page takes no other request before the answer is there.
+            until(cx, |cx| page.read_with(cx, |it, _| !it.is_busy()));
+            made.lock().unwrap().remove(0)
+        };
+
+        // Nothing changed, so there is nothing to save. A wrong number stays here.
+        click(cx, "save-settings");
+        fill(cx, "days", "many");
+        click(cx, "save-settings");
+        until(cx, |cx| cx.debug_bounds("settings-said").is_some());
+        assert!(made.lock().unwrap().is_empty());
+        fill(cx, "days", "30");
+        click(cx, "Jobs-4");
+        click(cx, "save-settings");
+        let Call::PutSettings(settings) = next(cx) else {
+            panic!("no settings");
+        };
+        assert_eq!((settings.history_days, settings.concurrent_jobs), (30, 4));
+
+        // A limit that is being typed stays while a channel is made.
+        fill(cx, "up nas", "2.5");
+        click(cx, "add-channel");
+        click(cx, "Channel-ntfy");
+        fill(cx, "channel name", "phone");
+        fill(cx, "channel url", "https://ntfy.example/secret");
+        click(cx, "event-Succeeded");
+        click(cx, "save-channel");
+        let Call::PutChannel(channel) = next(cx) else {
+            panic!("no channel");
+        };
+        assert_eq!(channel.name, "phone");
+        assert!(channel.on.contains(&On::Success) && channel.on.contains(&On::Failure));
+        until(cx, |cx| cx.debug_bounds("remove-phone").is_some());
+        click(cx, "save-limit-nas");
+        let Call::PutRepository(repository) = next(cx) else {
+            panic!("no repository");
+        };
+        assert_eq!(repository.limit_upload, Some(2_500_000));
+        assert_eq!(repository.limit_download, None);
+
+        // Removing asks again.
+        click(cx, "remove-phone");
+        assert!(made.lock().unwrap().is_empty());
+        click(cx, "remove-phone");
+        assert!(matches!(next(cx), Call::RemoveChannel { name } if name == "phone"));
+    }
+
+    #[gpui::test]
+    fn a_repository_is_made_and_its_kit_saved(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::Call;
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let calls = made.clone();
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Repositories => json!([
+                {"name": "nas", "url": "/nas"}, {"name": "far", "url": "s3://b"},
+            ]),
+            Call::AboutRepository { .. } => json!({"encrypted": true, "keys": [
+                {"id": "0123456789", "kind": "a passphrase"},
+                {"id": "abcdefghij", "kind": "1 X25519 key"},
+            ]}),
+            Call::ProbeRepository(it) => json!(it.url == "s3://old"),
+            Call::RecoveryKit { .. } => json!("the page"),
+            Call::Plans => json!({"plans": [], "broken": []}),
+            Call::CreateRepository { .. } | Call::RemoveKey { .. } => {
+                calls.lock().unwrap().push(call);
+                json!(null)
+            }
+            Call::Sizes => json!({}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        click(cx, "Repositories");
+        until(cx, |cx| cx.debug_bounds("remove-key-1").is_some());
+
+        click(cx, "remove-key-1");
+        assert!(made.lock().unwrap().is_empty());
+        click(cx, "storage-go");
+        until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
+        let call = made.lock().unwrap().pop();
+        assert!(matches!(call, Some(Call::RemoveKey { key, .. }) if key == "abcdefghij"));
+
+        click(cx, "add-repository");
+        let dialog = view.read_with(cx, |it, _| it.storage_dialog.as_ref().unwrap().0.clone());
+        let fill = |cx: &mut VisualTestContext, index, text: &str| {
+            dialog.update(cx, |dialog, cx| dialog.fill(index, text, cx));
+        };
+        click(cx, "Kind-S3");
+        fill(cx, 0, "new");
+        fill(cx, 1, "s3://new");
+        fill(cx, 3, "correct horse");
+        fill(cx, 4, "correct hearse");
+        // Nothing happens before the service has reached the place, or with
+        // two passwords.
+        click(cx, "storage-go");
+        click(cx, "test-place");
+        until(cx, |cx| dialog.read_with(cx, |it, _| it.is_tested()));
+        click(cx, "storage-go");
+        fill(cx, 4, "correct horse");
+        // Nobody can take back this lock, so it asks again.
+        click(cx, "Lock-Compliance");
+        click(cx, "storage-go");
+        assert!(made.lock().unwrap().is_empty());
+        click(cx, "storage-go");
+        until(cx, |_| !made.lock().unwrap().is_empty());
+        let Some(Call::CreateRepository {
+            repository,
+            password,
+            immutable,
+            existing,
+        }) = made.lock().unwrap().pop()
+        else {
+            panic!("not made");
+        };
+        assert_eq!((&*repository.url, existing), ("s3://new", false));
+        assert_eq!(password.unwrap().expose(), "correct horse");
+        assert_eq!(immutable.unwrap().days, 30);
+        // The recovery kit comes next.
+        let kit = dir.path().join("kit");
+        until(cx, |cx| {
+            cx.debug_bounds("storage-go").is_some() && cx.debug_bounds("test-place").is_none()
+        });
+        fill(cx, 0, kit.to_str().unwrap());
+        click(cx, "storage-go");
+        until(cx, |_| kit.exists());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
+    }
+
+    #[gpui::test]
+    fn nothing_is_replaced_without_a_second_question(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Snapshot};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let jobs = started.clone();
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::PreviewRestore { request } if request["op"] == "dump" => {
+                json!({"create": 214})
+            }
+            Call::PreviewRestore { request } if request["target"] == "/home/thesis" => {
+                json!({"create": 12, "replace": 214, "keep": 3, "delete": 1})
+            }
+            Call::PreviewRestore { .. } => json!({"create": 229}),
+            Call::Start { request } => {
+                jobs.lock().unwrap().push(request);
+                serde_json::to_value(job(5, xb_proto::State::Running)).unwrap()
+            }
+            Call::Plans => json!({"plans": [], "broken": []}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let wanted = Wanted {
+            repository: "nas".into(),
+            snapshot: Snapshot {
+                id: "an-id".into(),
+                time: "2026-12-25T10:00:00Z".into(),
+                paths: vec!["/home".into()],
+                ..Snapshot::default()
+            },
+            folder: "/home/thesis".into(),
+            items: vec!["a".into(), "b".into()],
+            plain: false,
+            archive: false,
+        };
+        let open = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.restore(&wanted, cx));
+            cx.run_until_parked();
+        };
+        let ready = |cx: &mut VisualTestContext| {
+            until(cx, |cx| {
+                let it = view.read_with(cx, |view, _| view.restorer.as_ref().unwrap().0.clone());
+                it.read_with(cx, |it, _| it.is_ready())
+            });
+        };
+        let state = |cx: &mut VisualTestContext| {
+            let it = view.read_with(cx, |view, _| view.restorer.as_ref().unwrap().0.clone());
+            it.read_with(cx, |it, _| it.is_asking())
+        };
+        open(cx);
+        let bounds = cx.debug_bounds("restorer").unwrap();
+        assert_eq!(bounds.size, size(px(880.), px(680.)));
+        click(cx, "to-original");
+        // Before the service has answered the button does nothing.
+        click(cx, "restore-go");
+        assert!(started.lock().unwrap().is_empty());
+        ready(cx);
+        click(cx, "restore-go");
+        assert!(state(cx) && started.lock().unwrap().is_empty());
+        // Escape goes back, and only then closes. Any change needs a new answer.
+        cx.simulate_keystrokes("escape");
+        assert!(!state(cx));
+        click(cx, "restore-go");
+        click(cx, "delete");
+        assert!(!state(cx));
+        ready(cx);
+        click(cx, "restore-go");
+        click(cx, "restore-go");
+        until(cx, |_| !started.lock().unwrap().is_empty());
+        let request = started.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            request,
+            json!({
+                "op": "restore", "repo": "nas", "snapshot": "an-id", "target": "/home/thesis",
+                "options": {
+                    "path": "/home/thesis", "only": ["/home/thesis/a", "/home/thesis/b"],
+                    "overwrite": "if-changed", "delete": true, "verify": true,
+                },
+            })
+        );
+        assert!(view.read_with(cx, |view, _| view.restorer.is_none()));
+
+        // An archive replaces nothing, so there is no question.
+        view.update(cx, |view, _| view.shown = None);
+        open(cx);
+        click(cx, "to-archive");
+        click(cx, "Format-.tar");
+        ready(cx);
+        click(cx, "restore-go");
+        until(cx, |_| !started.lock().unwrap().is_empty());
+        let request = started.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (&request["op"], &request["archive"]),
+            (&json!("dump"), &json!("tar"))
+        );
+        assert!(request["target"].as_str().unwrap().ends_with(".tar"));
     }
 
     #[gpui::test]

@@ -1,5 +1,6 @@
 //! When a plan runs next (DMN-3). Nothing here looks at the clock.
 
+use crate::{Mistake, at};
 use jiff::civil::Time;
 use jiff::{ToSpan, Zoned};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -53,40 +54,69 @@ fn window(text: &str) -> Result<(Time, Time), String> {
 }
 
 impl Timing {
-    pub fn new(schedule: &Schedule, seed: &impl Hash) -> Result<Self, String> {
+    pub fn new(schedule: &Schedule, seed: &impl Hash) -> crate::Result<Self> {
         let repeat = match (&schedule.every, &schedule.cron) {
-            (Some(every), None) => {
-                let every = duration(every)?;
-                if every < Duration::from_secs(60) {
-                    return Err("runs have to be a minute apart or more".into());
-                }
-                Repeat::Every(every)
-            }
+            (Some(every), None) => Repeat::Every(
+                duration(every)
+                    .and_then(|every| {
+                        if every < Duration::from_secs(60) {
+                            return Err("runs have to be a minute apart or more".into());
+                        }
+                        Ok(every)
+                    })
+                    .map_err(|error| Mistake::new("schedule.every", error))?,
+            ),
             (None, Some(cron)) => Repeat::Cron(Box::new(
-                Cron::parse(cron).map_err(|error| error.to_string())?,
+                Cron::parse(cron).map_err(|error| Mistake::new("schedule.cron", error))?,
             )),
-            _ => return Err("a schedule needs either `every` or `cron`".into()),
+            _ => {
+                return Err(Mistake::new(
+                    "schedule",
+                    "a schedule needs either `every` or `cron`",
+                ));
+            }
         };
-        let jitter = schedule.jitter.as_deref().map(duration).transpose()?;
+        let jitter = at("schedule.jitter", schedule.jitter.as_deref(), duration)?;
         let jitter = jitter.unwrap_or_default();
         if matches!(repeat, Repeat::Every(every) if jitter >= every) {
-            return Err("`jitter` has to be shorter than `every`".into());
+            return Err(Mistake::new(
+                "schedule.jitter",
+                "`jitter` has to be shorter than `every`",
+            ));
         }
         let mut hasher = DefaultHasher::new();
         seed.hash(&mut hasher);
-        let windows = schedule.windows.iter().map(|text| window(text));
+        let windows = schedule.windows.iter().enumerate().map(|(index, text)| {
+            window(text).map_err(|error| Mistake::new(format!("schedule.windows.{index}"), error))
+        });
         let timing = Self {
             repeat,
             windows: windows.collect::<Result<_, _>>()?,
             jitter,
             catch_up: schedule.catch_up,
-            full_scan: schedule.full_scan.as_deref().map(clock).transpose()?,
+            full_scan: at("schedule.full-scan", schedule.full_scan.as_deref(), clock)?,
             seed: hasher.finish(),
         };
         if timing.next(&x_time::now()).is_none() {
-            return Err("the schedule never comes to a time in its windows".into());
+            return Err(Mistake::new(
+                "schedule.windows",
+                "the schedule never comes to a time in its windows",
+            ));
         }
         Ok(timing)
+    }
+
+    /// The next `count` starts from now on.
+    pub fn starts(&self, count: usize) -> Vec<Zoned> {
+        let mut last = x_time::now();
+        let mut starts = Vec::new();
+        while starts.len() < count
+            && let Some(run) = self.next(&last)
+        {
+            starts.push(run.start);
+            last = run.planned;
+        }
+        starts
     }
 
     /// Whether a run may start at this time.
@@ -192,7 +222,7 @@ mod tests {
 
     const NOON: &str = "2026-12-23T12:00:00-05:00[America/New_York]"; // a Wednesday
 
-    fn timing(change: impl FnOnce(&mut Schedule)) -> Result<Timing, String> {
+    fn timing(change: impl FnOnce(&mut Schedule)) -> crate::Result<Timing> {
         let mut schedule = Schedule::default();
         change(&mut schedule);
         Timing::new(&schedule, &"plan")

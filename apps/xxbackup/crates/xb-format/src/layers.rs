@@ -1,6 +1,7 @@
 use crate::invalid;
 use crate::snapshot::{Compression, Object};
 use age::secrecy::ExposeSecret;
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::ops::Deref;
 use zeroize::Zeroizing;
@@ -75,6 +76,27 @@ impl RepositoryIdentity {
         stream.finish()
     }
 
+    /// The object stored as `keys/K.age` that another identity of the
+    /// repository opens: the one that took the place of this one.
+    pub fn wrap_for_identity(&self, newer: &Self) -> io::Result<Vec<u8>> {
+        let mut line = Zeroizing::new(Vec::with_capacity(256));
+        self.write_key(&mut *line)?;
+        let mut stored = Vec::new();
+        newer.encrypt(&line[..], &mut stored)?;
+        Ok(stored)
+    }
+
+    /// An older identity that [`Self::wrap_for_identity`] wrapped for this one.
+    pub fn unwrap_earlier(&self, stored: &[u8]) -> Option<Self> {
+        let object = Box::new(io::Cursor::new(stored.to_vec()));
+        self.decrypt(object).and_then(Self::read).ok()
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        // The public keys, whose comparison tells nobody anything.
+        self.0.to_public() == other.0.to_public()
+    }
+
     /// Whether this identity opens an object of the repository.
     pub fn opens(&self, stored: Box<dyn Object>) -> bool {
         self.decrypt(stored).is_ok()
@@ -144,11 +166,45 @@ impl RepositoryIdentity {
     }
 
     pub(crate) fn decrypt(&self, input: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
-        let stream = age::Decryptor::new(input)
-            .and_then(|reader| reader.decrypt(std::iter::once(&self.0 as &dyn age::Identity)))
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        Ok(Box::new(stream))
+        Ok(decrypt_with(std::iter::once(self), input)?.0)
     }
+}
+
+/// Notes when it was the one that opened an object.
+struct Candidate<'a> {
+    identity: &'a age::x25519::Identity,
+    used: Cell<bool>,
+}
+
+impl age::Identity for Candidate<'_> {
+    fn unwrap_stanza(
+        &self,
+        stanza: &age_core::format::Stanza,
+    ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
+        let result = self.identity.unwrap_stanza(stanza);
+        if matches!(result, Some(Ok(_))) {
+            self.used.set(true);
+        }
+        result
+    }
+}
+
+/// Open an object with one of these, and say with which.
+pub(crate) fn decrypt_with<'a>(
+    identities: impl Iterator<Item = &'a RepositoryIdentity>,
+    input: Box<dyn Object>,
+) -> io::Result<(Box<dyn Object>, usize)> {
+    let all: Vec<Candidate> = identities
+        .map(|identity| Candidate {
+            identity: &identity.0,
+            used: Cell::new(false),
+        })
+        .collect();
+    let stream = age::Decryptor::new(input)
+        .and_then(|reader| reader.decrypt(all.iter().map(|it| it as &dyn age::Identity)))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let used = all.iter().position(|it| it.used.get()).unwrap_or(0);
+    Ok((Box::new(stream), used))
 }
 
 pub(crate) fn encode_part(
