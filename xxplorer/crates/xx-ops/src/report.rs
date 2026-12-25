@@ -73,6 +73,28 @@ pub struct JobError {
     pub error: anyhow::Error,
 }
 
+impl JobError {
+    /// Whether `other` failed for the same reason, so that one answer can do for both.
+    pub fn is_like(&self, other: &Self) -> bool {
+        #[cfg(windows)]
+        {
+            use crate::windows::failures::{AccessCheck, Classification, FailureKind};
+            let kind =
+                |error: &Self| Classification::of(error.error.as_ref(), AccessCheck::Other).kind;
+            let kind = (kind(self), kind(other));
+            if kind != (FailureKind::Unclassified, FailureKind::Unclassified) {
+                return kind.0 == kind.1;
+            }
+        }
+        let kind = |error: &Self| {
+            (error.error.chain())
+                .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+                .map(std::io::Error::kind)
+        };
+        kind(self) == kind(other)
+    }
+}
+
 /// Identifies the exact entry displayed when an overwrite was offered.
 #[derive(Clone, Copy, Debug)]
 pub struct OverwritePermit {

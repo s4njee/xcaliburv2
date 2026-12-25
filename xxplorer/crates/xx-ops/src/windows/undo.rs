@@ -15,6 +15,7 @@ use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::trash::Recycled;
 use xx_winapi::errors::FileFailure;
 
+use super::blame::Blame;
 use super::delete::ReadOnlyPolicy;
 use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
@@ -465,6 +466,7 @@ impl UndoHistory {
     ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
+        let mut blame = Blame::default();
         for (done, path) in paths.iter().enumerate() {
             if !go_on(done) {
                 break;
@@ -479,7 +481,7 @@ impl UndoHistory {
             })();
             match result {
                 Ok(inverse) => inverses.push(inverse),
-                Err(error) => errors.push(error),
+                Err(error) => errors.push(blame.name(error, &[path])),
             }
         }
         let count = inverses.len();
