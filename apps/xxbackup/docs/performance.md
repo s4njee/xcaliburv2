@@ -88,11 +88,17 @@ Linux 7.0.14-linuxkit aarch64
 
 ## Where the time of a first backup goes
 
-One thread reads each new chunk again, checks it and adds it to the tar of a part. This tar is a temporary file. When it is
-full it is compressed to a second one, encrypted to a third one and copied to the repository. Compression
-uses all processors, but the first thread and the steps around it do not. Joining compression,
-encryption and hashing in one pass made backups only 7% faster and was not kept. Chunks have to go
-straight to the compressor instead of through the first file.
+This is not settled. New chunks are read again, checked and added to the tar of a part, which is a temporary file.
+When it is full it is compressed to a second one, encrypted to a third one and copied to the repository.
+Less than two of ten processors are busy, so most of the time is spent waiting. Two experiments on the Mac show
+what does not explain it:
+
+| Change, neither of which was kept | First backup |
+|---|---|
+| Compress, encrypt and hash in one pass | 7% faster |
+| Keep the tar in memory, with 7 GiB of large files | 26 s instead of 30 s, but 1.4 to 3.5 GiB of memory |
+
+These 7 GiB also needed 740 to 820 MiB of memory as the program is now, more than the 512 MiB that §8.1 allows.
 
 ## Not measured
 
