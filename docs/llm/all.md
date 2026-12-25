@@ -533,6 +533,8 @@ $ xdis2 job show 3 # exits 66
 xdis2: no job 3
 $ xdis2 plan -o /tmp/out project # exits 66
 xdis2: no video files found
+$ xdis2 plan -o /tmp/out missing.mkv # exits 66
+xdis2: missing.mkv: not found
 ```
 
 ## What you need to know
@@ -544,7 +546,7 @@ xdis2: no video files found
   Don't retry without a change: each piece was already tried several times, on several machines.
 - `plan` refuses what can't be encoded correctly, such as a variable frame rate. `add` then queues nothing.
 - Dolby Vision and HDR10+ data is dropped, and HDR10 is kept. `plan` says so. Tell the person before you add.
-- `xdis2 queue` prints `xq is unavailable` and exits 0 when it can't reach `xq`. Read stderr too.
+- `xdis2 queue` exits 0 when it can't reach `xq`, and says so on stderr. `xdis2 queue --json` has `"xq_available": false`.
 - One coordinator leads the fleet. Run `xdis2` there, not on a worker.
 - `xq list` shows the same jobs. Use `xdis2 job pause`, `stop` and `retry`, not `xq kill`.
 
@@ -577,8 +579,8 @@ A recipe can name programs to run (`script`, `[tools]`), and even `plan` runs it
 | 2 | Wrong command |
 | 3 | Refused: the output has a file that `xdis2` didn't make |
 | 20 | Interrupted |
-| 65 | A source can't be encoded. Nothing was queued |
-| 66 | No such job, or no videos there |
+| 65 | `add`: a source can't be encoded, and nothing was queued. `plan` exits 1 for that |
+| 66 | No such job, file or folder, or no videos there |
 | 69 | The wrong version of an encoding tool |
 | 75 | The coordinator doesn't answer. Try later |
 
