@@ -4019,7 +4019,7 @@ impl SettingsPane {
                         .flex_col()
                         .gap(px(8.))
                         .child(row("settings-confirm-trash", g.confirm_trash.clone().into_any_element()))
-                        .when(cfg!(target_os = "macos"), |d| {
+                        .when(cfg!(any(target_os = "macos", windows)), |d| {
                             let cloud = g.confirm_cloud_trash.clone();
                             d.child(row("settings-confirm-cloud-trash", cloud.into_any_element()))
                         })
