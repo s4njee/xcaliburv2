@@ -8,7 +8,7 @@ use crate::repository::{Caches, Repository};
 use crate::sqlite;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use xb_format::snapshot::{Snapshot, SnapshotId, Store};
@@ -290,6 +290,36 @@ pub fn list(repo: &Repository, caches: Option<&Caches>) -> Result<Vec<Summary>> 
     };
     sort(&mut snapshots);
     Ok(snapshots)
+}
+
+/// Which snapshots have another version with the same content, as `prune` makes
+/// when it packs parts again: the ID of the old one, and that of the new one.
+/// The next prune retires the old one.
+pub(crate) fn replaced(snapshots: &[Summary]) -> HashMap<String, String> {
+    let mut starts: HashMap<&str, Vec<&Summary>> = HashMap::new();
+    for snapshot in snapshots {
+        let end = snapshot.id.len().checked_sub(8);
+        if let Some(start) = end.and_then(|end| snapshot.id.get(..end)) {
+            starts.entry(start).or_default().push(snapshot);
+        }
+    }
+    let content = |it: &Summary| (it.entries, it.files, it.bytes);
+    let mut replaced = HashMap::new();
+    for old in snapshots {
+        let Ok(id) = old.id.parse::<SnapshotId>() else {
+            continue;
+        };
+        let new = starts.get(id.successor_prefix().as_str());
+        let new = new.into_iter().flatten().find(|new| {
+            new.id != old.id
+                && (&new.time, &new.host, &new.paths) == (&old.time, &old.host, &old.paths)
+                && content(new) == content(old)
+        });
+        if let Some(new) = new {
+            replaced.insert(old.id.clone(), new.id.clone());
+        }
+    }
+    replaced
 }
 
 /// Oldest first. A snapshot that replaces another has its time, and comes

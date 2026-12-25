@@ -16,7 +16,7 @@ use xb_core::repository::{Caches, Repository};
 use xb_core::retention::{Count, Decision, Policy, Within};
 use xb_core::snapshots::{GroupBy, Summary, list};
 use xb_format::RepositoryIdentity;
-use xb_format::snapshot::{Compression, Config};
+use xb_format::snapshot::{Compression, Config, SnapshotId};
 use xb_store::{Backend, LocalStore};
 
 fn at(time: Timestamp) -> Summary {
@@ -95,6 +95,42 @@ fn weekdays() -> Vec<Summary> {
         "2025-05-02T11:00",
         "2025-05-02T23:00",
     ])
+}
+
+#[test]
+fn two_versions_of_a_snapshot_count_as_one() {
+    // As a prune leaves them that was killed before it could retire the old.
+    let old = all(&["2025-04-21T11:00", "2025-04-22T11:00", "2025-04-23T11:00"]);
+    let mut both = old.clone();
+    for it in &old {
+        let id: SnapshotId = it.id.parse().unwrap();
+        let once = id.successor().unwrap();
+        for id in [once.successor().unwrap(), once] {
+            both.push(Summary {
+                id: id.as_str().into(),
+                ..it.clone()
+            });
+        }
+    }
+    let policy = Policy {
+        last: Count::Newest(2),
+        ..Policy::default()
+    };
+    let decisions = decide(&policy, both.clone());
+    assert_eq!(decisions.len(), 9);
+    for it in decisions {
+        assert_eq!(it.is_kept(), it.snapshot.time != old[0].time, "{it:?}");
+    }
+    // A repaired snapshot has other content, so it counts by itself.
+    both.truncate(3);
+    let id: SnapshotId = old[2].id.parse().unwrap();
+    both.push(Summary {
+        id: id.successor().unwrap().as_str().into(),
+        files: 0,
+        ..old[2].clone()
+    });
+    let left = decide(&policy, both).into_iter().filter(Decision::is_kept);
+    assert!(left.into_iter().all(|it| it.snapshot.time == old[2].time));
 }
 
 #[test]
