@@ -158,9 +158,9 @@ mod tests {
     fn deeper(n: u64) -> u64 {
         let room = std::hint::black_box([n; 512]);
         if n == u64::MAX {
-        return 0;
-    }
-    deeper(n + 1) + room[n as usize % 512]
+            return 0;
+        }
+        deeper(n + 1) + room[n as usize % 512]
     }
 
     /// Run by the test below, in processes of their own.
