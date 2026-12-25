@@ -1162,7 +1162,8 @@ mod tests {
         };
         let next = |cx: &mut VisualTestContext| {
             until(cx, |_| !made.lock().unwrap().is_empty());
-            cx.run_until_parked();
+            // The page takes no other request before the answer is there.
+            until(cx, |cx| page.read_with(cx, |it, _| !it.is_busy()));
             made.lock().unwrap().remove(0)
         };
 

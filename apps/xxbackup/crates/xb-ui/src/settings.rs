@@ -257,6 +257,11 @@ impl SettingsPage {
     }
 
     #[cfg(all(test, debug_assertions))]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn fill(&self, key: &str, text: &str, cx: &mut App) {
         let field = self.fields[key].field.clone();
         let text = text.to_owned();
