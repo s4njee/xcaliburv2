@@ -22,7 +22,13 @@ use windows_sys::Win32::{
         },
         WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE},
     },
-    UI::Shell::{ASSOCSTR, ASSOCSTR_CONTENTTYPE, ASSOCSTR_FRIENDLYDOCNAME, AssocQueryStringW},
+    UI::Shell::Common::{
+        PERCEIVED_TYPE_AUDIO, PERCEIVED_TYPE_IMAGE, PERCEIVED_TYPE_TEXT, PERCEIVED_TYPE_VIDEO,
+    },
+    UI::Shell::{
+        ASSOCSTR, ASSOCSTR_CONTENTTYPE, ASSOCSTR_FRIENDLYDOCNAME, AssocGetPerceivedType,
+        AssocQueryStringW,
+    },
 };
 
 const MAX_DATA: usize = 1024 * 1024;
@@ -58,6 +64,16 @@ pub struct ShellTemplates {
 pub struct Association {
     pub friendly_name: Option<String>,
     pub content_type: Option<String>,
+    pub perceived: Option<Perceived>,
+}
+
+/// What Windows takes the files of an extension for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Perceived {
+    Text,
+    Image,
+    Audio,
+    Video,
 }
 
 /// Query strings only by registry extension, not by a pathname or a document's target.
@@ -68,6 +84,25 @@ pub fn association(extension: &OsStr) -> Association {
     Association {
         friendly_name: assoc_string(extension, ASSOCSTR_FRIENDLYDOCNAME),
         content_type: assoc_string(extension, ASSOCSTR_CONTENTTYPE),
+        perceived: perceived(extension),
+    }
+}
+
+fn perceived(extension: &OsStr) -> Option<Perceived> {
+    let extension = wide(extension);
+    let (mut kind, mut flags) = (0, 0);
+    // SAFETY: the extension is NUL-terminated, both numbers are writable, and the name of the
+    // kind isn't asked for.
+    let status = unsafe {
+        AssocGetPerceivedType(extension.as_ptr(), &mut kind, &mut flags, ptr::null_mut())
+    };
+    match kind {
+        _ if status < 0 => None,
+        PERCEIVED_TYPE_TEXT => Some(Perceived::Text),
+        PERCEIVED_TYPE_IMAGE => Some(Perceived::Image),
+        PERCEIVED_TYPE_AUDIO => Some(Perceived::Audio),
+        PERCEIVED_TYPE_VIDEO => Some(Perceived::Video),
+        _ => None,
     }
 }
 
