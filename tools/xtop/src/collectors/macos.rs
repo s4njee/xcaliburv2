@@ -71,6 +71,7 @@ unsafe extern "C" {
     fn IOIteratorNext(iterator: u32) -> u32;
     fn IOObjectRelease(object: u32) -> i32;
     fn IORegistryEntryCreateCFProperty(entry: u32, key: Cf, allocator: Cf, options: u32) -> Cf;
+    fn IORegistryEntryGetParentEntry(entry: u32, plane: *const c_char, parent: *mut u32) -> i32;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -79,6 +80,9 @@ unsafe extern "C" {
     pub(super) fn CFGetTypeID(value: Cf) -> usize;
     fn CFDictionaryGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
+    fn CFDataGetTypeID() -> usize;
+    fn CFDataGetLength(data: Cf) -> isize;
+    fn CFDataGetBytePtr(data: Cf) -> *const u8;
     fn CFDictionaryGetValue(dict: Cf, key: Cf) -> Cf;
     fn CFNumberGetValue(number: Cf, kind: i32, value: *mut c_void) -> bool;
 }
@@ -102,61 +106,166 @@ impl Drop for OwnedCf {
     }
 }
 
-/// Owns the selected accelerator's send right for the sampler's lifetime.
-/// Missing/failed services are retried with backoff, including after hot unplug.
+/// One accelerator. It keeps the send right as long as it can be read.
+struct Card {
+    service: Object,
+    /// The registry's number for it, which no other device gets until a restart.
+    key: String,
+    name: String,
+    memory_total: Option<u64>,
+}
+
+/// How long to wait before looking for accelerators again: an external one can come and go.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Every accelerator that says how busy it is.
 #[derive(Default)]
 pub struct GpuProbe {
-    service: Option<Object>,
-    retry_at: Option<std::time::Instant>,
+    cards: Vec<Card>,
+    looked: Option<std::time::Instant>,
     #[cfg(test)]
     discoveries: usize,
 }
 
 impl GpuProbe {
-    pub fn sample(&mut self) -> Result<crate::model::Gpu, String> {
-        if let Some(service) = &self.service {
-            if let Some(gpu) = gpu_statistics(service) {
-                return Ok(gpu);
-            }
-            self.service = None; // releases a stale service before rediscovery
-        }
+    pub fn sample(&mut self) -> Result<Vec<(String, crate::model::Gpu)>, String> {
         let now = std::time::Instant::now();
-        if self.retry_at.is_some_and(|at| now < at) {
-            return Err("GPU utilization unavailable via IOKit".into());
-        }
-        self.retry_at = Some(now + std::time::Duration::from_secs(5));
-        #[cfg(test)]
-        {
-            self.discoveries += 1;
-        }
-        // SAFETY: matching consumes its dictionary; iterator and services are
-        // owned send rights released by Object, including on error paths.
-        unsafe {
-            let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
-            if matching.is_null() {
-                return Err("IOKit matching failed".into());
+        let mut problem = None;
+        if self.looked.is_none_or(|at| now - at >= LOOK_AGAIN) {
+            self.looked = Some(now);
+            #[cfg(test)]
+            {
+                self.discoveries += 1;
             }
-            let mut iterator = 0;
-            let result = IOServiceGetMatchingServices(0, matching, &mut iterator);
-            if result != 0 {
-                return Err(format!("IOKit error {result:#x}"));
-            }
-            let iterator = Object(iterator);
-            loop {
-                let service = IOIteratorNext(iterator.0);
-                if service == 0 {
-                    break;
+            match accelerators() {
+                Ok(found) => {
+                    // The known ones stay, so that only new ones are asked for their names.
+                    self.cards
+                        .retain(|card| found.iter().any(|(key, _)| *key == card.key));
+                    for (key, service) in found {
+                        if !self.cards.iter().any(|card| card.key == key) {
+                            self.cards.push(describe(key, service));
+                        }
+                    }
+                    order(&mut self.cards, |card| {
+                        (card.memory_total, card.key.as_str())
+                    });
                 }
-                let service = Object(service);
-                if let Some(gpu) = gpu_statistics(&service) {
-                    self.service = Some(service);
-                    self.retry_at = None;
-                    return Ok(gpu);
-                }
+                Err(error) => problem = Some(error),
             }
         }
-        Err("GPU utilization unavailable via IOKit".into())
+        // One that cannot be read now is left out, and asked again next time.
+        let readings: Vec<_> = (self.cards.iter())
+            .filter_map(|card| {
+                let mut gpu = gpu_statistics(&card.service)?;
+                gpu.name = card.name.clone();
+                gpu.memory_total = card.memory_total;
+                Some((card.key.clone(), gpu))
+            })
+            .collect();
+        if readings.is_empty() {
+            return Err(problem.unwrap_or_else(|| "GPU utilization unavailable via IOKit".into()));
+        }
+        Ok(readings)
     }
+}
+
+/// The card with the most memory of its own first, as on Linux, and then as they were attached.
+fn order<T>(cards: &mut [T], by: impl Fn(&T) -> (Option<u64>, &str)) {
+    cards.sort_by(|a, b| {
+        let ((a_memory, a_key), (b_memory, b_key)) = (by(a), by(b));
+        (b_memory.cmp(&a_memory)).then_with(|| a_key.cmp(b_key))
+    });
+}
+
+fn accelerators() -> Result<Vec<(String, Object)>, String> {
+    // SAFETY: matching consumes its dictionary; iterator and services are
+    // owned send rights released by Object, including on error paths.
+    unsafe {
+        let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
+        if matching.is_null() {
+            return Err("IOKit matching failed".into());
+        }
+        let mut iterator = 0;
+        let result = IOServiceGetMatchingServices(0, matching, &mut iterator);
+        if result != 0 {
+            return Err(format!("IOKit error {result:#x}"));
+        }
+        let iterator = Object(iterator);
+        let mut found = Vec::new();
+        loop {
+            let service = IOIteratorNext(iterator.0);
+            if service == 0 {
+                return Ok(found);
+            }
+            let service = Object(service);
+            let mut id = 0;
+            if IORegistryEntryGetRegistryEntryID(service.0, &mut id) == 0 {
+                found.push((format!("iokit-{id:016x}"), service));
+            }
+        }
+    }
+}
+
+/// Its name and memory, from the accelerator itself or the device it belongs to. No further up:
+/// there `model` is the name of the Mac.
+fn describe(key: String, service: Object) -> Card {
+    let mut parent = 0;
+    // SAFETY: the plane is a NUL-terminated name; a parent that is returned is owned.
+    let parent = unsafe {
+        (IORegistryEntryGetParentEntry(service.0, c"IOService".as_ptr(), &mut parent) == 0)
+            .then(|| Object(parent))
+    };
+    let entries = || [Some(&service), parent.as_ref()].into_iter().flatten();
+    let name = entries()
+        .find_map(|entry| cf_text(&property(entry, c"model")?))
+        .unwrap_or_else(|| "GPU".into());
+    let megabytes = entries().find_map(|entry| cf_number(&property(entry, c"VRAM,totalMB")?));
+    Card {
+        name,
+        memory_total: megabytes.map(|megabytes| megabytes << 20),
+        key,
+        service,
+    }
+}
+
+fn property(entry: &Object, key: &std::ffi::CStr) -> Option<OwnedCf> {
+    let key = cf_key(key)?;
+    // SAFETY: the live entry and CF key are owned; the property is a new reference.
+    let value = OwnedCf(unsafe { IORegistryEntryCreateCFProperty(entry.0, key.0, ptr::null(), 0) });
+    (!value.0.is_null()).then_some(value)
+}
+
+/// Text, which drivers write as a string and the firmware as bytes that end in a zero.
+fn cf_text(value: &OwnedCf) -> Option<String> {
+    // SAFETY: the type is checked before each use; the buffer's real size is passed, and the
+    // bytes are copied while the data is owned.
+    let bytes = unsafe {
+        if CFGetTypeID(value.0) == CFStringGetTypeID() {
+            let mut buffer = [0u8; 256];
+            if !CFStringGetCString(
+                value.0,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as isize,
+                0x08000100,
+            ) {
+                return None;
+            }
+            buffer.to_vec()
+        } else if CFGetTypeID(value.0) == CFDataGetTypeID() {
+            let length = usize::try_from(CFDataGetLength(value.0)).ok()?.min(256);
+            let start = CFDataGetBytePtr(value.0);
+            if length == 0 || start.is_null() {
+                return None;
+            }
+            std::slice::from_raw_parts(start, length).to_vec()
+        } else {
+            return None;
+        }
+    };
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    let text = std::str::from_utf8(&bytes[..end]).ok()?.trim();
+    (!text.is_empty() && !text.chars().any(char::is_control)).then(|| text.to_owned())
 }
 
 pub(super) fn cf_key(text: &std::ffi::CStr) -> Option<OwnedCf> {
@@ -166,11 +275,7 @@ pub(super) fn cf_key(text: &std::ffi::CStr) -> Option<OwnedCf> {
 }
 
 fn gpu_statistics(service: &Object) -> Option<crate::model::Gpu> {
-    let key = cf_key(c"PerformanceStatistics")?;
-    // SAFETY: the live service and CF key are owned; property is a new reference.
-    let stats =
-        OwnedCf(unsafe { IORegistryEntryCreateCFProperty(service.0, key.0, ptr::null(), 0) });
-    parse_gpu_statistics(&stats)
+    parse_gpu_statistics(&property(service, c"PerformanceStatistics")?)
 }
 
 fn parse_gpu_statistics(stats: &OwnedCf) -> Option<crate::model::Gpu> {
@@ -189,7 +294,6 @@ fn parse_gpu_statistics(stats: &OwnedCf) -> Option<crate::model::Gpu> {
     let memory_used = dictionary_number(stats, c"In use system memory")
         .or_else(|| dictionary_number(stats, c"inUseVidMemoryBytes"));
     Some(crate::model::Gpu {
-        name: "GPU / IOKit".into(),
         utilization: Some(utilization),
         memory_used,
         temperature_c: dictionary_number(stats, c"Temperature(C)").map(|v| v as f64),
@@ -208,12 +312,27 @@ fn dictionary_number(dictionary: &OwnedCf, key: &std::ffi::CStr) -> Option<u64> 
     // longer than the owned dictionary; only nonnegative CFNumbers are read.
     unsafe {
         let number = CFDictionaryGetValue(dictionary.0, key.0);
-        if number.is_null() || CFGetTypeID(number) != CFNumberGetTypeID() {
-            return None;
-        }
-        let mut value = 0i64;
-        (CFNumberGetValue(number, 4, (&mut value as *mut i64).cast()) && value >= 0)
-            .then_some(value as u64)
+        (!number.is_null()).then(|| number_of(number)).flatten()
+    }
+}
+
+fn cf_number(value: &OwnedCf) -> Option<u64> {
+    // SAFETY: an owned value that is not null.
+    (!value.0.is_null())
+        .then(|| unsafe { number_of(value.0) })
+        .flatten()
+}
+
+/// # Safety
+/// `value` has to be a live CF value.
+unsafe fn number_of(value: Cf) -> Option<u64> {
+    let mut number = 0i64;
+    // SAFETY: the type is checked first, and kind 4 is a signed 64-bit number.
+    unsafe {
+        (CFGetTypeID(value) == CFNumberGetTypeID()
+            && CFNumberGetValue(value, 4, (&mut number as *mut i64).cast())
+            && number >= 0)
+            .then_some(number as u64)
     }
 }
 
@@ -466,6 +585,7 @@ mod tests {
 
     unsafe extern "C" {
         fn CFDataCreate(allocator: Cf, bytes: *const u8, length: isize) -> Cf;
+        fn CFRetain(value: Cf) -> Cf;
         fn CFPropertyListCreateWithData(
             allocator: Cf,
             data: Cf,
@@ -535,20 +655,66 @@ mod tests {
     }
 
     #[test]
-    fn live_gpu_probe_reuses_service_or_backs_off_when_unavailable() {
+    fn names_are_read_from_text_and_from_bytes() {
+        let name = |value: &str| {
+            let card = statistics(&format!("<key>model</key>{value}"));
+            let key = cf_key(c"model").unwrap();
+            // SAFETY: the dictionary owns the value, so it is retained for its own owner.
+            cf_text(&unsafe { OwnedCf(CFRetain(CFDictionaryGetValue(card.0, key.0))) })
+        };
+        assert_eq!(
+            name("<string>Apple M1 Max</string>").as_deref(),
+            Some("Apple M1 Max")
+        );
+        // "AMD Radeon" and a zero, as the firmware writes it.
+        assert_eq!(
+            name("<data>QU1EIFJhZGVvbgA=</data>").as_deref(),
+            Some("AMD Radeon")
+        );
+        assert_eq!(name("<data></data>"), None);
+        assert_eq!(name("<integer>4</integer>"), None);
+        assert_eq!(name("<string>a&#10;b</string>"), None);
+    }
+
+    #[test]
+    fn the_card_with_the_most_memory_comes_first() {
+        let mut cards = [
+            (None, "iokit-1"),
+            (Some(8), "iokit-9"),
+            (Some(8), "iokit-2"),
+        ];
+        order(&mut cards, |card| *card);
+        assert_eq!(cards.map(|card| card.1), ["iokit-2", "iokit-9", "iokit-1"]);
+    }
+
+    #[test]
+    fn live_gpu_probe_keeps_its_cards() {
         let mut probe = GpuProbe::default();
         let first = probe.sample();
-        let service = probe.service.as_ref().map(|s| s.0);
+        let services: Vec<_> = probe.cards.iter().map(|card| card.service.0).collect();
         let second = probe.sample();
         assert_eq!(probe.discoveries, 1);
-        assert_eq!(probe.service.as_ref().map(|s| s.0), service);
+        // Looking again finds the same ones and does not replace them.
+        probe.looked = None;
+        let third = probe.sample();
+        assert_eq!(probe.discoveries, 2);
+        assert_eq!(
+            services,
+            probe
+                .cards
+                .iter()
+                .map(|card| card.service.0)
+                .collect::<Vec<_>>()
+        );
         assert_eq!(first.is_ok(), second.is_ok());
-        if let Ok(gpu) = second {
+        assert_eq!(first.is_ok(), third.is_ok());
+        for (key, gpu) in third.unwrap_or_default() {
             eprintln!(
-                "cached IOKit GPU: utilization={:?} memory_used={:?}",
-                gpu.utilization, gpu.memory_used
+                "{key}: {:?} utilization={:?} memory_used={:?} of {:?}",
+                gpu.name, gpu.utilization, gpu.memory_used, gpu.memory_total
             );
             assert!(gpu.utilization.is_some_and(|value| value <= 100));
+            assert!(!gpu.name.is_empty());
         }
     }
 }
@@ -625,7 +791,12 @@ pub(super) fn resource_stats() -> super::resources::PlatformStats {
         }
         .into()
     });
+    // Only Intel Macs have this, and it never changes.
     stats.frequency = sysctl_u64(c"hw.cpufrequency").map(|hz| hz / 1_000_000);
+    stats.nominal = stats.frequency.is_some();
+    if stats.frequency.is_none() {
+        stats.frequency = super::macos_clock::clock();
+    }
     stats.temperature = super::macos_sensors::temperature();
     stats.sensor_status = if stats.temperature.is_some() {
         "SMC / IOHID CPU sensor"
@@ -747,7 +918,12 @@ fn battery() -> Option<(u64, String)> {
                 if charging {
                     "Charging"
                 } else if on_ac {
-                    "Full / AC"
+                    if percentages.iter().all(|percent| *percent >= 100) {
+                        "Full / AC"
+                    } else {
+                        // Held below full to spare the battery, or a weak charger.
+                        "On AC"
+                    }
                 } else {
                     "Discharging"
                 }

@@ -58,11 +58,14 @@ mod native;
 pub mod progress;
 pub mod questions;
 #[doc(hidden)]
+mod read_only;
 pub mod reproducible;
 pub mod resources;
 pub mod restore;
 #[doc(hidden)]
 pub mod sandbox;
+#[cfg(feature = "libarchive")]
+mod seven_zip;
 pub mod stream;
 #[doc(hidden)]
 pub mod tarball;

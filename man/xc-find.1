@@ -1,0 +1,83 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-FIND 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-find \- Find which archives hold a file, by its contents or its name
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc find\fR [\fB\-\-hash\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-name\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-strict\fR] [\fB\-\-json\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIPLACES\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Find which archives hold a file, by its contents or its name.
+.PP
+Only manifests are read, never the archives\*(Aq contents: ARCHIVE.manifest, or the one inside a tar.zst. The exit status is 1 when nothing was found.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-hash\fR \fI<FILE>\fR
+Find files with the same contents as FILE, whatever they are called
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-name\fR \fI<GLOB>\fR
+Find members by path. Without a / in it, GLOB matches the last part of the path
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-i\fR, \fB\-\-ignore\-case\fR
+With \-\-name, ignore case
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-json\fR
+Write one JSON document on stdout
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+[\fIPLACES\fR] [default: .]
+Folders to look in, with everything below them, and archives or .manifest files
+.SH "SEE ALSO"
+.BR xc (1)

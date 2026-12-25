@@ -41,6 +41,8 @@ $ xc grep small backup.tar.zst
 backup.tar.zst:project/README.md:A small project.
 ```
 
+`xc diff OLD NEW` compares two archives, or an archive and a folder.
+
 Convert, and compress a single file:
 
 ```console
@@ -54,7 +56,7 @@ $ xc decompress project/README.md.zst -o readme.txt
 
 | Kind | Subcommands |
 |---|---|
-| Only read | `list`, `info`, `cat`, `grep`, `test`, `verify`, and anything with `--dry-run` |
+| Only read | `list`, `info`, `cat`, `grep`, `diff`, `sum`, `find`, `catalog`, `doctor`, `test`, `verify`, and anything with `--dry-run` |
 | Write a new file, and refuse an existing one | `create`, `extract`, `convert`, `recompress`, `compress`, `decompress` |
 | **Change the archive itself** | `add`, `rm`, `mv`, `append` |
 
@@ -109,7 +111,7 @@ Success prints nothing. Listings and contents go to stdout, and messages to stde
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Failed, such as a read error or a missing password. For `xc grep`: nothing matched |
+| 1 | Failed, such as a read error or a missing password. For `grep` and `find`: nothing matched. For `diff`: they differ |
 | 2 | Wrong command, or a broken settings file |
 | 3 | The archive, an input or a member doesn't exist |
 | 4 | Not an archive, or a format that isn't supported |

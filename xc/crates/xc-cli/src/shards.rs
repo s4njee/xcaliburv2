@@ -1,15 +1,80 @@
-//! Complete, independently readable tar shards, never split inside a member.
+//! An archive in several files: complete, independently readable tar shards, never split inside a
+//! member (`--split-size`), or one archive cut into volumes (`--volume-size`).
 use crate::backup::{
     Hashing, check_output, checksum_file, checksum_path, inspect_build, manifest_path, publish,
     write_tar_manifest,
 };
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use xc_core::archive::Format;
+use xc_core::browse::volumes;
 use xc_core::entry::{self, Kind, Source};
 use xc_core::progress::Progress;
 use xc_core::{Error, Result};
+
+/// More files than this are surely a mistake in the size.
+const MOST_VOLUMES: u64 = 9_999;
+
+/// Whether `path` is a volume that an earlier run may have written for `output`.
+pub(crate) fn own_volume(path: &Path, output: &Path) -> bool {
+    let numbered = (output.file_name().zip(path.file_name()))
+        .is_some_and(|(whole, other)| volumes::piece_number(whole, other).is_some());
+    numbered
+        && std::fs::canonicalize(xc_core::parent_of(path))
+            .is_ok_and(|parent| parent == xc_core::parent_of(output))
+}
+
+/// Publish `archive` as `output`.001 and on, of `size` bytes each. Returns how many there are.
+pub(crate) fn cut(
+    mut archive: tempfile::NamedTempFile,
+    output: &Path,
+    size: u64,
+    overwrite: bool,
+) -> Result<u64> {
+    let len = archive.as_file().metadata()?.len();
+    let count = len.div_ceil(size).max(1);
+    if count > MOST_VOLUMES {
+        return Err(Error::invalid_request(format!(
+            "the archive would need {count} volumes, more than {MOST_VOLUMES}; use a larger \
+             --volume-size"
+        )));
+    }
+    // From the end, so that it takes room for one volume more than the archive. What is left of
+    // the archive becomes the first volume.
+    let mut later = Vec::new();
+    for n in (2..=count).rev() {
+        let start = (n - 1) * size;
+        let mut volume = xc_core::stage_output(&volumes::piece_name(output, n), None)?;
+        let file = archive.as_file_mut();
+        file.seek(SeekFrom::Start(start))?;
+        let copied = xc_core::copy(&mut file.take(size), volume.as_file_mut())?;
+        if copied != size.min(len - start) {
+            return Err(Error::source_changed("the new archive changed"));
+        }
+        file.set_len(start)?;
+        volume.as_file().sync_all()?;
+        later.push((n, volume));
+    }
+    archive.as_file().sync_all()?;
+    let old = volumes::pieces(output)?;
+    for path in old.values() {
+        check_output(path, overwrite)?;
+    }
+    // The first comes last: until then, whoever opens the set is told that a volume is missing.
+    if let Some(first) = old.get(&1).filter(|_| count > 1) {
+        std::fs::remove_file(first)?;
+    }
+    for (n, volume) in later {
+        publish(volume, &volumes::piece_name(output, n), overwrite)?;
+    }
+    publish(archive, &volumes::piece_name(output, 1), overwrite)?;
+    // Those of a longer set before would be read as a part of this one.
+    for (_, path) in old.range(count + 1..) {
+        std::fs::remove_file(path)?;
+    }
+    Ok(count)
+}
 
 pub fn parse(input: &str) -> std::result::Result<u64, String> {
     let split = input

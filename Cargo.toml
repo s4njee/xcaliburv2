@@ -4,6 +4,7 @@
 resolver = "3"
 members = [
     "crates/gui/blackbird",
+    "crates/common/x-block",
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
@@ -102,6 +103,7 @@ members = [
 #   async-io backend, which ashpd refuses in one build (plan.md, MONO-12). `cargo build -p xv` works.
 default-members = [
     "crates/gui/blackbird",
+    "crates/common/x-block",
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
@@ -226,9 +228,11 @@ cpal = { version = "0.16" }
 crc32fast = { version = "1.5" }
 crossterm = { version = "0.29.0", default-features = false }
 ctrlc = { version = "3" }
+deflate64 = { version = "0.1.12" }
 directories = { version = "6" }
 dispatch2 = { version = "0.3" }
 encoding_rs = { version = "0.8" }
+fastcdc = { version = "5.0.0" }
 ffmpeg-sys-next = { version = "9", default-features = false }
 filetime = { version = "0.2" }
 flate2 = { version = "1" }
@@ -258,8 +262,10 @@ libc = { version = "0.2" }
 libloading = { version = "0.8.9" }
 lofty = { version = "0.25" }
 lopdf = { version = "0.46", default-features = false }
+lz4_flex = { version = "0.14.2", default-features = false }
 lzma-rust2 = { version = "0.23", default-features = false }
 lzma-sys = { version = "0.1" }
+memchr = { version = "2" }
 md-5 = { version = "0.10" }
 minisign = { version = "=0.10.0" }
 mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
@@ -311,6 +317,7 @@ serde_yaml_ng = { version = "0.10.0" }
 sevenz-rust2 = { version = "0.21.1", default-features = false }
 sha1 = { version = "0.10" }
 sha2 = { version = "0.10" }
+similar = "2.7"
 sha3 = { version = "0.12" }
 shake = { version = "0.1" }
 shlex = { version = "2" }
@@ -350,6 +357,7 @@ xattr = { version = "1.7" }
 xc-core = { version = "0.1.0", path = "xc/crates/xc-core", default-features = false }
 xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
 blackbird = { version = "0.1.0", path = "crates/gui/blackbird" }
+x-block = { version = "0.1.0", path = "crates/common/x-block" }
 x-config = { version = "0.1.0", path = "crates/common/x-config" }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
 x-link = { version = "0.1.0", path = "crates/common/x-link" }

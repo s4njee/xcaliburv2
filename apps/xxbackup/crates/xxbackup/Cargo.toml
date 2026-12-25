@@ -12,11 +12,17 @@ fuse = ["dep:xb-fuse"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "string"] }
+ctrlc = { workspace = true, features = ["termination"] }
+jiff.workspace = true
+rpassword.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 xb-core.workspace = true
+xb-format.workspace = true
 xb-fuse = { workspace = true, optional = true }
 
 [dev-dependencies]
+blake3.workspace = true
 x-docs.workspace = true
 tempfile.workspace = true
 

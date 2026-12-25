@@ -1867,10 +1867,14 @@ impl<'a, R: Read + Seek> BlockDecoder<'a, R> {
             thread_count,
         )?;
         let start = archive.stream_map.block_first_file_index[block_index];
-        let file_count = archive.blocks[block_index].num_unpack_sub_streams;
 
-        for file_index in start..(file_count + start) {
-            let file = &archive.files[file_index];
+        // XC: files without contents can be between those of the block, which has more files than
+        // streams then.
+        let files = archive.files.iter().zip(&archive.stream_map.file_block_index);
+        let in_block = files
+            .skip(start)
+            .take_while(|(_, block)| **block == Some(block_index));
+        for (file, _) in in_block {
             if file.has_stream && file.size > 0 {
                 let mut decoder: Box<dyn Read> =
                     Box::new(BoundedReader::new(&mut block_reader, file.size as usize));

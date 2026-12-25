@@ -178,3 +178,94 @@ fn names_that_are_not_encrypted_list_without_a_password() {
         );
     }
 }
+
+/// ENC-2, PQ8.1: xc and 7-Zip read each other's encrypted 7z archives.
+#[test]
+fn an_encrypted_7z_hides_its_names_and_goes_both_ways_with_7zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pass"), format!("{PASSWORD}\n")).unwrap();
+    fs::create_dir_all(root.join("in/folder")).unwrap();
+    fs::write(root.join("in/a"), "private contents\n".repeat(9000)).unwrap();
+    fs::write(root.join("in/empty"), "").unwrap();
+    std::os::unix::fs::symlink("../a", root.join("in/folder/link")).unwrap();
+    fs::write(root.join("in/z"), "the last one").unwrap();
+    let pass = ["--password-file", "pass"];
+    let create = [
+        "create",
+        "sealed.7z",
+        "in",
+        "--encrypt",
+        "aes",
+        "--weak-ok",
+        "--verify",
+        "--manifest",
+    ];
+    let made = ok(run(root, &[&create[..], &pass].concat()));
+    // The advice about names is for ZIP.
+    assert!(!String::from_utf8_lossy(&made.stderr).contains("stay readable"));
+    let sidecar = fs::read(root.join("sealed.7z.manifest")).unwrap();
+    let mut manifest = xc_core::manifest::Reader::new(sidecar.as_slice()).unwrap();
+    assert!(manifest.next_member().unwrap().is_none());
+
+    let list = run(root, &["list", "sealed.7z"]);
+    assert!(!list.status.success());
+    let said = String::from_utf8_lossy(&list.stderr).into_owned();
+    assert!(said.contains("encrypted headers"), "{said}");
+    let info = ok(run(root, &[&["info", "sealed.7z"][..], &pass].concat()));
+    assert!(String::from_utf8_lossy(&info.stdout).contains("and the list of entries"));
+
+    let check = |out: &str| {
+        for name in ["a", "empty", "z"] {
+            assert!(
+                fs::read(root.join(out).join("in").join(name)).unwrap()
+                    == fs::read(root.join("in").join(name)).unwrap(),
+                "{out} {name}"
+            );
+        }
+        let link = fs::read_link(root.join(out).join("in/folder/link")).unwrap();
+        assert_eq!(link, Path::new("../a"), "{out}");
+    };
+    let extract = |archive: &str, out: &str| {
+        ok(run(
+            root,
+            &[&["extract", archive, "-C", out][..], &pass].concat(),
+        ));
+        check(out);
+    };
+    extract("sealed.7z", "ours");
+
+    let edited = run(root, &[&["rm", "sealed.7z", "in/a"][..], &pass].concat());
+    assert!(
+        !edited.status.success(),
+        "the new one would not be encrypted"
+    );
+    let zipcrypto = ["create", "x.7z", "in", "--encrypt", "zipcrypto"];
+    let refused = run(root, &[&zipcrypto[..], &pass].concat());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--encrypt aes"));
+    let tar = ["create", "x.tar.gz", "in", "--encrypt", "aes"];
+    let refused = run(root, &[&tar[..], &pass].concat());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(".tar.zst.age"));
+
+    if Command::new("7z").arg("i").output().is_err() {
+        eprintln!("without 7z, only xc has read the archive");
+        return;
+    }
+    let seven = |args: &[&str]| {
+        let out = Command::new("7z").current_dir(root).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let password = format!("-p{PASSWORD}");
+    seven(&["t", &password, "sealed.7z"]);
+    seven(&["x", "-snld", &password, "-otheirs", "sealed.7z"]);
+    check("theirs");
+    ok(run(root, &["create", "open.7z", "in"]));
+    seven(&["t", "open.7z"]);
+    ok(run(root, &["create", "stored.7z", "in", "--level", "0"]));
+    seven(&["t", "stored.7z"]);
+    for (archive, headers) in [("names.7z", "-mhe=off"), ("hidden.7z", "-mhe=on")] {
+        seven(&["a", "-snl", headers, &password, archive, "in"]);
+        extract(archive, archive.strip_suffix(".7z").unwrap());
+    }
+}

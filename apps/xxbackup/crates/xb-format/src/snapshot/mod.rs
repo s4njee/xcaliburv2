@@ -6,18 +6,25 @@ mod publication;
 mod restore_kit;
 
 pub use manifest::{
-    Acl, ByteName, Device, Entry, EntryType, Extent, Location, Stats, VerificationAlias, Xattr,
+    Acl, ByteName, Device, Entry, EntryList, EntryType, Extent, Location, Stats, VerificationAlias,
+    Xattr,
 };
-pub use publication::{Object, Repository, SnapshotWriter, Store};
-pub use restore_kit::build_restore_kit;
+pub use publication::{
+    NewPart, Object, RecordStore, References, Repository, SnapshotWriter, Store,
+};
 
-use crate::{Record, invalid};
+use crate::invalid;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 use std::io;
 use std::str::FromStr;
 
 const FORMAT: u8 = 1;
+
+/// A fresh 128-bit identifier for a key, lease or prune record.
+pub fn random_id() -> io::Result<String> {
+    random_hex::<16>()
+}
 
 pub(crate) fn random_hex<const N: usize>() -> io::Result<String> {
     let mut data = [0u8; N];
@@ -200,6 +207,13 @@ impl Config {
         config.compression = compression;
         config.encryption = Encryption::Age;
         config.id_hash = IdHash::Blake3Keyed;
+        Ok(config)
+    }
+
+    /// Read the config of a repository, which says how to open the rest.
+    pub fn read(store: &impl Store) -> io::Result<Self> {
+        let config: Self = publication::read_json(store.open("config.json")?)?;
+        config.validate()?;
         Ok(config)
     }
 
@@ -398,10 +412,4 @@ impl Snapshot {
         }
         Ok(())
     }
-}
-
-/// Decoded index rows available to recovery-kit builders.
-pub struct IndexedPart<'a> {
-    pub part: &'a PartRef,
-    pub records: &'a [Record],
 }

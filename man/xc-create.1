@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-error\-format\fR] [\fB\-\-frame\-size\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-error\-format\fR] [\fB\-\-frame\-size\fR] [\fB\-\-long\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-budget\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-volume\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -38,6 +38,8 @@ tar.xz
 .IP \(bu 2
 tar.zst
 .IP \(bu 2
+tar.lz4
+.IP \(bu 2
 zip
 .IP \(bu 2
 7z
@@ -51,12 +53,13 @@ Hide progress and routine messages. Errors and warning summaries still print
 \fB\-\-level\fR \fI<LEVEL>\fR
 Override the format\*(Aqs default compression level. Omit \-\-level for the default.
 
-tar       none (uncompressed)
+tar       none
 tar.gz    0\[u2013]9 (default 6)
 tar.bz2   1\[u2013]9 (default 6)
 tar.bz3   1\[u2013]511 MiB blocks (default 16 MiB)
 tar.xz    0\[u2013]9 (default 6)
 tar.zst   0\[u2013]22 (default 3)
+tar.lz4   none
 ZIP       0\[u2013]9 (default 6)
 7z        0\[u2013]9 (default 6)
 RAR       0\[u2013]5 (default 3)
@@ -119,11 +122,19 @@ json
 Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves (default: 16M to 64M, by level).
 Smaller ones make it faster to read a single file, and the archive larger. \-\-memory\-limit can make them smaller than SIZE.
 .TP
+\fB\-\-long\fR
+Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies of the same files.
+It is one stream then: reading a single file decodes all before it. zstd and tar read it without an option, and need 128 MiB of memory.
+.TP
 \fB\-\-no\-seekable\fR
 Write a .tar.zst as one stream, which reads a single file only by decoding all before it
 .TP
 \fB\-\-dry\-run\fR
 Show what would go into the archive, without writing anything
+.TP
+\fB\-\-budget\fR \fI<TIME>\fR
+Choose the level that compresses best within TIME, such as 30s or 5m.
+It is for compressed tars, and measures some levels on samples of the files first. With \-\-dry\-run it shows what each format could do in that time. Other work on the computer can make it take longer.
 .TP
 \fB\-\-verify\fR
 Read back and verify every member before publishing the new archive
@@ -246,8 +257,11 @@ Archive tracked working\-tree files, ignoring untracked files
 \fB\-\-split\-size\fR \fI<SIZE>\fR
 Write independent tar shards of at most this size (for example 1G)
 .TP
+\fB\-\-volume\-size\fR \fI<SIZE>\fR
+Cut the archive into files of this size, named .001, .002 and on, which 7\-Zip opens too. All of them are needed to read it. The last can be smaller
+.TP
 \fB\-\-encrypt\fR \fI<ENCRYPT>\fR
-Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
+Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
 .br
 
 .br

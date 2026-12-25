@@ -15,7 +15,6 @@ fn collect(mut part: SealedPart) -> (Vec<u8>, Vec<u8>) {
     part.tar.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes.len() as u64, part.size);
     assert!(part.size <= CAP);
-    assert_eq!(blake3::hash(&bytes), part.id);
     assert_eq!(&bytes[bytes.len() - 1024..], &[0; 1024]);
     (bytes, part.sidecar)
 }

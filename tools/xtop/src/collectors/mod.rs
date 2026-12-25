@@ -5,13 +5,20 @@ mod intel_pmu;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
+mod linux_drives;
+#[cfg(target_os = "linux")]
 mod linux_system;
+#[cfg(target_os = "linux")]
+mod linux_users;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+mod macos_clock;
 #[cfg(target_os = "macos")]
 mod macos_sensors;
 #[cfg(target_os = "macos")]
 mod macos_system;
+mod mounts;
 #[cfg(target_os = "linux")]
 mod nvml;
 mod resources;
@@ -19,6 +26,7 @@ pub mod wall;
 
 use crate::{
     config::Config,
+    drives::Order,
     history::{CounterRate, Series, autoscale},
     model::{Gpu, IoStats, MemoryStats, Process, ProcessId, Snapshot, safe_text},
 };
@@ -36,6 +44,8 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
 pub trait Source: Send {
     fn sample(&mut self) -> Result<Snapshot, String>;
     fn set_interval(&mut self, _interval: Duration) {}
+    /// Find out who uses this drive, until told otherwise.
+    fn look_into(&mut self, _drive: Option<Order>) {}
 }
 
 type Latest = Arc<Mutex<Option<Result<Snapshot, String>>>>;
@@ -50,6 +60,7 @@ pub struct Sampler {
 enum SamplerCommand {
     Stop,
     Interval(Duration),
+    LookInto(Option<Order>),
 }
 
 impl Sampler {
@@ -93,14 +104,20 @@ impl Sampler {
                         if let Some(wake) = &wake {
                             wake.wake_by_ref();
                         }
-                        let wait = interval.saturating_sub(began.elapsed());
-                        match receiver.recv_timeout(wait.max(Duration::from_millis(1))) {
-                            Err(mpsc::RecvTimeoutError::Timeout) => {}
-                            Ok(SamplerCommand::Interval(value)) => {
-                                interval = value;
-                                source.set_interval(value);
+                        loop {
+                            let wait = interval.saturating_sub(began.elapsed());
+                            match receiver.recv_timeout(wait.max(Duration::from_millis(1))) {
+                                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                Ok(SamplerCommand::Interval(value)) => {
+                                    interval = value;
+                                    source.set_interval(value);
+                                    break;
+                                }
+                                // Rates need the whole interval, so this takes no sample now.
+                                Ok(SamplerCommand::LookInto(drive)) => source.look_into(drive),
+                                Ok(SamplerCommand::Stop)
+                                | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                             }
-                            _ => break,
                         }
                     }
                 }));
@@ -127,6 +144,11 @@ impl Sampler {
             .send(SamplerCommand::Interval(interval))
             .map_err(|_| "sampler stopped".into())
     }
+    pub fn look_into(&self, drive: Option<Order>) -> Result<(), String> {
+        self.stop
+            .send(SamplerCommand::LookInto(drive))
+            .map_err(|_| "sampler stopped".into())
+    }
 }
 
 impl Drop for Sampler {
@@ -143,8 +165,6 @@ struct ProcessState {
     cpu: CounterRate,
     read: CounterRate,
     write: CounterRate,
-    history: Series,
-    memory: Series,
 }
 
 /// Platform-neutral per-process observation; counters are cumulative.
@@ -177,6 +197,49 @@ struct StaticInfo {
     command: Option<String>,
 }
 
+/// Time that only goes forward and counts the time asleep, so that waking up looks like the gap it
+/// is and not like a burst.
+fn clock() -> Option<Duration> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::continuous_time()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut now = std::mem::MaybeUninit::<libc::timespec>::uninit();
+        // SAFETY: clock_gettime fills the structure when it returns 0.
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, now.as_mut_ptr()) } == 0;
+        let now = read.then(|| unsafe { now.assume_init() })?;
+        Some(Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        Some(START.get_or_init(Instant::now).elapsed())
+    }
+}
+
+/// How long each part of a sample takes.
+struct Stages {
+    since: Instant,
+    done: Vec<(String, u64)>,
+}
+
+impl Stages {
+    fn start() -> Self {
+        Self {
+            since: Instant::now(),
+            done: Vec::new(),
+        }
+    }
+
+    fn end(&mut self, name: &str) {
+        let micros = self.since.elapsed().as_micros() as u64;
+        self.done.push((name.into(), micros));
+        self.since = Instant::now();
+    }
+}
+
 pub struct LiveSource {
     config: Config,
     system: System,
@@ -184,9 +247,6 @@ pub struct LiveSource {
     users: Users,
     user_names: HashMap<u32, String>,
     users_refreshed: bool,
-    #[cfg(not(target_os = "macos"))]
-    origin: Instant,
-    #[cfg(target_os = "macos")]
     origin: Option<Duration>,
     previous: Option<Duration>,
     processes: HashMap<ProcessId, ProcessState>,
@@ -229,10 +289,7 @@ impl LiveSource {
             users,
             user_names,
             users_refreshed: false,
-            #[cfg(not(target_os = "macos"))]
-            origin: Instant::now(),
-            #[cfg(target_os = "macos")]
-            origin: macos::continuous_time(),
+            origin: clock(),
             previous: None,
             processes: HashMap::new(),
             #[cfg(target_os = "macos")]
@@ -404,10 +461,7 @@ impl LiveSource {
         fdinfo: &HashMap<String, (f64, Option<u64>, Option<u64>)>,
     ) -> (Vec<Gpu>, Option<String>) {
         #[cfg(target_os = "macos")]
-        let readings: Result<Vec<(String, Gpu)>, String> = self
-            .gpu_probe
-            .sample()
-            .map(|gpu| vec![("iokit".to_string(), gpu)]);
+        let readings: Result<Vec<(String, Gpu)>, String> = self.gpu_probe.sample();
         #[cfg(target_os = "linux")]
         let readings: Result<Vec<(String, Gpu)>, String> = self
             .gpu_probe
@@ -454,19 +508,23 @@ impl Source for LiveSource {
     fn set_interval(&mut self, interval: Duration) {
         self.config.interval = interval;
     }
+    fn look_into(&mut self, drive: Option<Order>) {
+        self.resources.look_into(drive);
+    }
     fn sample(&mut self) -> Result<Snapshot, String> {
         let began = Instant::now();
         if !sysinfo::IS_SUPPORTED_SYSTEM {
             return Err("unsupported operating system".into());
         }
+        let mut stages = Stages::start();
         self.system.refresh_memory();
         self.system.refresh_cpu_usage();
+        stages.end("CPU and memory");
         let raw = self.collect_processes();
+        stages.end("processes");
         self.networks.refresh(true);
-        #[cfg(not(target_os = "macos"))]
-        let now = self.origin.elapsed();
-        #[cfg(target_os = "macos")]
-        let now = macos::continuous_time()
+        stages.end("network");
+        let now = clock()
             .zip(self.origin)
             .and_then(|(now, origin)| now.checked_sub(origin))
             .ok_or("monotonic clock unavailable")?;
@@ -478,14 +536,13 @@ impl Source for LiveSource {
         self.previous = Some(now);
         let cpu_total = warmed.then(|| self.system.global_cpu_usage() as f64);
         self.cpu.push(now, cpu_total.map(|v| v.round() as u64));
-        let total = self.system.total_memory();
-        if total == 0 {
-            return Err("system memory query returned no data".into());
-        }
-        let used = self.system.used_memory();
+        // Without an answer the memory panel says so, and the others go on.
+        let total = Some(self.system.total_memory()).filter(|total| *total > 0);
+        let used = total.map(|_| self.system.used_memory());
         self.memory.push(
             now,
-            Some((used as f64 / total as f64 * 100.0).round() as u64),
+            used.zip(total)
+                .map(|(used, total)| (used as f64 / total as f64 * 100.0).round() as u64),
         );
 
         let mut processes = Vec::with_capacity(raw.len());
@@ -503,8 +560,6 @@ impl Source for LiveSource {
             let read = state.read.update(now, counters.map(|v| v.read), max_gap);
             let write = state.write.update(now, counters.map(|v| v.write), max_gap);
             let rss_mib = counters.map(|v| v.resident / 1048576);
-            state.history.push(now, cpu.map(|v| v.round() as u64));
-            state.memory.push(now, rss_mib);
             processes.push(Process {
                 id,
                 name: raw.name,
@@ -517,8 +572,6 @@ impl Source for LiveSource {
                 rss_mib,
                 threads: raw.threads,
                 disk_mib: read.zip(write).map(|(r, w)| (r + w) / 1048576.0),
-                history: state.history.bins(now),
-                memory_history: state.memory.bins(now),
                 path: raw.path,
                 elapsed: raw.elapsed,
                 nice: raw.nice,
@@ -539,11 +592,13 @@ impl Source for LiveSource {
                 .max_by_key(|(_, net)| net.total_received().saturating_add(net.total_transmitted()))
                 .map(|(name, _)| name.clone());
         }
+        stages.end("process rates");
         #[cfg(target_os = "linux")]
         let device_gpu = self.drm.sample(&mut processes, now, max_gap);
         #[cfg(not(target_os = "linux"))]
         let device_gpu = HashMap::new();
         let (gpus, gpu_error) = self.collect_gpus(now, &device_gpu);
+        stages.end("GPU");
         let gpu = gpus.first().cloned().unwrap_or_else(|| Gpu {
             name: "GPU".into(),
             status: gpu_error.unwrap_or_else(|| "no GPU detected".into()),
@@ -567,11 +622,11 @@ impl Source for LiveSource {
             gpus,
             memory: self.memory.bins(now),
             memory_stats: MemoryStats {
-                total: Some(total),
-                available: Some(self.system.available_memory()),
-                used: Some(used),
-                swap: Some(self.system.used_swap()),
-                swap_total: Some(self.system.total_swap()),
+                total,
+                available: total.map(|_| self.system.available_memory()),
+                used,
+                swap: total.map(|_| self.system.used_swap()),
+                swap_total: total.map(|_| self.system.total_swap()),
                 ..Default::default()
             },
             disk: vec![None; 60],
@@ -588,12 +643,14 @@ impl Source for LiveSource {
             wall: self.wall.latest(),
             processes,
             captured: Some(std::time::SystemTime::now()),
+            at: now,
             status: if warmed { "live" } else { "warming up / reset" }.into(),
             collection_ms: began.elapsed().as_millis(),
             ..Default::default()
         };
         self.resources
             .apply(&mut snapshot, now, self.config.interval, warmed);
+        stages.end("sensors and drives");
         self.interfaces.retain(|key, _| {
             self.networks
                 .iter()
@@ -705,6 +762,8 @@ impl Source for LiveSource {
             .zip(&snapshot.disk_stats.write_history)
             .map(|(a, b)| a.zip(*b).map(|(a, b)| a.saturating_add(b)))
             .collect();
+        stages.end("graphs");
+        snapshot.stages = stages.done;
         snapshot.collection_ms = began.elapsed().as_millis();
         Ok(snapshot)
     }

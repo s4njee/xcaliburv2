@@ -3,4 +3,20 @@
 use xb_format as _;
 use xb_store as _;
 
+mod attributes;
+pub mod backup;
+pub mod check;
+pub mod dedup;
+pub mod engine;
+pub mod files_cache;
 pub mod job;
+pub mod lock;
+pub mod password;
+pub mod repository;
+pub mod restore;
+pub mod scan;
+pub mod select;
+pub mod snapshots;
+mod sqlite;
+
+pub use xc_core::resources::parse_size;

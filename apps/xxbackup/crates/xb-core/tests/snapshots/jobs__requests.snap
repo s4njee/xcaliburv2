@@ -5,7 +5,7 @@ expression: "requests.iter().map(json).collect::<Vec<_>>().join(\"\\n\")"
 {"op":"init","repo":"vault"}
 {"op":"backup","repo":"vault","sources":[[97,255],"docs"],"dry_run":true}
 {"op":"snapshots","repo":"vault"}
-{"op":"restore","repo":"vault","snapshot":"latest","target":[97,255],"conflicts":"ask","dry_run":false}
+{"op":"restore","repo":"vault","snapshot":"latest","target":[97,255],"options":{"path":null,"include":[],"exclude":[],"overwrite":"if-changed","delete":false,"verify":false,"numeric_ids":false,"threads":0,"dry_run":false}}
 {"op":"check","repo":"vault","read_data":true}
 {"op":"forget","repo":"vault","snapshots":["s1"]}
 {"op":"prune","repo":"vault"}

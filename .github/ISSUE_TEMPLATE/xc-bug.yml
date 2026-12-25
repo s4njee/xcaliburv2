@@ -1,0 +1,22 @@
+name: "xc: something is wrong"
+description: xc or xct did something wrong, or an archive cannot be read
+title: "xc: "
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: The command as you typed it, and what xc printed. Leave out private names. Never put a password or a key here.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output of xc doctor --json
+      description: It says what your xc can do and on which system, and has no paths in it. For an older xc, give the output of xc --version and your system.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How can someone else see it?
+      description: A small archive without private contents helps most. If you can't share it, say which program made it.

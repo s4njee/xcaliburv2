@@ -13,16 +13,23 @@ use xc_core::sandbox::Left;
 mod age_args;
 mod backup;
 mod browser;
+mod budget;
 mod cat;
+mod catalog;
+mod complete;
 mod config;
 mod config_view;
+mod desktop;
 mod diagnostics;
+mod diff;
+mod doctor;
 mod dupes;
 mod edit;
 mod events;
 mod exit;
 mod expect;
 mod extract;
+mod find;
 mod help;
 mod info;
 mod keys;
@@ -33,6 +40,7 @@ mod logs;
 mod manifest_args;
 mod pager;
 mod passwd;
+mod plain;
 mod progress;
 mod prompt;
 mod rekey;
@@ -46,6 +54,7 @@ mod signing;
 mod stdout;
 mod streams;
 mod strength;
+mod sum;
 mod sync;
 mod tar_habit;
 mod template;
@@ -62,6 +71,10 @@ use progress::{Job, Kind, Mode};
 #[command(
     name = "xc",
     version,
+    long_version = concat!(
+        env!("CARGO_PKG_VERSION"),
+        "\nEncryption is a preview: nobody outside the project has reviewed it yet."
+    ),
     about = "Archive files with live compression progress",
     disable_help_subcommand = true,
     after_help = help::SEE_ALSO,
@@ -147,6 +160,15 @@ struct FrameArgs {
                      the archive larger. --memory-limit can make them smaller than SIZE."
     )]
     frame_size: Option<u32>,
+    /// Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable.
+    #[arg(
+        long,
+        conflicts_with_all = ["frame_size", "no_seekable", "budget"],
+        long_help = "Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies \
+                     of the same files.\nIt is one stream then: reading a single file decodes all before \
+                     it. zstd and tar read it without an option, and need 128 MiB of memory."
+    )]
+    long: bool,
     /// Write a .tar.zst as one stream, which reads a single file only by decoding all before it.
     #[arg(long, conflicts_with = "frame_size")]
     no_seekable: bool,
@@ -156,6 +178,7 @@ impl FrameArgs {
     fn chosen(self) -> Frames {
         match self.frame_size {
             Some(size) => Frames::Size(size as usize),
+            None if self.long => Frames::Long,
             None if self.no_seekable => Frames::Whole,
             None => Frames::ByLevel,
         }
@@ -471,6 +494,8 @@ enum Action {
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
+        report: report::Options,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Append members to an xc seekable tar.zst archive.
@@ -488,6 +513,8 @@ enum Action {
         preset: PresetArgs,
         #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -552,6 +579,87 @@ enum Action {
         #[command(flatten)]
         progress: ProgressOptions,
     },
+    /// Write checksums of the files in an archive, as sha256sum and its like do.
+    ///
+    /// `sha256sum -c`, `sha512sum -c` and `b3sum -c` can check extracted files against them. The
+    /// archive is read once, whatever is selected.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::SUM_EXAMPLES)]
+    Sum {
+        /// Archive to read. This command needs a named file.
+        archive: PathBuf,
+        /// Only these members, each with everything below it.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        /// The checksum to compute.
+        #[arg(long, value_enum, value_name = "ALGORITHM", default_value = "sha256")]
+        hash: sum::Sum,
+        #[command(flatten)]
+        select: select::Patterns,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Show what changed between two archives, or between an archive and a folder.
+    ///
+    /// The formats can differ. What only one of them records, such as owners, is not
+    /// compared. The exit status is 0 without differences and 1 with some.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DIFF_EXAMPLES)]
+    Diff {
+        /// The older archive, or its .manifest file.
+        old: PathBuf,
+        /// The newer archive or its .manifest file, or the folder that OLD was extracted into or
+        /// made from. In a folder only what has a name from the top level of OLD is compared.
+        new: PathBuf,
+        #[command(flatten)]
+        options: diff::Options,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Find which archives hold a file, by its contents or its name.
+    ///
+    /// Only manifests are read, never the archives' contents: ARCHIVE.manifest, or the one inside a
+    /// tar.zst. The exit status is 1 when nothing was found.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::FIND_EXAMPLES)]
+    Find {
+        #[command(flatten)]
+        wanted: find::Wanted,
+        /// Folders to look in, with everything below them, and archives or .manifest files.
+        #[arg(default_value = ".")]
+        places: Vec<PathBuf>,
+        #[command(flatten)]
+        options: find::Options,
+    },
+    /// Show the archives in a folder: their size, age, contents and who signed them.
+    ///
+    /// What is in an archive comes from its manifest. One without a manifest is listed, with - for
+    /// what is not known. No archive is read, so `xc verify` is what tells whether one is intact.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::CATALOG_EXAMPLES)]
+    Catalog {
+        /// Folders to look in, with everything below them, and archives or .manifest files.
+        #[arg(default_value = ".")]
+        places: Vec<PathBuf>,
+        /// Write one JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Extract and compress from the menus of Finder, Dolphin and GNOME Files.
+    ///
+    /// The menus never replace a file. They ask for passwords in a dialog, and show how it goes in
+    /// notifications. On Linux these need notify-send, and zenity or kdialog.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DESKTOP_EXAMPLES)]
+    Desktop {
+        #[command(subcommand)]
+        action: desktop::Action,
+    },
     /// List entries in an archive, detecting the format from its contents.
     ///
     /// Progress goes to stderr and is hidden when the listing goes directly
@@ -590,6 +698,9 @@ enum Action {
         /// Print archive details as JSON instead of a human-readable report.
         #[arg(long)]
         json: bool,
+        /// List the first entries too, as many as fit on the screen. This is what xc FILE does.
+        #[arg(long, conflicts_with = "json")]
+        first_entries: bool,
         /// Do not page long terminal output.
         #[arg(long)]
         no_pager: bool,
@@ -833,6 +944,17 @@ enum Action {
         #[arg(long)]
         example: bool,
     },
+    /// Show what this xc can do on this computer, and what is missing.
+    ///
+    /// Lists every optional part with the reason if it is off, what xc knows
+    /// about the terminal, and where it keeps files. For a bug report use
+    /// --json, which names no file or folder.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DOCTOR_EXAMPLES)]
+    Doctor {
+        /// Print it as JSON, without paths.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show help for a command or a topic such as formats, levels, or presets.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::HELP_EXAMPLES)]
     Help {
@@ -860,8 +982,10 @@ impl Action {
         match self {
             Self::List { select, .. }
             | Self::Extract { select, .. }
+            | Self::Sum { select, .. }
             | Self::Test { select, .. } => select.names.encoding(),
             Self::Grep { names, .. }
+            | Self::Diff { names, .. }
             | Self::Info { names, .. }
             | Self::Cat { names, .. }
             | Self::View { names, .. }
@@ -888,6 +1012,24 @@ impl Action {
                 output,
                 ..
             } => (*report, "convert", input, Some(output)),
+            Self::Recompress {
+                report,
+                input,
+                output,
+                ..
+            } => (*report, "recompress", input, output.as_deref()),
+            Self::Append {
+                report, archive, ..
+            } => (*report, "append", archive, None),
+            Self::Add {
+                options, archive, ..
+            } => (options.report, "add", archive, None),
+            Self::Rm {
+                options, archive, ..
+            } => (options.report, "rm", archive, None),
+            Self::Mv {
+                options, archive, ..
+            } => (options.report, "mv", archive, None),
             _ => (report::Options::default(), "", Path::new(""), None),
         }
     }
@@ -922,6 +1064,8 @@ enum Format {
     TarXz,
     #[value(name = "tar.zst", alias = "tzst")]
     TarZst,
+    #[value(name = "tar.lz4", alias = "tlz4")]
+    TarLz4,
     Zip,
     #[value(name = "7z")]
     SevenZip,
@@ -940,6 +1084,7 @@ enum RawFormat {
     Xz,
     #[value(name = "zst", alias = "zstd")]
     Zstd,
+    Lz4,
 }
 
 impl From<RawFormat> for Filter {
@@ -950,6 +1095,7 @@ impl From<RawFormat> for Filter {
             RawFormat::Bzip3 => Self::Bzip3,
             RawFormat::Xz => Self::Xz,
             RawFormat::Zstd => Self::Zstd,
+            RawFormat::Lz4 => Self::Lz4,
         }
     }
 }
@@ -963,6 +1109,7 @@ impl From<Format> for ArchiveFormat {
             Format::TarBz3 => Self::Tar(Filter::Bzip3),
             Format::TarXz => Self::Tar(Filter::Xz),
             Format::TarZst => Self::Tar(Filter::Zstd),
+            Format::TarLz4 => Self::Tar(Filter::Lz4),
             Format::Zip => Self::Zip,
             Format::SevenZip => Self::SevenZip,
             Format::Rar => Self::Rar,
@@ -978,11 +1125,17 @@ pub fn fuzz_signature(bytes: &[u8]) {
 
 /// `xc`: the whole program, as the `xc` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(status) = complete::run(&args) {
+        std::process::exit(status);
+    }
     extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
     let _plugins = keys::plugin::allow();
     tar_habit::check();
-    let cli = Cli::try_parse().unwrap_or_else(|error| end_usage(&error));
+    let cli = plain::command_line(std::env::args_os().collect())
+        .and_then(Cli::try_parse_from)
+        .unwrap_or_else(|error| end_usage(&error));
     if matches!(cli.error_format, ErrorFormat::Json) {
         report::use_json_errors();
     }
@@ -1029,7 +1182,7 @@ pub fn main() {
     if cli.progress.progress.is_some()
         && matches!(
             cli.command,
-            Action::Worker | Action::Help { .. } | Action::Config { .. }
+            Action::Worker | Action::Help { .. } | Action::Config { .. } | Action::Doctor { .. }
         )
     {
         end_usage(&Cli::command().error(
@@ -1066,7 +1219,10 @@ pub fn main() {
             }
             exit(exit::INTERRUPTED);
         }
-        if error.error.is::<logs::NoMatches>() {
+        if error.error.is::<logs::NoMatches>()
+            || error.error.is::<diff::Different>()
+            || error.error.is::<find::NotFound>()
+        {
             exit(exit::FAILURE);
         }
         if stdout::is_stdout_closed(&error.error) {
@@ -1114,7 +1270,7 @@ fn end_usage(error: &clap::Error) -> ! {
 fn wants_events(cli: &Cli) -> bool {
     if matches!(
         cli.command,
-        Action::Worker | Action::Help { .. } | Action::Config { .. }
+        Action::Worker | Action::Help { .. } | Action::Config { .. } | Action::Doctor { .. }
     ) {
         return false;
     }
@@ -1127,7 +1283,7 @@ fn wants_events(cli: &Cli) -> bool {
 /// The subcommand's name, for the `start` event.
 fn subcommand() -> Option<String> {
     Cli::command()
-        .try_get_matches_from(std::env::args_os())
+        .try_get_matches_from(plain::command_line(std::env::args_os().collect()).ok()?)
         .ok()
         .and_then(|matches| matches.subcommand_name().map(str::to_owned))
 }
@@ -1207,6 +1363,7 @@ fn run(cli: Cli) -> Result<()> {
             path,
             example,
         } => return config_view::run(json, path, example).map_err(Into::into),
+        Action::Doctor { json } => return doctor::run(json).map_err(Into::into),
         Action::Worker => {
             return xc_core::worker::serve(
                 std::io::BufReader::new(std::io::stdin()),
@@ -1415,6 +1572,53 @@ fn run(cli: Cli) -> Result<()> {
             progress,
             ..
         } => return logs::append(archive, &paths, level, progress.mode(root)),
+        Action::Find {
+            wanted,
+            places,
+            options,
+        } => return find::run(&wanted, &places, &options),
+        Action::Desktop { action } => {
+            let code = desktop::run(action)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
+        Action::Catalog { places, json } => return catalog::run(&places, json),
+        Action::Sum {
+            archive,
+            members,
+            hash,
+            select,
+            password,
+            open,
+            progress,
+        } => {
+            let _keys = open.install(&password, &archive, true)?;
+            let selection = select.resolve(members)?;
+            return password.access(&archive, true, || {
+                sum::run(&archive, hash, selection.as_ref(), progress.mode(root))
+            });
+        }
+        Action::Diff {
+            old,
+            new,
+            options,
+            password,
+            open,
+            progress,
+            ..
+        } => {
+            let _old_keys = open.install(&password, &old, true)?;
+            let _new_keys = if new.is_dir() {
+                None
+            } else {
+                open.install(&password, &new, true)?
+            };
+            return password.access(&old, true, || {
+                diff::run(&old, &new, &options, progress.mode(root))
+            });
+        }
         Action::Grep {
             pattern,
             archives,
@@ -1538,6 +1742,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Info {
             archive,
             json,
+            first_entries,
             no_pager,
             password,
             age,
@@ -1563,8 +1768,15 @@ fn run(cli: Cli) -> Result<()> {
                     kind: Kind::Inspection,
                 },
             );
-            let count = info::run(&archive, json, &display, no_pager)
-                .map_err(|error| diagnostics::archive_error(&archive, error))?;
+            let form = match (json, first_entries) {
+                (true, _) => info::Form::Json,
+                (_, true) => info::Form::FirstEntries,
+                _ => info::Form::Report,
+            };
+            let count = password.access_names(&archive, || {
+                info::run(&archive, form, &display, no_pager)
+                    .map_err(|error| diagnostics::archive_error(&archive, error))
+            })?;
             display.finish(Some(count));
             return Ok(());
         }
@@ -2028,6 +2240,12 @@ fn run(cli: Cli) -> Result<()> {
         _ => unreachable!("all other commands return from their arm"),
     };
     let (password, _keys) = password;
+    // BRW-5: `xc info` says that the whole archive passed.
+    let testing = match &request {
+        Request::Test(_) => xc_core::browse::IndexCache::default_location()
+            .and_then(|dir| xc_core::browse::IndexCache::new(dir).testing(archive)),
+        _ => None,
+    };
     let outcome = password.access(archive, true, || {
         let mut damage = job::Damage::default();
         stdout::with_stdout(|stdout| {
@@ -2041,6 +2259,9 @@ fn run(cli: Cli) -> Result<()> {
             diagnostics::test_error(&request, archive, error, &damage)
         })
     })?;
+    if let Some(testing) = testing {
+        testing.passed();
+    }
     match outcome {
         job::Outcome::Tested { entries } => {
             report::counted(entries);
@@ -2339,7 +2560,8 @@ mod docs {
     #[test]
     fn man_pages_and_completions_follow_the_cli() {
         use clap::CommandFactory;
-        x_docs::check(super::Cli::command(), include_str!("../../../man/xc.roff"));
+        let sections = include_str!("../../../man/xc.roff");
+        x_docs::check_with(super::Cli::command(), sections, super::complete::amend);
     }
 }
 

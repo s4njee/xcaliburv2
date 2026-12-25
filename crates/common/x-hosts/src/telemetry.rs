@@ -16,8 +16,6 @@ struct Counters {
     cpus: Vec<(u64, u64)>,
     /// Received and sent bytes of each real interface.
     net: HashMap<String, (u64, u64)>,
-    /// Bytes read and written, and milliseconds with I/O in flight, of each whole disk.
-    disks: HashMap<String, (u64, u64, u64)>,
 }
 
 /// The CPU package's RAPL domain (AMD and Intel alike).
@@ -27,6 +25,8 @@ pub struct HostSampler {
     /// `/` normally; a test's fake tree otherwise.
     root: PathBuf,
     last: Option<(Instant, Counters)>,
+    started: Instant,
+    disks: x_block::Meter,
     allowed: Vec<u16>,
     /// The physical core of each logical CPU, and how many cores there are.
     core_of: HashMap<usize, usize>,
@@ -61,6 +61,8 @@ impl HostSampler {
         let mut sampler = HostSampler {
             root,
             last: None,
+            started: Instant::now(),
+            disks: x_block::Meter::default(),
             allowed,
             core_of,
             cores_total: cores.len(),
@@ -168,10 +170,6 @@ impl HostSampler {
                 .read("proc/net/dev")
                 .map(|t| net_counters(&t))
                 .unwrap_or_default(),
-            disks: self
-                .read("proc/diskstats")
-                .map(|t| disk_counters(&t, |name| self.is_whole_disk(name)))
-                .unwrap_or_default(),
         };
         let (secs, previous) = match &self.last {
             Some((then, previous)) => (now.duration_since(*then).as_secs_f64(), previous.clone()),
@@ -224,20 +222,19 @@ impl HostSampler {
             }
         }
         // Disks: the total, and the busiest one.
+        let mut disks = x_block::counters(&self.root).unwrap_or_default();
+        disks.retain(|disk| self.is_whole_disk(&disk.name));
+        let rates = self.disks.sample(now.duration_since(self.started), &disks);
         let (mut disk_read, mut disk_write) = (0, 0);
         let mut top_disk: Option<DiskBusy> = None;
-        for (name, &(r, w, ticks)) in &counters.disks {
-            let (r0, w0, t0) = previous.disks.get(name).copied().unwrap_or((r, w, ticks));
-            disk_read += rate(r, r0);
-            disk_write += rate(w, w0);
-            let busy = if secs > 0.0 {
-                (ticks.saturating_sub(t0) as f64 / (secs * 10.0)).min(100.0) as u8
-            } else {
-                0
-            };
+        for (disk, rates) in disks.iter().zip(rates) {
+            let rates = rates.unwrap_or_default();
+            disk_read += rates.read as u64;
+            disk_write += rates.written as u64;
+            let busy = rates.busy as u8;
             if top_disk.as_ref().is_none_or(|t| busy > t.busy) {
                 top_disk = Some(DiskBusy {
-                    name: name.clone(),
+                    name: disk.name.clone(),
                     busy,
                 });
             }
@@ -314,7 +311,7 @@ impl HostSampler {
                     (f.first() == Some(&"size")).then(|| f.get(2)?.parse().ok())?
                 })
             }),
-            disks: counters.disks.len() as u32,
+            disks: disks.len() as u32,
             top_net,
             top_disk,
         };
@@ -534,25 +531,6 @@ fn net_counters(dev: &str) -> HashMap<String, (u64, u64)> {
                 .filter_map(|x| x.parse().ok())
                 .collect();
             Some((name.to_string(), (*f.first()?, *f.get(8)?)))
-        })
-        .collect()
-}
-
-/// Bytes read and written, and milliseconds with I/O in flight, of each disk of
-/// `/proc/diskstats` that `whole` accepts.
-fn disk_counters(stats: &str, whole: impl Fn(&str) -> bool) -> HashMap<String, (u64, u64, u64)> {
-    stats
-        .lines()
-        .filter_map(|line| {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            let name = *f.get(2)?;
-            if !whole(name) {
-                return None;
-            }
-            let read: u64 = f.get(5)?.parse().ok()?;
-            let written: u64 = f.get(9)?.parse().ok()?;
-            let ticks: u64 = f.get(12)?.parse().ok()?;
-            Some((name.to_string(), (read * 512, written * 512, ticks)))
         })
         .collect()
 }

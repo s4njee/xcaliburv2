@@ -55,6 +55,11 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "add" -d 'Add or replace membe
 complete -c xc -n "__fish_xc_needs_command" -f -a "rm" -d 'Remove selected members from an existing archive'
 complete -c xc -n "__fish_xc_needs_command" -f -a "mv" -d 'Rename an archive member or directory'
 complete -c xc -n "__fish_xc_needs_command" -f -a "grep" -d 'Search the contents of archived files'
+complete -c xc -n "__fish_xc_needs_command" -f -a "sum" -d 'Write checksums of the files in an archive, as sha256sum and its like do'
+complete -c xc -n "__fish_xc_needs_command" -f -a "diff" -d 'Show what changed between two archives, or between an archive and a folder'
+complete -c xc -n "__fish_xc_needs_command" -f -a "find" -d 'Find which archives hold a file, by its contents or its name'
+complete -c xc -n "__fish_xc_needs_command" -f -a "catalog" -d 'Show the archives in a folder: their size, age, contents and who signed them'
+complete -c xc -n "__fish_xc_needs_command" -f -a "desktop" -d 'Extract and compress from the menus of Finder, Dolphin and GNOME Files'
 complete -c xc -n "__fish_xc_needs_command" -f -a "list" -d 'List entries in an archive, detecting the format from its contents'
 complete -c xc -n "__fish_xc_needs_command" -f -a "l" -d 'List entries in an archive, detecting the format from its contents'
 complete -c xc -n "__fish_xc_needs_command" -f -a "ls" -d 'List entries in an archive, detecting the format from its contents'
@@ -71,6 +76,7 @@ complete -c xc -n "__fish_xc_needs_command" -f -a "test" -d 'Read every archive 
 complete -c xc -n "__fish_xc_needs_command" -f -a "t" -d 'Read every archive member and check its integrity without extracting it'
 complete -c xc -n "__fish_xc_needs_command" -f -a "worker" -d 'Run one job for a GUI using the JSON worker protocol'
 complete -c xc -n "__fish_xc_needs_command" -f -a "config" -d 'Show the settings in effect and where each one comes from'
+complete -c xc -n "__fish_xc_needs_command" -f -a "doctor" -d 'Show what this xc can do on this computer, and what is missing'
 complete -c xc -n "__fish_xc_needs_command" -f -a "help" -d 'Show help for a command or a topic such as formats, levels, or presets'
 complete -c xc -n "__fish_xc_using_subcommand create" -s f -l format -d 'Choose a format instead of inferring it from the archive suffix' -r -f -a "tar\t''
 tar.gz\t''
@@ -78,11 +84,13 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l frame-size -d 'Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l budget -d 'Choose the level that compresses best within TIME, such as 30s or 5m' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand create" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
@@ -99,7 +107,8 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l prefix -d 'Prepend this
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand create" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand create" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
-complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
+complete -c xc -n "__fish_xc_using_subcommand create" -l volume-size -d 'Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller' -r
+complete -c xc -n "__fish_xc_using_subcommand create" -l encrypt -d 'Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
 zipcrypto\t''
 age\t'The whole archive inside an age file, as a name ending in .age chooses'"
 complete -c xc -n "__fish_xc_using_subcommand create" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
@@ -124,6 +133,7 @@ complete -c xc -n "__fish_xc_using_subcommand create" -l fast -d 'Compress quick
 complete -c xc -n "__fish_xc_using_subcommand create" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand create" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
 complete -c xc -n "__fish_xc_using_subcommand create" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand create" -l long -d 'Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable'
 complete -c xc -n "__fish_xc_using_subcommand create" -l no-seekable -d 'Write a .tar.zst as one stream, which reads a single file only by decoding all before it'
 complete -c xc -n "__fish_xc_using_subcommand create" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand create" -l verify -d 'Read back and verify every member before publishing the new archive'
@@ -162,11 +172,13 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l level -d 'Override the format\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l frame-size -d 'Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l budget -d 'Choose the level that compresses best within TIME, such as 30s or 5m' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign -d 'Sign the manifest with a managed key name or key file prefix. Implies --manifest' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l sign-also -d 'Also sign with the selected algorithm' -r -f -a "slh-dsa\t''"
 complete -c xc -n "__fish_xc_using_subcommand c" -l hash -d 'Select manifest hashes. Repeat this option or separate values with commas' -r -f -a "blake3\t''
@@ -183,7 +195,8 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l prefix -d 'Prepend this rela
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand c" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
 complete -c xc -n "__fish_xc_using_subcommand c" -l split-size -d 'Write independent tar shards of at most this size (for example 1G)' -r
-complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
+complete -c xc -n "__fish_xc_using_subcommand c" -l volume-size -d 'Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller' -r
+complete -c xc -n "__fish_xc_using_subcommand c" -l encrypt -d 'Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does' -r -f -a "aes\t''
 zipcrypto\t''
 age\t'The whole archive inside an age file, as a name ending in .age chooses'"
 complete -c xc -n "__fish_xc_using_subcommand c" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
@@ -208,6 +221,7 @@ complete -c xc -n "__fish_xc_using_subcommand c" -l fast -d 'Compress quickly, f
 complete -c xc -n "__fish_xc_using_subcommand c" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand c" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
 complete -c xc -n "__fish_xc_using_subcommand c" -l overwrite -d 'Replace an existing archive after creation succeeds'
+complete -c xc -n "__fish_xc_using_subcommand c" -l long -d 'Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable'
 complete -c xc -n "__fish_xc_using_subcommand c" -l no-seekable -d 'Write a .tar.zst as one stream, which reads a single file only by decoding all before it'
 complete -c xc -n "__fish_xc_using_subcommand c" -l dry-run -d 'Show what would go into the archive, without writing anything'
 complete -c xc -n "__fish_xc_using_subcommand c" -l verify -d 'Read back and verify every member before publishing the new archive'
@@ -512,6 +526,7 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
@@ -560,6 +575,7 @@ tar.bz2\t''
 tar.bz3\t'Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)'
 tar.xz\t''
 tar.zst\t''
+tar.lz4\t''
 zip\t''
 7z\t''
 rar\t''"
@@ -581,6 +597,8 @@ complete -c xc -n "__fish_xc_using_subcommand recompress" -l fast -d 'Compress q
 complete -c xc -n "__fish_xc_using_subcommand recompress" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand recompress" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
 complete -c xc -n "__fish_xc_using_subcommand recompress" -l overwrite -d 'Replace an existing output after verification'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand recompress" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand recompress" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand recompress" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand recompress" -l strict -d 'Fail if the operation encounters any warnings'
@@ -603,6 +621,8 @@ json\t''"
 complete -c xc -n "__fish_xc_using_subcommand append" -l fast -d 'Compress quickly, for a larger result'
 complete -c xc -n "__fish_xc_using_subcommand append" -l balanced -d 'Compress well in reasonable time'
 complete -c xc -n "__fish_xc_using_subcommand append" -l smallest -d 'Compress as small as is practical, which can take long. See xc help presets'
+complete -c xc -n "__fish_xc_using_subcommand append" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand append" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand append" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand append" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand append" -l strict -d 'Fail if the operation encounters any warnings'
@@ -610,6 +630,10 @@ complete -c xc -n "__fish_xc_using_subcommand append" -l no-config -d 'Ignore th
 complete -c xc -n "__fish_xc_using_subcommand append" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand add" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand add" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand add" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand add" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -625,6 +649,8 @@ complete -c xc -n "__fish_xc_using_subcommand add" -l error-format -d 'Write the
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand add" -l dry-run -d 'Show what would change without writing an archive'
 complete -c xc -n "__fish_xc_using_subcommand add" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand add" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand add" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand add" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand add" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand add" -l strict -d 'Fail if the operation encounters any warnings'
@@ -632,6 +658,10 @@ complete -c xc -n "__fish_xc_using_subcommand add" -l no-config -d 'Ignore the c
 complete -c xc -n "__fish_xc_using_subcommand add" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand rm" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand rm" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand rm" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -647,6 +677,8 @@ complete -c xc -n "__fish_xc_using_subcommand rm" -l error-format -d 'Write the 
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand rm" -l dry-run -d 'Show what would change without writing an archive'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand rm" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand rm" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand rm" -l strict -d 'Fail if the operation encounters any warnings'
@@ -654,6 +686,10 @@ complete -c xc -n "__fish_xc_using_subcommand rm" -l no-config -d 'Ignore the co
 complete -c xc -n "__fish_xc_using_subcommand rm" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand mv" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand mv" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand mv" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
@@ -669,6 +705,8 @@ complete -c xc -n "__fish_xc_using_subcommand mv" -l error-format -d 'Write the 
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand mv" -l dry-run -d 'Show what would change without writing an archive'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s i -l ignore-case -d 'Ignore case when matching member names'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l json -d 'Write what was done as one JSON document on stdout. See docs/json.md'
+complete -c xc -n "__fish_xc_using_subcommand mv" -l jsonl -d 'Write a JSON line for each entry and warning, and one for the whole at the end'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand mv" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
 complete -c xc -n "__fish_xc_using_subcommand mv" -l strict -d 'Fail if the operation encounters any warnings'
@@ -702,6 +740,147 @@ complete -c xc -n "__fish_xc_using_subcommand grep" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand grep" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand grep" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand grep" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l hash -d 'The checksum to compute' -r -f -a "blake3\t''
+crc32\t'What ZIP and gzip store. It finds accidents, not forgeries'
+sha256\t''
+sha3-256\t''
+sha512\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l glob -d 'Match a glob against archive paths. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand sum" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand sum" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand sum" -s i -l ignore-case -d 'Ignore case when matching names and patterns'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l allow-empty -d 'Do not fail when a name or glob matches nothing'
+complete -c xc -n "__fish_xc_using_subcommand sum" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand sum" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand sum" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand sum" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand diff" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand diff" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand diff" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand diff" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand diff" -l encoding -d 'Read names in this encoding instead of guessing' -r -f -a "utf8\t''
+cp437\t''
+cp866\t''
+shift-jis\t''
+gbk\t''"
+complete -c xc -n "__fish_xc_using_subcommand diff" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'
+always\t'Also log progress when stderr is redirected'
+plain\t'Print periodic, screen-reader-friendly sentences without redraws'
+never\t'Do not show progress'
+json\t'Write the suite\'s NDJSON events to stderr instead (docs/events.md)'"
+complete -c xc -n "__fish_xc_using_subcommand diff" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand diff" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand diff" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand diff" -l content -d 'Show which lines of text files changed'
+complete -c xc -n "__fish_xc_using_subcommand diff" -l read -d 'Read both archives, even where a manifest says what is in them'
+complete -c xc -n "__fish_xc_using_subcommand diff" -l json -d 'Write one JSON document on stdout'
+complete -c xc -n "__fish_xc_using_subcommand diff" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand diff" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand diff" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand diff" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand diff" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand find" -l hash -d 'Find files with the same contents as FILE, whatever they are called' -r -F
+complete -c xc -n "__fish_xc_using_subcommand find" -l name -d 'Find members by path. Without a / in it, GLOB matches the last part of the path' -r
+complete -c xc -n "__fish_xc_using_subcommand find" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand find" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand find" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand find" -s i -l ignore-case -d 'With --name, ignore case'
+complete -c xc -n "__fish_xc_using_subcommand find" -l json -d 'Write one JSON document on stdout'
+complete -c xc -n "__fish_xc_using_subcommand find" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand find" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand find" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand find" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand find" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l json -d 'Write one JSON document on stdout'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand catalog" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -f -a "install" -d 'Add xc to the menus of file managers, for the current user'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -f -a "remove" -d 'Take xc out of the menus again'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and not __fish_seen_subcommand_from install remove run" -f -a "run" -d 'What the menus run'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l for -d 'Which ones. The default is all that this system can have' -r -f -a "finder\t'Quick Actions on macOS'
+dolphin\t'Service menus of KDE'
+nautilus\t'Scripts of GNOME Files'"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l open-archives -d 'Also open archives with xc when they are double-clicked (Linux). It says what opened them before, and `xc desktop remove` brings that back'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from install" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from remove" -s h -l help -d 'Print help'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand desktop; and __fish_seen_subcommand_from run" -s h -l help -d 'Print help'
 complete -c xc -n "__fish_xc_using_subcommand list" -l glob -d 'Match a glob against archive paths. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude -d 'Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated' -r
 complete -c xc -n "__fish_xc_using_subcommand list" -l exclude-from -d 'Read exclusions from a file, one on each line' -r -F
@@ -852,6 +1031,7 @@ never\t''"
 complete -c xc -n "__fish_xc_using_subcommand info" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand info" -l json -d 'Print archive details as JSON instead of a human-readable report'
+complete -c xc -n "__fish_xc_using_subcommand info" -l first-entries -d 'List the first entries too, as many as fit on the screen. This is what xc FILE does'
 complete -c xc -n "__fish_xc_using_subcommand info" -l no-pager -d 'Do not page long terminal output'
 complete -c xc -n "__fish_xc_using_subcommand info" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand info" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
@@ -879,6 +1059,7 @@ never\t''"
 complete -c xc -n "__fish_xc_using_subcommand i" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
 json\t''"
 complete -c xc -n "__fish_xc_using_subcommand i" -l json -d 'Print archive details as JSON instead of a human-readable report'
+complete -c xc -n "__fish_xc_using_subcommand i" -l first-entries -d 'List the first entries too, as many as fit on the screen. This is what xc FILE does'
 complete -c xc -n "__fish_xc_using_subcommand i" -l no-pager -d 'Do not page long terminal output'
 complete -c xc -n "__fish_xc_using_subcommand i" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
 complete -c xc -n "__fish_xc_using_subcommand i" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
@@ -1106,7 +1287,8 @@ complete -c xc -n "__fish_xc_using_subcommand compress" -s f -l format -d 'Choos
 bz2\t''
 bz3\t'Experimental bzip3 stream (requires the experimental-bzip3 feature)'
 xz\t''
-zst\t''"
+zst\t''
+lz4\t''"
 complete -c xc -n "__fish_xc_using_subcommand compress" -l level -d 'Override the codec\'s default compression level. See xc help levels' -r
 complete -c xc -n "__fish_xc_using_subcommand compress" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand compress" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
@@ -1243,6 +1425,18 @@ complete -c xc -n "__fish_xc_using_subcommand config" -s v -l verbose -d 'Print 
 complete -c xc -n "__fish_xc_using_subcommand config" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand config" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand config" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l warnings-file -d 'Write every warning to a new file' -r -F
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l error-format -d 'Write the error that ends a command as text or as a line of JSON' -r -f -a "text\t''
+json\t''"
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l json -d 'Print it as JSON, without paths'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -s q -l quiet -d 'Hide progress and routine messages. Errors and warning summaries still print'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -s v -l verbose -d 'Print processed entries to stderr. Repeat to explain decisions'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l strict -d 'Fail if the operation encounters any warnings'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
+complete -c xc -n "__fish_xc_using_subcommand doctor" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand help" -l warnings-file -d 'Write every warning to a new file' -r -F
 complete -c xc -n "__fish_xc_using_subcommand help" -l color -d 'Control terminal color (default: auto)' -r -f -a "auto\t''
 always\t''
@@ -1254,3 +1448,10 @@ complete -c xc -n "__fish_xc_using_subcommand help" -s v -l verbose -d 'Print pr
 complete -c xc -n "__fish_xc_using_subcommand help" -l strict -d 'Fail if the operation encounters any warnings'
 complete -c xc -n "__fish_xc_using_subcommand help" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand help" -s h -l help -d 'Print help (see more with \'--help\')'
+# Paths in an archive (xc __complete).
+function __fish_xc_in_archive
+    set -l words (commandline -opc)
+    set -l word (commandline -ct | string unescape)
+    set -g __fish_xc_members (command xc __complete words $words[2..-1] "$word" 2>/dev/null)
+end
+complete -c xc -n __fish_xc_in_archive -f -a '$__fish_xc_members'

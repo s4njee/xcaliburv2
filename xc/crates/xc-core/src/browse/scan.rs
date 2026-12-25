@@ -46,7 +46,7 @@ pub(super) fn build(
     let mut packed = None;
     let (format, facts) = match detected {
         Format::Tar(Filter::None)
-            if crate::archive::is_zip_stub(&prefix[..read])
+            if crate::archive::is_program(&prefix[..read])
                 && crate::archive::prefixed_zip_tail(source.len(), |at, buf| {
                     read_at_most(&**source, buf, at)
                 })? =>

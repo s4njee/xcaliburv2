@@ -163,7 +163,7 @@ pub fn reseal(path: &Path, seal: &Seal, progress: &Progress) -> Result<Rekeyed> 
 }
 
 /// The header of `input`, and whether it is armoured.
-fn inspect(input: &mut File) -> Result<(Header, bool)> {
+pub(super) fn inspect(input: &mut File) -> Result<(Header, bool)> {
     let mut magic = [0; 8];
     input.rewind()?;
     let armored = input.read_exact(&mut magic).is_ok() && is_age(&magic) && magic != MAGIC[..8];
@@ -185,6 +185,7 @@ impl Change<'_> {
                 return wrap(&recipient, key);
             }
             Self::To(Seal::Recipients(recipients)) => recipients,
+            Self::To(Seal::Same(_)) => return Ok(old),
             Self::Edit { add, remove } => {
                 if old.iter().any(|stanza| stanza.tag == "scrypt") {
                     return Err(Error::invalid_request(
@@ -232,11 +233,6 @@ impl Change<'_> {
                 "nobody would be left who can open the archive",
             ));
         }
-        let resists = |stanza: &Stanza| {
-            KINDS
-                .iter()
-                .any(|kind| kind.post_quantum && kind.stanza == stanza.tag)
-        };
         let count = stanzas.iter().filter(|stanza| resists(stanza)).count();
         if count != 0 && count != stanzas.len() {
             return Err(mixed());
@@ -245,11 +241,18 @@ impl Change<'_> {
     }
 }
 
+/// Whether a quantum computer doesn't help to open this stanza.
+pub(super) fn resists(stanza: &Stanza) -> bool {
+    KINDS
+        .iter()
+        .any(|kind| kind.post_quantum && kind.stanza == stanza.tag)
+}
+
 fn wrap(recipient: &dyn age::Recipient, key: &FileKey) -> Result<Vec<Stanza>> {
     Ok(recipient.wrap_file_key(key).map_err(seal_error)?.0)
 }
 
-fn write_header(stanzas: &[Stanza], file_key: &FileKey) -> Vec<u8> {
+pub(super) fn write_header(stanzas: &[Stanza], file_key: &FileKey) -> Vec<u8> {
     finish_header(stanzas, "", file_key)
 }
 

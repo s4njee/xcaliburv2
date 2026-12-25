@@ -191,14 +191,11 @@ pub fn signal_max() -> i32 {
     }
 }
 fn valid_signal(n: i32) -> bool {
-    if !(1..=signal_max()).contains(&n) {
-        return false;
-    }
     #[cfg(target_os = "linux")]
-    if n > 31 && n < libc::SIGRTMIN() {
-        return false;
-    }
-    true
+    let reserved = n > 31 && n < libc::SIGRTMIN();
+    #[cfg(not(target_os = "linux"))]
+    let reserved = false;
+    (1..=signal_max()).contains(&n) && !reserved
 }
 pub fn adjacent_signal(n: i32, backwards: bool) -> i32 {
     let mut n = n + if backwards { -1 } else { 1 };

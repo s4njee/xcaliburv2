@@ -7,6 +7,7 @@ use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
+use xc_core::browse::volumes;
 use xc_core::codec;
 use xc_core::entry::{self, Source, WalkDecision, WalkSettings};
 use xc_core::error::Context;
@@ -20,6 +21,18 @@ pub(crate) struct Options {
     /// Show what would go into the archive, without writing anything.
     #[arg(long)]
     pub dry_run: bool,
+    /// Choose the level that compresses best within TIME, such as 30s or 5m.
+    #[arg(
+        long,
+        value_name = "TIME",
+        value_parser = crate::budget::parse,
+        conflicts_with_all = ["level", "preset"],
+        long_help = "Choose the level that compresses best within TIME, such as 30s or 5m.\nIt is for \
+                     compressed tars, and measures some levels on samples of the files first. With \
+                     --dry-run it shows what each format could do in that time. Other work on the \
+                     computer can make it take longer."
+    )]
+    pub budget: Option<std::time::Duration>,
     /// Read back and verify every member before publishing the new archive.
     #[arg(long, overrides_with = "no_verify")]
     pub verify: bool,
@@ -68,7 +81,12 @@ pub(crate) struct Options {
     /// Write independent tar shards of at most this size (for example 1G).
     #[arg(long, value_parser = crate::shards::parse, value_name = "SIZE")]
     pub split_size: Option<u64>,
-    /// Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an
+    /// Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too.
+    /// All of them are needed to read it. The last can be smaller.
+    #[arg(long, value_parser = crate::shards::parse, value_name = "SIZE",
+          conflicts_with_all = ["split_size", "manifest", "checksum", "sign"])]
+    pub volume_size: Option<u64>,
+    /// Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an
     /// age file (age, a preview), as a name ending in .age does.
     #[arg(long, value_enum)]
     pub encrypt: Option<crate::passwd::Encryption>,
@@ -423,17 +441,27 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
             "The hashes of other archives are plain already.",
         ));
     }
-    if options.encrypt.is_some() {
-        if request
-            .format
-            .or_else(|| Format::from_path(&request.archive))
-            != Some(Format::Zip)
-        {
-            return Err(Error::invalid_request("encryption is available for ZIP creation").into());
+    let format = request
+        .format
+        .or_else(|| Format::from_path(&request.archive));
+    if let Some(encryption) = options.encrypt {
+        match (format, encryption) {
+            (Some(Format::Zip), _) | (Some(Format::SevenZip), crate::passwd::Encryption::Aes) => {}
+            (Some(Format::SevenZip), _) => {
+                return Err(
+                    Error::invalid_request("7z archives are encrypted with --encrypt aes").into(),
+                );
+            }
+            _ => {
+                return Err(diagnostics::Diagnostic::with_hint(
+                    Error::invalid_request("--encrypt aes is for ZIP and 7z archives"),
+                    "Any tar can be encrypted with age: name the archive NAME.tar.zst.age.",
+                ));
+            }
         }
         if options.reproducible || options.profile.is_some() || options.split_size.is_some() {
             return Err(Error::invalid_request(
-                "ZIP encryption cannot be combined with reproducible, portable or sharded output",
+                "ZIP and 7z encryption cannot be combined with reproducible, portable or sharded output",
             )
             .into());
         }
@@ -444,7 +472,9 @@ pub(crate) fn create(mut request: Create, mut options: Options, mode: Mode) -> R
     }
     let password = std::mem::take(&mut options.password);
     let destination = request.archive.clone();
-    password.create(&destination, options.encrypt, options.weak.weak_ok, || {
+    let hides_names = format == Some(Format::SevenZip);
+    let weak_ok = options.weak.weak_ok;
+    password.create(&destination, options.encrypt, hides_names, weak_ok, || {
         create_inner(request, options, mode)
     })
 }
@@ -578,10 +608,12 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
         .into());
     }
     let format = resolved_format(&request)?;
-    if request.level.is_none() {
+    if options.budget.is_some() {
+        crate::budget::check(format)?;
+    } else if request.level.is_none() {
         request.level = settings.archive_level(format)?;
     }
-    if !options.manifest {
+    if !options.manifest && options.budget.is_none() {
         explain_plan(format, request.level);
     }
     let progress = progress::terminal(
@@ -630,11 +662,20 @@ fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()>
             ));
         }
         progress.finish_named(&message);
-    } else if creation.verified.is_some() || creation.checksummed || creation.signed {
+    } else if creation.verified.is_some()
+        || creation.checksummed
+        || creation.signed
+        || creation.volume_count.is_some()
+    {
         let mut message = format!(
             "Created {}",
             crate::listing::safe(&request.archive.to_string_lossy())
         );
+        match creation.volume_count {
+            Some(1) => message.push_str(" in 1 volume"),
+            Some(count) => message.push_str(&format!(" in {count} volumes")),
+            None => {}
+        }
         if let Some(count) = creation.verified {
             message.push_str(&format!(", verified {count} entries"));
         }
@@ -662,6 +703,7 @@ struct Creation {
     signed: bool,
     release_sums: bool,
     shard_counts: Option<(usize, usize)>,
+    volume_count: Option<u64>,
 }
 
 /// The end of a dry run (SEL-4): what the archive would hold.
@@ -670,6 +712,7 @@ fn show_sources(
     sources: &[Source],
     format: Format,
     level: Option<u32>,
+    budget: Option<std::time::Duration>,
 ) -> xc_core::Result<()> {
     if crate::report::on() {
         for source in sources {
@@ -704,8 +747,13 @@ fn show_sources(
         progress::amount(bytes)
     )?;
     out.flush()?;
-    if let Format::Tar(filter) = format
+    if let Some(budget) = budget {
+        crate::budget::compare(&mut out, sources, budget)?;
+        out.flush()?;
+    } else if let Format::Tar(filter) = format
         && filter != codec::Filter::None
+        // Samples don't show what is alike far apart.
+        && xc_core::resources::get().frames != xc_core::resources::Frames::Long
         && bytes >= WORTH_ESTIMATING
     {
         let guess = tarball::estimate(sources, filter, level, PATIENCE)?;
@@ -737,6 +785,7 @@ fn run_create(
     format: Format,
     display: &progress::Display,
 ) -> xc_core::Result<Creation> {
+    let started = std::time::Instant::now();
     let progress = display.progress();
     let named = request.archive != Path::new("-");
     let requested_hashes = options.hashes.selection();
@@ -751,6 +800,11 @@ fn run_create(
     if options.split_size.is_some() && (!named || !matches!(format, Format::Tar(_))) {
         return Err(Error::invalid_request(
             "--split-size needs a named tar archive",
+        ));
+    }
+    if options.volume_size.is_some() && !named {
+        return Err(Error::invalid_request(
+            "--volume-size needs a named archive",
         ));
     }
     if options.manifest && !named {
@@ -775,7 +829,7 @@ fn run_create(
         && format != Format::Tar(codec::Filter::Zstd)
     {
         return Err(Error::invalid_request(
-            "--frame-size and --no-seekable are for tar.zst",
+            "--frame-size, --long and --no-seekable are for tar.zst",
         ));
     }
     let custom_zip = format == Format::Zip && (options.profile.is_some() || epoch.is_some());
@@ -829,7 +883,13 @@ fn run_create(
         )?)
     } else {
         if let Some(output) = output.as_ref().filter(|_| options.split_size.is_none()) {
-            check_output(output, request.overwrite)?;
+            if options.volume_size.is_some() {
+                for path in volumes::pieces(output)?.values() {
+                    check_output(path, request.overwrite)?;
+                }
+            } else {
+                check_output(output, request.overwrite)?;
+            }
         }
         let signatures = signature_paths
             .iter()
@@ -879,7 +939,13 @@ fn run_create(
                 // A list says exactly what goes in.
                 && (member.depth > 0 || options.names.files_from.is_none())
                 && member.path.file_name() == Some(OsStr::new(".DS_Store"));
-            let why = if own_shard {
+            let own_volume = options.volume_size.is_some()
+                && output
+                    .as_ref()
+                    .is_some_and(|output| crate::shards::own_volume(member.disk, output));
+            let why = if own_volume {
+                Some("excluded as a volume of the output".to_owned())
+            } else if own_shard {
                 Some("excluded as an output shard".to_owned())
             } else if finder_metadata {
                 Some("excluded as Finder metadata".to_owned())
@@ -910,12 +976,29 @@ fn run_create(
     if options.dry_run {
         display.clear_live_rows();
         crate::report::dry_run();
-        show_sources(&request.archive, &sources, format, request.level)?;
+        show_sources(
+            &request.archive,
+            &sources,
+            format,
+            request.level,
+            options.budget,
+        )?;
         return Ok(Creation {
             dry_run: true,
             ..Creation::default()
         });
     }
+    let chosen;
+    let request = if let Some(budget) = options.budget {
+        let budget = budget.saturating_sub(started.elapsed());
+        chosen = Create {
+            level: crate::budget::level(&sources, format, budget)?,
+            ..request.clone()
+        };
+        &chosen
+    } else {
+        request
+    };
     crate::report::counted(sources.len() as u64);
     progress.start(format.payload_total(&sources)?);
     if let Some(limit) = options.split_size {
@@ -1179,6 +1262,7 @@ fn run_create(
     } else {
         None
     };
+    let mut volume_count = None;
     if let Some(bundle) = signed_bundle {
         let key = options.sign.as_deref().expect("signed output has a key");
         let paths = signature_paths.as_ref().expect("signature output paths");
@@ -1214,6 +1298,8 @@ fn run_create(
         sides.extend(checksum);
         sides.extend(sums);
         bundle.publish(stage, sides, || Ok(()))?;
+    } else if let Some(size) = options.volume_size {
+        volume_count = Some(crate::shards::cut(stage, output, size, request.overwrite)?);
     } else {
         publish(stage, output, request.overwrite)?;
         if let (Some(checksum), Some(path)) = (checksum, sidecar) {
@@ -1232,6 +1318,7 @@ fn run_create(
         checksummed: options.checksum,
         signed: options.sign.is_some(),
         release_sums: sums_path.is_some(),
+        volume_count,
         ..Creation::default()
     })
 }

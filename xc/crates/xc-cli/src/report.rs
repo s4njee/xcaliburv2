@@ -337,6 +337,21 @@ pub fn extracted(summary: &ExtractSummary) {
     });
 }
 
+/// What `add`, `mv` and `rm` did.
+pub fn edited(written: usize, renamed: usize, removed: usize) {
+    with(|report| {
+        report.counted = Some((written + renamed + removed) as u64);
+        report.changes = Some(Changes {
+            written: written as u64,
+            unchanged: 0,
+            skipped: 0,
+            renamed: renamed as u64,
+            backed_up: 0,
+            removed: removed as u64,
+        });
+    });
+}
+
 /// How many entries were stored, tested or converted.
 pub fn counted(entries: u64) {
     with(|report| report.counted = Some(entries));

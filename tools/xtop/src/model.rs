@@ -21,8 +21,6 @@ pub struct Process {
     pub rss_mib: Option<u64>,
     pub threads: Option<u32>,
     pub disk_mib: Option<f64>,
-    pub history: Vec<Option<u64>>,
-    pub memory_history: Vec<Option<u64>>,
     pub path: Option<String>,
     pub elapsed: Option<u64>,
     pub nice: Option<i32>,
@@ -102,6 +100,7 @@ pub struct Mount {
     pub device: String,
     pub total: u64,
     pub free: u64,
+    pub read_only: bool,
 }
 
 /// What the whole machine draws, measured at its plug.
@@ -126,6 +125,9 @@ pub struct Snapshot {
     pub system: SystemStats,
     pub mounts: Vec<Mount>,
     pub disks: Vec<IoStats>,
+    pub drives: Vec<crate::drives::Drive>,
+    /// Who uses the drive that is looked into (`drives::Order`).
+    pub drive_users: Option<crate::drives::Users>,
     pub interfaces: Vec<IoStats>,
     /// The GPU shown in the panel; `gpus` holds every detected device.
     pub gpu: Gpu,
@@ -144,10 +146,17 @@ pub struct Snapshot {
     /// By this machine's clock, also for another machine's snapshot.
     #[serde(skip)]
     pub captured: Option<std::time::SystemTime>,
+    /// The same moment by the sampler's own clock, which only goes forward.
+    #[serde(skip)]
+    pub at: std::time::Duration,
     #[serde(skip)]
     pub fixture: bool,
     pub status: String,
     pub collection_ms: u128,
+    /// How long each part of the collection took, in microseconds.
+    pub stages: Vec<(String, u64)>,
+    /// Why the list of file systems is old, if it is.
+    pub mount_status: Option<String>,
 }
 
 impl Snapshot {
@@ -419,11 +428,6 @@ impl Snapshot {
                     rss_mib,
                     threads,
                     disk_mib,
-                    history: series(60, i as u64, (cpu.unwrap_or(0.0) * 1.5).ceil() as u64)
-                        .into_iter()
-                        .map(Some)
-                        .collect(),
-                    memory_history: vec![rss_mib; 60],
                     path: (pid > 600)
                         .then(|| format!("/Applications/{name}.app/Contents/MacOS/{name}")),
                     elapsed: Some(3600),
@@ -536,13 +540,15 @@ impl Snapshot {
             device: "disk0".into(),
             total: 1 << 40,
             free: 1 << 39,
+            read_only: false,
         }];
         fixture.interfaces = vec![fixture.network_stats.clone()];
+        (fixture.drives, fixture.drive_users) = crate::drives::fixture();
         fixture
     }
 }
 
-fn series(length: usize, seed: u64, max: u64) -> Vec<u64> {
+pub(crate) fn series(length: usize, seed: u64, max: u64) -> Vec<u64> {
     (0..length)
         .map(|i| {
             let wave = ((i as f64 + seed as f64) * 0.27).sin().abs();

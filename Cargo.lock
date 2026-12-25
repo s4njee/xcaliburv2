@@ -3266,6 +3266,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastcdc"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0431c3132902a1bed6fe77dcfa5d03844e083f263b81288246a2d43dd7d4b2ad"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6402,6 +6408,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "lzma-rust2"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8466,7 +8478,7 @@ dependencies = [
  "bytes",
  "console_error_panic_hook",
  "console_log",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "js-sys",
  "libloading",
  "log",
@@ -14287,6 +14299,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-block"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "x-config"
 version = "0.1.0"
 dependencies = [
@@ -14313,6 +14332,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "x-block",
  "x-config",
 ]
 
@@ -14491,12 +14511,31 @@ dependencies = [
 name = "xb-core"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "cap-std",
+ "fastcdc",
+ "gethostname",
+ "glob",
+ "hex",
+ "ignore",
  "insta",
+ "jiff 0.2.46",
+ "libc",
+ "nix 0.32.0",
+ "proptest",
+ "rayon",
+ "regex",
+ "rusqlite",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "tar",
+ "tempfile",
  "xb-format",
  "xb-store",
  "xc-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -14578,6 +14617,7 @@ dependencies = [
  "jsonschema",
  "keyring",
  "libc",
+ "memchr",
  "minisign",
  "oo7",
  "qrcode",
@@ -14590,6 +14630,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shlex 2.0.1",
+ "similar",
  "slh-dsa",
  "strsim",
  "tar",
@@ -14599,6 +14640,7 @@ dependencies = [
  "x-config",
  "x-docs",
  "x-term",
+ "x-time",
  "xattr",
  "xc-core",
  "xct",
@@ -14620,14 +14662,18 @@ dependencies = [
  "bzip2",
  "cap-std",
  "crc32fast",
+ "deflate64",
  "encoding_rs",
  "filetime",
  "flate2",
  "globset",
  "ignore",
  "libc",
+ "lz4_flex",
  "lzma-sys",
+ "memchr",
  "pkg-config",
+ "proptest",
  "rayon",
  "ring",
  "rustix 1.1.6",
@@ -14641,6 +14687,7 @@ dependencies = [
  "x-config",
  "xattr",
  "xc-sevenz-rust2",
+ "xxhash-rust",
  "xz2",
  "zeroize",
  "zip",
@@ -15436,6 +15483,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vt100",
+ "x-block",
  "x-config",
  "x-docs",
  "x-hosts",
@@ -16021,11 +16069,17 @@ dependencies = [
 name = "xxbackup"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "rpassword",
+ "serde",
  "serde_json",
  "tempfile",
  "x-docs",
  "xb-core",
+ "xb-format",
  "xb-fuse",
 ]
 

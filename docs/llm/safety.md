@@ -18,7 +18,7 @@ that starts with a dash, and use JSON output where a tool has it.
 | Tool | Commands |
 |---|---|
 | `xs` | `xs -n`, `xs diff`, `xs --explain-cmd`, `xs backup list`, `xs trash list` |
-| `xc` | `xc list`, `xc info`, `xc cat`, `xc grep`, `xc test`, `xc verify`, any `--dry-run` |
+| `xc` | `xc list`, `xc info`, `xc cat`, `xc grep`, `xc diff`, `xc test`, `xc verify`, any `--dry-run` |
 | `xq` | `xq list`, `xq show`, `xq log`, `xq wait`, `xq grep`, `xq stats` |
 | `xt` | `xt ls`, `xt log ID`, `--dry-run` |
 | `xsum` | `xsum -r`, `xsum -c`, `xsum diff` between local folders |

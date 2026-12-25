@@ -48,7 +48,7 @@ pub(super) fn run(
         ));
     }
     let archive = &extract.archive;
-    let mut file = File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
+    let mut file = crate::browse::volumes::open(archive)?;
     if !file.metadata()?.is_file() {
         return Err(Error::invalid_request(
             "salvaging needs an archive in a regular file",

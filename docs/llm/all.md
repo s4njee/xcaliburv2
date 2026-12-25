@@ -37,7 +37,8 @@ mean having the others.
 `xdis2` is the unfinished replacement for `xdis`. Use it only when someone asks for it by name, and read
 `xdis2 --help` first.
 
-`xxbackup` is not a working backup tool yet: its command line only simulates a backup. Use `xs backup`.
+`xxbackup` is unfinished: it backs up, checks and restores on local disks, but can't yet remove old
+backups or use another machine, and its format can still change. Use `xs backup` unless someone asks for it.
 
 ## Desktop apps
 
@@ -156,7 +157,7 @@ that starts with a dash, and use JSON output where a tool has it.
 | Tool | Commands |
 |---|---|
 | `xs` | `xs -n`, `xs diff`, `xs --explain-cmd`, `xs backup list`, `xs trash list` |
-| `xc` | `xc list`, `xc info`, `xc cat`, `xc grep`, `xc test`, `xc verify`, any `--dry-run` |
+| `xc` | `xc list`, `xc info`, `xc cat`, `xc grep`, `xc diff`, `xc test`, `xc verify`, any `--dry-run` |
 | `xq` | `xq list`, `xq show`, `xq log`, `xq wait`, `xq grep`, `xq stats` |
 | `xt` | `xt ls`, `xt log ID`, `--dry-run` |
 | `xsum` | `xsum -r`, `xsum -c`, `xsum diff` between local folders |
@@ -254,7 +255,7 @@ so that you can find them.
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
 | `xnet` | **2** wrong command, **69** not available on this system |
-| `xxbackup` | **1** failed or not built yet, **3** some files failed |
+| `xxbackup` | **1** failed, wrong password or a command not built yet, **3** some files failed |
 | `xsh` | The command's own code, 128+N for signal N, 255 when `xsh` itself failed |
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied |
 
@@ -264,7 +265,8 @@ Four that are easy to misread:
   on stderr. A difference is listed on stdout.
 - **`xq COMMAND` exits 0 when the job is queued.** It says nothing about the job itself. Use `xq -w COMMAND`
   or `xq wait JOB`.
-- **`xs diff` and `xc grep` exit 1 for an ordinary answer:** the folders differ, or nothing matched.
+- **`xs diff`, `xc diff`, `xc grep` and `xc find` exit 1 for an ordinary answer:** there are differences, or
+  nothing matched.
 - **`xs FOLDER DEST` without `-a` or `-r` copies nothing and exits 0.**
 
 ## Where output goes
@@ -278,7 +280,7 @@ machine's name.
 
 ## Two kinds of JSON
 
-**`--json` gives the answer** as one document on stdout. These have it: `xc list`, `xc info`, `xc verify`,
+**`--json` gives the answer** as one document on stdout. These have it: most `xc` subcommands,
 `xq list`, `xq show`, `xq hosts`, `xq stats`, `xs diff`, `xdis plan`, `xdis report`, `xnet`.
 `xdu -o -` prints a scan in ncdu's JSON.
 
@@ -348,6 +350,8 @@ $ xc grep small backup.tar.zst
 backup.tar.zst:project/README.md:A small project.
 ```
 
+`xc diff OLD NEW` compares two archives, or an archive and a folder.
+
 Convert, and compress a single file:
 
 ```console
@@ -361,7 +365,7 @@ $ xc decompress project/README.md.zst -o readme.txt
 
 | Kind | Subcommands |
 |---|---|
-| Only read | `list`, `info`, `cat`, `grep`, `test`, `verify`, and anything with `--dry-run` |
+| Only read | `list`, `info`, `cat`, `grep`, `diff`, `sum`, `find`, `catalog`, `doctor`, `test`, `verify`, and anything with `--dry-run` |
 | Write a new file, and refuse an existing one | `create`, `extract`, `convert`, `recompress`, `compress`, `decompress` |
 | **Change the archive itself** | `add`, `rm`, `mv`, `append` |
 
@@ -416,7 +420,7 @@ Success prints nothing. Listings and contents go to stdout, and messages to stde
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Failed, such as a read error or a missing password. For `xc grep`: nothing matched |
+| 1 | Failed, such as a read error or a missing password. For `grep` and `find`: nothing matched. For `diff`: they differ |
 | 2 | Wrong command, or a broken settings file |
 | 3 | The archive, an input or a member doesn't exist |
 | 4 | Not an archive, or a format that isn't supported |

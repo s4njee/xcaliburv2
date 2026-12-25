@@ -10,6 +10,7 @@
 //! The keys that open an archive are scoped to the calling thread ([`with_identities`]), like
 //! archive passwords, and never serialized.
 
+mod keep;
 mod padding;
 mod payload;
 mod plugin;
@@ -17,6 +18,7 @@ mod rekey;
 mod scratch;
 mod unsealer;
 
+pub use keep::{Kept, Readers, keep};
 pub(crate) use padding::zeros;
 pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
@@ -950,6 +952,8 @@ pub enum Seal {
     Passphrase(SecretString, Option<u8>),
     /// One or more X25519 or post-quantum recipients.
     Recipients(Vec<Recipient>),
+    /// Whoever can open a file that is there. See [`keep`].
+    Same(Readers),
 }
 
 impl Seal {
@@ -959,6 +963,7 @@ impl Seal {
         match self {
             Self::Passphrase(..) => true,
             Self::Recipients(recipients) => recipients.iter().all(|r| r.post_quantum),
+            Self::Same(readers) => readers.post_quantum(),
         }
     }
 
@@ -982,6 +987,7 @@ impl Seal {
         let kept = RefCell::new(None);
         let keep = |inner| Keep { inner, kept: &kept };
         let encryptor = match self {
+            Self::Same(readers) => return readers.header(),
             Self::Passphrase(passphrase, work_factor) => {
                 let mut recipient = age::scrypt::Recipient::new(passphrase.clone());
                 if let Some(log_n) = work_factor {

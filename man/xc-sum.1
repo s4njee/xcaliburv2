@@ -1,0 +1,160 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XC-SUM 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xc\-sum \- Write checksums of the files in an archive, as sha256sum and its like do
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxc sum\fR [\fB\-\-hash\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-glob\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-exclude\fR] [\fB\-\-strict\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-no\-config\fR] [\fB\-\-encoding\fR] [\fB\-\-error\-format\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+Write checksums of the files in an archive, as sha256sum and its like do.
+.PP
+`sha256sum \-c`, `sha512sum \-c` and `b3sum \-c` can check extracted files against them. The archive is read once, whatever is selected.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-hash\fR \fI<ALGORITHM>\fR [default: sha256]
+The checksum to compute
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+blake3
+.IP \(bu 2
+crc32: What ZIP and gzip store. It finds accidents, not forgeries
+.IP \(bu 2
+sha256
+.IP \(bu 2
+sha3\-256
+.IP \(bu 2
+sha512
+.RE
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Hide progress and routine messages. Errors and warning summaries still print
+.TP
+\fB\-\-glob\fR \fI<PATTERN>\fR
+Match a glob against archive paths. May be repeated
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print processed entries to stderr. Repeat to explain decisions
+.TP
+\fB\-\-exclude\fR \fI<PATTERN>\fR
+Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+.TP
+\fB\-\-strict\fR
+Fail if the operation encounters any warnings
+.TP
+\fB\-\-exclude\-from\fR \fI<FILE>\fR
+Read exclusions from a file, one on each line
+.TP
+\fB\-\-warnings\-file\fR \fI<FILE>\fR
+Write every warning to a new file
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR
+Control terminal color (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto
+.IP \(bu 2
+always
+.IP \(bu 2
+never
+.RE
+.TP
+\fB\-i\fR, \fB\-\-ignore\-case\fR
+Ignore case when matching names and patterns
+.TP
+\fB\-\-allow\-empty\fR
+Do not fail when a name or glob matches nothing
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-encoding\fR \fI<ENCODING>\fR
+Read names in this encoding instead of guessing.
+
+For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF\-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar\*(Aqs names.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+utf8
+.IP \(bu 2
+cp437
+.IP \(bu 2
+cp866
+.IP \(bu 2
+shift\-jis
+.IP \(bu 2
+gbk
+.RE
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read one password from a file. A final newline is optional
+.TP
+\fB\-\-password\-fd\fR \fI<FD>\fR
+Read the password from an already\-open descriptor
+.TP
+\fB\-\-identity\fR \fI<NAME|FILE>\fR
+Open an age\-encrypted archive with this key: a name from xc key list, or a file of age identities as age\-keygen writes it. Repeat for more. By default xc tries its own keys
+.TP
+\fB\-\-identity\-fd\fR \fI<FD>\fR
+Read age identities from an already\-open descriptor
+.TP
+\fB\-\-progress\fR \fI<MODE>\fR
+Control progress on stderr (default: auto)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Show a live display when stderr is a terminal
+.IP \(bu 2
+always: Also log progress when stderr is redirected
+.IP \(bu 2
+plain: Print periodic, screen\-reader\-friendly sentences without redraws
+.IP \(bu 2
+never: Do not show progress
+.IP \(bu 2
+json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIARCHIVE\fR>
+Archive to read. This command needs a named file
+.TP
+[\fIMEMBER\fR]
+Only these members, each with everything below it
+.SH "SEE ALSO"
+.BR xc (1)
