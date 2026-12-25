@@ -472,8 +472,11 @@ impl PdfReader {
             .bg(palette.bg_panel)
             .border_b_1()
             .border_color(palette.border_subtle)
-            .child(button("Move Back", MoveBack, palette))
-            .child(button("Move Forward", MoveForward, palette))
+            // Without these, dragging and Ctrl+Left and Right still move pages.
+            .when(width >= 700., |bar| {
+                bar.child(button("Move Back", MoveBack, palette))
+                    .child(button("Move Forward", MoveForward, palette))
+            })
             .child(button("Rotate", Turn, palette))
             .child(button("Remove", Remove, palette))
             .child(button("Add PDF…", AddPdf, palette))

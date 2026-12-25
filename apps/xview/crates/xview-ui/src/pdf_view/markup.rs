@@ -258,6 +258,8 @@ impl PdfReader {
                         .read(cx)
                         .focus_handle(cx)
                         .focus(window, cx);
+                    // Otherwise this press moves the focus to the page.
+                    window.prevent_default();
                 }
                 Tool::Select => {}
             }

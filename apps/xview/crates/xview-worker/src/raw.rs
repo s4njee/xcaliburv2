@@ -72,8 +72,6 @@ struct Api {
     make_thumb: unsafe extern "C" fn(Raw, *mut c_int) -> *mut Processed,
     free_image: unsafe extern "C" fn(*mut Processed),
     error_text: unsafe extern "C" fn(c_int) -> *const c_char,
-    // Keeps the code behind the pointers above mapped.
-    _library: Library,
 }
 
 impl Api {
@@ -87,6 +85,7 @@ impl Api {
                 .ok_or(
                     "Camera RAW photos need LibRaw. Install your distribution's libraw package.",
                 )?;
+            let library = crate::keep_loaded(library);
             Ok(Self {
                 init: *library.get(b"libraw_init\0")?,
                 close: *library.get(b"libraw_close\0")?,
@@ -104,7 +103,6 @@ impl Api {
                 make_thumb: *library.get(b"libraw_dcraw_make_mem_thumb\0")?,
                 free_image: *library.get(b"libraw_dcraw_clear_mem\0")?,
                 error_text: *library.get(b"libraw_strerror\0")?,
-                _library: library,
             })
         }
     }

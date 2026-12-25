@@ -61,8 +61,6 @@ struct Api {
     image_width: unsafe extern "C" fn(Handle, c_int) -> c_int,
     image_height: unsafe extern "C" fn(Handle, c_int) -> c_int,
     plane: unsafe extern "C" fn(Handle, c_int, *mut c_int) -> *const u8,
-    // Keeps the code behind the pointers above mapped.
-    _library: Library,
 }
 
 impl Api {
@@ -73,6 +71,7 @@ impl Api {
             let library = Library::new("libheif.so.1").map_err(|_| {
                 "HEIC and AVIF photos need libheif. Install your distribution's libheif package."
             })?;
+            let library = crate::keep_loaded(library);
             let api = Self {
                 init: library.get(b"heif_init\0").ok().map(|f| *f),
                 have_decoder: *library.get(b"heif_have_decoder_for_format\0")?,
@@ -91,7 +90,6 @@ impl Api {
                 image_width: *library.get(b"heif_image_get_width\0")?,
                 image_height: *library.get(b"heif_image_get_height\0")?,
                 plane: *library.get(b"heif_image_get_plane_readonly\0")?,
-                _library: library,
             };
             // Older releases load their decoder plugins without this call.
             if let Some(init) = api.init {

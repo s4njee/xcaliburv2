@@ -101,6 +101,12 @@ fn open_regular(path: &Path, max_bytes: u64) -> Result<(File, u64)> {
     Ok((File::open(descriptor)?, metadata.len()))
 }
 
+/// Never unload a photo library. Its own threads can still be running its code when a decode is
+/// over, and the worker is about to exit anyway.
+fn keep_loaded(library: libloading::Library) -> &'static libloading::Library {
+    Box::leak(Box::new(library))
+}
+
 /// The start of the file, enough to recognize the photo formats that image doesn't.
 fn read_head(input: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
     let mut head = Vec::with_capacity(64);

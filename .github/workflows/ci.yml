@@ -90,6 +90,10 @@ jobs:
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
           fi
+          if [ "$PROJECT" = apps/xview ]; then
+            # The photo libraries it loads when they are installed.
+            pkgs="$pkgs libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libraw23t64"
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $pkgs
       # Ubuntu 24.04 ships libarchive 3.7.2. xc's ar and xxplorer's RAR tests fail on it and pass on
@@ -342,6 +346,9 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done'
           cargo test --locked -p xq --test queue cgroups -- --ignored
+      - name: HEIC, AVIF and camera RAW photos
+        if: matrix.project == 'apps/xview'
+        run: cargo test --locked -p xview --test image_worker -- --ignored
       - name: rsync comparison
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's

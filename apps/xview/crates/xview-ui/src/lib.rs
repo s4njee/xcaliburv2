@@ -253,7 +253,7 @@ impl Viewer {
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             "Discard your changes to the PDF?",
-            Some("The original stays as it is. To keep the changes, cancel and save a copy."),
+            Some("The original file is not changed."),
             &["Cancel", "Discard"],
             cx,
         );
@@ -580,10 +580,12 @@ impl Viewer {
             .map(|d| {
                 #[cfg(target_os = "linux")]
                 let d = d.when(!self.entries.is_empty(), |d| {
-                    d.child(button("Show in Folder", Reveal, palette))
-                        .when(width >= 690., |d| {
-                            d.child(button("Print…", printing::Print, palette))
-                        })
+                    d.when(width >= 700. || self.picture.is_none(), |d| {
+                        d.child(button("Show in Folder", Reveal, palette))
+                    })
+                    .when(width >= 690., |d| {
+                        d.child(button("Print…", printing::Print, palette))
+                    })
                 });
                 d
             })

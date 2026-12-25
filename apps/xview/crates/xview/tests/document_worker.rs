@@ -105,6 +105,47 @@ fn print_preserves_rotated_text_and_applies_range_and_scale() {
     assert!((bounds[1] / bounds[0] - 2.).abs() < 0.1, "{bounds:?}");
 }
 
+#[test]
+#[ignore = "requires the pinned native PDFium runtime"]
+fn print_holds_the_tiff_page_on_screen() {
+    use xview_core::print::PrintPlan;
+
+    // The middle of the paper is on the green page only for the second one.
+    for (view, is_green) in [(1, true), (2, false)] {
+        let plan = PrintPlan {
+            paper: [600., 800.],
+            margins: [20.; 4],
+            scale: 100,
+            ranges: Vec::new(),
+            odd: None,
+        };
+        let mut source = Worker::start("pages.tiff");
+        let (reply, bytes) = source.request(Request::PrintImage {
+            plan,
+            edit: Default::default(),
+            view,
+        });
+        assert!(matches!(reply, Reply::File { .. }), "{reply:?}");
+        let temp = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+        std::fs::write(temp.path(), bytes).unwrap();
+        let mut printed = Worker::from_path(temp.path());
+        assert!(matches!(printed.open(None), Reply::Pages(p) if p.len() == 1));
+        let (_, pixels) = printed.request(Request::Render(Region {
+            page: 0,
+            page_width: 600,
+            page_height: 800,
+            x: 300,
+            y: 400,
+            width: 1,
+            height: 1,
+        }));
+        let [a, green, b, _] = pixels[..] else {
+            panic!("one pixel is four bytes")
+        };
+        assert_eq!(green > a.max(b) + 30, is_green, "{pixels:?}");
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.0.kill();
