@@ -2570,8 +2570,9 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M4**, whose stories are implemented. M1 to M3 are in `main`, except XS-3 and XS-4, which wait
-for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
+Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
+is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M3 are in `main`, except XS-3 and
+XS-4, which wait for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2744,3 +2745,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. Nothing is written through a link. (At first xb-core made them itself. Since LIB-12 of xc has `links_out`, the `Restorer` does.) |
 | 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
 | 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
+| 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
