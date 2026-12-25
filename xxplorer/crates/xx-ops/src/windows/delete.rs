@@ -14,7 +14,7 @@ use xx_winapi::file_identity::Stamp;
 
 /// A read-only observation for the confirmation prompt. Keeps no delete or data access
 /// handle open while the user decides.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreparedDelete {
     parent: PinnedDir,
     name: OsString,

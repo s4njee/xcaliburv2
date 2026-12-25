@@ -53,7 +53,7 @@ impl Columns {
 }
 
 /// Where the chain starts: the cloud folder (MAC-C4) or Home when inside it (as the design
-/// shows), else `/`.
+/// shows), else where the disk begins.
 fn column_base(location: &Path) -> PathBuf {
     let home = xx_desktop::xdg::home();
     if let Some(place) = xx_sys::cloud::place_of(location, &home) {
@@ -62,7 +62,7 @@ fn column_base(location: &Path) -> PathBuf {
     if location.starts_with(&home) {
         home
     } else {
-        PathBuf::from("/")
+        xx_core::paths::root_of(location)
     }
 }
 

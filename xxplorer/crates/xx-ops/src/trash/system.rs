@@ -24,8 +24,9 @@ use objc2_foundation::{
     NSFileWriteNoPermissionError, NSSearchPathDirectory, NSSearchPathDomainMask, NSURL,
 };
 
-use super::{NoTrash, Place, PrepareMove, TrashEntry, TrashHidden, Trashed};
+use super::{Place, PrepareMove, TrashEntry, Trashed};
 use crate::coordinate::{self, Access};
+use crate::report::{NoTrash, TrashHidden};
 use crate::tree::{Dir, Inode, PinnedDir, Stamp};
 
 /// The volume that holds every user's home folder. Paths work with and without it in front.

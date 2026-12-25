@@ -64,6 +64,14 @@ impl Frecency {
         Self::open_in(&crate::dirs::windows::local_app_dir()?)
     }
 
+    /// Read `file`, which is [`default_file`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    #[cfg(windows)]
+    pub fn load(file: PathBuf) -> Self {
+        let visits = read_windows(&file).unwrap_or_default();
+        Self { file, visits }
+    }
+
     /// Count a visit to `path` at `now` (seconds since the epoch).
     pub fn visit(&mut self, path: &Path, now: u64) {
         match self.visits.iter_mut().find(|v| v.path == path) {
@@ -196,9 +204,14 @@ fn score(visit: &Visit, now: u64) -> f64 {
 }
 
 /// The default file: `$XDG_STATE_HOME/xxplorer/frecency`.
-#[cfg(unix)]
 pub fn default_file() -> PathBuf {
-    crate::paths::state_home().join("xxplorer/frecency")
+    crate::paths::state_home()
+        .join("xxplorer")
+        .join(if cfg!(windows) {
+            "frecency.windows-v1"
+        } else {
+            "frecency"
+        })
 }
 
 #[cfg(all(test, unix))]

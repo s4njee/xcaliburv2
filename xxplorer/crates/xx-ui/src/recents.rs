@@ -12,6 +12,12 @@ pub fn all(by_activity: bool) -> Vec<Recent> {
     xx_desktop::recent::all(&xx_desktop::xdg::data_home(), activity.as_deref())
 }
 
+/// Windows keeps its own list, which xxplorer doesn't read yet (WIN-Q05).
+#[cfg(windows)]
+pub fn all(_: bool) -> Vec<Recent> {
+    Vec::new()
+}
+
 /// What [`all`] needs to know from the settings: whether to follow Plasma's current activity.
 pub fn by_activity(cx: &gpui::App) -> bool {
     crate::settings::general(cx).recent_by_activity
@@ -25,7 +31,7 @@ pub fn quick(cx: &gpui::App) -> Vec<Recent> {
     LAST.lock().map(|last| last.clone()).unwrap_or_default()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn quick(cx: &gpui::App) -> Vec<Recent> {
     all(by_activity(cx))
 }

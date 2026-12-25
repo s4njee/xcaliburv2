@@ -17,109 +17,13 @@ use crate::tree::{self, Bytes, Dir, Kind, PinnedDir, Stamp, component};
 
 mod job;
 mod mac;
+mod types;
 pub(crate) use job::is_archive_journal;
-pub use job::{ArchiveJob, PendingArchive, pending_archives};
-pub use mac::MacMetadata;
+pub use job::{ArchiveJob, pending_archives};
+use types::read_suffix;
+pub use types::*;
 
 const CHUNK: usize = 128 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Format {
-    Zip,
-    Tar,
-    TarGzip,
-    TarBzip2,
-    TarXz,
-    TarZstd,
-    SevenZip,
-}
-
-const SUFFIXES: &[(&[u8], Format)] = &[
-    (b".tar.gz", Format::TarGzip),
-    (b".tar.bz2", Format::TarBzip2),
-    (b".tar.xz", Format::TarXz),
-    (b".tar.zst", Format::TarZstd),
-    (b".tgz", Format::TarGzip),
-    (b".tbz2", Format::TarBzip2),
-    (b".tbz", Format::TarBzip2),
-    (b".txz", Format::TarXz),
-    (b".tzst", Format::TarZstd),
-    (b".zip", Format::Zip),
-    (b".tar", Format::Tar),
-    (b".7z", Format::SevenZip),
-];
-
-impl Format {
-    pub const WRITABLE: [Self; 6] = [
-        Self::Zip,
-        Self::TarGzip,
-        Self::Tar,
-        Self::TarBzip2,
-        Self::TarXz,
-        Self::TarZstd,
-    ];
-
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let (_, format) = archive_suffix(path.file_name()?)?;
-        Some(format)
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Zip => "zip",
-            Self::Tar => "tar",
-            Self::TarGzip => "tar.gz",
-            Self::TarBzip2 => "tar.bz2",
-            Self::TarXz => "tar.xz",
-            Self::TarZstd => "tar.zst",
-            Self::SevenZip => "7z",
-        }
-    }
-}
-
-fn archive_suffix(name: &OsStr) -> Option<(usize, Format)> {
-    let lower = name.as_bytes().to_ascii_lowercase();
-    SUFFIXES
-        .iter()
-        .find_map(|(suffix, format)| lower.ends_with(suffix).then_some((suffix.len(), *format)))
-}
-
-/// The name for an archive's output: its name without the archive suffix ("Holiday Photos"
-/// for `Holiday Photos.tar.zst`, `x` for `x.part1.rar` and `x.7z.001`, `notes.txt` for
-/// `notes.txt.zst`).
-pub fn folder_name(path: &Path) -> OsString {
-    let Some(name) = path.file_name() else {
-        return "Archive".into();
-    };
-    let bytes = name.as_bytes();
-    read_suffix(name)
-        .or_else(|| archive_suffix(name).map(|(length, _)| length))
-        .and_then(|length| {
-            bytes
-                .get(..bytes.len().saturating_sub(length))
-                .filter(|stem| !stem.is_empty())
-        })
-        .map_or_else(
-            || "Archive".into(),
-            |stem| OsStr::from_bytes(stem).to_owned(),
-        )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryKind {
-    Directory,
-    File,
-    Symlink,
-    Hardlink,
-    Special,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub path: PathBuf,
-    pub kind: EntryKind,
-    pub size: u64,
-}
 
 struct Member {
     entry: Entry,
@@ -160,51 +64,6 @@ fn normalized_path(bytes: &[u8]) -> anyhow::Result<PathBuf> {
     Ok(clean)
 }
 
-/// What a job reports while it runs. Extraction also reports each member and notes, for the
-/// Extract dialog's console (plan-extract §4).
-#[derive(Clone, Debug)]
-pub enum Progress {
-    Waiting,
-    /// The archive was recognised.
-    Opened {
-        format: String,
-        filters: Vec<String>,
-        backend: String,
-    },
-    Planning {
-        items: usize,
-        bytes: u64,
-    },
-    /// Unpacked bytes written, of a known total.
-    Transferring {
-        done: u64,
-        total: u64,
-    },
-    /// For archives whose unpacked size isn't known up front: compressed bytes read of the
-    /// file's size, and unpacked bytes written so far.
-    Reading {
-        packed: u64,
-        packed_total: u64,
-        unpacked: u64,
-    },
-    Member {
-        path: PathBuf,
-        size: u64,
-        outcome: MemberOutcome,
-    },
-    Note(String),
-    Publishing,
-    /// The output is in place, under this name (in the destination folder).
-    Published {
-        name: OsString,
-    },
-    /// The job stopped for a password: none was given, or `wrong` (sent by the job's host,
-    /// before the error, so a dialog can ask for one and run again).
-    NeedsPassword {
-        wrong: bool,
-    },
-}
-
 impl Progress {
     /// The event for an error that a password would fix, if `error` is one.
     pub fn for_password(error: &anyhow::Error) -> Option<Progress> {
@@ -214,24 +73,6 @@ impl Progress {
             _ => None,
         }
     }
-}
-
-/// What happened to one member.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MemberOutcome {
-    Written,
-    Skipped(String),
-    Warning(String),
-    /// Damaged (Test Archive).
-    Failed(String),
-}
-
-/// The result of Test Archive.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TestSummary {
-    pub members: u64,
-    pub bytes: u64,
-    pub damaged: Vec<PathBuf>,
 }
 
 /// Test Archive (plan-extract §4.3): decode every member and check it (CRCs where the format
@@ -317,36 +158,6 @@ pub fn test(
     Ok(summary)
 }
 
-#[derive(Clone, Debug)]
-pub enum Action {
-    Compress {
-        sources: Vec<PathBuf>,
-        format: Format,
-        /// What happens to Mac-only metadata; [`MacMetadata::Leave`] off the Mac.
-        mac: MacMetadata,
-    },
-    Extract {
-        source: PathBuf,
-        placement: Placement,
-        /// Only these members (Extract Selected); empty for all. Journaled, so a resumed job
-        /// extracts the same selection.
-        only: Vec<PathBuf>,
-    },
-}
-
-/// Where an extraction's output lands (plan-extract §5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Placement {
-    /// Exactly the requested name; fails if it exists.
-    #[default]
-    Exact,
-    /// The requested name, or "name (2)", "name (3)"… if taken. Never merges or overwrites.
-    Unique,
-    /// Extract Here: an archive holding a single item publishes that item under its own
-    /// name; anything else goes into a folder of the requested name. Both made unique.
-    Smart,
-}
-
 /// `name`, or the first of "name (2)", "name (3)"… not taken in `dir`. The number goes before
 /// a file's extension ("notes (2).txt").
 fn unique_name(dir: &Dir, name: &OsStr) -> io::Result<OsString> {
@@ -371,15 +182,6 @@ fn unique_name(dir: &Dir, name: &OsStr) -> io::Result<OsString> {
         io::ErrorKind::AlreadyExists,
         "No free name for the output",
     ))
-}
-
-impl Action {
-    pub fn completed(&self) -> &'static str {
-        match self {
-            Self::Compress { .. } => "Created archive",
-            Self::Extract { .. } => "Extracted archive",
-        }
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -427,27 +229,6 @@ impl Source {
         );
         Ok(())
     }
-}
-
-/// How to open an archive for reading. Lives in memory only: a password is never journaled.
-#[derive(Clone, Debug, Default)]
-pub struct ReadOptions {
-    pub password: Option<Vec<u8>>,
-    /// Character set of zip names stored without the UTF-8 flag (plan-extract §7.3).
-    pub zip_charset: Option<String>,
-    /// Stop once this much has been written (archive-bomb guard). Default: 1000× the
-    /// archive's size, and at least 1 GiB.
-    pub expansion_limit: Option<u64>,
-    /// Don't use 7-Zip or unrar for what libarchive can't read (setting
-    /// `external_tools = "never"`).
-    pub no_external: bool,
-    /// Extract only these members and what's inside them (the archive browser's Extract
-    /// Selected); empty for all. Paths as listed, relative, keeping their folders.
-    pub only: Vec<PathBuf>,
-    /// Publish the good members when some fail their checksum (setting `publish_damaged`,
-    /// plan-extract §6). Only where each member has its own checksum and reading can go on
-    /// (zip, 7z, RAR); a broken compressed stream still publishes nothing.
-    pub publish_damaged: bool,
 }
 
 impl ReadOptions {
@@ -654,16 +435,6 @@ pub fn seven_zip_installed() -> bool {
     *FOUND.get_or_init(|| xx_archive::external::Tool::seven_zip().is_some())
 }
 
-/// A quick look at an archive for the Extract To… dialog: what it is, and whether it needs a
-/// password.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Probe {
-    pub family: Family,
-    /// Format name as libarchive gives it ("ZIP 2.0 (deflation)", "7-Zip").
-    pub format: String,
-    pub encrypted: bool,
-}
-
 /// Read the first few headers (at most 64) to see the format and any encryption. A 7z with
 /// encrypted headers counts as encrypted.
 pub fn probe(path: &Path) -> anyhow::Result<Probe> {
@@ -716,137 +487,10 @@ pub fn is_extractable_name(path: &Path) -> bool {
         && (!needs_seven_zip_name(path) || seven_zip_installed())
 }
 
-/// Formats only 7-Zip reads here (EXT-FMT, plan-extract §12.3): Mac disk images, SquashFS
-/// images and AppImages (a program with a SquashFS image after it).
-const SEVEN_ZIP_SUFFIXES: &[&[u8]] = &[b".dmg", b".squashfs", b".sqfs", b".appimage"];
-
-/// Programs that may carry an archive: a self-extracting `.exe` and an AppImage. Extract Here
-/// isn't offered at the menu's top level for them, and a plain program is refused.
-const PROGRAM_SUFFIXES: &[&[u8]] = &[b".exe", b".appimage"];
-
-fn has_suffix(path: &Path, suffixes: &[&[u8]]) -> bool {
-    path.file_name().is_some_and(|n| {
-        let lower = n.as_bytes().to_ascii_lowercase();
-        suffixes
-            .iter()
-            .any(|s| lower.ends_with(s) && lower.len() > s.len())
-    })
-}
-
-/// Whether `path` is one of the formats only 7-Zip reads, which skip libarchive.
-pub fn seven_zip_only(path: &Path) -> bool {
-    has_suffix(path, SEVEN_ZIP_SUFFIXES)
-}
-
-/// Whether `path` names a program that may carry an archive (`.exe`, `.AppImage`).
-pub fn is_program_name(path: &Path) -> bool {
-    has_suffix(path, PROGRAM_SUFFIXES)
-}
-
 /// Offered for extraction only with 7-Zip installed: libarchive reads a self-extracting zip
 /// or 7z, but not an installer's NSIS data, a disk image or SquashFS.
 fn needs_seven_zip_name(path: &Path) -> bool {
     seven_zip_only(path) || is_program_name(path)
-}
-
-/// Suffixes of every format libarchive reads, longest first, for naming the output.
-const READ_SUFFIXES: &[&[u8]] = &[
-    b".tar.gz",
-    b".tar.bz2",
-    b".tar.xz",
-    b".tar.zst",
-    b".tar.lz4",
-    b".tar.lzma",
-    b".tar.lz",
-    b".tar.z",
-    b".tgz",
-    b".tbz2",
-    b".tbz",
-    b".txz",
-    b".tzst",
-    b".tlz",
-    b".taz",
-    b".zip",
-    b".zipx",
-    b".cbz",
-    b".jar",
-    b".war",
-    b".apk",
-    b".xpi",
-    b".7z",
-    b".cb7",
-    b".rar",
-    b".cbr",
-    b".tar",
-    b".cpio",
-    b".iso",
-    b".cab",
-    b".lzh",
-    b".lha",
-    b".xar",
-    b".pkg",
-    b".mpkg",
-    b".xip",
-    b".deb",
-    b".rpm",
-    b".a",
-    b".gz",
-    b".bz2",
-    b".xz",
-    b".zst",
-    b".lz4",
-    b".lzma",
-    b".lz",
-    b".z",
-];
-
-/// Length of the archive suffix of `name`, if any (`.part1.rar` and `.7z.001` included).
-fn read_suffix(name: &OsStr) -> Option<usize> {
-    let lower = name.as_bytes().to_ascii_lowercase();
-    // Split sets: x.7z.001, x.zip.001, x.part01.rar.
-    if let Some(dot) = lower.iter().rposition(|&b| b == b'.') {
-        let tail = &lower[dot + 1..];
-        if tail.len() == 3 && tail.iter().all(u8::is_ascii_digit) {
-            let stem = &lower[..dot];
-            if let Some(inner) = READ_SUFFIXES.iter().find(|s| stem.ends_with(s)) {
-                return Some(lower.len() - dot + inner.len());
-            }
-        }
-    }
-    if lower.ends_with(b".rar")
-        && let Some(p) = find_part(&lower[..lower.len() - 4])
-    {
-        return Some(lower.len() - p);
-    }
-    // Old RAR volumes (x.r00…) and zip volumes (x.z01…), opened as their set.
-    if lower.len() > 4
-        && lower[lower.len() - 4] == b'.'
-        && matches!(lower[lower.len() - 3], b'r' | b'z')
-        && lower[lower.len() - 2..].iter().all(u8::is_ascii_digit)
-    {
-        return Some(4);
-    }
-    // Apple Archive, which only macOS's `aa` reads (MAC-Z4).
-    let apple: &[&[u8]] = if cfg!(target_os = "macos") {
-        &[b".aar", b".yaa"]
-    } else {
-        &[]
-    };
-    READ_SUFFIXES
-        .iter()
-        .chain(apple)
-        .chain(SEVEN_ZIP_SUFFIXES)
-        .chain(PROGRAM_SUFFIXES)
-        .find(|s| lower.ends_with(s) && lower.len() > s.len())
-        .map(|s| s.len())
-}
-
-/// Where a `.partN` (before `.rar`) starts in `stem`.
-fn find_part(stem: &[u8]) -> Option<usize> {
-    let dot = stem.iter().rposition(|&b| b == b'.')?;
-    let tail = &stem[dot + 1..];
-    (tail.starts_with(b"part") && tail.len() > 4 && tail[4..].iter().all(u8::is_ascii_digit))
-        .then_some(dot)
 }
 
 fn archive_location(path: &Path, require_free: bool) -> anyhow::Result<(PinnedDir, OsString)> {

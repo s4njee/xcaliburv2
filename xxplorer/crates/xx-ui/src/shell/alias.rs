@@ -28,7 +28,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let possible = !targets.is_empty() && !self.refused(&folder, Need::Create, cx);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = possible;
         #[cfg(target_os = "macos")]
         if possible {
@@ -165,7 +165,7 @@ impl Shell {
             });
         })
         .detach();
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = (pick, alias);
     }
 }

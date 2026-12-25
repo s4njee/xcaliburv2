@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -12,6 +11,7 @@ use serde::Deserialize;
 use xx_ops::JobControl;
 
 use crate::command::{DEMUXERS, PROTOCOLS, file_url};
+use crate::platform::is_program;
 use crate::process::{Deadline, supervise};
 use crate::{
     AudioCodec, Chapter, Codec, Container, Format, Profile, SubtitleStream, VideoColor, VideoFacts,
@@ -99,8 +99,9 @@ impl Tools {
     /// Writes a script that stands in for a tool. `cp` writes the file that runs: a file this
     /// process had open could still be open in a program another test starts just then, and Linux
     /// refuses to run a file that is open for writing.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn test_program(path: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
         let text = path.with_extension("text");
         fs::write(&text, script).unwrap();
         fs::set_permissions(&text, fs::Permissions::from_mode(0o755)).unwrap();
@@ -287,10 +288,7 @@ impl Tools {
         self.imageio = env::current_exe()
             .ok()
             .map(|exe| exe.with_file_name(crate::apple::IMAGEIO))
-            .filter(|helper| {
-                fs::metadata(helper)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
+            .filter(|helper| fs::metadata(helper).is_ok_and(|metadata| is_program(&metadata)))
             .or_else(|| executable(path, crate::apple::IMAGEIO));
         if let Some(helper) = &self.imageio {
             self.imageio_formats = crate::apple::writable_formats(helper);
@@ -486,7 +484,7 @@ fn executable(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     env::split_paths(path).find_map(|dir| {
         let path = dir.join(name);
         let metadata = fs::metadata(&path).ok()?;
-        (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        is_program(&metadata)
             .then(|| std::path::absolute(path).ok())
             .flatten()
     })
@@ -886,9 +884,10 @@ fn language(tags: &Tags) -> Option<String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     /// MAC-Z6: a clip FFprobe reports without a transfer is HDR when its `colr` box says so;
     /// what FFprobe did report stays.

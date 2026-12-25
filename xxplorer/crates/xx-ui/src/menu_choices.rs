@@ -41,6 +41,8 @@ pub(crate) struct Choice {
 
 const MAC: bool = cfg!(target_os = "macos");
 const LINUX: bool = cfg!(target_os = "linux");
+/// Not on Windows yet.
+const UNIX: bool = cfg!(unix);
 
 /// The built-in items, on this platform, in the menu's order.
 fn fixed() -> Vec<(
@@ -70,13 +72,13 @@ fn fixed() -> Vec<(
         (true, Items, "open-with", "Open with", &["open-with"]),
         (true, Items, "terminal", "Open Terminal Here", &["terminal"]),
         (
-            true,
+            UNIX,
             Items,
             "extract",
             "Extract",
             &["extract-here", "archive-extract"],
         ),
-        (true, Items, "convert", "Convert", &["convert"]),
+        (UNIX, Items, "convert", "Convert", &["convert"]),
         (
             LINUX,
             Items,
@@ -110,7 +112,7 @@ fn fixed() -> Vec<(
         ),
         (MAC, Items, "make-alias", "Make alias", &["make-alias"]),
         (
-            true,
+            UNIX,
             Items,
             "archive-compress",
             "Compress",
@@ -140,9 +142,9 @@ fn fixed() -> Vec<(
             &["place-add", "place-remove"],
         ),
         (true, Items, "libraries", "Libraries", &["libraries"]),
-        (true, Items, "tags", "Tags", &["tags"]),
+        (UNIX, Items, "tags", "Tags", &["tags"]),
         (
-            true,
+            UNIX,
             Space,
             "paste-from",
             "Paste from Another Computer…",
@@ -179,7 +181,7 @@ fn fixed() -> Vec<(
             &["gallery-add"],
         ),
         (
-            true,
+            UNIX,
             Tools,
             "connect-sftp",
             "Connect via SFTP…",
@@ -296,9 +298,14 @@ const SUBMENUS: &[&str] = &[
     "service-menu",
 ];
 
-/// The `[menu] hide` ids for the menu now.
+/// The `[menu] hide` ids for the menu now, and on Windows those of what isn't there yet.
 pub(crate) fn hidden_now(cx: &App) -> HashSet<String> {
-    hidden_ids(&crate::settings::general(cx).menu_hidden)
+    let mut hidden = hidden_ids(&crate::settings::general(cx).menu_hidden);
+    if cfg!(windows) {
+        let missing = fixed().into_iter().filter(|(here, ..)| !here);
+        hidden.extend(missing.flat_map(|(.., ids)| ids.iter().map(|id| (*id).to_owned())));
+    }
+    hidden
 }
 
 /// Service menu actions turned off: here (`[menu] servicemenus_disabled`) or in Dolphin.

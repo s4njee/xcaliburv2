@@ -76,6 +76,8 @@ pub enum Config {
         maps: Option<(Vec<u8>, Vec<u8>)>,
         run: Option<Vec<u8>>,
         charset: Option<Vec<u8>>,
+        /// The second of the client's day, and `--bwlimit` as given.
+        rates: Option<(u64, Vec<u8>)>,
     },
 }
 
@@ -132,7 +134,7 @@ impl Config {
                 e.byte(*attrs as u8).byte(*unchanged as u8).byte(*mkpath as u8).byte(*delete_before as u8)
             }
             Self::DeleteGuard { share, unrelated } => e.var(share.map_or(0, |share| u64::from(share) + 1)).byte(*unrelated as u8),
-            Self::Extended { word, memory, age, block, maps, run, charset } => {
+            Self::Extended { word, memory, age, block, maps, run, charset, rates } => {
                 e.var(*word);
                 if let Some(memory) = memory {
                     e.var(*memory);
@@ -151,6 +153,9 @@ impl Config {
                 }
                 if let Some(charset) = charset {
                     e.str(charset);
+                }
+                if let Some((second, rates)) = rates {
+                    e.var(*second).str(rates);
                 }
                 &mut e
             }
@@ -193,11 +198,18 @@ impl Config {
                 let maps = if word & extended::ID_MAPS != 0 { Some((d.str()?.to_vec(), d.str()?.to_vec())) } else { None };
                 let run = if word & (extended::TRASH | extended::VERIFY) != 0 { Some(d.str()?.to_vec()) } else { None };
                 let charset = if word & extended::ICONV != 0 { Some(d.str()?.to_vec()) } else { None };
+                let rates = if word & extended::RATE_SCHEDULE != 0 { Some((d.var()?, d.str()?.to_vec())) } else { None };
                 let bad_charset = |name: &Vec<u8>| name.is_empty() || name.len() > 256 || name.contains(&0);
-                if !d.is_empty() || charset.as_ref().is_some_and(bad_charset) || run.as_ref().is_some_and(|run| run.len() > 256) {
+                let bad_rates =
+                    |(second, text): &(u64, Vec<u8>)| *second >= 86_400 || text.len() > crate::io_control::SCHEDULE_MAX;
+                if !d.is_empty()
+                    || charset.as_ref().is_some_and(bad_charset)
+                    || run.as_ref().is_some_and(|run| run.len() > 256)
+                    || rates.as_ref().is_some_and(bad_rates)
+                {
                     return Err(bad("malformed extended features"));
                 }
-                Self::Extended { word, memory, age, block, maps, run, charset }
+                Self::Extended { word, memory, age, block, maps, run, charset, rates }
             }
             frame_type::DELETE_GUARD_CONFIG => {
                 let mut d = Decoder::new(payload);
@@ -399,9 +411,22 @@ mod tests {
         case!(Config::Prune, 21, [1]);
         case!(Config::DeleteGuard { share: Some(1000), unrelated: false }, 73, [0xe9, 0x07, 0]);
         case!(Config::DeleteGuard { share: None, unrelated: true }, 73, [0, 1]);
-        case!(Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None, charset: None }, 74, [3]);
         case!(
-            Config::Extended { word: 16, memory: Some(64), age: None, block: None, maps: None, run: None, charset: None },
+            Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None, charset: None, rates: None },
+            74,
+            [3]
+        );
+        case!(
+            Config::Extended {
+                word: 16,
+                memory: Some(64),
+                age: None,
+                block: None,
+                maps: None,
+                run: None,
+                charset: None,
+                rates: None
+            },
             74,
             [16, 64]
         );
@@ -413,7 +438,8 @@ mod tests {
                 block: None,
                 maps: None,
                 run: None,
-                charset: None
+                charset: None,
+                rates: None
             },
             74,
             [128, 16, 1, 4]
@@ -426,13 +452,23 @@ mod tests {
                 block: None,
                 maps: Some((b"a:b".to_vec(), vec![])),
                 run: None,
-                charset: None
+                charset: None,
+                rates: None
             },
             74,
             [128, 128, 1, 3, b'a', b':', b'b', 0]
         );
         case!(
-            Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None, charset: None },
+            Config::Extended {
+                word: 1 << 12,
+                memory: None,
+                age: None,
+                block: Some(4096),
+                maps: None,
+                run: None,
+                charset: None,
+                rates: None
+            },
             74,
             [128, 32, 128, 32]
         );
@@ -444,7 +480,8 @@ mod tests {
                 block: None,
                 maps: None,
                 run: Some(b"1 a".to_vec()),
-                charset: None
+                charset: None,
+                rates: None
             },
             74,
             [128, 128, 4, 3, b'1', b' ', b'a']
@@ -457,11 +494,28 @@ mod tests {
                 block: None,
                 maps: None,
                 run: None,
-                charset: Some(b"l1".to_vec())
+                charset: Some(b"l1".to_vec()),
+                rates: None
             },
             74,
             [128, 128, 128, 16, 2, b'l', b'1']
         );
+        case!(
+            Config::Extended {
+                word: extended::RATE_SCHEDULE,
+                memory: None,
+                age: None,
+                block: None,
+                maps: None,
+                run: None,
+                charset: None,
+                rates: Some((61, b"8-9:1".to_vec()))
+            },
+            74,
+            [128, 128, 128, 64, 61, 5, b'8', b'-', b'9', b':', b'1']
+        );
+        // No such second of a day.
+        assert!(Config::decode(74, &[128, 128, 128, 64, 128, 163, 5, 0], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[128, 128, 128, 16, 0], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[128, 128, 4], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[16], feature::EXTENDED).is_err());

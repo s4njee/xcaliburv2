@@ -35,7 +35,8 @@ mean having the others.
 `xdis2` is the unfinished replacement for `xdis`. Use it only when someone asks for it by name, and read
 `xdis2 --help` first.
 
-`xxbackup` is not a working backup tool yet: its command line only simulates a backup. Use `xs backup`.
+`xxbackup` is unfinished: it backs up, checks and restores on local disks, but can't yet remove old
+backups or use another machine, and its format can still change. Use `xs backup` unless someone asks for it.
 
 ## Desktop apps
 

@@ -447,7 +447,7 @@ impl Shell {
         let xview = self
             .xview_button("gallery-xview", &entry, p, cx)
             .map(|button| div().pt(px(8.)).flex().justify_center().child(button));
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         let xview = None::<AnyElement>;
         // The neighbours are next, whichever way the arrows go (MAC-Q5).
         if let Some(at) = self.listing.index_of(&entry.path) {
@@ -804,6 +804,8 @@ impl Shell {
         let native = native.then(|| super::native_look::body(e.path.clone(), p.dark, window, cx));
         #[cfg(target_os = "linux")]
         let native = self.media_picture();
+        #[cfg(windows)]
+        let native = None::<AnyElement>;
         let body: AnyElement = if let Some(grid) = grid {
             grid
         } else if let Some(native) = native {
@@ -869,7 +871,7 @@ impl Shell {
             let (px_, py_) = (pan_x.clamp(-mx, mx), pan_y.clamp(-my, my));
             #[cfg(target_os = "macos")]
             let overlay = self.image_text_overlay(&e, (iw, ih), p, cx);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             let overlay: Option<AnyElement> = None;
             div()
                 .size_full()
@@ -963,7 +965,7 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let copy_text: Option<AnyElement> = None;
         #[cfg(target_os = "macos")]
         let copy_text = self.image_text_button(&e).map(|label| {
@@ -1625,6 +1627,7 @@ fn media_details(path: &std::path::Path) -> Vec<(&'static str, String)> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    xx_core::paths::no_window(&mut command);
     let Ok(mut child) = xx_core::cloud::pass_on(&mut command).spawn() else {
         return Vec::new();
     };

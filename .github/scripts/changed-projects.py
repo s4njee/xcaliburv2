@@ -43,7 +43,7 @@ PROJECTS = {
     "tools/xsh": {"run": "-p xsh --bin xsh", "deny": True, "fmt": True, "apt": "xs"},
     "tools/xsum": {"run": "-p xsum --bin xsum", "deny": True, "fmt": True, "apt": "base"},
     "tools/xt": {"run": "-p xt --bin xt", "deny": True, "fmt": True, "apt": "base"},
-    "tools/xtop": {"run": "-p xtop", "deny": False, "fmt": True, "apt": "base"},
+    "tools/xtop": {"run": "-p xtop", "deny": True, "fmt": True, "apt": "base"},
     "tools/xv": {"run": "-p xv --bin xv", "deny": True, "fmt": True, "apt": "xv"},
     "apps/xxbackup": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "apps/xview": {"run": None, "deny": True, "fmt": True, "apt": "gui"},

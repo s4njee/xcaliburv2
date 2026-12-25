@@ -265,7 +265,7 @@ pub fn bluetooth_command(paths: &[PathBuf]) -> Vec<OsString> {
     argv
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;

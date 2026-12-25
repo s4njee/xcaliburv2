@@ -15,10 +15,17 @@ pub use xc_core::questions::{
     FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
 };
 
+use crate::engine::{BackupOptions, CheckOptions};
+use crate::restore::RestoreOptions;
+use crate::snapshots::Filter;
 use serde::{Deserialize, Serialize};
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A repository is a local path or a configured name. Credentials are
-/// supplied separately. Operations gain more options in their own stories.
+/// supplied separately.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -31,6 +38,8 @@ pub enum Request {
         sources: Vec<JobPath>,
         #[serde(default)]
         dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<BackupOptions>,
     },
     Snapshots {
         repo: JobPath,
@@ -39,15 +48,18 @@ pub enum Request {
         repo: JobPath,
         snapshot: String,
         target: JobPath,
-        #[serde(default)]
-        conflicts: OnConflict,
-        #[serde(default)]
-        dry_run: bool,
+        /// Which snapshots `latest` can mean.
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<RestoreOptions>,
     },
     Check {
         repo: JobPath,
         #[serde(default)]
         read_data: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: CheckOptions,
     },
     Forget {
         repo: JobPath,
@@ -243,6 +255,35 @@ impl Answer {
             | (QuestionKind::Password { .. }, Self::Password { .. } | Self::Skip) => true,
             _ => false,
         }
+    }
+}
+
+/// Where an operation reports progress and learns that it should stop. A job
+/// has its [`JobContext`], and a caller without a job has [`Silent`].
+pub trait Reporter {
+    fn report(&mut self, event: Event) -> Result<()>;
+    fn cancelled(&self) -> Result<()>;
+}
+
+impl Reporter for JobContext {
+    fn report(&mut self, event: Event) -> Result<()> {
+        self.emit(event)
+    }
+    fn cancelled(&self) -> Result<()> {
+        self.check_cancelled()
+    }
+}
+
+/// Reports nothing and never stops.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Silent;
+
+impl Reporter for Silent {
+    fn report(&mut self, _: Event) -> Result<()> {
+        Ok(())
+    }
+    fn cancelled(&self) -> Result<()> {
+        Ok(())
     }
 }
 

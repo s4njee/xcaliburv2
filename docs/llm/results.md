@@ -18,7 +18,7 @@
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
 | `xnet` | **2** wrong command, **69** not available on this system |
-| `xxbackup` | **1** failed or not built yet, **3** some files failed |
+| `xxbackup` | **1** failed, wrong password or a command not built yet, **3** some files failed |
 | `xsh` | The command's own code, 128+N for signal N, 255 when `xsh` itself failed |
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied |
 

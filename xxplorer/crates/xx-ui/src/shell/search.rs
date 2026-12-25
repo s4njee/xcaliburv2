@@ -80,7 +80,7 @@ enum Job {
         mac_wide: bool,
     },
     /// A Smart Folder's Spotlight query, in each of its folders (`/` for the whole Mac).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Raw {
         raw: String,
         roots: Vec<std::path::PathBuf>,
@@ -390,7 +390,7 @@ impl Shell {
         smart: Option<Smart>,
         cx: &mut Context<Self>,
     ) {
-        #[cfg_attr(target_os = "linux", allow(unused_variables))]
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
         let of_tag = std::mem::take(&mut self.of_tag);
         if self.is_trash() {
             self.status_notice("Search doesn't look inside the Trash".into(), cx);
@@ -948,7 +948,7 @@ type TokenGroup = (
 );
 
 /// The token menus (MAC-X2): the keys a pick replaces, and the choices, `""` for any.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn token_group(key: &str) -> Option<TokenGroup> {
     Some(match key {
         "kind" => (

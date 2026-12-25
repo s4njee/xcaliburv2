@@ -114,11 +114,10 @@ fn start(roots: Vec<PathBuf>, cx: &mut App) {
         cx.try_global::<Index>()
             .is_some_and(|index| index.generation == generation)
     };
-    let file = xx_gallery::default_cache();
     let load = cx.background_spawn({
-        let (file, roots) = (file.clone(), roots.clone());
+        let roots = roots.clone();
         async move {
-            let cache = Cache::load(&file);
+            let cache = load_index();
             let items = cache.items(&roots);
             (cache, items)
         }
@@ -158,7 +157,7 @@ fn start(roots: Vec<PathBuf>, cx: &mut App) {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            if let Err(e) = Cache::save(&file, &items) {
+            if let Err(e) = save_index(&items) {
                 tracing::warn!("saving the gallery index: {e}");
             }
             Some(items)
@@ -177,4 +176,24 @@ fn start(roots: Vec<PathBuf>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+#[cfg(unix)]
+fn load_index() -> Cache {
+    Cache::load(&xx_gallery::default_cache())
+}
+
+#[cfg(windows)]
+fn load_index() -> Cache {
+    Cache::load_default().unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn save_index(items: &[xx_gallery::Item]) -> std::io::Result<()> {
+    Cache::save(&xx_gallery::default_cache(), items)
+}
+
+#[cfg(windows)]
+fn save_index(items: &[xx_gallery::Item]) -> std::io::Result<()> {
+    Cache::save_default(items)
 }

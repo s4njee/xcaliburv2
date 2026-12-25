@@ -97,12 +97,16 @@ pub fn init(cx: &mut App) {
             let _ = COMPUTER_NAME.set(name);
         }
     });
+    #[cfg(unix)]
+    let root = String::from("/");
+    #[cfg(windows)]
+    let root = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()) + r"\";
     cx.set_global(Volumes {
         list: vec![Volume {
-            id: "/".into(),
+            id: root.clone(),
             label: "Root".into(),
             kind: VolumeKind::Root,
-            mount_point: Some(PathBuf::from("/")),
+            mount_point: Some(PathBuf::from(root)),
             fs_type: String::new(),
             source: String::new(),
             usage: None,
@@ -128,7 +132,7 @@ pub fn init(cx: &mut App) {
             let udisks = xx_sys::udisks::UDisks::system()
                 .map_err(|e| tracing::info!("udisks2 unavailable: {e}"))
                 .ok();
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             let udisks = None;
             let home = xx_desktop::xdg::home();
             let mut last = None;

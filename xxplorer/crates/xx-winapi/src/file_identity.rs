@@ -42,6 +42,11 @@ impl VolumeGuid {
     pub fn as_bytes(self) -> [u8; 16] {
         self.0
     }
+
+    /// One that was saved earlier. It proves nothing until it is compared with a live one.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -149,6 +154,11 @@ impl From<io::Error> for RecheckError {
 
 #[derive(Debug)]
 pub struct MetadataHandle(pub(crate) File);
+
+/// Where an open file is now.
+pub fn path_of(file: &std::fs::File) -> io::Result<PathBuf> {
+    MetadataHandle(file.try_clone()?).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+}
 
 impl MetadataHandle {
     pub(crate) fn allocation(&self) -> io::Result<i64> {

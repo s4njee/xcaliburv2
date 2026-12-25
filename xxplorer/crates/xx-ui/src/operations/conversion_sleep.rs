@@ -1,18 +1,18 @@
 //! Keep the system awake only once the publishing video encoder has been running
 //! for a minute. Probes, previews and waiting queue records never run this timer.
 
-use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use xx_ops::JobControl;
+use xx_sys::inhibit::Held;
 
 const LONG_ENCODE: Duration = Duration::from_secs(60);
 const CONTROL_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 struct Lock {
-    fd: Option<OwnedFd>,
+    fd: Option<Held>,
 }
 
 /// The operation drops this on all exit paths, including after a panic. A
@@ -30,7 +30,7 @@ impl VideoSleep {
     fn start(
         control: JobControl,
         after: Duration,
-        acquire: impl FnMut() -> anyhow::Result<OwnedFd> + Send + 'static,
+        acquire: impl FnMut() -> anyhow::Result<Held> + Send + 'static,
     ) -> Self {
         let live = Arc::new(Mutex::new(Some(Lock::default())));
         let shared = live.clone();
@@ -61,7 +61,7 @@ fn monitor(
     mut remaining: Duration,
     live: &Mutex<Option<Lock>>,
     wait: &mpsc::Receiver<()>,
-    mut acquire: impl FnMut() -> anyhow::Result<OwnedFd>,
+    mut acquire: impl FnMut() -> anyhow::Result<Held>,
 ) {
     let mut sampled = Instant::now();
     let mut was_running = !control.is_paused();
@@ -114,7 +114,7 @@ fn monitor(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Read;
@@ -124,7 +124,7 @@ mod tests {
 
     fn fake_acquire(
         attempts: mpsc::Sender<UnixStream>,
-    ) -> impl FnMut() -> anyhow::Result<OwnedFd> + Send {
+    ) -> impl FnMut() -> anyhow::Result<Held> + Send {
         move || {
             let (held, observed) = UnixStream::pair()?;
             observed.set_read_timeout(Some(TEST_WAIT))?;

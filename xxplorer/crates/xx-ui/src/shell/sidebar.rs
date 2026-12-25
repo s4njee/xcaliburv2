@@ -100,10 +100,10 @@ pub(super) enum SidebarItem {
     CloudSection,
     /// One of the "Search for" group (V13), or its heading.
     SearchFor(Option<xx_core::searches::SavedSearch>),
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     AirDrop,
     /// A computer nearby, found through Bonjour (MAC-N2, MAC-N6).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Nearby(xx_sys::nearby::Computer),
     /// A folder in the Folders tree (F7).
     Folder(PathBuf),
@@ -281,7 +281,7 @@ impl Shell {
         Some(row)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn airdrop_row(&self, _: Palette, _: &mut Context<Self>) -> Option<Stateful<Div>> {
         None
     }
@@ -319,7 +319,7 @@ impl Shell {
                         #[cfg(target_os = "macos")]
                         None => this.share_screen_of(clicked.name.clone(), cx),
                         // Linux lists only machines with an address.
-                        #[cfg(target_os = "linux")]
+                        #[cfg(not(target_os = "macos"))]
                         None => {}
                     }),
                 )
@@ -1107,7 +1107,7 @@ impl Shell {
                 }
                 if place.target == PlaceTarget::Trash {
                     top.push(
-                        MenuItem::new("sb-empty-trash", "Empty Trash")
+                        MenuItem::new("sb-empty-trash", crate::words::EMPTY_TRASH)
                             .icon("icons/trash.svg")
                             .destructive(true),
                     );

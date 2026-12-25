@@ -300,7 +300,7 @@ impl<'a> Pattern<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::{ImageJob, Output};
@@ -390,9 +390,8 @@ pub(crate) fn single_name(path: &Path) -> bool {
 }
 
 pub(crate) mod folder_path {
+    use crate::platform::{path_from_bytes, path_to_bytes};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::ffi::OsString;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::PathBuf;
 
     #[derive(Deserialize)]
@@ -410,7 +409,9 @@ pub(crate) mod folder_path {
             None => serializer.serialize_none(),
             Some(path) => match path.to_str() {
                 Some(text) => text.serialize(serializer),
-                None => path.as_os_str().as_bytes().serialize(serializer),
+                None => path_to_bytes(path)
+                    .map_err(serde::ser::Error::custom)?
+                    .serialize(serializer),
             },
         }
     }
@@ -418,11 +419,12 @@ pub(crate) mod folder_path {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<PathBuf>, D::Error> {
-        Ok(
-            Option::<Storage>::deserialize(deserializer)?.map(|storage| match storage {
-                Storage::Text(path) => path.into(),
-                Storage::Bytes(bytes) => OsString::from_vec(bytes).into(),
-            }),
-        )
+        Option::<Storage>::deserialize(deserializer)?
+            .map(|storage| match storage {
+                Storage::Text(path) => Ok(path.into()),
+                Storage::Bytes(bytes) => path_from_bytes(bytes),
+            })
+            .transpose()
+            .map_err(serde::de::Error::custom)
     }
 }

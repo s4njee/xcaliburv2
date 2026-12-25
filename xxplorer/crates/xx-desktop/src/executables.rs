@@ -99,6 +99,12 @@ pub fn run(path: &Path, _terminal: bool, _activation_token: Option<String>) -> i
     xx_winapi::shell_item::open(path)
 }
 
+/// Let the user pick an app for `path` in the system's own window, and open it with that.
+#[cfg(windows)]
+pub fn choose_app(path: &Path) -> io::Result<()> {
+    xx_winapi::shell_item::choose_app(path)
+}
+
 /// Run `path` in its own folder.
 #[cfg(unix)]
 pub fn run(path: &Path, terminal: bool, activation_token: Option<String>) -> io::Result<()> {

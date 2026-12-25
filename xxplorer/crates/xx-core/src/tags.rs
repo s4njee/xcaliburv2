@@ -4,7 +4,6 @@
 //! Windows keeps only the index so far; where the tags themselves go is WIN-DEC4.
 
 use std::collections::BTreeSet;
-#[cfg(unix)]
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -56,16 +55,20 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// A file's tags with their colours.
-#[cfg(unix)]
 pub fn of(path: &Path) -> Vec<Tag> {
     #[cfg(target_os = "macos")]
     return finder::read(path);
     #[cfg(target_os = "linux")]
     return read_xdg(path).iter().map(|name| Tag::new(name)).collect();
+    // Where Windows would keep them isn't decided (WIN-DEC4).
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Vec::new()
+    }
 }
 
 /// Replace a file's tags; no tags removes the attribute.
-#[cfg(unix)]
 pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     return finder::write(path, tags);
@@ -74,16 +77,22 @@ pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
         let names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
         write_xdg(path, &names)
     }
+    #[cfg(windows)]
+    {
+        let _ = (path, tags);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "tags aren't available on Windows yet",
+        ))
+    }
 }
 
 /// A file's tags by name.
-#[cfg(unix)]
 pub fn read(path: &Path) -> Vec<String> {
     of(path).into_iter().map(|tag| tag.name).collect()
 }
 
 /// Replace a file's tags by name. Tags it has already keep their colour.
-#[cfg(unix)]
 pub fn write(path: &Path, names: &[String]) -> io::Result<()> {
     let have = of(path);
     let tags: Vec<Tag> = (names.iter())
@@ -295,10 +304,11 @@ impl TagStore {
 
 /// The default store: `$XDG_DATA_HOME/xxplorer/tags.toml`. On a Mac that one lists the files
 /// with older tags ([`adopt`]), and Finder's are in a file of their own.
-#[cfg(unix)]
 pub fn default_store() -> PathBuf {
     crate::paths::data_home().join(if cfg!(target_os = "macos") {
         "xxplorer/finder-tags.toml"
+    } else if cfg!(windows) {
+        r"xxplorer\tags.windows-v1.toml"
     } else {
         "xxplorer/tags.toml"
     })

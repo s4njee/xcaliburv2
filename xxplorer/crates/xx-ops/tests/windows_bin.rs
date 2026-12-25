@@ -62,13 +62,13 @@ fn native_bin_columns_distinguish_identical_names_and_restore_exact_extensions()
     }
 
     let mut restore = first.prepare_restore()?;
-    let report = Trash.restore(&mut restore)?;
+    let report = Trash.undo_recycle(&mut restore)?;
     assert!(report.metadata_error.is_none() && report.cleanup_error.is_none());
     assert_eq!(fs::read(left.join(name))?, b"first fixture");
     assert!(!right.join(name).exists());
     let after = Trash.list_bin(&[])?;
     assert!(by_location(&after, &left_location, name).is_err());
-    Trash.restore(&mut second.prepare_restore()?)?;
+    Trash.undo_recycle(&mut second.prepare_restore()?)?;
     assert_eq!(fs::read(right.join(name))?, b"second fixture");
     Ok(())
 }
@@ -83,7 +83,7 @@ fn an_app_recycled_item_uses_its_session_origin_and_survives_a_conflict() -> io:
     let name = OsStr::new("Original.txt");
     fs::write(root.path().join(name), b"app fixture")?;
     let undo = Trash
-        .put(dir.prepare_trash(name)?)
+        .recycle(dir.prepare_trash(name)?)
         .map_err(io::Error::other)?;
     let rows = Trash.list_bin(std::slice::from_ref(&undo))?;
     let row = rows.iter().find(|row| row.matches_undo(&undo)).unwrap();
@@ -92,14 +92,14 @@ fn an_app_recycled_item_uses_its_session_origin_and_survives_a_conflict() -> io:
     let mut record = row.prepare_restore()?;
     fs::write(root.path().join("ORIGINAL.TXT"), b"other data")?;
     assert_eq!(
-        Trash.restore(&mut record).unwrap_err().kind(),
+        Trash.undo_recycle(&mut record).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
     fs::rename(
         root.path().join("ORIGINAL.TXT"),
         root.path().join("other.txt"),
     )?;
-    Trash.restore(&mut record)?;
+    Trash.undo_recycle(&mut record)?;
     assert_eq!(fs::read(root.path().join(name))?, b"app fixture");
     assert_eq!(fs::read(root.path().join("other.txt"))?, b"other data");
     Ok(())
@@ -154,7 +154,7 @@ fn empty_confirmation_removes_only_the_reviewed_items_not_new_arrivals() -> io::
     assert!(by_location(&after, &location, removed).is_err());
     assert!(by_location(&after, &location, reviewed_file).is_err());
     let other = by_location(&after, &location, future)?;
-    Trash.restore(&mut other.prepare_restore()?)?;
+    Trash.undo_recycle(&mut other.prepare_restore()?)?;
     assert_eq!(fs::read(root.path().join(future))?, b"arrived later");
     Ok(())
 }
@@ -168,7 +168,7 @@ fn a_retired_snapshot_cannot_remove_a_new_recycled_file_at_the_same_display_path
     let (_, location) = shell_put(root.path(), name)?;
     let old = by_location(&Trash.list_bin(&[])?, &location, name)?;
     let plan = EmptyPlan::from_displayed(std::slice::from_ref(&old));
-    Trash.restore(&mut old.prepare_restore()?)?;
+    Trash.undo_recycle(&mut old.prepare_restore()?)?;
     fs::write(root.path().join(name), b"new fixture")?;
     shell_put(root.path(), name)?;
 
@@ -178,7 +178,7 @@ fn a_retired_snapshot_cannot_remove_a_new_recycled_file_at_the_same_display_path
         (0, 1, 0)
     );
     let new = by_location(&Trash.list_bin(&[])?, &location, name)?;
-    Trash.restore(&mut new.prepare_restore()?)?;
+    Trash.undo_recycle(&mut new.prepare_restore()?)?;
     assert_eq!(fs::read(root.path().join(name))?, b"new fixture");
     Ok(())
 }

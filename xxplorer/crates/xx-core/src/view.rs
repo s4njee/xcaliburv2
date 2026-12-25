@@ -1060,6 +1060,13 @@ pub struct ViewStore {
 const BELOW: &[u8] = b"@below";
 
 impl ViewStore {
+    /// The file's name in the state folder.
+    pub const FILE: &str = if cfg!(windows) {
+        "views.windows-v1"
+    } else {
+        "views"
+    };
+
     /// `$XDG_STATE_HOME/xxplorer/views` (callers pass the state dir; xx-core has no XDG code).
     #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {

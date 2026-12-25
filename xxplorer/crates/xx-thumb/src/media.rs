@@ -216,7 +216,7 @@ impl Player {
         path: &Path,
         changed: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
-        let mut child = Command::new(helper)
+        let mut child = xx_core::paths::no_window(&mut Command::new(helper))
             .arg("play")
             .arg(path)
             .stdin(Stdio::piped())

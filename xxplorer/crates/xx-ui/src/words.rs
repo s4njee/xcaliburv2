@@ -1,5 +1,5 @@
 //! Words that differ between the desktops (MAC-A5): what Plasma and Dolphin call things on
-//! Linux, and what macOS and Finder call them on the Mac.
+//! Linux, what macOS and Finder call them on the Mac, and what Windows and Explorer call them.
 
 pub const MAC: bool = cfg!(target_os = "macos");
 
@@ -8,6 +8,32 @@ pub const fn pick(linux: &'static str, mac: &'static str) -> &'static str {
     if MAC { mac } else { linux }
 }
 
+/// `linux` on Linux, `other` where that desktop isn't.
+pub const fn on_linux(linux: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "linux") {
+        linux
+    } else {
+        other
+    }
+}
+
+/// `windows` on Windows, `other` elsewhere.
+pub const fn on_windows(windows: &'static str, other: &'static str) -> &'static str {
+    if cfg!(windows) { windows } else { other }
+}
+
+/// `text` about the Trash, which is the Recycle Bin on Windows.
+pub fn bin(text: impl Into<String>) -> String {
+    let text = text.into();
+    if cfg!(windows) {
+        text.replace("Trash", "Recycle Bin")
+    } else {
+        text
+    }
+}
+
+pub const MOVE_TO_TRASH: &str = on_windows("Move to Recycle Bin", "Move to Trash");
+pub const EMPTY_TRASH: &str = on_windows("Empty Recycle Bin", "Empty Trash");
 pub const PROPERTIES: &str = pick("Properties", "Get Info");
 
 #[cfg(test)]
@@ -32,6 +58,8 @@ mod tests {
                 let raw = before.ends_with('#') || before.ends_with('r');
                 let end = if raw && before.ends_with('#') {
                     body.find("\"#").unwrap_or(body.len() - 1)
+                } else if raw {
+                    body.find('"').unwrap_or(body.len() - 1)
                 } else {
                     let mut escaped = false;
                     body.char_indices()
@@ -42,7 +70,8 @@ mod tests {
                         })
                         .map_or(body.len() - 1, |(at, _)| at)
                 };
-                if !before.trim_end().ends_with("pick(") {
+                let before = before.trim_end();
+                if !before.ends_with("pick(") && !before.ends_with("on_linux(") {
                     out.push((line(here), body[..end].to_owned()));
                 }
                 rest = &body[end + 1..];

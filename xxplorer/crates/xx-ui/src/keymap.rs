@@ -22,7 +22,7 @@ pub(crate) fn built_in() -> Vec<KeyBinding> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn platform_binding(binding: KeyBinding) -> Option<KeyBinding> {
     Some(binding)
 }
@@ -55,7 +55,7 @@ fn platform_binding(binding: KeyBinding) -> Option<KeyBinding> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn platform_key(_: &str, key: &str) -> String {
     key.into()
 }
