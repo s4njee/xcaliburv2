@@ -3,12 +3,22 @@
 //! borrowed from libarchive outlives the call.
 
 use std::ffi::{CStr, CString};
+#[cfg(windows)]
+use std::fs::File;
+#[cfg(unix)]
 use std::os::fd::RawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 
 use crate::ffi::*;
+use locale::Utf8Locale;
+
+#[cfg(windows)]
+#[path = "descriptor.rs"]
+mod descriptor;
+#[cfg_attr(unix, path = "locale.rs")]
+#[cfg_attr(windows, path = "locale_windows.rs")]
+mod locale;
 
 /// What kind of member a header describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +160,9 @@ pub struct Reader {
     /// Warnings libarchive returned with headers or data (kept for the console).
     pub warnings: Vec<String>,
     password_given: bool,
+    /// What libarchive reads from, closed after the handle is freed.
+    #[cfg(windows)]
+    _file: Option<descriptor::Descriptor>,
 }
 
 // The handle is only used from the thread that owns the Reader.
@@ -170,43 +183,6 @@ pub fn version() -> String {
     unsafe { cstr(archive_version_string()) }.unwrap_or_default()
 }
 
-/// Switches the calling thread to a UTF-8 `LC_CTYPE` until dropped. The process locale (and
-/// every other thread) is untouched.
-struct Utf8Locale(libc::locale_t);
-
-impl Utf8Locale {
-    fn enter() -> Option<Self> {
-        static LOCALE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let loc = *LOCALE.get_or_init(|| {
-            for name in [c"C.UTF-8", c"en_US.UTF-8"] {
-                // SAFETY: a static NUL-terminated name; the locale object is kept for the
-                // process's life.
-                let l =
-                    unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), ptr::null_mut()) };
-                if !l.is_null() {
-                    return l as usize;
-                }
-            }
-            0
-        });
-        if loc == 0 {
-            return None;
-        }
-        // SAFETY: `loc` is a valid locale object for the process's life.
-        let old = unsafe { libc::uselocale(loc as libc::locale_t) };
-        Some(Utf8Locale(old))
-    }
-}
-
-impl Drop for Utf8Locale {
-    fn drop(&mut self) {
-        // SAFETY: restores the thread's previous locale.
-        unsafe {
-            libc::uselocale(self.0);
-        }
-    }
-}
-
 unsafe fn cstr(p: *const libc::c_char) -> Option<String> {
     // SAFETY: the caller passes a NUL-terminated string from libarchive, or null.
     (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
@@ -215,6 +191,23 @@ unsafe fn cstr(p: *const libc::c_char) -> Option<String> {
 unsafe fn cbytes(p: *const libc::c_char) -> Option<Vec<u8>> {
     // SAFETY: as `cstr`.
     (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_bytes().to_vec())
+}
+
+#[cfg(unix)]
+fn volume_name(path: &Path) -> Option<CString> {
+    use std::os::unix::ffi::OsStrExt;
+    CString::new(path.as_os_str().as_bytes()).ok()
+}
+
+#[cfg(windows)]
+fn volume_name(path: &Path) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if name.contains(&0) {
+        return None;
+    }
+    name.push(0);
+    Some(name)
 }
 
 impl Reader {
@@ -250,6 +243,8 @@ impl Reader {
                 entry: ptr::null_mut(),
                 warnings: Vec::new(),
                 password_given: false,
+                #[cfg(windows)]
+                _file: None,
             };
             // On a Mac, libarchive takes any tar member named "._x" as metadata for whatever
             // member follows, so a file of that name vanishes. Read them as members: xx-ops
@@ -279,6 +274,7 @@ impl Reader {
 
     /// Read an archive from an open file descriptor (the caller pinned and checked it). The
     /// descriptor must stay open while the reader is used.
+    #[cfg(unix)]
     pub fn open_fd(fd: RawFd, opts: &OpenOptions) -> Result<Self, Error> {
         let r = Self::new(opts)?;
         // SAFETY: `fd` is a valid open descriptor for the reader's lifetime (caller's contract).
@@ -287,19 +283,34 @@ impl Reader {
         Ok(r)
     }
 
+    /// Read an archive from an open file (the caller pinned and checked it), from its start.
+    #[cfg(windows)]
+    pub fn open_file(file: File, opts: &OpenOptions) -> Result<Self, Error> {
+        let mut r = Self::new(opts)?;
+        let file = descriptor::Descriptor::new(file)
+            .ok_or_else(|| Error::Unsupported("too many files are open".into()))?;
+        // SAFETY: the descriptor is kept until the handle is freed.
+        let rc = unsafe { archive_read_open_fd(r.a, file.number(), 128 * 1024) };
+        r._file = Some(file);
+        r.check_open(rc)?;
+        Ok(r)
+    }
+
     /// Read a split archive (volumes in order: `.7z.001`, `.7z.002`…).
     pub fn open_volumes(paths: &[PathBuf], opts: &OpenOptions) -> Result<Self, Error> {
         let r = Self::new(opts)?;
-        let names: Vec<CString> = paths
-            .iter()
-            .map(|p| CString::new(p.as_os_str().as_bytes()))
-            .collect::<Result<_, _>>()
-            .map_err(|_| Error::NotAnArchive("a volume path contains a NUL byte".into()))?;
-        let mut ptrs: Vec<*const libc::c_char> = names.iter().map(|n| n.as_ptr()).collect();
+        let names = (paths.iter().map(|p| volume_name(p)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| Error::NotAnArchive("a volume path contains a NUL byte".into()))?;
+        let mut ptrs: Vec<_> = names.iter().map(|n| n.as_ptr()).collect();
         ptrs.push(ptr::null());
-        // SAFETY: a NULL-terminated array of C strings that live until the call returns;
+        // SAFETY: a NULL-terminated array of strings that live until the call returns;
         // libarchive copies the names.
+        #[cfg(unix)]
         let rc = unsafe { archive_read_open_filenames(r.a, ptrs.as_mut_ptr(), 128 * 1024) };
+        // SAFETY: as above.
+        #[cfg(windows)]
+        let rc = unsafe { archive_read_open_filenames_w(r.a, ptrs.as_mut_ptr(), 128 * 1024) };
         r.check_open(rc)?;
         Ok(r)
     }
@@ -395,7 +406,7 @@ impl Reader {
                 kind,
                 size: (archive_entry_size_is_set(e) != 0)
                     .then(|| archive_entry_size(e).max(0) as u64),
-                perm: archive_entry_perm(e) & 0o7777,
+                perm: u32::from(archive_entry_perm(e)) & 0o7777,
                 mtime: (archive_entry_mtime_is_set(e) != 0).then(|| archive_entry_mtime(e) as i64),
                 link: if kind == Kind::Hardlink { hard } else { sym },
                 encrypted: archive_entry_is_encrypted(e) != 0,
@@ -506,5 +517,117 @@ mod tests {
         if cfg!(xx_bundled_libarchive) {
             assert!(v.starts_with("libarchive 3.8."), "{v}");
         }
+    }
+
+    /// A gzip-compressed tar with a name outside ASCII, a stored zip with one in UTF-8 and one
+    /// in code page 437, and what isn't an archive.
+    #[test]
+    fn names_are_the_bytes_that_were_stored() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = |name: &str, data: &[u8], opts: &OpenOptions| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, data).unwrap();
+            let mut reader = open(&path, opts)?;
+            let mut found = Vec::new();
+            while let Some(header) = reader.next_header()? {
+                let mut data = vec![0; 64];
+                let length = reader.read(&mut data)?;
+                data.truncate(length);
+                found.push((header.path, data));
+            }
+            Ok::<_, Error>(found)
+        };
+        let plain = OpenOptions::default();
+        let zip = [
+            stored("Gro\u{df}e \u{65e5}.txt".as_bytes(), 0x800),
+            stored(b"caf\x82.txt", 0),
+        ];
+        let zip = zipped(&zip);
+        let said = |name: &[u8]| (name.to_vec(), b"hello".to_vec());
+        assert_eq!(
+            read("names \u{65e5}.zip", &zip, &plain).unwrap(),
+            [
+                said("Gro\u{df}e \u{65e5}.txt".as_bytes()),
+                said(b"caf\x82.txt")
+            ]
+        );
+        let dos = OpenOptions {
+            zip_charset: Some("CP437".into()),
+            ..Default::default()
+        };
+        // Macs take the accent apart.
+        let cafe = String::from_utf8(read("names.zip", &zip, &dos).unwrap()[1].0.clone()).unwrap();
+        assert!(
+            ["caf\u{e9}.txt", "cafe\u{301}.txt"].contains(&&cafe[..]),
+            "{cafe}"
+        );
+        assert!(matches!(
+            read("no.zip", b"just some words", &plain),
+            Err(Error::NotAnArchive(_))
+        ));
+    }
+
+    /// A volume set is read as one, from folders whose names aren't ASCII.
+    #[test]
+    fn volumes_are_read_as_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().join("Gr\u{fc}\u{df}e \u{65e5}");
+        std::fs::create_dir(&folder).unwrap();
+        let zip = zipped(&[stored(b"a.txt", 0)]);
+        let paths = [folder.join("x.zip.001"), folder.join("x.zip.002")];
+        std::fs::write(&paths[0], &zip[..40]).unwrap();
+        std::fs::write(&paths[1], &zip[40..]).unwrap();
+        let mut reader = Reader::open_volumes(&paths, &OpenOptions::default()).unwrap();
+        assert_eq!(reader.next_header().unwrap().unwrap().path, b"a.txt");
+        let mut data = [0; 16];
+        assert_eq!(reader.read(&mut data).unwrap(), 5);
+        assert_eq!(&data[..5], b"hello");
+    }
+
+    fn open(path: &Path, opts: &OpenOptions) -> Result<Reader, Error> {
+        let file = std::fs::File::open(path).unwrap();
+        #[cfg(windows)]
+        return Reader::open_file(file, opts);
+        #[cfg(unix)]
+        {
+            use std::os::fd::IntoRawFd;
+            // Left open: the reader uses it.
+            Reader::open_fd(file.into_raw_fd(), opts)
+        }
+    }
+
+    /// One stored member that says hello: its local header with data, and its central header.
+    fn stored(name: &[u8], flags: u16) -> (Vec<u8>, Vec<u8>) {
+        let mut common = Vec::new();
+        for short in [20, flags, 0, 0, 0x5c21] {
+            common.extend(short.to_le_bytes());
+        }
+        for long in [0x3610_a686_u32, 5, 5] {
+            common.extend(long.to_le_bytes());
+        }
+        common.extend((name.len() as u16).to_le_bytes());
+        common.extend([0, 0]);
+        let local = [b"PK\x03\x04", &common[..], name, b"hello"].concat();
+        let central = [b"PK\x01\x02\x14\0", &common[..], &[0; 10]].concat();
+        (local, [&central[..], &[0; 4], name].concat())
+    }
+
+    fn zipped(members: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+        let (mut data, mut directory) = (Vec::new(), Vec::new());
+        for (local, central) in members {
+            let mut central = central.clone();
+            central[42..46].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            directory.extend(central);
+            data.extend(local);
+        }
+        let start = data.len() as u32;
+        data.extend(&directory);
+        data.extend(b"PK\x05\x06\0\0\0\0");
+        data.extend((members.len() as u16).to_le_bytes());
+        data.extend((members.len() as u16).to_le_bytes());
+        data.extend((directory.len() as u32).to_le_bytes());
+        data.extend(start.to_le_bytes());
+        data.extend([0, 0]);
+        data
     }
 }

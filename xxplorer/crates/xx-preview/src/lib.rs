@@ -3,6 +3,7 @@
 //! `.desktop` and systemd files explained in words. Headless: the UI only draws what these
 //! return. Every reader has a size or count limit, and none of them writes to the file.
 
+use std::borrow::Cow;
 use xx_core::cloud;
 
 pub mod csv;
@@ -74,6 +75,25 @@ pub fn detect(name: &[u8], mime: Option<&str>) -> Option<Kind> {
     })
 }
 
+/// The text in `data`, or `None` if it isn't text. UTF-16, which Notepad and Regedit write, is
+/// known by the mark it begins with. The mark itself is left out.
+pub fn text(data: &[u8]) -> Option<Cow<'_, str>> {
+    let wide = |data: &[u8], unit: fn([u8; 2]) -> u16| {
+        // An odd byte is where reading stopped.
+        let units = data.as_chunks().0.iter().map(|two| unit(*two));
+        char::decode_utf16(units)
+            .map(|one| one.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect::<String>()
+    };
+    let text = match data {
+        [0xff, 0xfe, rest @ ..] => Cow::Owned(wide(rest, u16::from_le_bytes)),
+        [0xfe, 0xff, rest @ ..] => Cow::Owned(wide(rest, u16::from_be_bytes)),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest),
+        _ => String::from_utf8_lossy(data),
+    };
+    (!text.contains('\0')).then_some(text)
+}
+
 /// Read at most [`READ_LIMIT`] bytes of `path`; `None` if it's longer. An online-only file is
 /// refused, not downloaded, as by every reader in this crate.
 pub fn read_limited(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -92,6 +112,30 @@ pub fn read_limited(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_told_by_its_mark() {
+        let wide = |mark: &str, bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            (format!("\u{feff}{mark}").encode_utf16())
+                .flat_map(bytes)
+                .collect()
+        };
+        let said = "Gr\u{fc}\u{df}e \u{1f600}\r\n";
+        for data in [wide(said, u16::to_le_bytes), wide(said, u16::to_be_bytes)] {
+            assert_eq!(text(&data).unwrap(), said);
+            // Cut in the middle of a character.
+            assert!(
+                text(&data[..data.len() - 5])
+                    .unwrap()
+                    .starts_with("Gr\u{fc}")
+            );
+        }
+        assert_eq!(text(b"\xef\xbb\xbf{}").unwrap(), "{}");
+        assert_eq!(text(b"plain").unwrap(), "plain");
+        assert_eq!(text(b""), Some("".into()));
+        assert_eq!(text(b"bin\0ary"), None);
+        assert_eq!(text(b"\xff\xfe\0\0a\0"), None, "a program, not text");
+    }
 
     #[test]
     fn detects_by_type_then_name() {
