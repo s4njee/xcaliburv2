@@ -1,5 +1,5 @@
 //! T-CLOUD-01 (WIN-P06): files that a cloud provider keeps, as OneDrive does with many people's
-//! Documents. What moves or deletes one downloads nothing, and what copies one downloads it once.
+//! Documents. Renaming, moving and deleting them downloads nothing.
 #![cfg(windows)]
 
 use std::ffi::OsString;
@@ -62,9 +62,15 @@ fn copies(f: &Fixture) -> Result {
     transfer(f, "here.txt", &f.out, Transfer::Copy)?;
     assert_eq!(fs::read(f.out.join("here.txt"))?, b"here");
     assert_eq!(f.cloud.downloads(), 1);
-    transfer(f, "away.txt", &f.out, Transfer::Copy)?;
+    // What isn't here is refused before anything is written. xxplorer downloads it first.
+    for (name, inside) in [("away.txt", "away.txt"), ("Album", "Album/song.txt")] {
+        let error = transfer(f, name, &f.out, Transfer::Copy).unwrap_err();
+        assert!(error.to_string().contains("online only"), "{error}");
+        assert!(!f.out.join(name).exists());
+        fs::read(f.root.join(inside))?;
+        transfer(f, name, &f.out, Transfer::Copy)?;
+    }
     assert_eq!(fs::read(f.out.join("away.txt"))?, b"away");
-    transfer(f, "Album", &f.out, Transfer::Copy)?;
     assert_eq!(fs::read(f.out.join("Album/song.txt"))?, b"song");
     assert_eq!(f.cloud.downloads(), 3);
     Ok(())
@@ -128,7 +134,7 @@ fn recycles(f: &Fixture) -> Result {
     let control = JobControl::default();
     let removed = trash_items(&history, &bin, &paths, &control, &mut |_| {});
     if let Some(error) = removed.errors.first() {
-        return Err(format!("{error:?}").into());
+        return Err(format!("{error:#?}").into());
     }
     assert_eq!(removed.items, 3);
     assert!(paths.iter().all(|path| !path.exists()));
@@ -144,7 +150,7 @@ fn deletes(f: &Fixture) -> Result {
     let paths = ["here.txt", "away.txt", "Album"].map(|name| f.root.join(name));
     let removed = erase_items(&paths, false, &JobControl::default(), &mut |_| {});
     if let Some(error) = removed.errors.first() {
-        return Err(format!("{error:?}").into());
+        return Err(format!("{error:#?}").into());
     }
     assert!(paths.iter().all(|path| !path.exists()));
     assert_eq!(f.cloud.downloads(), 1);
@@ -167,7 +173,11 @@ fn cloud_files_are_handled_like_others() {
     // Each in a folder of its own, and all of them even if one fails.
     let mut failed = Vec::new();
     for (name, step) in steps {
-        let run = || fixture().and_then(|f| step(&f)).map_err(|e| e.to_string());
+        let run = || {
+            fixture()
+                .and_then(|f| step(&f))
+                .map_err(|e| format!("{e:?}"))
+        };
         match std::panic::catch_unwind(run) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => failed.push(format!("{name}: {error}")),

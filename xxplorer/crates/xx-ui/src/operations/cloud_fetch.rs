@@ -73,6 +73,10 @@ pub(super) fn sources(work: &Work) -> Vec<PathBuf> {
 
 /// Moving within one provider's folder only renames the item.
 fn stays_in_the_cloud(path: &Path, destination: &Path) -> bool {
+    #[cfg(windows)]
+    if let Some(root) = cloud::sync_root(path) {
+        return destination.starts_with(root);
+    }
     let home = xx_desktop::xdg::home();
     let from = cloud::place_of(path, &home);
     from.is_some() && from == cloud::place_of(destination, &home)

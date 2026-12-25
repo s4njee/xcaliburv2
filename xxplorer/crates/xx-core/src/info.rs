@@ -160,9 +160,8 @@ fn unchanged(path: &Path, original: &fs::Metadata, file: &fs::File) -> io::Resul
 
 #[cfg(windows)]
 fn open_itself(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_SHARE_READ_AND_DELETE: u32 = 1 | 4;
     // Nobody can write to it while it is open here.
     let file = fs::OpenOptions::new()
@@ -170,7 +169,8 @@ fn open_itself(path: &Path) -> io::Result<fs::File> {
         .share_mode(FILE_SHARE_READ_AND_DELETE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    // Junctions count as links here. A file that OneDrive keeps is an ordinary one.
+    if file.metadata()?.is_symlink() {
         return Err(io::Error::other("Checksums are for regular files"));
     }
     Ok(file)

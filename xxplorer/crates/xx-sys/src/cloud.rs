@@ -163,6 +163,15 @@ pub fn place_of(path: &Path, home: &Path) -> Option<CloudPlace> {
     })
 }
 
+/// The provider's own folder that `path` is in, such as OneDrive's.
+#[cfg(windows)]
+pub fn sync_root(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|at| xx_winapi::file_identity::is_cloud_item(at).unwrap_or(false))
+        .last()
+}
+
 /// "GoogleDrive-ann@example.com" is Google Drive, for ann@example.com.
 fn provider(folder: &str) -> (String, String) {
     let (name, account) = folder.split_once('-').unwrap_or((folder, ""));

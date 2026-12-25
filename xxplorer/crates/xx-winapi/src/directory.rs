@@ -63,6 +63,7 @@ const ENTRY_ACCESS: u32 = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 const DIRECTORY_ACCESS: u32 = ENTRY_ACCESS | FILE_TRAVERSE;
 const STAGE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
 
+#[derive(Clone, Copy)]
 struct RelativeOpen {
     access: u32,
     share: u32,
@@ -659,7 +660,24 @@ impl Directory {
     // by omitting OBJ_DONT_REPARSE, but only with a validated name containing no separator.
     // FILE_OPEN_REPARSE_POINT remains mandatory for every call.
     fn relative_open(&self, wide: Vec<u16>, request: RelativeOpen) -> io::Result<File> {
-        self.relative_open_with_security(wide, request, None)
+        let strict = request.object_attributes & OBJ_DONT_REPARSE != 0;
+        if !strict || request.disposition != FILE_OPEN {
+            return self.relative_open_with_security(wide, request, None);
+        }
+        let mut again = request;
+        let result = self.relative_open_with_security(wide.clone(), again, None);
+        if !matches!(&result, Err(error) if is_reparse(error)) {
+            return result;
+        }
+        // Windows also refuses what a cloud provider keeps. Open the item itself, which follows
+        // nothing either, and accept only that kind.
+        again.object_attributes &= !OBJ_DONT_REPARSE;
+        let file = MetadataHandle(self.relative_open_with_security(wide, again, None)?);
+        if file.is_cloud_item()? {
+            Ok(file.0)
+        } else {
+            Err(reparse())
+        }
     }
 
     fn relative_open_with_security(
@@ -878,8 +896,14 @@ fn flush_result(result: io::Result<()>) -> io::Result<FlushStatus> {
     }
 }
 
+const REPARSE: &str = "Refusing a Windows reparse point";
+
 fn reparse() -> io::Error {
-    unsupported("Refusing a Windows reparse point")
+    unsupported(REPARSE)
+}
+
+fn is_reparse(error: &io::Error) -> bool {
+    error.raw_os_error().is_none() && error.to_string() == REPARSE
 }
 
 fn refuse_reparse(attributes: u32) -> io::Result<()> {
