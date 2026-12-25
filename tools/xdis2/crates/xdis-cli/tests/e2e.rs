@@ -422,6 +422,45 @@ fn a_failing_chunk_fails_the_job_and_a_rerun_keeps_verified_chunks() {
     assert!(!f.output().exists());
 }
 
+/// ExFAT and many network disks have no hard links, and keep the time of a file less exactly.
+/// `XDIS2_TEST_DISK` names a folder on a real one.
+#[test]
+fn an_episode_is_published_where_there_are_no_hard_links() {
+    let f = Fixture::new();
+    let disk = std::env::var_os("XDIS2_TEST_DISK").map(PathBuf::from);
+    let env: &[(&str, &str)] = match disk {
+        Some(_) => &[],
+        None => &[("XDIS2_TEST_NO_LINKS", "1")],
+    };
+    let disk = disk.unwrap_or_else(|| f.root().to_owned());
+    let (scratch, out) = (disk.join("scratch"), disk.join("out"));
+    let library = f.root().join("library");
+    let add = [
+        "job",
+        "add",
+        library.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-p",
+        "test",
+    ];
+    assert_eq!(f.run(&add, env).status.code(), Some(0));
+    let mut run = vec!["job", "run", "1", "--local", "--min-free-mib", "0"];
+    run.extend(["--scratch", scratch.to_str().unwrap()]);
+    assert_eq!(f.run(&run, env).status.code(), Some(0));
+    assert_eq!(f.show()["state"], "published");
+    let name = EPISODE.replace(".mkv", ".av1.mkv");
+    assert_eq!(f.probe(&out.join(&name))["streams"][0]["codec_name"], "av1");
+    // macOS adds files of its own on such a disk, with names that begin with "._".
+    let mut left: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with("._"))
+        .collect();
+    left.sort();
+    assert_eq!(left, [name]);
+}
+
 #[test]
 fn publication_reconciles_every_durable_checkpoint() {
     use xdis_core::JobState;
@@ -440,6 +479,7 @@ fn publication_reconciles_every_durable_checkpoint() {
     for checkpoint in [
         "part",
         "intent",
+        "named",
         "link",
         "cleaned",
         "published",
@@ -469,6 +509,10 @@ fn publication_reconciles_every_durable_checkpoint() {
                     xxh3: xxh3.clone(),
                 })
                 .unwrap();
+        }
+        if checkpoint == "named" {
+            // Without hard links, an empty file takes the name first.
+            std::fs::write(&target, b"").unwrap();
         }
         if matches!(checkpoint, "link" | "cleaned" | "published") {
             link_no_replace(&part, &target).unwrap();
@@ -3197,7 +3241,10 @@ fn hosts_toml_counts_without_a_restart() {
     assert_eq!(fleet_host(&f, "north")["slots"], 1);
 
     // Another order, other slots and a new connection: the chunk runs on.
-    let changed = first.replace("slots = 1", "slots = 2\nkeepalive = [\"sleep\", \"600\"]");
+    let changed = first.replace(
+        "slots = 1",
+        "slots = 2\nyeild = true\nkeepalive = [\"sleep\", \"600\"]",
+    );
     let (here, north) = changed.split_at(changed.find("\n[[host]]").unwrap());
     std::fs::write(&f.hosts, format!("{here}{south}{north}")).unwrap();
     let out = f.command(&["fleet", "reload"]).output().unwrap();
@@ -3208,7 +3255,10 @@ fn hosts_toml_counts_without_a_restart() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("north reconnects"));
     assert_eq!(host_names(&f), ["here", "south", "north"]);
-    assert_eq!(fleet_json(&f, &["fleet", "--json"])["notes"], Value::Null);
+    // A misspelled key is told, and the rest of the file counts.
+    let notes = &fleet_json(&f, &["fleet", "--json"])["notes"];
+    let told = "`yeild` in [host.xdis] of north means nothing to xdis2; is it `yield`?";
+    assert_eq!(*notes, json!([format!("hosts.toml: {told}")]));
     await_child(
         daemon,
         || {
@@ -4339,7 +4389,9 @@ fn one_command_adds_a_machine() {
     let down = root.join("down");
     std::fs::create_dir(&down).unwrap();
     std::fs::write(down.join("south.lan"), "").unwrap();
-    let scratch = root.join("south").display().to_string();
+    let disk = std::env::var_os("XDIS2_TEST_DISK").map(PathBuf::from);
+    let scratch = disk.unwrap_or_else(|| root.to_owned()).join("work");
+    let scratch = scratch.display().to_string();
     let add = || {
         f.command(&["fleet", "add", "south", "--ssh", "south.lan"])
             .args(["--slots", "3", "--scratch", &scratch])

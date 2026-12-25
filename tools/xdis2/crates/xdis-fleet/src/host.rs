@@ -114,6 +114,8 @@ impl Percent {
 pub(crate) struct Target {
     /// The machine's own entry in hosts.toml.
     pub entry: Host,
+    /// Keys of its `[host.xdis]` that mean nothing, and what was probably meant.
+    pub unknown: Vec<(String, Option<&'static str>)>,
     pub defaults: HostRow,
     pub remote: Option<Remote>,
     pub library: Option<PathBuf>,
@@ -559,6 +561,7 @@ pub(crate) fn target(host: Host, defaults: &Defaults) -> Result<Target> {
         bandwidth,
     };
     Ok(Target {
+        unknown: crate::hosts_file::unknown_keys(&entry),
         entry,
         remote,
         defaults: HostRow {
