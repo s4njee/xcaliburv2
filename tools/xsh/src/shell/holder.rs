@@ -259,7 +259,10 @@ impl Pty {
     }
 
     fn foreground(&self) -> Option<Pid> {
-        nix::unistd::tcgetpgrp(self.0.get_ref().as_fd()).ok()
+        // 0 once the shell is gone. A signal to that group would end this process instead.
+        nix::unistd::tcgetpgrp(self.0.get_ref().as_fd())
+            .ok()
+            .filter(|group| group.as_raw() > 0)
     }
 
     /// Whether the program hides what is typed, as at a password prompt: no echo, but whole lines.
@@ -1412,6 +1415,14 @@ mod tests {
         assert!(pty.hides_typing(), "a password prompt");
         set(&|flags| flags.remove(LocalFlags::ICANON));
         assert!(!pty.hides_typing(), "an editor reads each key");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_without_a_shell_has_no_foreground_group() {
+        let pair = nix::pty::openpty(None, None).unwrap();
+        // SAFETY: the test owns this descriptor, and nothing else closes it while registered.
+        let pty = Pty(Arc::new(unsafe { AsyncFd::register(pair.master) }.unwrap()));
+        assert_eq!(pty.foreground(), None);
     }
 
     #[test]

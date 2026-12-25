@@ -45,6 +45,14 @@ impl Recycled {
         &self.receipt.0
     }
 
+    /// The item there is still this one. Changes nothing.
+    pub fn check(&self) -> io::Result<()> {
+        let (parent, leaf) = receipt_parts(&self.receipt)?;
+        ShellFolder::open(parent)?
+            .dir()
+            .require_trash_stamp(leaf, self.observed)
+    }
+
     /// A saved one. Taking it back out checks that the item there is still this one.
     pub fn saved(path: PathBuf, observed: RenameStamp) -> Self {
         Self {

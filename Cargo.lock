@@ -16052,6 +16052,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "xx-core",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -16110,12 +16111,14 @@ name = "xxplorer"
 version = "0.0.1"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-pre",
  "gpui-pre-platform",
  "tempfile",
  "tracing",
  "tracing-subscriber",
  "url",
+ "windows-sys 0.61.2",
  "xx-core",
  "xx-du",
  "xx-ops",

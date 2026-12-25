@@ -9,6 +9,7 @@ pub mod copy;
 pub mod delete;
 pub mod disk_usage;
 mod enumeration;
+mod link_copy;
 pub mod links;
 pub mod rename;
 pub mod transfer;
@@ -214,6 +215,11 @@ impl Directory {
         self.0.volume_path()
     }
 
+    /// Where to find this folder again, on a network share too.
+    pub fn locator(&self) -> io::Result<PathBuf> {
+        self.0.locator()
+    }
+
     pub fn stamp(&self) -> io::Result<Stamp> {
         self.0.stamp()
     }
@@ -284,7 +290,7 @@ impl Directory {
     /// Exclusively create a new, visible directory. The returned handle is the claim.
     /// No existing entry is adopted, and this does not authorize replacing anything by name.
     pub fn claim_folder(&self, name: &OsStr) -> io::Result<Self> {
-        self.publication_volume()?;
+        self.rename_volume()?;
         Self::from_file(self.relative(
             name,
             DIRECTORY_ACCESS,
@@ -365,7 +371,7 @@ impl Directory {
 
     /// Check both held directories before recording an intent that requires native rename.
     pub fn require_same_publication_volume(&self, other: &Self) -> io::Result<()> {
-        if self.publication_volume()? != other.publication_volume()? {
+        if self.rename_volume()? != other.rename_volume()? {
             return Err(io::Error::new(
                 io::ErrorKind::CrossesDevices,
                 "Publication requires both directories on the same Windows volume",
@@ -476,19 +482,51 @@ impl Directory {
         })
     }
 
+    /// A volume whose items keep their IDs, so that they can be recognised after a crash
+    /// wherever they are.
     fn publication_volume(&self) -> io::Result<(VolumeGuid, u64)> {
-        if self.device_characteristics()? & FILE_REMOTE_DEVICE != 0 {
+        if self.is_remote()? {
             return Err(unsupported(
-                "No-replace publication is not verified on remote filesystems (including SMB)",
+                "A network share cannot provide the required publication identity",
             ));
         }
+        if self.is_fat()? {
+            return Err(unsupported(
+                "FAT and exFAT cannot provide the required publication identity",
+            ));
+        }
+        self.rename_volume()
+    }
+
+    /// FAT or exFAT, as on most sticks and cards.
+    pub fn is_fat(&self) -> io::Result<bool> {
+        Ok(matches!(
+            self.0.file_system()?,
+            FileSystem::Fat | FileSystem::Exfat
+        ))
+    }
+
+    /// On a network share.
+    pub fn is_remote(&self) -> io::Result<bool> {
+        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0)
+    }
+
+    /// See [`Reliability::InPlace`].
+    fn is_in_place(&self) -> io::Result<bool> {
+        Ok(self.is_fat()? || self.is_remote()?)
+    }
+
+    /// The longest file this volume takes, where that is less than any drive holds.
+    pub fn longest_file(&self) -> io::Result<Option<u64>> {
+        Ok(matches!(self.0.file_system()?, FileSystem::Fat).then_some(u64::from(u32::MAX)))
+    }
+
+    /// A volume or share on which a rename by handle never replaces anything. On a share the
+    /// server checks that, as part of the one request.
+    fn rename_volume(&self) -> io::Result<(VolumeGuid, u64)> {
         match self.0.file_system()? {
-            FileSystem::Ntfs | FileSystem::Refs => (),
-            FileSystem::Fat | FileSystem::Exfat => {
-                return Err(unsupported(
-                    "FAT and exFAT cannot provide the required publication identity",
-                ));
-            }
+            _ if self.is_remote()? => (),
+            FileSystem::Ntfs | FileSystem::Refs | FileSystem::Fat | FileSystem::Exfat => (),
             FileSystem::Other => {
                 return Err(unsupported(
                     "This Windows filesystem is not supported for no-replace publication",
@@ -496,8 +534,8 @@ impl Directory {
             }
         }
         let stamp = self.stamp()?;
-        if let (Some(guid), FileId::Full { serial, .. }, Reliability::Strong) =
-            (stamp.volume_guid, stamp.file_id, stamp.reliability)
+        if let (Some(guid), FileId::Full { serial, .. }) = (stamp.volume_guid, stamp.file_id)
+            && stamp.reliability.is_tracked()
             && !stamp.delete_pending
             && !stamp.is_reparse_point()
             && stamp.directory
@@ -534,13 +572,19 @@ impl Directory {
     fn confirm_stage_attributes(&self) -> io::Result<()> {
         let current = self.0.attributes()?;
         refuse_reparse(current)?;
-        if current & STAGE_ATTRIBUTES == STAGE_ATTRIBUTES {
+        // FAT has no attribute for the search index, nor do some servers.
+        let wanted = if self.is_in_place()? {
+            FILE_ATTRIBUTE_HIDDEN
+        } else {
+            STAGE_ATTRIBUTES
+        };
+        if current & wanted == wanted {
             return Ok(());
         }
         // NTFS may omit NOT_CONTENT_INDEXED on create. Set it on the newly created
         // handle rather than reopening a name, and leave its timestamps alone.
         let basic = FILE_BASIC_INFO {
-            FileAttributes: (current & !FILE_ATTRIBUTE_NORMAL) | STAGE_ATTRIBUTES,
+            FileAttributes: (current & !FILE_ATTRIBUTE_NORMAL) | wanted,
             ..Default::default()
         };
         // SAFETY: this live handle was created with FILE_WRITE_ATTRIBUTES and `basic`
@@ -558,7 +602,7 @@ impl Directory {
         }
         let updated = self.0.attributes()?;
         refuse_reparse(updated)?;
-        if updated & STAGE_ATTRIBUTES != STAGE_ATTRIBUTES {
+        if updated & wanted != wanted {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Staging directory was created but the volume did not confirm its hidden and not-indexed attributes",
@@ -771,6 +815,13 @@ pub fn validate_volume_locator(path: &Path) -> io::Result<VolumeGuid> {
     validate_path(path)?;
     crate::file_identity::guid_from_path(path)
         .ok_or_else(|| invalid("Expected a volume-GUID directory locator"))
+}
+
+/// As `validate_volume_locator`, or a folder on a network share.
+pub fn validate_locator(path: &Path) -> io::Result<VolumeGuid> {
+    validate_path(path)?;
+    crate::file_identity::volume_key(path)
+        .ok_or_else(|| invalid("Expected a volume-GUID or network folder locator"))
 }
 
 pub fn validate_stage_name(name: &str) -> io::Result<()> {

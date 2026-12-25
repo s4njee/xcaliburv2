@@ -146,7 +146,7 @@ impl Shell {
         let by_activity = crate::recents::by_activity(cx);
         let load = cx.background_spawn(async move {
             let all = crate::recents::all(by_activity);
-            xx_desktop::recent::files(&all, RECENT_LIMIT)
+            xx_desktop::recent::files(&crate::recents::readable(all), RECENT_LIMIT)
         });
         cx.spawn(async move |this, cx| {
             let recent = load.await;

@@ -3,12 +3,15 @@
 use std::{ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf, ptr};
 use windows::core::{Error, HRESULT};
 use windows_sys::Win32::{
-    System::Com::CoTaskMemFree,
+    System::{
+        Com::CoTaskMemFree,
+        Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+    },
     UI::Shell::{
         FOLDERID_CommonTemplates, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
-        FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_RoamingAppData,
-        FOLDERID_Templates, FOLDERID_Videos, FOLDERID_Windows, KF_FLAG_DONT_VERIFY,
-        SHGetKnownFolderPath,
+        FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Recent,
+        FOLDERID_RoamingAppData, FOLDERID_Templates, FOLDERID_Videos, FOLDERID_Windows,
+        KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
     },
 };
 
@@ -20,6 +23,8 @@ pub enum KnownFolder {
     Downloads,
     Pictures,
     Videos,
+    /// Shortcuts to what was used lately.
+    Recent,
     RoamingAppData,
     LocalAppData,
     Templates,
@@ -36,6 +41,7 @@ impl KnownFolder {
             Self::Downloads => &FOLDERID_Downloads,
             Self::Pictures => &FOLDERID_Pictures,
             Self::Videos => &FOLDERID_Videos,
+            Self::Recent => &FOLDERID_Recent,
             Self::RoamingAppData => &FOLDERID_RoamingAppData,
             Self::LocalAppData => &FOLDERID_LocalAppData,
             Self::Templates => &FOLDERID_Templates,
@@ -85,6 +91,35 @@ impl KnownFolder {
         }
         Ok(path)
     }
+}
+
+/// Whether Windows may keep and show what was used lately: Settings > Personalization > Start can
+/// turn that off, and so can an administrator.
+pub fn keeps_recent() -> bool {
+    use windows_sys::w;
+    let number = |root: HKEY, key, name| {
+        let mut value = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: both names are NUL-terminated, and value has room for the only type asked for.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key,
+                name,
+                RRF_RT_REG_DWORD,
+                ptr::null_mut(),
+                (&raw mut value).cast(),
+                &mut size,
+            )
+        };
+        (status == 0).then_some(value)
+    };
+    let policies = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer");
+    let forbidden = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .any(|root| number(root, policies, w!("NoRecentDocsHistory")).is_some_and(|on| on != 0));
+    let settings = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+    !forbidden && number(HKEY_CURRENT_USER, settings, w!("Start_TrackDocs")) != Some(0)
 }
 
 struct TaskPath(*mut u16);

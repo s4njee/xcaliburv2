@@ -76,7 +76,13 @@ impl Directory {
             )
         };
         if ok == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            // FAT and exFAT have no such setting, and never tell case apart. Servers without it
+            // are taken the same way, so two names that differ only in case are a conflict.
+            if crate::file_identity::id_not_supported(&error) && self.is_in_place()? {
+                return Ok(NameCase::Insensitive);
+            }
+            return Err(error);
         }
         if case.Flags & !FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0 {
             return Err(unsupported("Windows returned unknown directory case flags"));
@@ -172,7 +178,7 @@ impl Directory {
         rename_stamp(&entry, Some(name))
     }
 
-    fn open_rename(
+    pub(super) fn open_rename(
         &self,
         name: &OsStr,
         access: u32,
@@ -226,7 +232,7 @@ impl Directory {
 
 fn rename_stamp(item: &MetadataHandle, exact_name: Option<&OsStr>) -> io::Result<RenameStamp> {
     let stamp = item.stamp()?;
-    if stamp.reliability != Reliability::Strong || stamp.delete_pending {
+    if !stamp.reliability.is_tracked() || stamp.delete_pending {
         return Err(unsupported(
             "Windows rename requires stable local file identity",
         ));
