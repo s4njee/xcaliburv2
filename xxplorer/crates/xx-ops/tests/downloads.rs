@@ -1182,6 +1182,22 @@ fn the_list_survives_a_restart() {
     queue.close(Duration::from_secs(5));
 }
 
+/// Quitting and starting again at once: the new window gets the list, not "in use".
+#[test]
+fn the_next_start_waits_for_the_last_one_to_go() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("state.sqlite");
+    let queue = DownloadQueue::open(&database, options()).unwrap();
+    std::thread::scope(|threads| {
+        let next = threads.spawn(|| DownloadQueue::open(&database, options()).map(drop));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!next.is_finished());
+        queue.close(Duration::from_secs(5));
+        drop(queue);
+        next.join().unwrap().unwrap();
+    });
+}
+
 /// A real full disk: a server that doesn't say the size gets past the check beforehand.
 /// `cargo test -p xx-ops --test downloads -- --ignored`
 #[test]
