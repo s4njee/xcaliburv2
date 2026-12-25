@@ -56,6 +56,7 @@ complete -c xs -l gitignore -d 'leave out what the source\'s .gitignore files na
 complete -c xs -l no-git-dir -d 'leave out .git too'
 complete -c xs -s y -l fuzzy -d 'compare a new file with one of a similar name in its folder'
 complete -c xs -l dedup -d 'send large files (over 512K) with the same contents once, and make the others from it there'
+complete -c xs -l immutable -d 'skip names that are there, and check a new file named after its BLAKE3 against it'
 complete -c xs -l detect-renames -d 'do not send large files (over 1M) again that were only moved in the source'
 complete -c xs -s 4 -l ipv4 -d 'connect over IPv4 only (ssh)'
 complete -c xs -s 6 -l ipv6 -d 'connect over IPv6 only (ssh)'
