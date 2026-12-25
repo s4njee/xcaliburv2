@@ -16,6 +16,8 @@ pub struct PermissionRule {
     operation: u8,
     bits: u32,
     special: u32,
+    /// `u`, `g` or `o` after the operator: how far right that class's bits are, plus one.
+    copied: u8,
     numeric: bool,
     conditional_x: bool,
 }
@@ -91,6 +93,16 @@ pub fn parse(text: &str, rules: &mut Vec<PermissionRule>) -> bool {
                     b'x' => rule.bits |= 1,
                     b's' => rule.special |= if rule.special_classes != 0 { rule.special_classes } else { 0o4000 },
                     b't' => rule.special |= 0o1000,
+                    // Another class's bits, which stand alone.
+                    b'u' | b'g' | b'o' if bytes.len() == i + 2 => {
+                        rule.copied = if c == b'u' {
+                            7
+                        } else if c == b'g' {
+                            4
+                        } else {
+                            1
+                        }
+                    }
                     _ => return false,
                 }
             }
@@ -118,7 +130,8 @@ pub fn incoming_mode(rules: &[PermissionRule], mode: u32, kind: u8, umask: u32) 
             continue;
         }
         let classes = if rule.classes != 0 { rule.classes } else { 0o111 };
-        let mut bits = classes * rule.bits;
+        let from = if rule.copied != 0 { perms >> (rule.copied - 1) & 7 } else { rule.bits };
+        let mut bits = classes * from;
         if rule.classes == 0 {
             bits &= !umask;
         }

@@ -8,6 +8,7 @@ Commands:
   verify      Check an archive or restored directory against a manifest
   sign        Sign an archive manifest with Ed25519 and ML-DSA-65
   key         Manage named keys for encryption and signing, and other people's public keys
+  rekey       Change who can open an archive that is encrypted with age
   manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
@@ -16,6 +17,11 @@ Commands:
   rm          Remove selected members from an existing archive
   mv          Rename an archive member or directory
   grep        Search the contents of archived files
+  sum         Write checksums of the files in an archive, as sha256sum and its like do
+  diff        Show what changed between two archives, or between an archive and a folder
+  find        Find which archives hold a file, by its contents or its name
+  catalog     Show the archives in a folder: their size, age, contents and who signed them
+  desktop     Extract and compress from the menus of Finder, Dolphin and GNOME Files
   list        List entries in an archive, detecting the format from its contents [aliases: l, ls]
   info        Show an archive's format, entry counts, sizes, and metadata [alias: i]
   cat         Write one or more archive members to stdout
@@ -27,18 +33,20 @@ Commands:
   test        Read every archive member and check its integrity without extracting it [alias: t]
   worker      Run one job for a GUI using the JSON worker protocol
   config      Show the settings in effect and where each one comes from
+  doctor      Show what this xc can do on this computer, and what is missing
   help        Show help for a command or a topic such as formats, levels, or presets
 
 Options:
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --strict                Fail if the operation encounters any warnings
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
-  -V, --version               Print version
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
+  -V, --version                Print version
 
 See also: man xc.
 
@@ -52,6 +60,7 @@ Commands:
   verify      Check an archive or restored directory against a manifest
   sign        Sign an archive manifest with Ed25519 and ML-DSA-65
   key         Manage named keys for encryption and signing, and other people's public keys
+  rekey       Change who can open an archive that is encrypted with age
   manifest    Generate an archive and member manifest on stdout
   convert     Convert an archive to another writable format
   recompress  Compress an archive again, keeping the original
@@ -60,6 +69,11 @@ Commands:
   rm          Remove selected members from an existing archive
   mv          Rename an archive member or directory
   grep        Search the contents of archived files
+  sum         Write checksums of the files in an archive, as sha256sum and its like do
+  diff        Show what changed between two archives, or between an archive and a folder
+  find        Find which archives hold a file, by its contents or its name
+  catalog     Show the archives in a folder: their size, age, contents and who signed them
+  desktop     Extract and compress from the menus of Finder, Dolphin and GNOME Files
   list        List entries in an archive, detecting the format from its contents [aliases: l, ls]
   info        Show an archive's format, entry counts, sizes, and metadata [alias: i]
   cat         Write one or more archive members to stdout
@@ -71,6 +85,7 @@ Commands:
   test        Read every archive member and check its integrity without extracting it [alias: t]
   worker      Run one job for a GUI using the JSON worker protocol
   config      Show the settings in effect and where each one comes from
+  doctor      Show what this xc can do on this computer, and what is missing
   help        Show help for a command or a topic such as formats, levels, or presets
 
 Options:
@@ -93,6 +108,11 @@ Options:
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -117,6 +137,8 @@ Examples:
   xc info backup.tar.zst
   xc cat backup.tar.zst project/README.md
   xc compress input.log
+  xc -c project
+  xc project.tar.zst
   xc help formats
 
 See also: man xc.
@@ -131,45 +153,69 @@ Arguments:
   [PATHS]...  Files or directories to add to the archive
 
 Options:
-  -f, --format <FORMAT>         Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
+  -f, --format <FORMAT>         Choose a format instead of inferring it from the archive suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, zip, 7z, rar]
   -q, --quiet                   Hide progress and routine messages. Errors and warning summaries still print
       --level <LEVEL>           Override the format's default compression level. See xc help levels
   -v, --verbose...              Print processed entries to stderr. Repeat to explain decisions
-      --overwrite               Replace an existing archive after creation succeeds
+      --fast                    Compress quickly, for a larger result
       --strict                  Fail if the operation encounters any warnings
-      --verify                  Read back and verify every member before publishing the new archive
+      --balanced                Compress well in reasonable time
       --warnings-file <FILE>    Write every warning to a new file
       --color <WHEN>            Control terminal color (default: auto) [possible values: auto, always, never]
+      --smallest                Compress as small as is practical, which can take long. See xc help presets
+      --no-config               Ignore the configuration file. XC_* variables still apply
+      --overwrite               Replace an existing archive after creation succeeds
+      --error-format <FORMAT>   Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --frame-size <SIZE>       Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level)
+      --long                    Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable
+      --no-seekable             Write a .tar.zst as one stream, which reads a single file only by decoding all before it
+      --dry-run                 Show what would go into the archive, without writing anything
+      --budget <TIME>           Choose the level that compresses best within TIME, such as 30s or 5m
+      --verify                  Read back and verify every member before publishing the new archive
       --no-verify               Don't verify, even when create.verify is set
       --checksum                Write a SHA-256 checksum to ARCHIVE.sha256
-      --no-config               Ignore the configuration file. XC_* variables still apply
       --manifest                Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
       --no-manifest             Skip manifest creation, even when create.manifest is set
       --sign <KEY>              Sign the manifest with a managed key name or key file prefix. Implies --manifest
       --sign-also <ALGORITHM>   Also sign with the selected algorithm [possible values: slh-dsa]
       --hash <ALGORITHM>        Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
       --outboard                Record BLAKE3 range proofs for members larger than 64 MiB
+      --plain-hashes            For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
       --for <PLATFORM>          Use desktop-compatible ZIP names and metadata [possible values: windows, mac, portable]
       --keep-mac-metadata       Include .DS_Store when creating a ZIP
       --print-size-hint         Print the exact encoded byte count for the receiver of a pipe
       --reproducible            Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
+      --no-xattrs               Leave extended attributes and ACLs out of a tar
   -C, --directory <DIR>         Resolve the inputs from this directory. The archive's own path is not affected
       --as <SRC=DST>            Add SRC under the name DST. Repeat for more inputs. The last = separates the two
+      --files-from <FILE>       Also add the names in this file, one on each line. Use - to read them from standard input
+  -0, --null                    The names in --files-from end with a NUL byte instead of a line break
+      --no-recursion            Add folders without what is in them
       --absolute-names          Store absolute inputs under their whole path, without the leading /
       --prefix <PATH>           Prepend this relative path to member names
+      --exclude <PATTERN>       Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --exclude-from <FILE>     Read exclusions from a file, one on each line
+      --exclude-vcs             Leave out the files and folders of version control systems, such as .git
+      --gitignore               Leave out what the .gitignore files in and above the inputs say
+      --no-xcignore             Do not read .xcignore files
       --git                     Archive tracked working-tree files, ignoring untracked files
       --split-size <SIZE>       Write independent tar shards of at most this size (for example 1G)
-      --encrypt <ENCRYPT>       Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
+      --volume-size <SIZE>      Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller
+      --encrypt <ENCRYPT>       Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does [possible values: aes, zipcrypto, age]
       --password-file <FILE>    Read one password from a file. A final newline is optional
       --password-fd <FD>        Read the password from an already-open descriptor
       --weak-ok                 Accept a new passphrase or password that is easy to guess
-  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -r, --recipient <RECIPIENT>   Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
   -R, --recipients-file <FILE>  Encrypt to every recipient in FILE, one a line, as age -R reads it
       --work-factor <N>         For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --classic-ok              Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
       --armor                   Write the age file as text, for mail and paste. For archives up to 16 MiB
-      --classic-ok              Do not warn that X25519 recipients are open to a future quantum computer
+      --pad                     Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+      --no-pad                  Do not pad the archive
   -T, --threads <N>             Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>     Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --json                    Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                   Write a JSON line for each entry and warning, and one for the whole at the end
       --progress <MODE>         Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help                    Print help (see more with '--help')
 
@@ -199,6 +245,7 @@ Options:
           - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
           - tar.xz
           - tar.zst
+          - tar.lz4
           - zip
           - 7z
           - rar
@@ -209,12 +256,13 @@ Options:
       --level <LEVEL>
           Override the format's default compression level. Omit --level for the default.
 
-          tar       none (uncompressed)
+          tar       none
           tar.gz    0–9 (default 6)
           tar.bz2   1–9 (default 6)
-          tar.bz3   1–32 MiB blocks (default 16 MiB)
+          tar.bz3   1–511 MiB blocks (default 16 MiB)
           tar.xz    0–9 (default 6)
           tar.zst   0–22 (default 3)
+          tar.lz4   none
           ZIP       0–9 (default 6)
           7z        0–9 (default 6)
           RAR       0–5 (default 3)
@@ -224,14 +272,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace an existing archive after creation succeeds
+      --fast
+          Compress quickly, for a larger result
 
       --strict
           Fail if the operation encounters any warnings
 
-      --verify
-          Read back and verify every member before publishing the new archive
+      --balanced
+          Compress well in reasonable time
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -241,14 +289,46 @@ Options:
 
           [possible values: auto, always, never]
 
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --overwrite
+          Replace an existing archive after creation succeeds
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --frame-size <SIZE>
+          Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves (default: 16M to 64M, by level).
+          Smaller ones make it faster to read a single file, and the archive larger. --memory-limit can make them smaller than SIZE.
+
+      --long
+          Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies of the same files.
+          It is one stream then: reading a single file decodes all before it. zstd and tar read it without an option, and need 128 MiB of memory.
+
+      --no-seekable
+          Write a .tar.zst as one stream, which reads a single file only by decoding all before it
+
+      --dry-run
+          Show what would go into the archive, without writing anything
+
+      --budget <TIME>
+          Choose the level that compresses best within TIME, such as 30s or 5m.
+          It is for compressed tars, and measures some levels on samples of the files first. With --dry-run it shows what each format could do in that time. Other work on the computer can make it take longer.
+
+      --verify
+          Read back and verify every member before publishing the new archive
+
       --no-verify
           Don't verify, even when create.verify is set
 
       --checksum
           Write a SHA-256 checksum to ARCHIVE.sha256
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --manifest
           Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
@@ -272,6 +352,9 @@ Options:
       --outboard
           Record BLAKE3 range proofs for members larger than 64 MiB
 
+      --plain-hashes
+          For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
+
       --for <PLATFORM>
           Use desktop-compatible ZIP names and metadata
 
@@ -286,11 +369,23 @@ Options:
       --reproducible
           Normalize release metadata using SOURCE_DATE_EPOCH. With --sign, also write SHA256SUMS
 
+      --no-xattrs
+          Leave extended attributes and ACLs out of a tar
+
   -C, --directory <DIR>
           Resolve the inputs from this directory. The archive's own path is not affected
 
       --as <SRC=DST>
           Add SRC under the name DST. Repeat for more inputs. The last = separates the two
+
+      --files-from <FILE>
+          Also add the names in this file, one on each line. Use - to read them from standard input
+
+  -0, --null
+          The names in --files-from end with a NUL byte instead of a line break
+
+      --no-recursion
+          Add folders without what is in them
 
       --absolute-names
           Store absolute inputs under their whole path, without the leading /
@@ -298,14 +393,32 @@ Options:
       --prefix <PATH>
           Prepend this relative path to member names
 
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+      --exclude-vcs
+          Leave out the files and folders of version control systems, such as .git
+
+      --gitignore
+          Leave out what the .gitignore files in and above the inputs say
+
+      --no-xcignore
+          Do not read .xcignore files
+
       --git
           Archive tracked working-tree files, ignoring untracked files
 
       --split-size <SIZE>
           Write independent tar shards of at most this size (for example 1G)
 
+      --volume-size <SIZE>
+          Cut the archive into files of this size, named .001, .002 and on, which 7-Zip opens too. All of them are needed to read it. The last can be smaller
+
       --encrypt <ENCRYPT>
-          Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
+          Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
 
           Possible values:
           - aes
@@ -322,7 +435,7 @@ Options:
           Accept a new passphrase or password that is easy to guess
 
   -r, --recipient <RECIPIENT>
-          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum) or age1… (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or --encrypt age. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
 
   -R, --recipients-file <FILE>
           Encrypt to every recipient in FILE, one a line, as age -R reads it
@@ -330,17 +443,29 @@ Options:
       --work-factor <N>
           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
 
+      --classic-ok
+          Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+
       --armor
           Write the age file as text, for mail and paste. For archives up to 16 MiB
 
-      --classic-ok
-          Do not warn that X25519 recipients are open to a future quantum computer
+      --pad
+          Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+
+      --no-pad
+          Do not pad the archive
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -356,7 +481,7 @@ Options:
           Print help (see a summary with '-h')
 
 Examples:
-  xc create daily.tar.zst project/ --manifest
+  xc create daily.tar.zst project/ --manifest --exclude '*.tmp'
   xc create release.tar.zst project/ --reproducible --sign release
   xc create app.tar.zst -C build --as out=app-1.2 LICENSE
   xc create - --format tar.gz project/ | xc list -
@@ -372,19 +497,24 @@ Arguments:
   <ARCHIVE>  Archive to verify, or the manifest file when using --tree
 
 Options:
-      --members               Also read and compare every archived member against the manifest
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --tree <DIRECTORY>      Compare a restored directory with the supplied manifest
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --content-only          Compare paths and contents while ignoring ownership, modes, times, and hardlink identity
-      --strict                Fail if the operation encounters any warnings
-      --json                  Write one versioned verification report on stdout
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --key <KEY>             Require the manifest signatures using a trusted key name, public key file, or key prefix
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --members                Also read and compare every archived member against the manifest
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --tree <DIRECTORY>       Compare a restored directory with the supplied manifest
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --content-only           Compare paths and contents while ignoring ownership, modes, times, and hardlink identity
+      --strict                 Fail if the operation encounters any warnings
+      --json                   Write one versioned verification report on stdout
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --key <KEY>              Require the manifest signatures using a trusted key name, public key file, or key prefix
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -433,6 +563,23 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -449,6 +596,7 @@ Options:
 Examples:
   xc verify backup.tar.zst
   xc verify backup.tar.gz
+  xc verify private.tar.zst.age --members
 
 See also: man xc.
 
@@ -472,6 +620,7 @@ Options:
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
       --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
   -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
@@ -530,6 +679,11 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -556,13 +710,14 @@ Commands:
   import         Recover a private key from a printable backup
 
 Options:
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --strict                Fail if the operation encounters any warnings
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -603,6 +758,11 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -610,6 +770,147 @@ Examples:
   xc key new --sign release
   xc key show --sign release > release.xc-sign.pub
   xc key trust release release.xc-sign.pub --for 'release-*.tar.zst'
+
+See also: man xc.
+
+[xc rekey -h]
+Change who can open an archive that is encrypted with age
+
+Usage: xc rekey [OPTIONS] <ARCHIVE>...
+
+Arguments:
+  <ARCHIVE>...  Archives to change, or directories with --recursive
+
+Options:
+      --add                       Let the recipients given with -r and -R open the archive too, and keep the others
+  -q, --quiet                     Hide progress and routine messages. Errors and warning summaries still print
+      --remove <NAME|FILE>        Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r
+  -v, --verbose...                Print processed entries to stderr. Repeat to explain decisions
+      --fresh-key                 Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients
+      --strict                    Fail if the operation encounters any warnings
+      --header-only               Change only the header, which is fast. Someone who knew the contents' key still does
+      --warnings-file <FILE>      Write every warning to a new file
+      --color <WHEN>              Control terminal color (default: auto) [possible values: auto, always, never]
+      --recursive                 Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does
+      --keep-going                Go on with the next archive after a failure
+      --no-config                 Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>     Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -R, --recipients-file <FILE>    Encrypt to every recipient in FILE, one a line, as age -R reads it
+      --work-factor <N>           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --classic-ok                Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+      --new-password-file <FILE>  Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+      --weak-ok                   Accept a new passphrase or password that is easy to guess
+      --password-file <FILE>      Read one password from a file. A final newline is optional
+      --password-fd <FD>          Read the password from an already-open descriptor
+      --identity <NAME|FILE>      Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>          Read age identities from an already-open descriptor
+      --progress <MODE>           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                      Print help (see more with '--help')
+
+See also: man xc.
+
+[xc rekey --help]
+Change who can open an archive that is encrypted with age
+
+Usage: xc rekey [OPTIONS] <ARCHIVE>...
+
+Arguments:
+  <ARCHIVE>...
+          Archives to change, or directories with --recursive
+
+Options:
+      --add
+          Let the recipients given with -r and -R open the archive too, and keep the others
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --remove <NAME|FILE>
+          Take away the key NAME, or the one in FILE. An age header does not say whose it is, so this needs the private key. Without it, give everyone who may stay with -r
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --fresh-key
+          Encrypt the contents again under a new key. This is the default when an archive changes from X25519 to post-quantum recipients
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --header-only
+          Change only the header, which is fast. Someone who knew the contents' key still does
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --recursive
+          Change every archive under a directory whose name ends as .tar.zst.age or .zip.age does
+
+      --keep-going
+          Go on with the next archive after a failure
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -r, --recipient <RECIPIENT>
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+
+  -R, --recipients-file <FILE>
+          Encrypt to every recipient in FILE, one a line, as age -R reads it
+
+      --work-factor <N>
+          For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+
+      --classic-ok
+          Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+
+      --new-password-file <FILE>
+          Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+
+      --weak-ok
+          Accept a new passphrase or password that is easy to guess
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc rekey private.tar.zst.age --add -r new-laptop
+  xc rekey private.tar.zst.age -r laptop -r new-laptop
+  xc rekey private.tar.zst.age --fresh-key -r laptop
+  xc rekey backups/ --recursive --keep-going -r laptop
 
 See also: man xc.
 
@@ -622,20 +923,27 @@ Arguments:
   <ARCHIVE>  Archive to read, or a .manifest file with --export. Use - for an archive on stdin
 
 Options:
-      --export <FORMAT>       Export a verification file for a restored directory [possible values: b3sum, sha256sum, mtree]
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --dupes                 List members with the same contents and the space they waste. Reads the archive's manifest when it has one (a .manifest file, a sidecar or the embedded copy)
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --hash <ALGORITHM>      Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
-      --strict                Fail if the operation encounters any warnings
-      --outboard              Record BLAKE3 range proofs for members larger than 64 MiB
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --export <FORMAT>        Export a verification file for a restored directory [possible values: b3sum, sha256sum, mtree]
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --dupes                  List members with the same contents and the space they waste. Reads the archive's manifest when it has one (a .manifest file, a sidecar or the embedded copy)
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --inside                 For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file
+      --strict                 Fail if the operation encounters any warnings
+      --hash <ALGORITHM>       Select manifest hashes. Repeat this option or separate values with commas [possible values: blake3, sha256, sha3-256, sha512]
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --outboard               Record BLAKE3 range proofs for members larger than 64 MiB
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --plain-hashes           For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -663,16 +971,16 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --hash <ALGORITHM>
-          Select manifest hashes. Repeat this option or separate values with commas
-
-          [possible values: blake3, sha256, sha3-256, sha512]
+      --inside
+          For an archive inside age, list what is in it, which takes its key. By default the manifest describes only the encrypted file
 
       --strict
           Fail if the operation encounters any warnings
 
-      --outboard
-          Record BLAKE3 range proofs for members larger than 64 MiB
+      --hash <ALGORITHM>
+          Select manifest hashes. Repeat this option or separate values with commas
+
+          [possible values: blake3, sha256, sha3-256, sha512]
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -682,14 +990,37 @@ Options:
 
           [possible values: auto, always, never]
 
+      --outboard
+          Record BLAKE3 range proofs for members larger than 64 MiB
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --plain-hashes
+          For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn't tell someone without the files which known files they are
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -722,19 +1053,38 @@ Arguments:
   <OUTPUT>  New archive to write and verify
 
 Options:
-  -f, --format <FORMAT>       Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --level <LEVEL>         Override the output codec's default level
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --overwrite             Replace an existing output after verification
-      --strict                Fail if the operation encounters any warnings
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -f, --format <FORMAT>           Choose a format instead of inferring it from the output suffix [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, zip, 7z, rar]
+  -q, --quiet                     Hide progress and routine messages. Errors and warning summaries still print
+      --level <LEVEL>             Override the output codec's default level
+  -v, --verbose...                Print processed entries to stderr. Repeat to explain decisions
+      --fast                      Compress quickly, for a larger result
+      --strict                    Fail if the operation encounters any warnings
+      --balanced                  Compress well in reasonable time
+      --warnings-file <FILE>      Write every warning to a new file
+      --color <WHEN>              Control terminal color (default: auto) [possible values: auto, always, never]
+      --smallest                  Compress as small as is practical, which can take long. See xc help presets
+      --no-config                 Ignore the configuration file. XC_* variables still apply
+      --overwrite                 Replace an existing output after verification
+      --error-format <FORMAT>     Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-file <FILE>      Read one password from a file. A final newline is optional
+      --password-fd <FD>          Read the password from an already-open descriptor
+      --identity <NAME|FILE>      Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>          Read age identities from an already-open descriptor
+  -r, --recipient <RECIPIENT>     Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+  -R, --recipients-file <FILE>    Encrypt to every recipient in FILE, one a line, as age -R reads it
+      --work-factor <N>           For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+      --classic-ok                Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+      --armor                     Write the age file as text, for mail and paste. For archives up to 16 MiB
+      --pad                       Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+      --no-pad                    Do not pad the archive
+      --new-password-file <FILE>  Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+      --weak-ok                   Accept a new passphrase or password that is easy to guess
+  -T, --threads <N>               Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>       Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --json                      Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                     Write a JSON line for each entry and warning, and one for the whole at the end
+      --progress <MODE>           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                      Print help (see more with '--help')
 
 See also: man xc.
 
@@ -761,6 +1111,7 @@ Options:
           - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
           - tar.xz
           - tar.zst
+          - tar.lz4
           - zip
           - 7z
           - rar
@@ -774,14 +1125,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace an existing output after verification
+      --fast
+          Compress quickly, for a larger result
 
       --strict
           Fail if the operation encounters any warnings
 
-  -T, --threads <N>
-          Use at most N compression and hashing workers (default: one per processor)
+      --balanced
+          Compress well in reasonable time
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -791,11 +1142,70 @@ Options:
 
           [possible values: auto, always, never]
 
-      --memory-limit <SIZE>
-          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --overwrite
+          Replace an existing output after verification
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+  -r, --recipient <RECIPIENT>
+          Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1… (post-quantum), age1… (X25519) or age1NAME1… (hardware, with age-plugin-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc-recipients file, then the setting encrypt.recipients, then a passphrase
+
+  -R, --recipients-file <FILE>
+          Encrypt to every recipient in FILE, one a line, as age -R reads it
+
+      --work-factor <N>
+          For a passphrase, scrypt's work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
+
+      --classic-ok
+          Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+
+      --armor
+          Write the age file as text, for mail and paste. For archives up to 16 MiB
+
+      --pad
+          Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+
+      --no-pad
+          Do not pad the archive
+
+      --new-password-file <FILE>
+          Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive
+
+      --weak-ok
+          Accept a new passphrase or password that is easy to guess
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -813,6 +1223,7 @@ Options:
 Examples:
   xc convert backup.tar.gz converted.tar.zst
   xc convert backup.tar.zst converted.tar.gz
+  xc convert backup.zip private.tar.zst.age -r laptop
 
 See also: man xc.
 
@@ -825,20 +1236,26 @@ Arguments:
   <INPUT>  Archive to read
 
 Options:
-  -o, --output <OUTPUT>       Name the new archive explicitly
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -f, --format <FORMAT>       Choose another archive format or keep the original format [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, zip, 7z, rar]
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --level <LEVEL>         Override the output codec's default level
-      --strict                Fail if the operation encounters any warnings
-      --overwrite             Replace an existing output after verification
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -o, --output <OUTPUT>        Name the new archive explicitly
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -f, --format <FORMAT>        Choose another archive format or keep the original format [possible values: tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, zip, 7z, rar]
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --level <LEVEL>          Override the output codec's default level
+      --strict                 Fail if the operation encounters any warnings
+      --fast                   Compress quickly, for a larger result
+      --warnings-file <FILE>   Write every warning to a new file
+      --balanced               Compress well in reasonable time
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --smallest               Compress as small as is practical, which can take long. See xc help presets
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --overwrite              Replace an existing output after verification
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -868,6 +1285,7 @@ Options:
           - tar.bz3: Experimental bzip3-compressed tar (requires the experimental-bzip3 feature)
           - tar.xz
           - tar.zst
+          - tar.lz4
           - zip
           - 7z
           - rar
@@ -881,16 +1299,33 @@ Options:
       --strict
           Fail if the operation encounters any warnings
 
-      --overwrite
-          Replace an existing output after verification
+      --fast
+          Compress quickly, for a larger result
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --balanced
+          Compress well in reasonable time
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --overwrite
+          Replace an existing output after verification
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
@@ -898,8 +1333,11 @@ Options:
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
 
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -930,17 +1368,27 @@ Arguments:
   <PATHS>...  Files or directories to append
 
 Options:
-      --level <LEVEL>         Zstandard level for the new frames
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --strict                Fail if the operation encounters any warnings
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+      --level <LEVEL>          Zstandard level for the new frames
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --strict                 Fail if the operation encounters any warnings
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --fast                   Compress quickly, for a larger result
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --balanced               Compress well in reasonable time
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --smallest               Compress as small as is practical, which can take long. See xc help presets
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -963,17 +1411,60 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-  -T, --threads <N>
-          Use at most N compression and hashing workers (default: one per processor)
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --memory-limit <SIZE>
-          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --password-fd <FD>
+          Read the password from an already-open descriptor
 
       --strict
           Fail if the operation encounters any warnings
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --fast
+          Compress quickly, for a larger result
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --balanced
+          Compress well in reasonable time
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -984,17 +1475,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-      --warnings-file <FILE>
-          Write every warning to a new file
-
-      --color <WHEN>
-          Control terminal color (default: auto)
-
-          [possible values: auto, always, never]
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1015,20 +1495,27 @@ Arguments:
   <PATHS>...  Files and directories to add or replace
 
 Options:
-      --dry-run               Show what would change without writing an archive
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -i, --ignore-case           Ignore case when matching member names
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
-      --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --dry-run                Show what would change without writing an archive
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -i, --ignore-case            Ignore case when matching member names
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --exclude <PATTERN>      Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --strict                 Fail if the operation encounters any warnings
+      --exclude-from <FILE>    Read exclusions from a file, one on each line
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1057,14 +1544,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1074,14 +1561,37 @@ Options:
 
           [possible values: auto, always, never]
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1112,20 +1622,27 @@ Arguments:
   <MEMBERS>...  Member names and globs to remove
 
 Options:
-      --dry-run               Show what would change without writing an archive
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -i, --ignore-case           Ignore case when matching member names
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
-      --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --dry-run                Show what would change without writing an archive
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -i, --ignore-case            Ignore case when matching member names
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --exclude <PATTERN>      Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --strict                 Fail if the operation encounters any warnings
+      --exclude-from <FILE>    Read exclusions from a file, one on each line
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1154,14 +1671,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1171,14 +1688,37 @@ Options:
 
           [possible values: auto, always, never]
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1210,20 +1750,27 @@ Arguments:
   <TO>       New member path, or a directory ending in /
 
 Options:
-      --dry-run               Show what would change without writing an archive
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -i, --ignore-case           Ignore case when matching member names
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --exclude <GLOB>        Exclude members matching this glob (repeatable)
-      --strict                Fail if the operation encounters any warnings
-      --exclude-from <FILE>   Read excludes from a newline-delimited file
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --dry-run                Show what would change without writing an archive
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -i, --ignore-case            Ignore case when matching member names
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --exclude <PATTERN>      Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --strict                 Fail if the operation encounters any warnings
+      --exclude-from <FILE>    Read exclusions from a file, one on each line
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1255,14 +1802,14 @@ Options:
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --exclude <GLOB>
-          Exclude members matching this glob (repeatable)
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
       --strict
           Fail if the operation encounters any warnings
 
       --exclude-from <FILE>
-          Read excludes from a newline-delimited file
+          Read exclusions from a file, one on each line
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1272,14 +1819,37 @@ Options:
 
           [possible values: auto, always, never]
 
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
+
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
 
       --memory-limit <SIZE>
           Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1310,21 +1880,23 @@ Arguments:
   <ARCHIVES>...  Archives to search
 
 Options:
-  -i, --ignore-case           Match without regard to case
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -l, --files-with-matches    Print only matching member names
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-  -c, --count                 Count matching lines for each member
-      --strict                Fail if the operation encounters any warnings
-  -n, --line-number           Include line numbers
-      --warnings-file <FILE>  Write every warning to a new file
-  -a, --text                  Search binary members too
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --member <GLOB>         Search only members matching this glob (repeatable)
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --nested                Look inside nested archives with recognized archive suffixes
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -i, --ignore-case            Match without regard to case
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -l, --files-with-matches     Print only matching member names
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+  -c, --count                  Count matching lines for each member
+      --strict                 Fail if the operation encounters any warnings
+  -n, --line-number            Include line numbers
+      --warnings-file <FILE>   Write every warning to a new file
+  -a, --text                   Search binary members too
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --member <GLOB>          Search only members matching this glob (repeatable)
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --nested                 Look inside nested archives with recognized archive suffixes
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1379,8 +1951,20 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
       --nested
           Look inside nested archives with recognized archive suffixes
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1401,38 +1985,71 @@ Examples:
 
 See also: man xc.
 
-[xc list --help]
-List entries in an archive, detecting the format from its contents.
+[xc diff -h]
+Show what changed between two archives, or between an archive and a folder
 
-Progress goes to stderr and is hidden when the listing goes directly to a terminal.
-
-Usage: xc list [OPTIONS] <ARCHIVE>...
+Usage: xc diff [OPTIONS] <OLD> <NEW>
 
 Arguments:
-  <ARCHIVE>...
-          Archive to list. Use - to read a tar stream from stdin
+  <OLD>  The older archive, or its .manifest file
+  <NEW>  The newer archive or its .manifest file, or the folder that OLD was extracted into or made from. In a folder only what has a name from the top level of OLD is compared
 
 Options:
-      --json
-          Write a JSON array containing one index per archive
+      --content                Show which lines of text files changed
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --read                   Read both archives, even where a manifest says what is in them
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --json                   Write one JSON document on stdout
+      --strict                 Fail if the operation encounters any warnings
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc diff --help]
+Show what changed between two archives, or between an archive and a folder.
+
+The formats can differ. What only one of them records, such as owners, is not compared. The exit status is 0 without differences and 1 with some.
+
+Usage: xc diff [OPTIONS] <OLD> <NEW>
+
+Arguments:
+  <OLD>
+          The older archive, or its .manifest file
+
+  <NEW>
+          The newer archive or its .manifest file, or the folder that OLD was extracted into or made from. In a folder only what has a name from the top level of OLD is compared
+
+Options:
+      --content
+          Show which lines of text files changed
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-  -l, --long
-          Show permissions, ownership, sizes, and dates
+      --read
+          Read both archives, even where a manifest says what is in them
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-  -h, --human-readable
-          Show sizes in binary units (the terminal default)
+      --json
+          Write one JSON document on stdout
 
       --strict
           Fail if the operation encounters any warnings
 
-      --bytes
-          Show exact byte counts even on a terminal
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1442,11 +2059,490 @@ Options:
 
           [possible values: auto, always, never]
 
-      --tree
-          Show the archive as an indented directory tree
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc diff backup.tar.gz backup.tar.zst
+  xc diff backup.tar.zst . --content
+
+See also: man xc.
+
+[xc find -h]
+Find which archives hold a file, by its contents or its name
+
+Usage: xc find [OPTIONS] <--hash <FILE>|--name <GLOB>> [PLACES]...
+
+Arguments:
+  [PLACES]...  Folders to look in, with everything below them, and archives or .manifest files [default: .]
+
+Options:
+      --hash <FILE>            Find files with the same contents as FILE, whatever they are called
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --name <GLOB>            Find members by path. Without a / in it, GLOB matches the last part of the path
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+  -i, --ignore-case            With --name, ignore case
+      --strict                 Fail if the operation encounters any warnings
+      --json                   Write one JSON document on stdout
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc find --help]
+Find which archives hold a file, by its contents or its name.
+
+Only manifests are read, never the archives' contents: ARCHIVE.manifest, or the one inside a tar.zst. The exit status is 1 when nothing was found.
+
+Usage: xc find [OPTIONS] <--hash <FILE>|--name <GLOB>> [PLACES]...
+
+Arguments:
+  [PLACES]...
+          Folders to look in, with everything below them, and archives or .manifest files
+
+          [default: .]
+
+Options:
+      --hash <FILE>
+          Find files with the same contents as FILE, whatever they are called
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --name <GLOB>
+          Find members by path. Without a / in it, GLOB matches the last part of the path
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+  -i, --ignore-case
+          With --name, ignore case
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --json
+          Write one JSON document on stdout
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc find --hash notes.txt .
+  xc find --name '*.md' backup.tar.zst
+
+See also: man xc.
+
+[xc sum -h]
+Write checksums of the files in an archive, as sha256sum and its like do
+
+Usage: xc sum [OPTIONS] <ARCHIVE> [MEMBER]...
+
+Arguments:
+  <ARCHIVE>    Archive to read. This command needs a named file
+  [MEMBER]...  Only these members, each with everything below it
+
+Options:
+      --hash <ALGORITHM>       The checksum to compute [default: sha256] [possible values: blake3, crc32, sha256, sha3-256, sha512]
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --glob <PATTERN>         Match a glob against archive paths. May be repeated
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --exclude <PATTERN>      Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --strict                 Fail if the operation encounters any warnings
+      --exclude-from <FILE>    Read exclusions from a file, one on each line
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+  -i, --ignore-case            Ignore case when matching names and patterns
+      --allow-empty            Do not fail when a name or glob matches nothing
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc sum --help]
+Write checksums of the files in an archive, as sha256sum and its like do.
+
+`sha256sum -c`, `sha512sum -c` and `b3sum -c` can check extracted files against them. The archive is read once, whatever is selected.
+
+Usage: xc sum [OPTIONS] <ARCHIVE> [MEMBER]...
+
+Arguments:
+  <ARCHIVE>
+          Archive to read. This command needs a named file
+
+  [MEMBER]...
+          Only these members, each with everything below it
+
+Options:
+      --hash <ALGORITHM>
+          The checksum to compute
+
+          Possible values:
+          - blake3
+          - crc32:    What ZIP and gzip store. It finds accidents, not forgeries
+          - sha256
+          - sha3-256
+          - sha512
+
+          [default: sha256]
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --progress <MODE>
+          Control progress on stderr (default: auto)
+
+          Possible values:
+          - auto:   Show a live display when stderr is a terminal
+          - always: Also log progress when stderr is redirected
+          - plain:  Print periodic, screen-reader-friendly sentences without redraws
+          - never:  Do not show progress
+          - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc sum backup.tar.zst
+  xc sum backup.tar.zst project/README.md --hash sha512
+
+See also: man xc.
+
+[xc catalog -h]
+Show the archives in a folder: their size, age, contents and who signed them
+
+Usage: xc catalog [OPTIONS] [PLACES]...
+
+Arguments:
+  [PLACES]...  Folders to look in, with everything below them, and archives or .manifest files [default: .]
+
+Options:
+      --json                   Write one JSON document on stdout
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc catalog --help]
+Show the archives in a folder: their size, age, contents and who signed them.
+
+What is in an archive comes from its manifest. One without a manifest is listed, with - for what is not known. No archive is read, so `xc verify` is what tells whether one is intact.
+
+Usage: xc catalog [OPTIONS] [PLACES]...
+
+Arguments:
+  [PLACES]...
+          Folders to look in, with everything below them, and archives or .manifest files
+
+          [default: .]
+
+Options:
+      --json
+          Write one JSON document on stdout
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc catalog .
+  xc catalog project --json
+
+See also: man xc.
+
+[xc desktop -h]
+Extract and compress from the menus of Finder, Dolphin and GNOME Files
+
+Usage: xc desktop [OPTIONS] <COMMAND>
+
+Commands:
+  install  Add xc to the menus of file managers, for the current user
+  remove   Take xc out of the menus again
+
+Options:
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc desktop --help]
+Extract and compress from the menus of Finder, Dolphin and GNOME Files.
+
+The menus never replace a file. They ask for passwords in a dialog, and show how it goes in notifications. On Linux these need notify-send, and zenity or kdialog.
+
+Usage: xc desktop [OPTIONS] <COMMAND>
+
+Commands:
+  install  Add xc to the menus of file managers, for the current user
+  remove   Take xc out of the menus again
+
+Options:
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc desktop install
+  xc desktop install --for dolphin
+  xc desktop remove
+
+See also: man xc.
+
+[xc list --help]
+List entries in an archive, detecting the format from its contents.
+
+Progress goes to stderr and is hidden when the listing goes directly to a terminal.
+
+Usage: xc list [OPTIONS] <ARCHIVE> [MEMBER]...
+
+Arguments:
+  <ARCHIVE>
+          Archive to list. Use - to read a tar stream from stdin
+
+  [MEMBER]...
+          List only these members, with everything below them. With --json or --jsonl, more archives
+
+Options:
+      --glob <PATTERN>
+          Match a glob against archive paths. May be repeated
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+      --strict
+          Fail if the operation encounters any warnings
+
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --json
+          Write a JSON array containing one index per archive
+
+      --jsonl
+          Write a JSON line for each entry
+
+  -l, --long
+          Show permissions, ownership, sizes, and dates
+
+  -h, --human-readable
+          Show sizes in binary units (the terminal default)
+
+      --bytes
+          Show exact byte counts even on a terminal
+
+      --tree
+          Show the archive as an indented directory tree
 
       --sort <SORT>
           Sort by name, size, or modification date
@@ -1455,6 +2551,13 @@ Options:
 
   -r, --reverse
           Reverse the listing order
+
+      --format <TEMPLATE>
+          Print what a template says of each entry, such as '{path}\t{size}'.
+          It can name path, kind, size, packed, mode, modified, mtime, crc32, method, user, group, uid, gid, link and comment, and has \t, \n, \0, \\, {{ and }}. What the archive does not say is left empty.
+
+  -0, --null
+          End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as they are
 
       --no-pager
           Do not page long terminal output
@@ -1486,6 +2589,7 @@ Options:
 
 Examples:
   xc list backup.tar.zst
+  xc list backup.tar.zst project/ --exclude '**/*.rs'
   xc list - < backup.tar.gz
 
 See also: man xc.
@@ -1499,20 +2603,23 @@ Arguments:
   <ARCHIVE>  Archive file to inspect. This command needs a named file
 
 Options:
-      --json                  Print archive details as JSON instead of a human-readable report
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --no-pager              Do not page long terminal output
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --password-file <FILE>  Read one password from a file. A final newline is optional
-      --strict                Fail if the operation encounters any warnings
-      --password-fd <FD>      Read the password from an already-open descriptor
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
-      --identity-fd <FD>      Read age identities from an already-open descriptor
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --json                   Print archive details as JSON instead of a human-readable report
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --first-entries          List the first entries too, as many as fit on the screen. This is what xc FILE does
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --no-pager               Do not page long terminal output
+      --strict                 Fail if the operation encounters any warnings
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1532,20 +2639,20 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --no-pager
-          Do not page long terminal output
+      --first-entries
+          List the first entries too, as many as fit on the screen. This is what xc FILE does
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --no-pager
+          Do not page long terminal output
 
       --strict
           Fail if the operation encounters any warnings
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1555,14 +2662,29 @@ Options:
 
           [possible values: auto, always, never]
 
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
       --identity <NAME|FILE>
           Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
       --identity-fd <FD>
           Read age identities from an already-open descriptor
 
-      --no-config
-          Ignore the configuration file. XC_* variables still apply
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1593,23 +2715,25 @@ Arguments:
   <MEMBERS>...  Member names, exactly as xc list shows them
 
 Options:
-      --pager                 Page text when stdout is a terminal
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --force                 Allow binary data on the terminal when using --pager
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --strict                Fail if the operation encounters any warnings
-      --tail <N>              Write the last N bytes of each member
-      --range <A-B>           Write an inclusive zero-based byte range A-B for each member
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --verify                Verify the selected bytes against the archive manifest
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --password-file <FILE>  Read one password from a file. A final newline is optional
-      --password-fd <FD>      Read the password from an already-open descriptor
-      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
-      --identity-fd <FD>      Read age identities from an already-open descriptor
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --pager                  Page text when stdout is a terminal
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --force                  Allow binary data on the terminal when using --pager
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --tail <N>               Write the last N bytes of each member
+      --range <A-B>            Write an inclusive zero-based byte range A-B for each member
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --verify                 Verify the selected bytes against the archive manifest
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1666,6 +2790,11 @@ Options:
       --password-file <FILE>
           Read one password from a file. A final newline is optional
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
       --password-fd <FD>
           Read the password from an already-open descriptor
 
@@ -1674,6 +2803,13 @@ Options:
 
       --identity-fd <FD>
           Read age identities from an already-open descriptor
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1704,19 +2840,21 @@ Arguments:
   <MEMBER>   Member name, exactly as xc list shows it
 
 Options:
-      --force                 Allow binary data on the terminal
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-file <FILE>  Read one password from a file. A final newline is optional
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --password-fd <FD>      Read the password from an already-open descriptor
-      --strict                Fail if the operation encounters any warnings
-      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --identity-fd <FD>      Read age identities from an already-open descriptor
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --force                  Allow binary data on the terminal
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --strict                 Fail if the operation encounters any warnings
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1765,8 +2903,20 @@ Options:
       --identity-fd <FD>
           Read age identities from an already-open descriptor
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -1796,15 +2946,17 @@ Arguments:
   <ARCHIVE>  Archive file to open
 
 Options:
-  -C, --directory <DIR>       Extract marked members into this directory (default: current directory) [default: .]
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --strict                Fail if the operation encounters any warnings
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+  -C, --directory <DIR>        Extract marked members into this directory (default: current directory) [default: .]
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -1826,6 +2978,16 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -1835,9 +2997,6 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
-
-  -v, --verbose...
-          Print processed entries to stderr. Repeat to explain decisions
 
       --strict
           Fail if the operation encounters any warnings
@@ -1852,6 +3011,11 @@ Options:
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1868,32 +3032,36 @@ Extract an archive or unpack one compressed file
 Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
-  <ARCHIVE>    Archive to extract. Use - to read a tar stream from stdin
+  <ARCHIVE>    Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin
   [MEMBER]...  Extract only these archive members or directory subtrees
 
 Options:
-  -C, --directory <DIR>
-          Use this destination instead of choosing one automatically
+      --dry-run
+          Show what would be written, replaced, skipped or refused, without writing anything
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
-      --here
-          Extract into the current directory, the same as -C
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
-      --overwrite
-          Replace existing files when they conflict with archive members
+      --here
+          Extract into the current directory, the same as -C
       --strict
           Fail if the operation encounters any warnings
-      --skip-existing
-          Keep existing files and continue extracting other members
+      --overwrite
+          Replace existing files when they conflict with archive members
       --warnings-file <FILE>
           Write every warning to a new file
       --color <WHEN>
           Control terminal color (default: auto) [possible values: auto, always, never]
+      --skip-existing
+          Keep existing files and continue extracting other members
       --keep-newer
           Replace an existing entry only if the archive's copy is newer
       --no-config
           Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --rename
           Keep both versions, naming the incoming file like a (2).txt
       --backup
@@ -1902,10 +3070,32 @@ Options:
           Choose the conflict policy by name, overriding extract.on-conflict [possible values: ask, overwrite, skip, keep-newer, rename, backup]
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
+      --sync
+          Afterwards, remove what the archive doesn't have from the folders it holds
+      --keep-partial
+          After an error or Ctrl-C, keep what was extracted instead of undoing it
+      --salvage
+          Extract what can be read of a damaged archive, and name what is lost
+      --expect <DIGEST>
+          Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+      --sums <FILE>
+          Extract only if the archive matches its line in this file, such as SHA256SUMS
+      --sig <FILE>
+          Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+      --by <KEY>
+          Who must have signed: a trusted signer, a public key file or a minisign public key
+      --keep
+          Keep an archive given by its URL, in the current folder
       --no-verify
           Skip digest checks against a detached or embedded manifest
+      --no-sandbox
+          Do not limit what xc can reach while it extracts. See docs/security.md
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
+      --no-xattrs
+          Don't restore the extended attributes that a tar holds
+      --acls
+          Restore the access control lists that a tar holds. Linux only
       --size-hint <BYTES>
           Expected number of archive bytes when reading a pipe
       --no-input
@@ -1914,6 +3104,16 @@ Options:
           Drop this many leading path components from each member name [default: 0]
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+      --allow-empty
+          Do not fail when a name or glob matches nothing
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
       --re-root
           Drop the parent of each selected member or subtree
       --max-ratio <N>
@@ -1934,6 +3134,10 @@ Options:
           Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --identity-fd <FD>
           Read age identities from an already-open descriptor
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
       --progress <MODE>
           Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
   -h, --help
@@ -1946,36 +3150,38 @@ Extract an archive or unpack one compressed file.
 
 A lone top-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
 
+Entries that would land outside the destination are refused, and named with the reason: https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
+
 Usage: xc extract [OPTIONS] <ARCHIVE> [MEMBER]...
 
 Arguments:
   <ARCHIVE>
-          Archive to extract. Use - to read a tar stream from stdin
+          Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin
 
   [MEMBER]...
           Extract only these archive members or directory subtrees
 
 Options:
-  -C, --directory <DIR>
-          Use this destination instead of choosing one automatically
+      --dry-run
+          Show what would be written, replaced, skipped or refused, without writing anything
 
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --here
-          Extract into the current directory, the same as -C
+  -C, --directory <DIR>
+          Use this destination instead of choosing one automatically
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --overwrite
-          Replace existing files when they conflict with archive members
+      --here
+          Extract into the current directory, the same as -C
 
       --strict
           Fail if the operation encounters any warnings
 
-      --skip-existing
-          Keep existing files and continue extracting other members
+      --overwrite
+          Replace existing files when they conflict with archive members
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1985,11 +3191,19 @@ Options:
 
           [possible values: auto, always, never]
 
+      --skip-existing
+          Keep existing files and continue extracting other members
+
       --keep-newer
           Replace an existing entry only if the archive's copy is newer
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
       --rename
           Keep both versions, naming the incoming file like a (2).txt
@@ -2011,11 +3225,48 @@ Options:
       --skip-identical
           Leave byte-for-byte identical files untouched, regardless of policy
 
+      --sync
+          Afterwards, remove what the archive doesn't have from the folders it holds.
+
+          When the archive holds more than one folder at its top, or --strip-components is given, this includes the folder given with -C itself. With member names, globs or --exclude, only what they select is removed. Look at it with --dry-run first.
+
+      --keep-partial
+          After an error or Ctrl-C, keep what was extracted instead of undoing it
+
+      --salvage
+          Extract what can be read of a damaged archive, and name what is lost
+
+      --expect <DIGEST>
+          Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+
+      --sums <FILE>
+          Extract only if the archive matches its line in this file, such as SHA256SUMS
+
+      --sig <FILE>
+          Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+
+      --by <KEY>
+          Who must have signed: a trusted signer, a public key file or a minisign public key.
+
+          Without it, any signer that `xc key trust` pinned will do.
+
+      --keep
+          Keep an archive given by its URL, in the current folder
+
       --no-verify
           Skip digest checks against a detached or embedded manifest
 
+      --no-sandbox
+          Do not limit what xc can reach while it extracts. See docs/security.md
+
       --keep-mac-metadata
           Keep AppleDouble and Finder metadata when unpacking ZIPs
+
+      --no-xattrs
+          Don't restore the extended attributes that a tar holds
+
+      --acls
+          Restore the access control lists that a tar holds. Linux only
 
       --size-hint <BYTES>
           Expected number of archive bytes when reading a pipe
@@ -2030,6 +3281,25 @@ Options:
 
       --glob <PATTERN>
           Match a glob against archive paths. May be repeated
+
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
+
+  -i, --ignore-case
+          Ignore case when matching names and patterns
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
+
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --re-root
           Drop the parent of each selected member or subtree
@@ -2061,6 +3331,12 @@ Options:
       --identity-fd <FD>
           Read age identities from an already-open descriptor
 
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
+
       --progress <MODE>
           Control progress on stderr (default: auto)
 
@@ -2076,8 +3352,9 @@ Options:
 
 Examples:
   xc extract backup.tar.zst -C restored/
-  xc extract backup.tar.gz --here --skip-existing
-  xc extract backup.tar.gz --strip-components 1 -C contents/
+  xc extract backup.tar.gz --here --skip-existing --dry-run
+  xc extract backup.tar.gz --strip-components 1 --sums backup.tar.gz.sha256 -C contents/
+  xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/
 
 See also: man xc.
 
@@ -2090,23 +3367,27 @@ Arguments:
   [INPUT]...  Files to process. Use - to read from stdin
 
 Options:
-  -o, --output <OUTPUT>       Write a single input to this path instead of deriving its name
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -c, --stdout                Write to stdout. With several inputs, concatenate the streams in order
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-  -k, --keep                  Keep the input files (the default)
-      --strict                Fail if the operation encounters any warnings
-      --rm                    Remove each input after verifying its named output
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --overwrite             Replace an existing output after processing succeeds
-  -f, --format <FORMAT>       Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --level <LEVEL>         Override the codec's default compression level. See xc help levels
-  -T, --threads <N>           Use at most N compression and hashing workers (default: one per processor)
-      --memory-limit <SIZE>   Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -o, --output <OUTPUT>        Write a single input to this path instead of deriving its name
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -c, --stdout                 Write to stdout. With several inputs, concatenate the streams in order
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+  -k, --keep                   Keep the input files (the default)
+      --strict                 Fail if the operation encounters any warnings
+      --rm                     Remove each input after verifying its named output
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --overwrite              Replace an existing output after processing succeeds
+  -f, --format <FORMAT>        Choose a codec instead of using the output suffix or the zstd default [possible values: gz, bz2, bz3, xz, zst, lz4]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --level <LEVEL>          Override the codec's default compression level. See xc help levels
+      --fast                   Compress quickly, for a larger result
+      --balanced               Compress well in reasonable time
+      --smallest               Compress as small as is practical, which can take long. See xc help presets
+  -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
+      --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -2163,20 +3444,36 @@ Options:
           - bz3: Experimental bzip3 stream (requires the experimental-bzip3 feature)
           - xz
           - zst
+          - lz4
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
       --level <LEVEL>
           Override the codec's default compression level. Omit --level for the default.
 
           gzip      0–9 (default 6)
           bzip2     1–9 (default 6)
-          bzip3     1–32 MiB blocks (default 16 MiB)
+          bzip3     1–511 MiB blocks (default 16 MiB)
           xz        0–9 (default 6)
           zstd      0–22 (default 3)
+          lz4       none
 
           See xc help levels for measured trade-offs.
+
+      --fast
+          Compress quickly, for a larger result
+
+      --balanced
+          Compress well in reasonable time
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
 
   -T, --threads <N>
           Use at most N compression and hashing workers (default: one per processor)
@@ -2213,19 +3510,20 @@ Arguments:
   [INPUT]...  Files to process. Use - to read from stdin
 
 Options:
-  -o, --output <OUTPUT>       Write a single input to this path instead of deriving its name
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -c, --stdout                Write to stdout. With several inputs, concatenate the streams in order
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-  -k, --keep                  Keep the input files (the default)
-      --strict                Fail if the operation encounters any warnings
-      --rm                    Remove each input after verifying its named output
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --overwrite             Replace an existing output after processing succeeds
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+  -o, --output <OUTPUT>        Write a single input to this path instead of deriving its name
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -c, --stdout                 Write to stdout. With several inputs, concatenate the streams in order
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+  -k, --keep                   Keep the input files (the default)
+      --strict                 Fail if the operation encounters any warnings
+      --rm                     Remove each input after verifying its named output
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --overwrite              Replace an existing output after processing succeeds
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -2286,6 +3584,11 @@ Options:
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -2305,19 +3608,27 @@ Arguments:
   [MEMBER]...  Verify only these archive members or directory subtrees
 
 Options:
-      --glob <PATTERN>        Match a glob against archive paths. May be repeated
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --password-file <FILE>  Read one password from a file. A final newline is optional
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --password-fd <FD>      Read the password from an already-open descriptor
-      --strict                Fail if the operation encounters any warnings
-      --identity <NAME|FILE>  Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --identity-fd <FD>      Read age identities from an already-open descriptor
-      --no-config             Ignore the configuration file. XC_* variables still apply
-      --progress <MODE>       Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
-  -h, --help                  Print help (see more with '--help')
+      --glob <PATTERN>         Match a glob against archive paths. May be repeated
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --exclude <PATTERN>      Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --exclude-from <FILE>    Read exclusions from a file, one on each line
+      --strict                 Fail if the operation encounters any warnings
+  -i, --ignore-case            Ignore case when matching names and patterns
+      --warnings-file <FILE>   Write every warning to a new file
+      --allow-empty            Do not fail when a name or glob matches nothing
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --encoding <ENCODING>    Read names in this encoding instead of guessing [possible values: utf8, cp437, cp866, shift-jis, gbk]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --password-file <FILE>   Read one password from a file. A final newline is optional
+      --password-fd <FD>       Read the password from an already-open descriptor
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --json                   Write what was done as one JSON document on stdout. See docs/json.md
+      --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
+      --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -2340,34 +3651,64 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --password-file <FILE>
-          Read one password from a file. A final newline is optional
+      --exclude <PATTERN>
+          Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --password-fd <FD>
-          Read the password from an already-open descriptor
+      --exclude-from <FILE>
+          Read exclusions from a file, one on each line
 
       --strict
           Fail if the operation encounters any warnings
 
-      --identity <NAME|FILE>
-          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+  -i, --ignore-case
+          Ignore case when matching names and patterns
 
       --warnings-file <FILE>
           Write every warning to a new file
+
+      --allow-empty
+          Do not fail when a name or glob matches nothing
 
       --color <WHEN>
           Control terminal color (default: auto)
 
           [possible values: auto, always, never]
 
-      --identity-fd <FD>
-          Read age identities from an already-open descriptor
+      --encoding <ENCODING>
+          Read names in this encoding instead of guessing.
+
+          For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar's names.
+
+          [possible values: utf8, cp437, cp866, shift-jis, gbk]
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
+
+      --password-fd <FD>
+          Read the password from an already-open descriptor
+
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
+
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
+
+      --json
+          Write what was done as one JSON document on stdout. See docs/json.md
+
+      --jsonl
+          Write a JSON line for each entry and warning, and one for the whole at the end
 
       --progress <MODE>
           Control progress on stderr (default: auto)
@@ -2394,13 +3735,14 @@ Run one job for a GUI using the JSON worker protocol
 Usage: xc worker [OPTIONS]
 
 Options:
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --strict                Fail if the operation encounters any warnings
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -2432,6 +3774,11 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -2452,16 +3799,17 @@ Show the settings in effect and where each one comes from
 Usage: xc config [OPTIONS]
 
 Options:
-      --json                  Print the settings as JSON
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-      --path                  Print only the configuration file's path
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --example               Print a configuration file with every setting explained
-      --strict                Fail if the operation encounters any warnings
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+      --json                   Print the settings as JSON
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+      --path                   Print only the configuration file's path
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --example                Print a configuration file with every setting explained
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -2502,6 +3850,11 @@ Options:
       --no-config
           Ignore the configuration file. XC_* variables still apply
 
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -2512,22 +3865,86 @@ Examples:
 
 See also: man xc.
 
+[xc doctor -h]
+Show what this xc can do on this computer, and what is missing
+
+Usage: xc doctor [OPTIONS]
+
+Options:
+      --json                   Print it as JSON, without paths
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
+
+See also: man xc.
+
+[xc doctor --help]
+Show what this xc can do on this computer, and what is missing.
+
+Lists every optional part with the reason if it is off, what xc knows about the terminal, and where it keeps files. For a bug report use --json, which names no file or folder.
+
+Usage: xc doctor [OPTIONS]
+
+Options:
+      --json
+          Print it as JSON, without paths
+
+  -q, --quiet
+          Hide progress and routine messages. Errors and warning summaries still print
+
+  -v, --verbose...
+          Print processed entries to stderr. Repeat to explain decisions
+
+      --strict
+          Fail if the operation encounters any warnings
+
+      --warnings-file <FILE>
+          Write every warning to a new file
+
+      --color <WHEN>
+          Control terminal color (default: auto)
+
+          [possible values: auto, always, never]
+
+      --no-config
+          Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  xc doctor
+  xc doctor --json
+
+See also: man xc.
+
 [xc help -h]
 Show help for a command or a topic such as formats, levels, or presets
 
 Usage: xc help [OPTIONS] [TOPIC]
 
 Arguments:
-  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+  [TOPIC]  Command or topic to explain. Omit to show top-level help [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, diff, find, sum, catalog, desktop, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
 
 Options:
-  -q, --quiet                 Hide progress and routine messages. Errors and warning summaries still print
-  -v, --verbose...            Print processed entries to stderr. Repeat to explain decisions
-      --strict                Fail if the operation encounters any warnings
-      --warnings-file <FILE>  Write every warning to a new file
-      --color <WHEN>          Control terminal color (default: auto) [possible values: auto, always, never]
-      --no-config             Ignore the configuration file. XC_* variables still apply
-  -h, --help                  Print help (see more with '--help')
+  -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
+  -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
+      --strict                 Fail if the operation encounters any warnings
+      --warnings-file <FILE>   Write every warning to a new file
+      --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+  -h, --help                   Print help (see more with '--help')
 
 See also: man xc.
 
@@ -2540,7 +3957,7 @@ Arguments:
   [TOPIC]
           Command or topic to explain. Omit to show top-level help
 
-          [possible values: create, verify, sign, key, manifest, convert, recompress, append, add, rm, mv, grep, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, help, formats, levels, presets]
+          [possible values: create, verify, sign, key, rekey, manifest, convert, recompress, append, add, rm, mv, grep, diff, find, sum, catalog, desktop, list, info, cat, view, browse, extract, compress, decompress, test, worker, config, doctor, help, formats, levels, presets]
 
 Options:
   -q, --quiet
@@ -2562,6 +3979,11 @@ Options:
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --error-format <FORMAT>
+          Write the error that ends a command as text or as a line of JSON
+
+          [possible values: text, json]
 
   -h, --help
           Print help (see a summary with '-h')

@@ -22,6 +22,8 @@ fn host(name: &str, slots: u16) -> Host {
         tools: BTreeSet::from(["ffmpeg/base".into()]),
         sources: BTreeMap::new(),
         pieces: false,
+        busy: Vec::new(),
+        copy_rate: None,
     }
 }
 
@@ -33,6 +35,7 @@ fn task(id: i64, kind: TaskKind) -> Task {
         ready: true,
         cost: u16::from(kind == TaskKind::Encode),
         memory_mib: if kind == TaskKind::Encode { 1600 } else { 0 },
+        frames: 0,
         estimate_ms: 5000,
         tools: BTreeSet::new(),
         on_host: None,
@@ -53,6 +56,8 @@ fn job(id: i64, tasks: i64) -> Job {
         file_host: None,
         tools: BTreeSet::from(["ffmpeg/base".into()]),
         pieces: false,
+        source_bytes: 0,
+        fps: BTreeMap::new(),
         tasks: (0..tasks)
             .map(|n| task(id * 100 + n, TaskKind::Encode))
             .collect(),
@@ -83,7 +88,7 @@ fn assign(host: &str, job: i64, task: i64) -> Action {
 #[test]
 fn priority_order_affinity_and_admission_share_the_same_pass() {
     let mut state = State {
-        hosts: vec![host("freya", 3), host("apollo", 2)],
+        hosts: vec![host("main", 3), host("laptop", 2)],
         queues: vec![
             queue("tv", 20, vec![job(1, 2)]),
             queue("docs", 1, vec![job(2, 2), job(3, 3)]),
@@ -91,7 +96,7 @@ fn priority_order_affinity_and_admission_share_the_same_pass() {
         ..State::default()
     };
     state.queues[1].policy.priority = 1;
-    state.queues[1].policy.hosts = Some(vec!["freya".into()]);
+    state.queues[1].policy.hosts = Some(vec!["main".into()]);
     state.hosts[0].memory.free_mib = Some(3500 + 3 * 1600);
     state.hosts[0].memory.recent_mib = 1600;
     for host in &mut state.hosts {
@@ -103,10 +108,10 @@ fn priority_order_affinity_and_admission_share_the_same_pass() {
     assert_eq!(
         plan(&state),
         vec![
-            assign("freya", 2, 200),
-            assign("freya", 2, 201),
-            assign("apollo", 1, 100),
-            assign("apollo", 1, 101)
+            assign("main", 2, 200),
+            assign("main", 2, 201),
+            assign("laptop", 1, 100),
+            assign("laptop", 1, 101)
         ]
     );
     // One earlier chunk is now held by the agent. Lookahead gets a free slot without cancelling it.
@@ -114,7 +119,7 @@ fn priority_order_affinity_and_admission_share_the_same_pass() {
     state.hosts[0].running_slots = 1;
     assert_eq!(
         plan(&state)[..2],
-        [assign("freya", 2, 201), assign("freya", 3, 300)]
+        [assign("main", 2, 201), assign("main", 3, 300)]
     );
     state.queues[1].paused = true;
     assert!(
@@ -137,7 +142,7 @@ fn stage_and_index_share_sources_and_precede_queued_preparation() {
     let mut later = job(4, 2);
     later.status = JobStatus::Queued;
     let mut state = State {
-        hosts: vec![host("freya", 2)],
+        hosts: vec![host("main", 2)],
         queues: vec![queue("docs", 1, vec![queued, open, also_open, later])],
         ..State::default()
     };
@@ -145,13 +150,13 @@ fn stage_and_index_share_sources_and_precede_queued_preparation() {
         plan(&state),
         [
             Action::Stage {
-                host: "freya".into(),
+                host: "main".into(),
                 job: 1,
                 source_key: "same".into(),
                 for_encode: true
             },
             Action::Stage {
-                host: "freya".into(),
+                host: "main".into(),
                 job: 3,
                 source_key: "source-3".into(),
                 for_encode: true
@@ -163,12 +168,12 @@ fn stage_and_index_share_sources_and_precede_queued_preparation() {
         plan(&state),
         [
             Action::Index {
-                host: "freya".into(),
+                host: "main".into(),
                 job: 1,
                 source_key: "same".into()
             },
             Action::Stage {
-                host: "freya".into(),
+                host: "main".into(),
                 job: 3,
                 source_key: "source-3".into(),
                 for_encode: true
@@ -180,11 +185,11 @@ fn stage_and_index_share_sources_and_precede_queued_preparation() {
     assert_eq!(
         plan(&state),
         [
-            assign("freya", 1, 100),
-            assign("freya", 1, 101),
-            assign("freya", 3, 399),
+            assign("main", 1, 100),
+            assign("main", 1, 101),
+            assign("main", 3, 399),
             Action::Index {
-                host: "freya".into(),
+                host: "main".into(),
                 job: 3,
                 source_key: "source-3".into()
             },
@@ -201,7 +206,7 @@ fn one_host_indexes_a_source_and_the_others_wait_for_it() {
         source_key: format!("source-{source}"),
     };
     let mut state = State {
-        hosts: vec![host("freya", 2), host("apollo", 2), host("windows", 2)],
+        hosts: vec![host("main", 2), host("laptop", 2), host("workstation1", 2)],
         queues: vec![queue("tv", 1, vec![job(1, 2), job(2, 2)])],
         ..State::default()
     };
@@ -210,23 +215,23 @@ fn one_host_indexes_a_source_and_the_others_wait_for_it() {
         host.sources.insert("source-2".into(), Staged);
     }
     // Each source is read once, and two sources are read side by side.
-    assert_eq!(plan(&state), [index("freya", 1), index("apollo", 2)]);
+    assert_eq!(plan(&state), [index("main", 1), index("laptop", 2)]);
     state.hosts[0].sources.insert("source-1".into(), Indexing);
     state.hosts[1].sources.insert("source-2".into(), Indexing);
     assert_eq!(plan(&state), []);
     // A host that went away may never finish.
     state.hosts[0].accepting = false;
-    assert_eq!(plan(&state), [index("windows", 1)]);
+    assert_eq!(plan(&state), [index("workstation1", 1)]);
     state.hosts[0].accepting = true;
     // Once it exists, every host may take it at the same time.
     state.hosts[0].sources.insert("source-1".into(), Indexed);
     state.hosts[0].slots = 0;
     state.hosts[1].sources.insert("source-2".into(), Staged);
     state.hosts[1].sources.insert("source-1".into(), Staged);
-    assert_eq!(plan(&state), [index("apollo", 1), index("windows", 1)]);
+    assert_eq!(plan(&state), [index("laptop", 1), index("workstation1", 1)]);
     // Also while it reads another one, or its slots would stand idle until that is done.
     state.hosts[1].sources.insert("source-2".into(), Indexing);
-    assert_eq!(plan(&state), [index("apollo", 1), index("windows", 1)]);
+    assert_eq!(plan(&state), [index("laptop", 1), index("workstation1", 1)]);
 }
 
 #[test]
@@ -237,8 +242,8 @@ fn later_open_episodes_fill_slots_that_earlier_ones_leave_idle() {
     muxing.tasks[0].cost = 0;
     muxing.tasks[0].state = TaskState::Running;
     let mut state = State {
-        hosts: vec![host("freya", 2), host("apollo", 2)],
-        queues: vec![queue("house", 1, vec![muxing, job(2, 1), job(3, 9)])],
+        hosts: vec![host("main", 2), host("laptop", 2)],
+        queues: vec![queue("drama", 1, vec![muxing, job(2, 1), job(3, 9)])],
         ..State::default()
     };
     for host in &mut state.hosts {
@@ -262,7 +267,7 @@ fn whole_file_placements_rotate_and_an_absent_pinned_host_stays_pinned() {
         job.schedule = Schedule::Files;
     }
     let mut state = State {
-        hosts: vec![host("freya", 3), host("apollo", 3)],
+        hosts: vec![host("main", 3), host("laptop", 3)],
         queues: vec![queue("docs", 1, jobs)],
         next_file_host: 1,
         cutter: None,
@@ -275,16 +280,16 @@ fn whole_file_placements_rotate_and_an_absent_pinned_host_stays_pinned() {
     assert_eq!(
         plan(&state),
         [
-            assign("apollo", 1, 100),
-            assign("apollo", 1, 101),
-            assign("freya", 2, 200),
-            assign("apollo", 3, 300)
+            assign("laptop", 1, 100),
+            assign("laptop", 1, 101),
+            assign("main", 2, 200),
+            assign("laptop", 3, 300)
         ]
     );
     state.queues[0].jobs[0].file_host = Some("offline".into());
     assert_eq!(
         plan(&state),
-        [assign("apollo", 2, 200), assign("freya", 3, 300)]
+        [assign("laptop", 2, 200), assign("main", 3, 300)]
     );
 }
 
@@ -300,7 +305,7 @@ fn send_piece(host: &str, job: i64, task: i64) -> Action {
     }
 }
 
-/// G27.2: apollo takes pieces, freya cuts them from its index. Apollo gets one piece at a time,
+/// G27.2: laptop takes pieces, main cuts them from its index. Laptop gets one piece at a time,
 /// up to one waiting per slot; a chunk with a piece goes only to the piece's host, once the piece
 /// is checked; and the cutter indexes a source that a piece host wants, though it has no slots.
 #[test]
@@ -308,42 +313,42 @@ fn piece_hosts_get_a_piece_ahead_per_slot_and_only_their_chunks() {
     use xdis_sched::{Piece, SourceState::*};
     let mut piecemeal = job(1, 6);
     piecemeal.pieces = true;
-    let mut apollo = host("apollo", 2);
-    apollo.pieces = true;
+    let mut laptop = host("laptop", 2);
+    laptop.pieces = true;
     let mut state = State {
-        hosts: vec![host("freya", 1), apollo],
+        hosts: vec![host("main", 1), laptop],
         queues: vec![queue("tv", 1, vec![piecemeal])],
-        cutter: Some("freya".into()),
+        cutter: Some("main".into()),
         ..State::default()
     };
     state.hosts[0].sources.insert("source-1".into(), Indexed);
     assert_eq!(
         plan(&state),
-        [assign("freya", 1, 100), send_piece("apollo", 1, 101)]
+        [assign("main", 1, 100), send_piece("laptop", 1, 101)]
     );
     let piece = |ready| {
         Some(Piece {
-            host: "apollo".into(),
+            host: "laptop".into(),
             ready,
         })
     };
     nth(&mut state, 0).state = TaskState::Running;
     nth(&mut state, 1).piece = piece(false);
     state.hosts[0].running_slots = 1;
-    // Freya is busy, and apollo's piece is on its way: nothing until it is checked.
+    // Main is busy, and laptop's piece is on its way: nothing until it is checked.
     assert_eq!(plan(&state), []);
     nth(&mut state, 1).piece = piece(true);
     assert_eq!(
         plan(&state),
-        [assign("apollo", 1, 101), send_piece("apollo", 1, 102)]
+        [assign("laptop", 1, 101), send_piece("laptop", 1, 102)]
     );
-    // Freya is free again: chunk 102 is apollo's, so freya takes 103.
+    // Main is free again: chunk 102 is laptop's, so main takes 103.
     state.hosts[0].running_slots = 0;
     nth(&mut state, 1).state = TaskState::Running;
     nth(&mut state, 2).piece = piece(false);
     state.hosts[1].running_slots = 1;
-    assert_eq!(plan(&state), [assign("freya", 1, 103)]);
-    // Two pieces wait on apollo, one per slot: no third.
+    assert_eq!(plan(&state), [assign("main", 1, 103)]);
+    // Two pieces wait on laptop, one per slot: no third.
     nth(&mut state, 2).piece = piece(true);
     nth(&mut state, 3).state = TaskState::Running;
     nth(&mut state, 4).piece = piece(true);
@@ -356,7 +361,7 @@ fn piece_hosts_get_a_piece_ahead_per_slot_and_only_their_chunks() {
     for task in &mut state.queues[0].jobs[0].tasks {
         task.piece = None;
     }
-    assert!(matches!(&plan(&state)[..], [Action::Stage { host, .. }] if host == "apollo"));
+    assert!(matches!(&plan(&state)[..], [Action::Stage { host, .. }] if host == "laptop"));
 
     // A cutter with no slots still indexes the source a piece host wants.
     state.queues[0].jobs[0].pieces = true;
@@ -366,7 +371,7 @@ fn piece_hosts_get_a_piece_ahead_per_slot_and_only_their_chunks() {
     assert_eq!(
         plan(&state),
         [Action::Index {
-            host: "freya".into(),
+            host: "main".into(),
             job: 1,
             source_key: "source-1".into()
         }]
@@ -381,30 +386,30 @@ fn a_held_jobs_pieces_do_not_keep_a_host_idle() {
     let mut held = job(1, 2);
     held.status = JobStatus::Held;
     held.tasks[0].piece = Some(Piece {
-        host: "apollo".into(),
+        host: "laptop".into(),
         ready: true,
     });
     let mut open = job(2, 2);
-    let mut apollo = host("apollo", 1);
-    (held.pieces, open.pieces, apollo.pieces) = (true, true, true);
-    let mut cutter = host("freya", 0);
+    let mut laptop = host("laptop", 1);
+    (held.pieces, open.pieces, laptop.pieces) = (true, true, true);
+    let mut cutter = host("main", 0);
     cutter.sources.insert("source-1".into(), Indexed);
     cutter.sources.insert("source-2".into(), Indexed);
     let mut state = State {
-        hosts: vec![cutter, apollo],
+        hosts: vec![cutter, laptop],
         queues: vec![queue("docs", 1, vec![held]), queue("tv", 1, vec![open])],
-        cutter: Some("freya".into()),
+        cutter: Some("main".into()),
         ..State::default()
     };
-    assert_eq!(plan(&state), [send_piece("apollo", 2, 200)]);
-    // Apollo has that chunk of the source for another job: the next one goes first.
+    assert_eq!(plan(&state), [send_piece("laptop", 2, 200)]);
+    // Laptop has that chunk of the source for another job: the next one goes first.
     let mut taken = state.clone();
     let first = &mut taken.queues[1].jobs[0].tasks[0];
-    first.piece_taken.insert("apollo".into());
-    assert_eq!(plan(&taken), [send_piece("apollo", 2, 201)]);
+    first.piece_taken.insert("laptop".into());
+    assert_eq!(plan(&taken), [send_piece("laptop", 2, 201)]);
     let earlier = &mut state.queues[0];
     (earlier.paused, earlier.jobs[0].status) = (true, JobStatus::Open);
-    assert_eq!(plan(&state), [send_piece("apollo", 2, 200)]);
+    assert_eq!(plan(&state), [send_piece("laptop", 2, 200)]);
     // Work ahead of its turn does not add to them.
     state.queues[1].jobs[0].status = JobStatus::Queued;
     assert_eq!(plan(&state), []);
@@ -417,15 +422,15 @@ fn a_leaving_host_finishes_its_muxes_and_takes_no_chunks() {
     use xdis_sched::{Piece, SourceState::Indexed};
     let mut collected = job(1, 0);
     let mut mux = task(100, TaskKind::Mux);
-    mux.on_host = Some("apollo".into());
+    mux.on_host = Some("laptop".into());
     collected.tasks.push(mux);
     let mut open = job(2, 1);
     open.tasks[0].piece = Some(Piece {
-        host: "apollo".into(),
+        host: "laptop".into(),
         ready: true,
     });
     let mut state = State {
-        hosts: vec![host("apollo", 2), host("freya", 2)],
+        hosts: vec![host("laptop", 2), host("main", 2)],
         queues: vec![queue("tv", 1, vec![collected, open])],
         ..State::default()
     };
@@ -435,16 +440,16 @@ fn a_leaving_host_finishes_its_muxes_and_takes_no_chunks() {
     }
     assert_eq!(
         plan(&state),
-        [assign("apollo", 1, 100), assign("apollo", 2, 200)]
+        [assign("laptop", 1, 100), assign("laptop", 2, 200)]
     );
     state.hosts[0].leaving = true;
     assert_eq!(
         plan(&state),
-        [assign("apollo", 1, 100), assign("freya", 2, 200)]
+        [assign("laptop", 1, 100), assign("main", 2, 200)]
     );
     state.hosts[0].leaving = false;
     state.hosts[0].slots = 0;
-    assert_eq!(plan(&state), [assign("freya", 2, 200)]);
+    assert_eq!(plan(&state), [assign("main", 2, 200)]);
 }
 
 #[test]
@@ -465,32 +470,122 @@ fn retry_reconciles_disconnects_and_respects_attempts_and_capabilities() {
     );
     assert_eq!(retry(Outcome::Failed(Deterministic), 2), Retry::Fail);
     let mut job = job(1, 1);
-    job.tasks[0].failed_on = Some("freya".into());
+    job.tasks[0].failed_on = Some("main".into());
     let mut state = State {
-        hosts: vec![host("freya", 3), host("apollo", 3)],
+        hosts: vec![host("main", 3), host("laptop", 3)],
         queues: vec![queue("docs", 1, vec![job])],
         ..State::default()
     };
     for host in &mut state.hosts {
         host.sources.insert("source-1".into(), Indexed);
     }
-    assert_eq!(plan(&state), [assign("apollo", 1, 100)]);
+    assert_eq!(plan(&state), [assign("laptop", 1, 100)]);
     state.queues[0].jobs[0].tasks[0]
         .excluded_hosts
-        .insert("apollo".into());
-    assert_eq!(plan(&state), [assign("freya", 1, 100)]);
+        .insert("laptop".into());
+    assert_eq!(plan(&state), [assign("main", 1, 100)]);
     let job = &mut state.queues[0].jobs[0];
     job.status = JobStatus::Stopped;
     job.tasks[0].state = TaskState::Leased;
-    job.tasks[0].lease_host = Some("freya".into());
+    job.tasks[0].lease_host = Some("main".into());
     assert_eq!(
         plan(&state),
         [Action::Cancel {
-            host: "freya".into(),
+            host: "main".into(),
             job: 1,
             task: 100
         }]
     );
+}
+
+/// One queue with one job of 100-frame chunks. Main encodes one in 10 seconds, laptop in 100.
+fn uneven(chunks: i64) -> State {
+    let mut job = job(1, chunks);
+    for task in &mut job.tasks {
+        task.frames = 100;
+    }
+    job.fps = BTreeMap::from([("main".into(), 10.0), ("laptop".into(), 1.0)]);
+    job.source_bytes = 1000;
+    State {
+        hosts: vec![host("laptop", 1), host("main", 1)],
+        queues: vec![queue("tv", 1, vec![job])],
+        ..State::default()
+    }
+}
+
+/// G25.2: a slow host leaves the last chunks to a fast one that is done with them sooner.
+#[test]
+fn the_last_chunks_do_not_go_to_a_slow_host() {
+    let mut state = uneven(6);
+    for host in &mut state.hosts {
+        host.sources.insert("source-1".into(), SourceState::Indexed);
+        host.sources.insert("source-2".into(), SourceState::Indexed);
+    }
+    let main = |state: &mut State, left: f64| {
+        state.hosts[1].running_slots = 1;
+        state.hosts[1].busy = vec![left];
+    };
+    main(&mut state, 5.0);
+    // Main would take 5 + 6 x 10 seconds for all, and laptop 100 for one.
+    assert_eq!(plan(&state), []);
+    assert_eq!(
+        idle(&state, &state.hosts[0]).as_deref(),
+        Some("the other machines finish what is left sooner")
+    );
+    main(&mut state, 50.0);
+    assert_eq!(plan(&state), [assign("laptop", 1, 100)]);
+    main(&mut state, 5.0);
+    // With more to do, laptop helps.
+    let mut longer = state.clone();
+    longer.queues[0].jobs = uneven(9).queues.remove(0).jobs;
+    assert_eq!(plan(&longer), [assign("laptop", 1, 100)]);
+    // So it does while another episode waits for its turn.
+    let mut more = state.clone();
+    let mut next = job(2, 1);
+    next.status = JobStatus::Queued;
+    more.queues[0].jobs.push(next);
+    assert_eq!(plan(&more), [assign("laptop", 1, 100)]);
+    // Nobody waits for a host that may not take the chunk, or whose speed is not known.
+    let mut alone = state.clone();
+    alone.hosts[1].accepting = false;
+    assert_eq!(plan(&alone), [assign("laptop", 1, 100)]);
+    state.queues[0].jobs[0].fps.remove("main");
+    assert_eq!(plan(&state), [assign("laptop", 1, 100)]);
+}
+
+/// G25.1: a source is copied only where a chunk of it will be done before the others did them all.
+#[test]
+fn a_source_goes_only_where_it_helps() {
+    let stage = |host: &str| Action::Stage {
+        host: host.into(),
+        job: 1,
+        source_key: "source-1".into(),
+        for_encode: true,
+    };
+    let mut state = uneven(6);
+    for host in &mut state.hosts {
+        host.copy_rate = Some(100.0);
+    }
+    // Main has it all done after 10 + 60 seconds, and laptop one after 110.
+    assert_eq!(plan(&state), [stage("main")]);
+    // An earlier episode keeps main busy for longer.
+    let mut season = state.clone();
+    let mut second = uneven(20).queues.remove(0).jobs.remove(0);
+    second.id = 9;
+    second.source_key = "source-9".into();
+    season.queues[0].jobs.insert(0, second);
+    for host in &mut season.hosts {
+        host.sources.insert("source-9".into(), SourceState::Staged);
+    }
+    assert!(plan(&season).contains(&stage("laptop")));
+    // A fast link does not help a slow machine, nor a fast machine a slow link.
+    state.queues[0].jobs = uneven(20).queues.remove(0).jobs;
+    assert_eq!(plan(&state), [stage("laptop"), stage("main")]);
+    state.hosts[0].copy_rate = Some(2.0);
+    assert_eq!(plan(&state), [stage("main")]);
+    // Without a measured speed everyone gets it.
+    state.hosts[0].copy_rate = None;
+    assert_eq!(plan(&state), [stage("laptop"), stage("main")]);
 }
 
 struct Rng(u64);
@@ -530,9 +625,9 @@ fn simulated_fleets_settle_with_no_double_assignments_or_oversubscription() {
         let mut random = Rng(seed);
         let mut state = State {
             hosts: vec![
-                host("freya", 1 + random.below(3) as u16),
-                host("apollo", 1 + random.below(3) as u16),
-                host("windows", 1 + random.below(3) as u16),
+                host("main", 1 + random.below(3) as u16),
+                host("laptop", 1 + random.below(3) as u16),
+                host("workstation1", 1 + random.below(3) as u16),
             ],
             queues: vec![
                 queue(
@@ -700,7 +795,7 @@ fn simulated_fleets_settle_with_no_double_assignments_or_oversubscription() {
 #[test]
 fn weighted_slot_time_converges_over_an_hour_of_contention() {
     let mut state = State {
-        hosts: vec![host("freya", 2), host("apollo", 1), host("windows", 2)],
+        hosts: vec![host("main", 2), host("laptop", 1), host("workstation1", 2)],
         queues: vec![
             queue("docs", 3, vec![job(1, 5)]),
             queue("tv", 1, vec![job(2, 5)]),
@@ -758,7 +853,7 @@ fn a_failed_index_does_not_hold_the_indexing_turn() {
     };
     // "rome" comes first in queue order, and its source failed to index on every host.
     let mut state = State {
-        hosts: vec![host("freya", 2), host("apollo", 2)],
+        hosts: vec![host("main", 2), host("laptop", 2)],
         queues: vec![
             queue("rome", 1, vec![job(1, 2)]),
             queue("tv", 1, vec![job(2, 2)]),
@@ -769,16 +864,16 @@ fn a_failed_index_does_not_hold_the_indexing_turn() {
         host.sources.insert("source-1".into(), IndexFailed);
         host.sources.insert("source-2".into(), Staged);
     }
-    assert_eq!(plan(&state), [index("freya", 2)]);
+    assert_eq!(plan(&state), [index("main", 2)]);
     // Where it failed on one host only, another host still reads it.
     state.hosts[1].sources.insert("source-1".into(), Staged);
-    assert_eq!(plan(&state), [index("apollo", 1), index("freya", 2)]);
+    assert_eq!(plan(&state), [index("laptop", 1), index("main", 2)]);
 }
 
 #[test]
 fn a_free_slot_has_a_reason() {
     let mut state = State {
-        hosts: vec![host("freya", 2)],
+        hosts: vec![host("main", 2)],
         queues: vec![queue("tv", 1, vec![job(1, 1)])],
         ..State::default()
     };
@@ -798,7 +893,7 @@ fn a_free_slot_has_a_reason() {
     );
     state.hosts[0].tools.clear();
     assert_eq!(why(&state).as_deref(), Some("it has no ffmpeg/base"));
-    state.queues[0].policy.hosts = Some(vec!["apollo".into()]);
+    state.queues[0].policy.hosts = Some(vec!["laptop".into()]);
     assert_eq!(
         why(&state).as_deref(),
         Some("the work left is for other machines")

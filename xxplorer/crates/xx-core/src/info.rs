@@ -1,17 +1,14 @@
 //! What the Properties dialog shows (plan §5 "Metadata"): folder sizes, checksums, and owner
 //! and group names. All of it reads the filesystem, so callers run it off the UI thread.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use md5::Md5;
-use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
+#[cfg(unix)]
+use rustix::fs::OFlags;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
@@ -33,7 +30,14 @@ pub struct DirSize {
 /// Properties uses (parallel, ZFS-pool aware). Symlinks are counted, not followed; other
 /// filesystems mounted inside are skipped (a folder size of `/` shouldn't include every mounted drive). `progress`
 /// is called about every 100 ms; setting `cancel` stops early with the partial count.
+#[cfg(unix)]
 pub fn dir_size(root: &Path, cancel: &AtomicBool, mut progress: impl FnMut(&DirSize)) -> DirSize {
+    use rustix::fs::{AtFlags, Dir, FileType, statat};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
     let _local = crate::cloud::no_downloads();
     let mut total = DirSize::default();
     let Ok(meta) = fs::symlink_metadata(root) else {
@@ -125,6 +129,68 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Open a file for reading, but not what a link points at.
+#[cfg(unix)]
+fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+}
+
+/// Whether the open `file`, which was `original`, is as it was and still at `path`.
+#[cfg(unix)]
+fn unchanged(path: &Path, original: &fs::Metadata, file: &fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |meta: &fs::Metadata| {
+        (
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        )
+    };
+    let was = identity(original);
+    Ok(was == identity(&file.metadata()?) && was == identity(&fs::symlink_metadata(path)?))
+}
+
+#[cfg(windows)]
+fn open_itself(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ_AND_DELETE: u32 = 1 | 4;
+    // Nobody can write to it while it is open here.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ_AND_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // Junctions count as links here. A file that OneDrive keeps is an ordinary one.
+    if file.metadata()?.is_symlink() {
+        return Err(io::Error::other("Checksums are for regular files"));
+    }
+    Ok(file)
+}
+
+/// Whether the open `file`, which was `original`, is as it was and still at `path`.
+#[cfg(windows)]
+fn unchanged(path: &Path, original: &fs::Metadata, file: &fs::File) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    let identity = |meta: &fs::Metadata| {
+        (
+            meta.creation_time(),
+            meta.last_write_time(),
+            meta.file_size(),
+        )
+    };
+    let was = identity(original);
+    Ok(was == identity(&file.metadata()?) && was == identity(&fs::symlink_metadata(path)?))
+}
+
 /// MD5, SHA-1 and SHA-256 in one pass over the file. `progress` gets bytes read so far. An
 /// online-only file is refused, not downloaded.
 pub fn checksums(
@@ -134,10 +200,7 @@ pub fn checksums(
 ) -> io::Result<Checksums> {
     let _local = crate::cloud::no_downloads();
     crate::cloud::local(path)?;
-    let mut f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
+    let mut f = open_itself(path)?;
     let original = f.metadata()?;
     if !original.is_file() {
         return Err(io::Error::other("Checksums are for regular files"));
@@ -159,20 +222,7 @@ pub fn checksums(
         done += n as u64;
         progress(done);
     }
-    let identity = |meta: &fs::Metadata| {
-        (
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-        )
-    };
-    if identity(&original) != identity(&f.metadata()?)
-        || identity(&original) != identity(&fs::symlink_metadata(path)?)
-    {
+    if !unchanged(path, &original, &f)? {
         return Err(io::Error::other("File changed while calculating checksums"));
     }
     Ok(Checksums {
@@ -202,7 +252,24 @@ pub fn group_name(gid: u32) -> Option<String> {
     lookup_id(Path::new("/etc/group"), gid)
 }
 
-#[cfg(test)]
+/// The number of a name in such a file.
+fn lookup_name(file: &Path, name: &str) -> Option<u32> {
+    let text = fs::read_to_string(file).ok()?;
+    text.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next()? == name).then(|| fields.nth(1)?.parse().ok())?
+    })
+}
+
+pub fn user_id(name: &str) -> Option<u32> {
+    lookup_name(Path::new("/etc/passwd"), name)
+}
+
+pub fn group_id(name: &str) -> Option<u32> {
+    lookup_name(Path::new("/etc/group"), name)
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -3,18 +3,25 @@
 
 use crate::ErrorKind;
 use crate::error::{Result, fail};
+use crate::resources::Frames;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+pub(crate) mod blocks;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
+mod estimate;
+mod lz4;
+pub(crate) mod ordered;
 pub(crate) mod seekable;
+pub use estimate::{Choice, Estimate, Throughput, calibrate, looks_incompressible};
+pub(crate) use estimate::{estimate, fit};
 #[doc(hidden)]
 pub use seekable::ZstdSeekIndex;
 
 const BZIP3_MAGIC: &[u8; 5] = b"BZ3v1";
-pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 32;
+pub(crate) const BZIP3_MAX_BLOCK_MIB: u32 = 511;
 const BZIP3_DISABLED: &str = "bzip3 is experimental. Rebuild with --features experimental-bzip3";
 
 #[derive(Clone, Copy, Default)]
@@ -43,6 +50,8 @@ pub enum Filter {
     Xz,
     /// Zstandard (`.zst`, `.zstd`, `.tzst`).
     Zstd,
+    /// LZ4 (`.lz4`, `.tlz4`). It takes no level.
+    Lz4,
 }
 
 /// Marks an error reading the compressed input, so that [`Decoded`] can tell
@@ -92,9 +101,43 @@ impl<D: Read> Read for Decoded<D> {
     }
 }
 
+/// A decoder of any filter, which can go to another thread when its input can.
+pub(crate) enum Decoder<R: Read> {
+    None(R),
+    Gzip(flate2::read::MultiGzDecoder<R>),
+    Bzip2(bzip2::read::MultiBzDecoder<R>),
+    #[cfg(feature = "experimental-bzip3")]
+    Bzip3(bzip3::Reader<R>),
+    Xz(xz2::read::XzDecoder<R>),
+    Zstd(zstd::stream::read::Decoder<'static, io::BufReader<R>>),
+    Lz4(lz4::Reader<io::BufReader<R>>),
+}
+
+impl<R: Read> Read for Decoder<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::None(reader) => reader.read(buf),
+            Self::Gzip(reader) => reader.read(buf),
+            Self::Bzip2(reader) => reader.read(buf),
+            #[cfg(feature = "experimental-bzip3")]
+            Self::Bzip3(reader) => reader.read(buf),
+            Self::Xz(reader) => reader.read(buf),
+            Self::Zstd(reader) => reader.read(buf),
+            Self::Lz4(reader) => reader.read(buf),
+        }
+    }
+}
+
 impl Filter {
     /// Compression codecs for raw streams, excluding uncompressed input.
-    pub const STREAMS: [Self; 5] = [Self::Gzip, Self::Bzip2, Self::Bzip3, Self::Xz, Self::Zstd];
+    pub const STREAMS: [Self; 6] = [
+        Self::Gzip,
+        Self::Bzip2,
+        Self::Bzip3,
+        Self::Xz,
+        Self::Zstd,
+        Self::Lz4,
+    ];
 
     /// The filter whose signature `prefix` starts with; [`Filter::None`]
     /// when none matches. Eight bytes are enough.
@@ -113,6 +156,8 @@ impl Filter {
                 && prefix[1..4] == [0x2a, 0x4d, 0x18])
         {
             Self::Zstd
+        } else if prefix.starts_with(&lz4::MAGIC) || prefix.starts_with(&lz4::LEGACY) {
+            Self::Lz4
         } else {
             Self::None
         }
@@ -139,6 +184,7 @@ impl Filter {
             Self::Bzip3 => &[".bz3", ".tbz3"],
             Self::Xz => &[".xz", ".txz"],
             Self::Zstd => &[".zst", ".zstd", ".tzst"],
+            Self::Lz4 => &[".lz4", ".tlz4"],
         }
     }
 
@@ -152,15 +198,15 @@ impl Filter {
         Ok(Box::new(Decoded(self.decoder(Source(reader))?)))
     }
 
-    fn decoder<'a, R: Read + 'a>(self, reader: R) -> Result<Box<dyn Read + 'a>> {
+    pub(crate) fn decoder<R: Read>(self, reader: R) -> Result<Decoder<R>> {
         Ok(match self {
-            Self::None => Box::new(reader),
-            Self::Gzip => Box::new(flate2::read::MultiGzDecoder::new(reader)),
-            Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
+            Self::None => Decoder::None(reader),
+            Self::Gzip => Decoder::Gzip(flate2::read::MultiGzDecoder::new(reader)),
+            Self::Bzip2 => Decoder::Bzip2(bzip2::read::MultiBzDecoder::new(reader)),
             Self::Bzip3 => {
                 #[cfg(feature = "experimental-bzip3")]
                 {
-                    Box::new(bzip3::Reader::new(reader)?)
+                    Decoder::Bzip3(bzip3::Reader::new(reader)?)
                 }
                 #[cfg(not(feature = "experimental-bzip3"))]
                 fail!(ErrorKind::UnsupportedFormat, "{BZIP3_DISABLED}")
@@ -170,13 +216,14 @@ impl Filter {
                     crate::job::DECODER_MEMORY,
                     xz2::stream::CONCATENATED,
                 )?;
-                Box::new(xz2::read::XzDecoder::new_stream(reader, stream))
+                Decoder::Xz(xz2::read::XzDecoder::new_stream(reader, stream))
             }
             Self::Zstd => {
                 let mut decoder = zstd::stream::read::Decoder::new(reader)?;
-                decoder.window_log_max(27)?;
-                Box::new(decoder)
+                decoder.window_log_max(LONG_WINDOW)?;
+                Decoder::Zstd(decoder)
             }
+            Self::Lz4 => Decoder::Lz4(lz4::Reader::new(io::BufReader::new(reader))),
         })
     }
 
@@ -188,6 +235,17 @@ impl Filter {
         payload: impl FnOnce(&mut dyn Write) -> Result<()>,
         finalizing: impl FnOnce(),
     ) -> Result<()> {
+        if self == Self::Zstd {
+            self.check_level(level)?;
+            let level = level.unwrap_or(3);
+            let plan = crate::resources::zstd_plan(level);
+            let mut writer =
+                seekable::Writer::new(output, level as i32, plan.frame_size, plan.threads)?;
+            payload(&mut writer)?;
+            finalizing();
+            writer.finish_stream()?.flush()?;
+            return Ok(());
+        }
         let mut encoder = self.encoder(output, level)?;
         payload(&mut encoder)?;
         finalizing();
@@ -239,6 +297,18 @@ impl Filter {
             return Ok(None);
         }
         self.check_level(level)?;
+        let frames = crate::resources::get().frames;
+        if matches!(frames, Frames::Whole | Frames::Long) {
+            let mut encoder = if frames == Frames::Long {
+                Encoder(Encoding::Zstd(long(output, level.unwrap_or(3))?))
+            } else {
+                self.encoder(output, level)?
+            };
+            payload(&mut encoder)?;
+            finalizing();
+            encoder.finish()?.flush()?;
+            return Ok(None);
+        }
         let level = level.unwrap_or(3);
         let plan = plan.unwrap_or_else(|| crate::resources::zstd_plan(level));
         let mut writer =
@@ -257,7 +327,7 @@ impl Filter {
         overrides: ArchiveCompression,
         payload: impl FnOnce(&mut dyn Write) -> Result<()>,
         finalizing: impl FnOnce(),
-    ) -> Result<()> {
+    ) -> Result<Option<ZstdSeekIndex>> {
         if let Some(bytes) = overrides.dictionary_bytes {
             let mut options = xz2::stream::LzmaOptions::new_preset(level.unwrap_or(6))?;
             options.dict_size(bytes);
@@ -269,7 +339,14 @@ impl Filter {
             payload(&mut writer)?;
             finalizing();
             writer.finish()?.flush()?;
-            return Ok(());
+            return Ok(None);
+        }
+        if self != Self::Zstd {
+            let mut encoder = self.encoder_on(output, level, overrides.threads)?;
+            payload(&mut encoder)?;
+            finalizing();
+            encoder.finish()?.flush()?;
+            return Ok(None);
         }
         let plan = overrides.threads.map(|threads| {
             let machine = crate::resources::detect();
@@ -282,8 +359,7 @@ impl Filter {
                 machine,
             )
         });
-        self.encode_archive_with_plan(output, level, plan, payload, finalizing)?;
-        Ok(())
+        self.encode_archive_with_plan(output, level, plan, payload, finalizing)
     }
 
     /// Whether `level` is valid for this codec ([`Filter::levels`]). Does
@@ -312,67 +388,92 @@ impl Filter {
 
     #[doc(hidden)]
     pub fn encoder<W: Write>(self, output: W, level: Option<u32>) -> Result<Encoder<W>> {
+        self.encoder_on(output, level, None)
+    }
+
+    /// An encoder on at most `threads`.
+    fn encoder_on<W: Write>(
+        self,
+        output: W,
+        level: Option<u32>,
+        threads: Option<usize>,
+    ) -> Result<Encoder<W>> {
         self.check_level(level)?;
-        Ok(match self {
-            Self::None => Encoder::Plain(output),
-            Self::Gzip => Encoder::Gzip(flate2::write::GzEncoder::new(
-                output,
-                flate2::Compression::new(level.unwrap_or(6)),
-            )),
-            Self::Bzip2 => Encoder::Bzip2(bzip2::write::BzEncoder::new(
-                output,
-                bzip2::Compression::new(level.unwrap_or(6)),
-            )),
+        Ok(Encoder(match self {
+            Self::None => Encoding::Plain(io::BufWriter::with_capacity(PLAIN_BUFFER, output)),
+            Self::Gzip => {
+                Encoding::Blocks(blocks::Writer::gzip(output, level.unwrap_or(6)).at_most(threads))
+            }
+            Self::Lz4 => Encoding::Blocks(blocks::Writer::lz4(output).at_most(threads)),
+            // bzip2 takes level 0 as 1.
+            Self::Bzip2 => Encoding::Blocks(
+                blocks::Writer::bzip2(output, level.unwrap_or(6).max(1)).at_most(threads),
+            ),
             Self::Bzip3 => {
                 #[cfg(feature = "experimental-bzip3")]
                 {
-                    Encoder::Bzip3(bzip3::Writer::new(output, level.unwrap_or(16))?)
+                    let block = level.unwrap_or(16);
+                    bzip3::check_memory((block as usize) << 20)?;
+                    Encoding::Blocks(blocks::Writer::bzip3(output, block).at_most(threads))
                 }
                 #[cfg(not(feature = "experimental-bzip3"))]
                 fail!(ErrorKind::UnsupportedFormat, "{BZIP3_DISABLED}")
             }
-            Self::Xz => Encoder::Xz(xz2::write::XzEncoder::new(output, level.unwrap_or(6))),
-            Self::Zstd => Encoder::Zstd(zstd::stream::write::Encoder::new(
-                output,
-                level.unwrap_or(3) as i32,
-            )?),
-        })
+            Self::Xz => {
+                Encoding::Blocks(blocks::Writer::xz(output, level.unwrap_or(6)).at_most(threads))
+            }
+            Self::Zstd => {
+                let mut encoder =
+                    zstd::stream::write::Encoder::new(output, level.unwrap_or(3) as i32)?;
+                encoder.include_checksum(true)?;
+                Encoding::Zstd(encoder)
+            }
+        }))
     }
 }
 
+/// The window that zstd's own program and other readers accept without an option, as a power of 2.
+const LONG_WINDOW: u32 = 27;
+
+/// One stream with a window of 128 MiB. The result doesn't depend on the number of threads.
+fn long<W: Write>(output: W, level: u32) -> Result<zstd::stream::write::Encoder<'static, W>> {
+    let mut encoder = zstd::stream::write::Encoder::new(output, level as i32)?;
+    encoder.include_checksum(true)?;
+    encoder.window_log(LONG_WINDOW)?;
+    encoder.long_distance_matching(true)?;
+    // Each thread has a part of the input, what is before it, and its tables.
+    let threads = crate::resources::threads_for(4 << LONG_WINDOW, 4 << LONG_WINDOW);
+    encoder.multithread(threads as u32)?;
+    Ok(encoder)
+}
+
+const PLAIN_BUFFER: usize = 128 << 10;
+
+/// Compresses what is written to it.
 #[doc(hidden)]
-pub enum Encoder<W: Write> {
-    Plain(W),
-    Gzip(flate2::write::GzEncoder<W>),
-    Bzip2(bzip2::write::BzEncoder<W>),
-    #[cfg(feature = "experimental-bzip3")]
-    Bzip3(bzip3::Writer<W>),
-    Xz(xz2::write::XzEncoder<W>),
+pub struct Encoder<W: Write>(Encoding<W>);
+
+enum Encoding<W: Write> {
+    /// Buffered, because the members of a tar are written in small pieces.
+    Plain(io::BufWriter<W>),
+    Blocks(blocks::Writer<W>),
     Zstd(zstd::stream::write::Encoder<'static, W>),
 }
 
 impl<W: Write> Encoder<W> {
     pub fn finish(self) -> io::Result<W> {
-        match self {
-            Self::Plain(w) => Ok(w),
-            Self::Gzip(w) => w.finish(),
-            Self::Bzip2(w) => w.finish(),
-            #[cfg(feature = "experimental-bzip3")]
-            Self::Bzip3(w) => w.finish(),
-            Self::Xz(w) => w.finish(),
-            Self::Zstd(w) => w.finish(),
+        match self.0 {
+            Encoding::Plain(w) => w.into_inner().map_err(io::IntoInnerError::into_error),
+            Encoding::Blocks(w) => w.finish(),
+            Encoding::Zstd(w) => w.finish(),
         }
     }
 
     fn writer(&mut self) -> &mut dyn Write {
-        match self {
-            Self::Plain(w) => w,
-            Self::Gzip(w) => w,
-            Self::Bzip2(w) => w,
-            #[cfg(feature = "experimental-bzip3")]
-            Self::Bzip3(w) => w,
-            Self::Xz(w) => w,
-            Self::Zstd(w) => w,
+        match &mut self.0 {
+            Encoding::Plain(w) => w,
+            Encoding::Blocks(w) => w,
+            Encoding::Zstd(w) => w,
         }
     }
 }

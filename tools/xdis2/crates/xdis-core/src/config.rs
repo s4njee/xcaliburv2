@@ -88,6 +88,28 @@ pub struct Fleet {
     pub coordinator_scratch: Option<PathBuf>,
     /// Name of an xdis host that collects encode artifacts and runs the mux.
     pub mux_host: Option<String>,
+    /// The folder for copies of the ledger, such as one on another disk.
+    pub backup: Option<PathBuf>,
+    /// The most that all machines together may draw.
+    pub max_watts: Option<u32>,
+}
+
+/// A folder whose new files are queued by `xdis2 watch`: a recipe, or a folder and where its files
+/// are published.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watch {
+    pub recipe: Option<String>,
+    pub folder: Option<String>,
+    pub output: Option<String>,
+    pub name: Option<String>,
+    pub profile: Option<String>,
+    #[serde(default = "default_queue")]
+    pub queue: String,
+}
+
+fn default_queue() -> String {
+    "default".into()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -98,6 +120,7 @@ pub struct Config {
     pub profiles: BTreeMap<String, toml::Table>,
     pub tools: Tools,
     pub sensors: Vec<Sensor>,
+    pub watch: Vec<Watch>,
 }
 
 /// A command that reports one sensor reading on a named worker.
@@ -121,6 +144,8 @@ struct ConfigFile {
     tools: Tools,
     #[serde(default)]
     sensor: Vec<Sensor>,
+    #[serde(default)]
+    watch: Vec<Watch>,
 }
 
 /// The keys a profile, or a recipe's settings, may have.
@@ -167,12 +192,31 @@ impl Config {
                 ));
             }
         }
+        for (n, watch) in file.watch.iter().enumerate() {
+            let whole = match (&watch.recipe, &watch.folder) {
+                (Some(_), None) => watch.output.is_none(),
+                (None, Some(_)) => watch.output.is_some(),
+                _ => false,
+            };
+            if !whole {
+                let text = format!("watch {}: give a recipe, or a folder and an output", n + 1);
+                return Err(invalid(origin, text));
+            }
+            check_name("queue", &watch.queue).map_err(|m| invalid(origin, m))?;
+            if let Some(p) = &watch.profile
+                && !file.profile.contains_key(p)
+            {
+                let text = format!("watch {}: no profile named {p}", n + 1);
+                return Err(invalid(origin, text));
+            }
+        }
         Ok(Config {
             fleet: file.fleet,
             queues: file.queue,
             profiles: file.profile,
             tools: file.tools,
             sensors: file.sensor,
+            watch: file.watch,
         })
     }
 
@@ -281,6 +325,8 @@ pub struct Recipe {
     /// The recipe's own `video`, `audio`, `subtitles` and `output_name`.
     pub overrides: toml::Table,
     pub output_names: BTreeMap<String, String>,
+    /// Names in the place of the files' own, for `output_name` (G22.4).
+    pub names: BTreeMap<String, String>,
     pub tools: Tools,
     /// Notes for the user about legacy keys that were read and ignored.
     pub notes: Vec<String>,
@@ -350,6 +396,12 @@ impl Recipe {
                 .try_into()
                 .map_err(|e: toml::de::Error| invalid(origin, format!("output_names: {e}")))?,
         };
+        let names: BTreeMap<String, String> = match table.remove("names") {
+            None => BTreeMap::new(),
+            Some(v) => v
+                .try_into()
+                .map_err(|e: toml::de::Error| invalid(origin, format!("names: {e}")))?,
+        };
         let tools: Tools = match table.remove("tools") {
             None => Tools::default(),
             Some(v) => {
@@ -385,6 +437,10 @@ impl Recipe {
             crate::naming::check_output_name(target)
                 .map_err(|m| invalid(origin, format!("output_names[{source:?}]: {m}")))?;
         }
+        for (source, name) in &names {
+            crate::naming::check_output_name(&format!("{name}.mkv"))
+                .map_err(|m| invalid(origin, format!("names[{source:?}]: {m}")))?;
+        }
         Ok(Recipe {
             name,
             input,
@@ -392,6 +448,7 @@ impl Recipe {
             profile,
             overrides,
             output_names,
+            names,
             tools,
             notes,
         })
@@ -421,9 +478,9 @@ mod tests {
 [queue.docs]
 weight = 3
 open = 2
-profile = "ken-burns"
+profile = "documentary"
 
-[profile.ken-burns]
+[profile.documentary]
 video = { deinterlace = "qtgmc", crf = 23 }
 audio = { mode = "opus", tracks = [0] }
 subtitles = { mode = "tesseract" }
@@ -434,7 +491,7 @@ output_name = "{title}.S{season:02}E{episode:02}.{episode_name}.{height}p.BluRay
     fn a_recipe_overrides_its_profile_field_by_field() {
         let config = Config::parse(CONFIG, "xdis.toml").unwrap();
         let recipe = Recipe::parse(
-            "name = \"X\"\ninput = [\"in\"]\noutput = \"out\"\nprofile = \"ken-burns\"\nvideo = { crf = 20 }\n",
+            "name = \"X\"\ninput = [\"in\"]\noutput = \"out\"\nprofile = \"documentary\"\nvideo = { crf = 20 }\n",
             "x.toml",
             Path::new("/r"),
         )

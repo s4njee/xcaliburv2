@@ -12,7 +12,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+#[cfg(windows)]
+use crate::windows_state;
+#[cfg(unix)]
+use toml_edit::DocumentMut;
+use toml_edit::{ArrayOfTables, Item, Table, value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSearch {
@@ -29,12 +33,33 @@ pub struct SavedSearches {
 
 impl SavedSearches {
     /// Read `file`; missing or unreadable entries are skipped, a missing file is an empty list.
+    #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {
         let list = std::fs::read_to_string(&file)
             .ok()
             .and_then(|text| text.parse::<DocumentMut>().ok())
             .map(|doc| parse(&doc))
             .unwrap_or_default();
+        Self { file, list }
+    }
+
+    #[cfg(windows)]
+    pub fn open_in(data_dir: &Path) -> io::Result<Self> {
+        let file = data_dir.join("searches.windows-v1.toml");
+        let list = read_windows(&file)?;
+        Ok(Self { file, list })
+    }
+
+    #[cfg(windows)]
+    pub fn open_default() -> io::Result<Self> {
+        Self::open_in(&crate::dirs::windows::roaming_app_dir()?)
+    }
+
+    /// Read `file`, which is [`default_file`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    #[cfg(windows)]
+    pub fn load(file: PathBuf) -> Self {
+        let list = read_windows(&file).unwrap_or_default();
         Self { file, list }
     }
 
@@ -55,6 +80,7 @@ impl SavedSearches {
     }
 
     /// Write the file atomically (a temporary next to it, then rename).
+    #[cfg(unix)]
     pub fn save(&self) -> io::Result<()> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -62,6 +88,25 @@ impl SavedSearches {
         let tmp = self.file.with_extension("toml.tmp");
         std::fs::write(&tmp, render(&self.list))?;
         std::fs::rename(&tmp, &self.file)
+    }
+
+    #[cfg(windows)]
+    pub fn save(&self) -> io::Result<()> {
+        read_windows(&self.file)?;
+        let mut doc = windows_state::new_toml();
+        let mut tables = ArrayOfTables::new();
+        for search in &self.list {
+            if search.name.trim().is_empty() {
+                return Err(windows_state::invalid("Empty saved search name"));
+            }
+            let mut table = Table::new();
+            table.insert("name", value(search.name.as_str()));
+            table.insert("folder", value(windows_state::encode_path(&search.folder)?));
+            table.insert("query", value(search.query.as_str()));
+            tables.push(table);
+        }
+        doc.insert("search", Item::ArrayOfTables(tables));
+        windows_state::replace(&self.file, &doc.to_string())
     }
 
     pub fn file(&self) -> &Path {
@@ -93,9 +138,16 @@ pub fn search_for(folder: &Path) -> Vec<(&'static str, SavedSearch)> {
 
 /// The default file: `$XDG_DATA_HOME/xxplorer/searches.toml`.
 pub fn default_file() -> PathBuf {
-    crate::paths::data_home().join("xxplorer/searches.toml")
+    crate::paths::data_home()
+        .join("xxplorer")
+        .join(if cfg!(windows) {
+            "searches.windows-v1.toml"
+        } else {
+            "searches.toml"
+        })
 }
 
+#[cfg(unix)]
 fn parse(doc: &DocumentMut) -> Vec<SavedSearch> {
     let Some(tables) = doc.get("search").and_then(Item::as_array_of_tables) else {
         return Vec::new();
@@ -114,6 +166,7 @@ fn parse(doc: &DocumentMut) -> Vec<SavedSearch> {
         .collect()
 }
 
+#[cfg(unix)]
 fn render(list: &[SavedSearch]) -> String {
     let mut doc = DocumentMut::new();
     let mut tables = ArrayOfTables::new();
@@ -128,7 +181,35 @@ fn render(list: &[SavedSearch]) -> String {
     doc.to_string()
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn read_windows(path: &Path) -> io::Result<Vec<SavedSearch>> {
+    let Some(doc) = windows_state::read_toml(path)? else {
+        return Ok(Vec::new());
+    };
+    let Some(searches) = doc.get("search") else {
+        return Ok(Vec::new());
+    };
+    let bad_entry = || windows_state::invalid("Invalid Windows saved search");
+    searches
+        .as_array_of_tables()
+        .ok_or_else(bad_entry)?
+        .iter()
+        .map(|entry| {
+            let text = |key: &str| entry.get(key).and_then(Item::as_str).ok_or_else(bad_entry);
+            let name = text("name")?;
+            if name.trim().is_empty() {
+                return Err(bad_entry());
+            }
+            Ok(SavedSearch {
+                name: name.to_owned(),
+                folder: windows_state::decode_path(text("folder")?)?,
+                query: text("query")?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

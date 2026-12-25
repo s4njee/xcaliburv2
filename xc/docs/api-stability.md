@@ -1,7 +1,8 @@
 # xc-core API stability
 
 This policy says what an application that embeds `xc-core` can rely on
-across releases. It completes [ADR 0005](adr/0005-versioning.md).
+across releases. It completes [ADR 0005](adr/0005-versioning.md). [ADR 0008](adr/0008-streaming-layer.md)
+says what the `stream` modules are for.
 
 ## The supported API
 
@@ -16,11 +17,24 @@ supported:
 | `browse` | `ArchiveIndex`, `EntryInfo` and the other browsing types |
 | `worker` | `Worker`, `Limits`, `serve` and the worker protocol types |
 | `progress` | `Event`, `Progress`, `Observer`, `channel`, `Meter` |
-| `cancel` | `CancelToken`, `scope`, `check`, `Cancelled` |
+| `cancel` | `CancelToken`, also to pause, `scope`, `check`, `Cancelled` |
+| `resources::{Resources, Frames, scope}` | Threads and memory for the work of one thread |
 | `diagnostics` | `Warning` and `scope` |
+| `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
+| `envelope::{PluginScope, PluginPrompts, PluginKey}` | Letting keys use age plugins, and how those ask a person |
+| `stream::frame` | Compressing in independent frames, and reading from the middle |
+| `restore` | Putting members back one at a time |
+| `stream::meta` | Everything a tar can say about a member, read from a file or an archive |
+| `stream::tar` | Writing a tar member by member, and reading single members |
+| `stream::part` | An archive in parts, and files that are larger than a part |
+| `stream::verify` | Checking a part, and naming what is damaged |
+| `stream::walk` | Finding files, with patterns for what to leave out |
+| `stream::tap` | Hashing what is read or written |
+| `messages` | Message IDs and English texts, for translation |
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
 | `archive::Format` | Formats, with `from_path`, `detect`, `support` and `check_create` |
 | `codec::Filter` | Compression filters, with `detect`, `from_suffix`, `levels`, `reader` and the checks |
+| `codec::{calibrate, looks_incompressible}` | Speed and ratio of codecs on a sample, and whether data is worth compressing |
 
 The crate root re-exports `Error`, `ErrorKind`, `ErrorReport` and `Result`,
 and `check_interrupt`.
@@ -62,8 +76,8 @@ store requests and results and read them back with a later engine.
 - The engine's readers ignore fields they do not know, but refuse a
   variant they do not know. Write your own readers the same way, and keep a
   fallback for an unknown event or error kind.
-- `ErrorKind::code()` strings are stable. A code is never reused for a
-  different meaning.
+- `ErrorKind::code()` strings and [message IDs](messages.md) are stable. One is
+  never reused for a different meaning.
 - The worker protocol has a version number ([worker](worker.md)), raised
   whenever a change would make an older client or worker misread a message.
   A client refuses a worker that speaks another version: the job fails with

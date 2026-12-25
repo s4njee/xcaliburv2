@@ -105,7 +105,7 @@ pub(super) struct RichState {
     /// Show the file's text instead (Tree, Table, Explained); kept between items.
     pub source: bool,
     /// Images replaced since the last frame, released from the GPU on the next one.
-    retired: Vec<Arc<RenderImage>>,
+    pub(super) retired: Vec<Arc<RenderImage>>,
 }
 
 impl RichState {
@@ -208,11 +208,10 @@ pub(super) fn load(item: &Item) -> (Option<Special>, Vec<(&'static str, String)>
     if !item.regular {
         return (None, Vec::new());
     }
-    use std::os::unix::ffi::OsStrExt;
     let name = item
         .path
         .file_name()
-        .map(|n| n.as_bytes())
+        .map(|n| n.as_encoded_bytes())
         .unwrap_or_default();
     let mut details = Vec::new();
     let read_text = || -> Result<String, String> {
@@ -581,7 +580,7 @@ impl Shell {
         };
         match &*special {
             Special::Model { mesh, .. } => {
-                let (w, h) = super::preview::quick_look_body(window);
+                let (w, h) = super::preview::quick_look_body(self.preview.looking.full, window);
                 let scale = crate::scale::of(1.) * window.scale_factor();
                 let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
                 let (yaw, pitch) = self.preview.rich.orbit();

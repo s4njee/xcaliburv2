@@ -48,7 +48,8 @@ fn eject(dest: &Path) -> Result<(), String> {
     }
     let point = mount_point(dest).map_err(|error| crate::errors::describe(&error))?;
     // Neither works from inside the disk.
-    let tools: &[&[&str]] = if cfg!(target_os = "macos") { &[&["/usr/sbin/diskutil", "eject"]] } else { &[&["gio", "mount", "-e"], &["umount"]] };
+    let tools: &[&[&str]] =
+        if cfg!(target_os = "macos") { &[&["/usr/sbin/diskutil", "eject"]] } else { &[&["gio", "mount", "-e"], &["umount"]] };
     let mut why = String::new();
     for tool in tools {
         let output = Command::new(tool[0]).args(&tool[1..]).arg(&point).current_dir("/").stdin(Stdio::null()).output();

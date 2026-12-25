@@ -17,8 +17,19 @@ case ${1:-debian} in
         trap 'exit 1' HUP INT TERM
         image="xxbackup-doomsday:$distro"
         docker build -t "$image" -f "$root/tests/doomsday/Dockerfile.$distro" "$root/tests/doomsday"
-        for mode in plain zstd age auto-age; do
-            sh "$0" prepare "$work/$mode" "$mode"
+        # What this source writes now, then the frozen repositories (FMT-7).
+        for mode in plain zstd age auto-age "$root"/tests/golden/*/*.tar; do
+            case $mode in
+                *.tar)
+                    frozen=$mode
+                    mode=frozen-$(basename "$(dirname "$frozen")")-$(basename "$frozen" .tar)
+                    mkdir "$work/$mode"
+                    tar -xf "$frozen" -C "$work/$mode"
+                    if [ -f "${frozen%.tar}.html" ]; then
+                        cp "${frozen%.tar}.html" "$work/$mode.identity"
+                    fi ;;
+                *) sh "$0" prepare "$work/$mode" "$mode" ;;
+            esac
             if [ -f "$work/$mode.identity" ]; then
                 set -- --mount "type=bind,source=$work/$mode.identity,target=/identity,readonly"
                 identity=/identity

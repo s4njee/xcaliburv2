@@ -9,6 +9,8 @@
 mod drives;
 mod meter;
 mod run;
+pub(crate) mod save;
+pub mod standalone;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +28,8 @@ use mkit::dialog::{Dialog, OpenChanged};
 use mkit::progress::Progress as Bar;
 use mkit::text_field::{InputChanged, TextField};
 use xx_core::format_size;
+use xx_image::signature::Signature;
+use xx_image::sums::Expected;
 use xx_image::targets::{Identity, Snapshot};
 use xx_image::{Image, Kind, Phase, Progress, Table};
 use xx_ops::JobControl;
@@ -56,6 +60,8 @@ pub(crate) struct Start {
 pub(crate) enum FlashEvent {
     Changed,
     ShowInFolder(PathBuf),
+    /// Another tab with this image, for a drive to write meanwhile.
+    OneMore(PathBuf),
 }
 impl EventEmitter<FlashEvent> for FlashView {}
 
@@ -67,10 +73,21 @@ enum Sum {
     Checking {
         done: u64,
     },
-    Matches,
+    /// And who signed the file it is from, if somebody did.
+    Matches(Option<Signature>),
     Differs,
     /// The image couldn't be read.
     Failed(String),
+}
+
+impl Sum {
+    /// Whether writing this image needs a second thought.
+    fn warns(&self) -> bool {
+        matches!(
+            self,
+            Self::Differs | Self::Failed(_) | Self::Matches(Some(Signature::Bad))
+        )
+    }
 }
 
 enum Source {
@@ -118,6 +135,10 @@ pub(crate) struct FlashView {
     writing: Option<Listed>,
     /// Ejecting from the result page: what came of it.
     ejected: Option<Result<(), String>>,
+    /// The page last drawn: whether it asked, and its stage.
+    drawn: (bool, std::mem::Discriminant<Stage>),
+    /// In a window of its own (`xximg`), with no tab to close and no card.
+    standalone: bool,
     /// The disks, in tests.
     fixed: Option<Snapshot>,
     _subs: Vec<Subscription>,
@@ -130,7 +151,11 @@ impl FlashView {
 
     fn with_disks(start: Start, fixed: Option<Snapshot>, cx: &mut Context<Self>) -> Self {
         let prefs = crate::settings::general(cx);
-        let typed = cx.new(|cx| TextField::new(cx).with_label("SHA-256 from the download page"));
+        let typed = cx.new(|cx| {
+            TextField::new(cx)
+                .with_label("SHA-256 from the download page")
+                .with_placeholder("SHA-256, to check the image")
+        });
         let verify = cx.new(|_| Checkbox::new("Verify after writing", prefs.flash_verify));
         let eject = cx.new(|_| Checkbox::new("Eject when done", prefs.flash_eject));
         let subs = vec![
@@ -159,6 +184,8 @@ impl FlashView {
             stage: Stage::Pick,
             writing: None,
             ejected: None,
+            drawn: (false, std::mem::discriminant(&Stage::Pick)),
+            standalone: false,
             fixed,
             _subs: subs,
         };
@@ -230,7 +257,8 @@ impl FlashView {
                         if let Some(expected) = expected
                             && crate::settings::general(cx).flash_check_sums
                         {
-                            this.check(expected.sha256, image_name(&expected.file), cx);
+                            let sum = expected.sha256.clone();
+                            this.check(sum, image_name(&expected.file), Some(expected), cx);
                         } else {
                             let typed = this.typed.read(cx).text().to_owned();
                             this.typed_sum(&typed, cx);
@@ -293,7 +321,7 @@ impl FlashView {
     fn typed_sum(&mut self, text: &str, cx: &mut Context<Self>) {
         match xx_image::sums::clean_typed(text) {
             Some(sum) if self.image().is_some() => {
-                self.check(sum, "the one you pasted".into(), cx);
+                self.check(sum, "the one you pasted".into(), None, cx);
             }
             _ => {
                 // Cleared or unfinished: a pasted sum no longer counts.
@@ -311,8 +339,15 @@ impl FlashView {
         }
     }
 
-    /// Compare the image's SHA-256 with `sha256`, in the background.
-    fn check(&mut self, sha256: String, from: String, cx: &mut Context<Self>) {
+    /// Compare the image's SHA-256 with `sha256`, in the background, and see who signed the
+    /// `sums` it is from.
+    fn check(
+        &mut self,
+        sha256: String,
+        from: String,
+        sums: Option<Expected>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.image().map(|i| i.path.clone()) else {
             return;
         };
@@ -331,10 +366,18 @@ impl FlashView {
         self.changed(cx);
         let (tx, rx) = async_channel::unbounded();
         let read = cx.background_spawn({
-            let stop = stop.clone();
+            let (stop, sha256) = (stop.clone(), sha256.clone());
             async move {
-                xx_image::sums::sha256_file(&path, &stop, &|done| {
+                let found = xx_image::sums::sha256_file(&path, &stop, &|done| {
                     let _ = tx.try_send(done);
+                });
+                Ok::<_, std::io::Error>(match found? {
+                    Some(sum) if sum == sha256 => Sum::Matches(sums.and_then(|sums| {
+                        xx_image::signature::Checker::new(&xx_desktop::xdg::home())?
+                            .check(&sums, path.file_name()?.to_str()?)
+                    })),
+                    Some(_) => Sum::Differs,
+                    None => Sum::None,
                 })
             }
         });
@@ -353,12 +396,7 @@ impl FlashView {
                 if !Arc::ptr_eq(&this.summing, &stop) || stop.load(Ordering::Relaxed) {
                     return;
                 }
-                this.sum = match result {
-                    Ok(Some(sum)) if sum == sha256 => Sum::Matches,
-                    Ok(Some(_)) => Sum::Differs,
-                    Ok(None) => Sum::None,
-                    Err(e) => Sum::Failed(e.to_string()),
-                };
+                this.sum = result.unwrap_or_else(|e| Sum::Failed(e.to_string()));
                 this.changed(cx);
                 this.ask_if_due(cx);
             });
@@ -514,7 +552,7 @@ impl FlashView {
             format_size(drive.target.block.size),
             image_name(&image.path)
         );
-        let damaged = matches!(self.sum, Sum::Differs | Sum::Failed(_));
+        let damaged = self.sum.warns();
         let sized = image.size.is_some();
         let (parts, mounted) = (drive.parts.clone(), drive.target.mounted());
         let this = cx.weak_entity();
@@ -689,6 +727,30 @@ impl FlashView {
             });
         })
         .detach();
+    }
+
+    /// A question or a page takes the buttons of the last one with it, and with them the keys:
+    /// give those to what is there now, unless they are somewhere else in the window.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = (self.confirm.is_some(), std::mem::discriminant(&self.stage));
+        if std::mem::replace(&mut self.drawn, now) == now {
+            return;
+        }
+        // Still as in the last frame.
+        let ours = (window.focused(cx)).is_none_or(|focus| self.focus.contains(&focus, window));
+        if !ours {
+            return;
+        }
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let Ok(focus) = this.read_with(cx, |this, cx| match &this.confirm {
+                Some((dialog, _)) => dialog.read(cx).focus_handle(cx),
+                None => this.focus.clone(),
+            }) else {
+                return;
+            };
+            window.focus(&focus, cx);
+        });
     }
 
     // --- outside ---------------------------------------------------------------------------
@@ -871,11 +933,13 @@ impl FlashView {
             )),
             Kind::PlainIso => chips.child(
                 div()
+                    .min_w_0()
                     .text_color(p.warning)
                     .child("This ISO isn't made for USB sticks. It may not boot."),
             ),
             Kind::Unknown | Kind::Windows => chips.child(
                 div()
+                    .min_w_0()
                     .text_color(p.warning)
                     .child("This doesn't look like a disk image. It may not boot."),
             ),
@@ -894,7 +958,18 @@ impl FlashView {
                     *done as f64 / image.file_size.max(1) as f64 * 100.
                 ),
             ),
-            Sum::Matches => (p.success, format!("Matches {from}")),
+            Sum::Matches(None) => (p.success, format!("Matches {from}")),
+            Sum::Matches(Some(Signature::Good { by })) => {
+                (p.success, format!("Matches {from}, signed by {by}"))
+            }
+            Sum::Matches(Some(Signature::Unknown { key })) => (
+                p.success,
+                format!("Matches {from}. It is signed with a key you don't have ({key})."),
+            ),
+            Sum::Matches(Some(Signature::Bad)) => (
+                p.danger,
+                format!("The signature of {from} is wrong: the image may not be the real one."),
+            ),
             Sum::Differs => (
                 p.danger,
                 format!("Doesn't match {from}: the download is damaged."),
@@ -1018,7 +1093,7 @@ impl FlashView {
             ),
             Err(why) => why.clone(),
         };
-        let blocked = matches!(self.sum, Sum::Differs | Sum::Failed(_));
+        let blocked = self.sum.warns();
         step("3 · Flash", "flash-flash", 240., p)
             .child(what)
             .child(self.verify.clone())
@@ -1116,18 +1191,40 @@ impl FlashView {
                 d.child(bar("Verify", check.0, check.1))
             })
             .child(small(
-                "Don't unplug the drive. You can close this tab: the write goes on, and its card \
-                 at the bottom of the window brings you back.",
+                if self.standalone {
+                    "Don't unplug the drive or close this window until it is done."
+                } else {
+                    "Don't unplug the drive. You can close this tab: the write goes on, and its \
+                     card at the bottom of the window brings you back."
+                },
                 p,
             ))
             .child(
-                div().flex().child(
-                    Button::new("Cancel")
-                        .id(2)
-                        .variant(Variant::Outline)
-                        .disabled(stopping)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                ),
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("Cancel")
+                            .id(2)
+                            .variant(Variant::Outline)
+                            .disabled(stopping)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                    // Each drive has its own question, job and result (IMG-I5).
+                    .when(!self.standalone, |d| {
+                        d.child(
+                            div().debug_selector(|| "flash-one-more".into()).child(
+                                Button::new("Flash another drive")
+                                    .id(6)
+                                    .variant(Variant::Ghost)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(image) = this.path() {
+                                            cx.emit(FlashEvent::OneMore(image.to_path_buf()));
+                                        }
+                                    })),
+                            ),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1390,7 +1487,7 @@ fn confirm_body(
             d.child("It is mounted. It will be unmounted first.")
         })
         .when(damaged, |d| {
-            d.child("The image didn't pass its checksum. What is written may not work.")
+            d.child("The image didn't pass its check. What is written may not work, or not be what it says.")
         })
         .when(!sized, |d| {
             d.child(
@@ -1443,7 +1540,8 @@ impl Drop for FlashView {
 }
 
 impl Render for FlashView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_focus(window, cx);
         let p = palette(cx);
         let body = match &self.stage {
             Stage::Pick => self.render_pick(p, cx),
@@ -1519,7 +1617,7 @@ mod tests {
     }
 
     /// The internal disk, a stick with a volume called Photos, and one of 1 MB.
-    fn disks() -> Snapshot {
+    pub(super) fn disks() -> Snapshot {
         let mut system = block("disk0", "Internal", 500 * GB);
         system.mount_points = vec!["/".into()];
         let mut photos = block("disk4s1", "Ultra", 28 * GB);
@@ -1541,7 +1639,7 @@ mod tests {
         }
     }
 
-    fn image(folder: &Path) -> PathBuf {
+    pub(super) fn image(folder: &Path) -> PathBuf {
         let path = folder.join("test.img");
         std::fs::write(&path, vec![7u8; 2_000_000]).unwrap();
         path
@@ -1606,6 +1704,12 @@ mod tests {
             button.origin + gpui::point(gpui::px(12.), gpui::px(12.)),
             gpui::Modifiers::default(),
         );
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let dialog = view.read(cx).confirm.as_ref().unwrap().0.clone();
+            let focus = dialog.read(cx).focus_handle(cx);
+            assert!(focus.is_focused(window), "the keys go to the question");
+        });
         view.update(cx, |view, cx| {
             assert!(view.confirm.is_some());
             assert_eq!(view.state().0, "confirm");
@@ -1619,6 +1723,11 @@ mod tests {
             assert!(view.confirm.is_none() && view.drive.is_none());
             view.start(cx);
             assert!(matches!(view.stage, Stage::Pick));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).confirm.is_none());
+            assert!(view.read(cx).focus.is_focused(window), "and come back");
         });
     }
 
@@ -1642,6 +1751,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_drive_can_be_written_meanwhile(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = image(folder.path());
+        let start = Start {
+            image: Some(path.clone()),
+            drive: None,
+        };
+        let (view, cx) = open(start, cx);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let FlashEvent::OneMore(image) = event {
+                    heard.borrow_mut().push(image.clone());
+                }
+            })
+            .detach()
+        });
+        view.update(cx, |view, cx| {
+            view.stage = Stage::Working {
+                control: JobControl::default(),
+                progress: Progress {
+                    phase: Phase::Writing,
+                    done: 0,
+                    total: None,
+                },
+                meter: Meter::default(),
+                wrote: None,
+            };
+            view.changed(cx);
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("flash-one-more").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        assert_eq!(*asked.borrow(), [path]);
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.stage, Stage::Working { .. }))
+        });
+    }
+
+    #[gpui::test]
     fn the_image_is_checked_against_the_sums_beside_it(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let path = image(folder.path());
@@ -1656,7 +1806,7 @@ mod tests {
         };
         let (view, cx) = open(start, cx);
         view.update(cx, |view, cx| {
-            assert_eq!(view.sum, Sum::Matches);
+            assert_eq!(view.sum, Sum::Matches(None));
             assert!(view.confirm.is_some(), "asked once the sum was known");
             std::fs::write(&sums, format!("{}  test.img\n", "0".repeat(64))).unwrap();
             view.choose(path, cx);
@@ -1669,7 +1819,7 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |view, cx| {
-            assert_eq!(view.sum, Sum::Matches);
+            assert_eq!(view.sum, Sum::Matches(None));
             view.typed_sum("", cx);
             assert_eq!(view.sum, Sum::None);
         });

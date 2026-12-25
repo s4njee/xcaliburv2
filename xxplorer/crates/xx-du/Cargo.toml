@@ -1,7 +1,7 @@
 [package]
 name = "xx-du"
 description = "Disk usage for xxplorer: parallel scanner, node arena, treemap maths, ncdu JSON (headless)"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -9,12 +9,22 @@ publish = false
 [dependencies]
 zstd.workspace = true
 xx-core.workspace = true
-rustix = { workspace = true, features = ["fs"] }
 glob.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+xx-ops.workspace = true
+xx-winapi.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
+
+[target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [[bench]]

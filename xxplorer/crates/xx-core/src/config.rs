@@ -33,6 +33,7 @@
 //! [privacy]
 //! record_recent = true # count the folders visited, and on a Mac tell the system which files were
 //!                    # opened here (S36)
+//! recent_by_activity = false # Plasma: recent items without those of other activities (B25)
 //!
 //! [search]
 //! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
@@ -41,6 +42,7 @@
 //! # Where a search starts from (S35); its own menu changes these for the pane.
 //! scope = "here"     # here (the folder) or everywhere (This Mac; the home folder on Linux)
 //! content = false    # look for typed words inside files too, not only in names
+//! archives = false   # look at the names inside archives too, in folder searches
 //! hidden = "follow-view" # follow-view (as the folder shows them), include or exclude
 //! exclude = []       # names to pass over, with what is in such folders: ["node_modules"]
 //!
@@ -55,12 +57,15 @@
 //! default_list_icon_size = 16  # the list and column views' icons, 16 to 96 px
 //! default_columns = ["modified", "size", "kind"] # the list view's columns after Name
 //! icon_label_lines = 1         # lines an icon's name may wrap to, 1 to 4 (S18)
+//! icon_spacing = "normal"      # between the icon view's icons: normal, close or wide (MAC-A14)
+//! expandable_folders = false   # arrows that open folders in place in the list view (S17)
 //! match_contents = false       # folders with no view of their own that are mostly pictures,
 //!                              # music or videos open in that type's view (V21)
 //!
 //! [general]                    # settings backlog S10
 //! startup = "session"          # session (reopen the last windows), home, or a folder's path
 //! startup_split = false        # begin new windows in split view
+//! menu_bar_item = false        # on a Mac: jobs, free space and recent folders in the menu bar (MAC-H10)
 //! new_window_size = "last"     # last (that of the window used last) or default (S13)
 //! title_full_path = false      # the window's title is the folder's whole path (S11)
 //! location_editable = false    # the location bar is always a field, not breadcrumbs (S11)
@@ -116,7 +121,7 @@
 //!
 //! [archives]                   # plan-extract.md §9
 //! open = "browse"              # browse (the archive browser) or app (the default application)
-//! extract_here = "smart"       # smart (one top item lands as is) or folder (always a folder)
+//! extract_here = "smart"       # smart (one top item lands as is), folder (always a folder) or flat (never)
 //! console = "verbose"          # verbose (a line per member) or summary
 //! close_when_done = false      # the Extract dialog's checkbox, remembered
 //! trash_archive_after = false  # Extract Here then moves the archive to the Trash
@@ -151,6 +156,7 @@ use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, Table};
 
+pub use crate::disk_usage_prefs::{DiskUsagePrefs, DuColours, DuHidden, DuSize};
 use crate::hidden::{HiddenFolders, HiddenPrefs, Remember};
 
 /// The colour theme (B27), Blackbird unless one is picked.
@@ -456,6 +462,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("general", "startup"),
             ("general", "startup_split"),
+            ("general", "menu_bar_item"),
             ("general", "external_open"),
             ("general", "tab_bar"),
             ("general", "terminal_app"),
@@ -463,6 +470,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("general", "split_close"),
             ("toolbar", "buttons"),
             ("privacy", "record_recent"),
+            ("privacy", "recent_by_activity"),
             ("general", "new_window_size"),
             ("general", "title_full_path"),
             ("general", "location_editable"),
@@ -494,6 +502,8 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("view", "default_list_icon_size"),
             ("view", "default_columns"),
             ("view", "icon_label_lines"),
+            ("view", "icon_spacing"),
+            ("view", "expandable_folders"),
             ("view", "match_contents"),
             ("files", "natural_sort"),
             ("files", "case_sensitive"),
@@ -538,6 +548,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
             ("search", "index"),
             ("search", "scope"),
             ("search", "content"),
+            ("search", "archives"),
             ("search", "hidden"),
             ("search", "exclude"),
             ("confirm", "run_executables"),
@@ -548,6 +559,7 @@ pub const SECTION_KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("previews", "enabled"),
             ("previews", "folders"),
+            ("previews", "kind_badge"),
             ("previews", "local_limit_mb"),
             ("previews", "remote"),
             ("previews", "remote_limit_mb"),
@@ -705,28 +717,6 @@ impl Default for Config {
     }
 }
 
-/// A two-way choice stored as a token (`"browse"`, `"app"`…).
-macro_rules! token_enum {
-    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $variant:ident = $token:literal),+ $(,)? }) => {
-        $(#[$m])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-        pub enum $name {
-            #[default]
-            $($(#[$vm])* $variant),+
-        }
-        impl $name {
-            pub const ALL: &[$name] = &[$($name::$variant),+];
-            pub fn token(self) -> &'static str {
-                match self { $($name::$variant => $token),+ }
-            }
-            pub fn from_token(token: &str) -> Option<$name> {
-                match token { $($token => Some($name::$variant),)+ _ => None }
-            }
-        }
-    };
-}
-pub(crate) use token_enum;
-
 /// Where a new session starts (`[general] startup`, S10).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Startup {
@@ -751,8 +741,7 @@ impl Startup {
         match token {
             "session" => Some(Startup::Session),
             "home" => Some(Startup::Home),
-            path if path.starts_with('/') => Some(Startup::Folder(path.into())),
-            _ => None,
+            path => absolute(path).map(Startup::Folder),
         }
     }
 }
@@ -860,6 +849,10 @@ token_enum!(
         /// None; the selection goes to the window's title, and a notice still shows.
         Hidden = "hidden",
     }
+);
+token_enum!(
+    /// How far apart the icon view's icons are (`[view] icon_spacing`, MAC-A14).
+    IconSpacing { Normal = "normal", Close = "close", Wide = "wide" }
 );
 token_enum!(
     /// Middle-clicking a folder (`[general] middle_click`, S12).
@@ -1060,6 +1053,8 @@ token_enum!(
 pub struct GeneralPrefs {
     pub startup: Startup,
     pub startup_split: bool,
+    /// An item in the Mac's menu bar with jobs, free space and recent folders (MAC-H10).
+    pub menu_bar_item: bool,
     pub natural_sort: bool,
     pub case_sensitive: bool,
     /// Folders first for folders without view settings of their own.
@@ -1082,6 +1077,8 @@ pub struct GeneralPrefs {
     pub clock: Clock,
     /// Count the folders visited, and tell the system which files were opened (S36).
     pub record_recent: bool,
+    /// Recent items follow Plasma's current activity (B25).
+    pub recent_by_activity: bool,
     pub location_editable: bool,
     /// The search backend (`[search] index`).
     /// The header's own buttons, in order (UI-24).
@@ -1091,6 +1088,8 @@ pub struct GeneralPrefs {
     pub search_in: SearchIn,
     /// Words typed alone are also looked for inside files.
     pub search_contents: bool,
+    /// Names inside archives are looked at too.
+    pub search_archives: bool,
     pub search_hidden: SearchHidden,
     /// Globs of names that searches pass over, with what is in such folders.
     pub search_exclude: Vec<String>,
@@ -1158,6 +1157,9 @@ pub struct GeneralPrefs {
     pub default_columns: Vec<crate::view::Column>,
     /// How many lines an icon's name may wrap to, 1 to 4 (S18).
     pub icon_label_lines: u8,
+    pub icon_spacing: IconSpacing,
+    /// Arrows in the list view that open a folder in place (S17, PLAN-TREE).
+    pub expandable_folders: bool,
     /// Folders with no view of their own that are mostly pictures, music or videos open in
     /// that folder type's view (V21).
     pub match_contents: bool,
@@ -1178,6 +1180,7 @@ impl Default for GeneralPrefs {
         Self {
             startup: Startup::Session,
             startup_split: false,
+            menu_bar_item: false,
             natural_sort: true,
             case_sensitive: false,
             folders_first: true,
@@ -1193,11 +1196,13 @@ impl Default for GeneralPrefs {
             date_format: DatePattern::Locale,
             clock: Clock::Locale,
             record_recent: true,
+            recent_by_activity: false,
             location_editable: false,
             toolbar: Tool::DEFAULT.to_vec(),
             search_index: SearchIndex::Auto,
             search_in: SearchIn::Here,
             search_contents: false,
+            search_archives: false,
             search_hidden: SearchHidden::FollowView,
             search_exclude: Vec::new(),
             extensions: Extensions::Show,
@@ -1241,6 +1246,8 @@ impl Default for GeneralPrefs {
             default_list_zoom: crate::view::NewFolderView::default().list_zoom,
             default_columns: crate::view::NewFolderView::default().columns,
             icon_label_lines: 1,
+            icon_spacing: IconSpacing::Normal,
+            expandable_folders: false,
             match_contents: false,
             preview_fields: PreviewField::ALL.to_vec(),
             play_media: true,
@@ -1263,9 +1270,10 @@ impl GeneralPrefs {
     }
 
     /// The `true`/`false` keys: table, key, field.
-    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 38] {
+    fn switches(&mut self) -> [(&'static str, &'static str, &mut bool); 42] {
         [
             ("general", "startup_split", &mut self.startup_split),
+            ("general", "menu_bar_item", &mut self.menu_bar_item),
             ("files", "natural_sort", &mut self.natural_sort),
             ("files", "case_sensitive", &mut self.case_sensitive),
             ("files", "folders_first", &mut self.folders_first),
@@ -1301,17 +1309,24 @@ impl GeneralPrefs {
             ("statusbar", "zoom", &mut self.status_zoom),
             ("statusbar", "free_space", &mut self.status_free_space),
             ("view", "match_contents", &mut self.match_contents),
+            ("view", "expandable_folders", &mut self.expandable_folders),
             ("preview", "play_media", &mut self.play_media),
             ("menu", "show_delete", &mut self.show_delete),
             ("search", "content", &mut self.search_contents),
+            ("search", "archives", &mut self.search_archives),
             ("privacy", "record_recent", &mut self.record_recent),
+            (
+                "privacy",
+                "recent_by_activity",
+                &mut self.recent_by_activity,
+            ),
             ("general", "title_full_path", &mut self.title_full_path),
             ("general", "location_editable", &mut self.location_editable),
         ]
     }
 
     /// The keys with a word for a value: table, key, the value now.
-    fn words(&self) -> [(&'static str, &'static str, String); 24] {
+    fn words(&self) -> [(&'static str, &'static str, String); 25] {
         [
             ("general", "startup", self.startup.token()),
             ("behaviour", "typing", self.typing.token().into()),
@@ -1360,6 +1375,7 @@ impl GeneralPrefs {
             ("general", "middle_click", self.middle_click.token().into()),
             ("general", "split_close", self.split_close.token().into()),
             ("statusbar", "mode", self.status_bar.token().into()),
+            ("view", "icon_spacing", self.icon_spacing.token().into()),
             (
                 "view",
                 "default_mode",
@@ -1397,6 +1413,7 @@ impl GeneralPrefs {
             "middle_click" => set(&mut self.middle_click, MiddleClick::from_token(text)),
             "split_close" => set(&mut self.split_close, SplitClose::from_token(text)),
             "mode" => set(&mut self.status_bar, StatusBar::from_token(text)),
+            "icon_spacing" => set(&mut self.icon_spacing, IconSpacing::from_token(text)),
             "default_mode" if text == "last" => {
                 self.default_mode = None;
                 true
@@ -1554,7 +1571,7 @@ impl PreviewField {
             PreviewField::Track => "Track",
             PreviewField::Authors => "Authors",
             PreviewField::Where => "Where",
-            PreviewField::Permissions => "Permissions",
+            PreviewField::Permissions => crate::Column::Permissions.label(),
         }
     }
 
@@ -1605,6 +1622,8 @@ pub struct PreviewPrefs {
     pub remote_limit_mb: u32,
     /// The 2×2 previews of a folder's images.
     pub folders: bool,
+    /// The icon of its kind in the corner of a thumbnail, as Explorer has it (S28).
+    pub kind_badge: bool,
     /// Kinds turned off, one bit per [`PreviewType`] in `ALL` order.
     off: u16,
 }
@@ -1617,6 +1636,7 @@ impl Default for PreviewPrefs {
             remote: false,
             remote_limit_mb: 10,
             folders: true,
+            kind_badge: false,
             off: 0,
         }
     }
@@ -1668,6 +1688,8 @@ token_enum!(
         Smart = "smart",
         /// Always a folder named after the archive.
         Folder = "folder",
+        /// Never a folder: the contents go in with the files there.
+        Flat = "flat",
     }
 );
 token_enum!(
@@ -1681,24 +1703,6 @@ token_enum!(
 token_enum!(
     /// Whether 7-Zip and unrar take what libarchive can't read (`[archives] external_tools`).
     ExternalTools { Auto = "auto", Never = "never" }
-);
-
-token_enum!(
-    /// The size the disk usage view measures (`[diskusage] size`).
-    DuSize { Allocated = "allocated", Apparent = "apparent" }
-);
-token_enum!(
-    /// Hidden items in disk usage scans (`[diskusage] hidden`).
-    DuHidden {
-        /// Counted like everything else: they take the space.
-        Include = "include",
-        /// Left out, as `[files]` hides them.
-        Follow = "follow",
-    }
-);
-token_enum!(
-    /// How the map is coloured (`[diskusage] colours`).
-    DuColours { Type = "type", Age = "age" }
 );
 
 token_enum!(
@@ -1739,40 +1743,6 @@ impl Default for DownloadPrefs {
             folder: None,
             clear_finished: ClearFinished::Never,
             toolbar_button: true,
-        }
-    }
-}
-
-/// The `[diskusage]` settings (plan-ncdu §10).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiskUsagePrefs {
-    pub size: DuSize,
-    pub one_filesystem: bool,
-    pub hidden: DuHidden,
-    pub exclude: Vec<String>,
-    pub colours: DuColours,
-    pub cushions: bool,
-    pub labels: bool,
-    /// Pixels, 1–64.
-    pub min_tile: u32,
-    pub cache_scans: bool,
-    /// `None` is "auto".
-    pub threads: Option<u32>,
-}
-
-impl Default for DiskUsagePrefs {
-    fn default() -> Self {
-        Self {
-            size: DuSize::Allocated,
-            one_filesystem: true,
-            hidden: DuHidden::Include,
-            exclude: Vec::new(),
-            colours: DuColours::Type,
-            cushions: true,
-            labels: true,
-            min_tile: 4,
-            cache_scans: true,
-            threads: None,
         }
     }
 }
@@ -2155,6 +2125,7 @@ impl Config {
             ("enabled", old.enabled, new.enabled),
             ("remote", old.remote, new.remote),
             ("folders", old.folders, new.folders),
+            ("kind_badge", old.kind_badge, new.kind_badge),
         ] {
             if before != after {
                 save_value(file, "previews", key, after.into())?;
@@ -2540,12 +2511,10 @@ fn parse_downloads(doc: &DocumentMut, prefs: &mut DownloadPrefs) -> Option<Probl
     if let Some(value) = get("folder") {
         match value.as_str() {
             Some("") => prefs.folder = None,
-            Some("~") => prefs.folder = Some(crate::paths::home()),
-            Some(text) if text.starts_with("~/") => {
-                prefs.folder = Some(crate::paths::home().join(&text[2..]));
-            }
-            Some(text) if text.starts_with('/') => prefs.folder = Some(text.into()),
-            _ => bad("folder", "an absolute path or a ~/ path".into()),
+            text => match text.and_then(written_folder) {
+                Some(folder) => prefs.folder = Some(folder),
+                None => bad("folder", "an absolute path or a ~/ path".into()),
+            },
         }
     }
     if let Some(value) = get("clear_finished") {
@@ -2871,6 +2840,7 @@ fn word_list(key: &str) -> String {
         "tab_bar" => TabBar::ALL.iter().map(|v| v.token()).collect(),
         "middle_click" => MiddleClick::ALL.iter().map(|v| v.token()).collect(),
         "split_close" => SplitClose::ALL.iter().map(|v| v.token()).collect(),
+        "icon_spacing" => IconSpacing::ALL.iter().map(|v| v.token()).collect(),
         "mode" => StatusBar::ALL.iter().map(|v| v.token()).collect(),
         "default_mode" => std::iter::once("last")
             .chain(crate::view::ViewMode::ALL.iter().map(|v| v.token()))
@@ -2922,20 +2892,14 @@ fn parse_gallery(doc: &DocumentMut, prefs: &mut GalleryPrefs) -> Option<Problem>
             "config.toml: gallery.folders must be a list of folders".into(),
         ));
     };
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let mut folders = Vec::new();
     let mut problem = None;
     for text in array.iter() {
-        let path = match (text.as_str(), &home) {
-            (Some("~"), Some(home)) => home.clone(),
-            (Some(t), Some(home)) if t.starts_with("~/") => home.join(&t[2..]),
-            (Some(t), _) if t.starts_with('/') => std::path::PathBuf::from(t),
-            _ => {
-                problem = Some(Problem(
-                    "config.toml: gallery.folders holds absolute paths or ~/ paths".into(),
-                ));
-                continue;
-            }
+        let Some(path) = text.as_str().and_then(written_folder) else {
+            problem = Some(Problem(
+                "config.toml: gallery.folders holds absolute paths or ~/ paths".into(),
+            ));
+            continue;
         };
         if !folders.contains(&path) {
             folders.push(path);
@@ -2943,6 +2907,20 @@ fn parse_gallery(doc: &DocumentMut, prefs: &mut GalleryPrefs) -> Option<Problem>
     }
     prefs.folders = Some(folders);
     problem
+}
+
+/// `text` as an absolute path, which on Windows starts with a drive or a share.
+fn absolute(text: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(text)).filter(|path| path.is_absolute())
+}
+
+/// A folder as people write one: an absolute path, `~` or `~/…`.
+fn written_folder(text: &str) -> Option<std::path::PathBuf> {
+    match text.strip_prefix('~') {
+        Some("") => Some(crate::paths::home()),
+        Some(rest) => Some(crate::paths::home().join(rest.strip_prefix('/')?)),
+        None => absolute(text),
+    }
 }
 
 fn parse_previews(doc: &DocumentMut, prefs: &mut PreviewPrefs) -> Option<Problem> {
@@ -2953,6 +2931,7 @@ fn parse_previews(doc: &DocumentMut, prefs: &mut PreviewPrefs) -> Option<Problem
         ("enabled", &mut prefs.enabled),
         ("remote", &mut prefs.remote),
         ("folders", &mut prefs.folders),
+        ("kind_badge", &mut prefs.kind_badge),
     ] {
         if let Some(value) = get(key) {
             match value.as_bool() {
@@ -3139,12 +3118,20 @@ fn edit(
     }
     temp.as_file().sync_all()?;
     temp.persist(file).map_err(|e| e.error)?;
-    std::fs::File::open(dir)?.sync_all()
+    // Windows writes the folder itself.
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An absolute path: Windows wants a drive.
+    fn at(path: &str) -> String {
+        format!("{}{path}", if cfg!(windows) { "D:" } else { "" })
+    }
 
     #[test]
     fn terminal_app_round_trips_without_changing_other_settings() {
@@ -3156,10 +3143,11 @@ mod tests {
             "[general]\nterminal_app = \"automatic\" # keep\n[custom]\nother = true\n",
         )
         .unwrap();
-        Config::save_terminal(&file, TerminalApp::Kitty).unwrap();
+        let app = *TerminalApp::OPTIONS.last().unwrap();
+        Config::save_terminal(&file, app).unwrap();
         let (config, problem) = Config::load(&file);
         assert_eq!(problem, None);
-        assert_eq!(config.terminal, TerminalApp::Kitty);
+        assert_eq!(config.terminal, app);
         assert!(
             std::fs::read_to_string(file)
                 .unwrap()
@@ -3200,7 +3188,7 @@ mod tests {
         let new = DownloadPrefs {
             per_server: 16,
             speed_limit: 2500,
-            folder: Some("/data/in".into()),
+            folder: Some(at("/data/in").into()),
             clear_finished: ClearFinished::Quit,
             ..DownloadPrefs::default()
         };
@@ -3280,12 +3268,15 @@ mod tests {
         );
         // Bad values keep the defaults and say why.
         let (config, problem) =
-            Config::parse("[archives]\nextract_here = \"flat\"\nzip_encoding = \"a b\"\n");
+            Config::parse("[archives]\nextract_here = \"none\"\nzip_encoding = \"a b\"\n");
         assert_eq!(config.archives, ArchivePrefs::default());
         assert!(problem.is_some());
         let (_, problem) = Config::parse("[archives]\nextract_here = 3\n");
         assert!(
-            problem.unwrap().0.contains("\"smart\" or \"folder\""),
+            problem
+                .unwrap()
+                .0
+                .contains("\"smart\" or \"folder\" or \"flat\""),
             "the message lists the values"
         );
 
@@ -3652,12 +3643,13 @@ mod tests {
 
     #[test]
     fn general_prefs_parse_and_save_into_their_tables() {
-        let (config, problem) = Config::parse(
-            "[general]\nstartup = \"/home/u/work\"\nstartup_split = true\n\
+        let work = at("/home/u/work");
+        let (config, problem) = Config::parse(&format!(
+            "[general]\nstartup = \"{work}\"\nstartup_split = true\n\
              [files]\nnatural_sort = false\ncase_sensitive = true\nfolders_first = false\n\
              [behaviour]\ntyping = \"filter\"\n[sidebar]\nzfs_datasets = true\n\
              usage_bars = false\nsystem_mounts = true\nempty_drives = true\n",
-        );
+        ));
         assert!(problem.is_none(), "{problem:?}");
         assert!(config.general.zfs_datasets && !GeneralPrefs::default().zfs_datasets);
         // S32's three, each the other way from its default.
@@ -3666,7 +3658,7 @@ mod tests {
         let g = &config.general;
         assert!(!g.usage_bars && g.system_mounts && g.empty_drives);
         let g = &config.general;
-        assert_eq!(g.startup, Startup::Folder("/home/u/work".into()));
+        assert_eq!(g.startup, Startup::Folder(work.into()));
         assert!(g.startup_split && !g.natural_sort && g.case_sensitive && !g.folders_first);
         assert_eq!(g.typing, Typing::Filter);
         let (_, problem) = Config::parse("[general]\nstartup = \"somewhere\"\n");
@@ -3764,6 +3756,26 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("[statusbar]\nmode = \"hidden\""), "{text}");
         assert_eq!(Config::parse(&text).0.general, hidden);
+    }
+
+    #[test]
+    fn icon_spacing_parses_saves_and_names_its_words() {
+        assert_eq!(Config::default().general.icon_spacing, IconSpacing::Normal);
+        let (_, problem) = Config::parse("[view]\nicon_spacing = \"far\"\n");
+        assert_eq!(
+            problem.unwrap().0,
+            "config.toml: view.icon_spacing must be \"normal\", \"close\" or \"wide\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let wide = GeneralPrefs {
+            icon_spacing: IconSpacing::Wide,
+            ..GeneralPrefs::default()
+        };
+        Config::save_general(&file, &GeneralPrefs::default(), &wide).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[view]\nicon_spacing = \"wide\""), "{text}");
+        assert_eq!(Config::parse(&text).0.general, wide);
     }
 
     #[test]
@@ -4062,7 +4074,7 @@ mod tests {
     #[test]
     fn search_defaults_round_trip() {
         let (config, problem) = Config::parse(
-            "[search]\nscope = \"everywhere\"\ncontent = true\nhidden = \"exclude\"\n\
+            "[search]\nscope = \"everywhere\"\ncontent = true\narchives = true\nhidden = \"exclude\"\n\
              exclude = [\"node_modules\", \"*.o\"]\n",
         );
         assert_eq!(problem, None);
@@ -4071,6 +4083,7 @@ mod tests {
             (g.search_in, g.search_contents, g.search_hidden),
             (SearchIn::Everywhere, true, SearchHidden::Exclude)
         );
+        assert!(g.search_archives && !GeneralPrefs::default().search_archives);
         assert_eq!(g.search_exclude, ["node_modules", "*.o"]);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
@@ -4084,13 +4097,14 @@ mod tests {
     fn date_and_privacy_settings_round_trip() {
         let (config, problem) = Config::parse(
             "[view]\ndate_format = \"%d/%m/%Y\"\nclock = \"12-hour\"\n\
-             [privacy]\nrecord_recent = false\n",
+             [privacy]\nrecord_recent = false\nrecent_by_activity = true\n",
         );
         assert_eq!(problem, None);
         let g = &config.general;
         assert_eq!(g.date_format, DatePattern::Custom("%d/%m/%Y".into()));
         assert_eq!(g.clock, Clock::Twelve);
         assert!(!g.record_recent);
+        assert!(g.recent_by_activity);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
@@ -4166,12 +4180,12 @@ mod tests {
     #[test]
     fn previews_parse_save_and_decide() {
         let (config, problem) = Config::parse(
-            "[previews]\nlocal_limit_mb = 20\nremote = true\nfolders = false\n\
+            "[previews]\nlocal_limit_mb = 20\nremote = true\nfolders = false\nkind_badge = true\n\
              types = { video = false, office = false }\n",
         );
         assert!(problem.is_none(), "{problem:?}");
         let p = config.previews;
-        assert!(p.enabled && p.remote && !p.folders);
+        assert!(p.enabled && p.remote && !p.folders && p.kind_badge);
         assert!(!p.shows(PreviewType::Video) && !p.shows(PreviewType::Office));
         assert!(p.allows("image/png", 20_000_000, false));
         assert!(
@@ -4225,13 +4239,14 @@ mod tests {
     #[test]
     fn gallery_folders_parse_save_and_default_to_pictures() {
         assert_eq!(Config::parse("").0.gallery.folders, None, "unset: Pictures");
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-        let (config, problem) = Config::parse(
-            "[gallery]\nfolders = [\"~/Pictures\", \"/mnt/raid6/photos\", \"~/Pictures\", \"rel\"]\n",
-        );
+        let home = crate::paths::home();
+        let mount = at("/mnt/raid6/photos");
+        let (config, problem) = Config::parse(&format!(
+            "[gallery]\nfolders = [\"~/Pictures\", \"{mount}\", \"~/Pictures\", \"rel\"]\n",
+        ));
         assert!(problem.is_some(), "rel isn't absolute");
         let folders = config.gallery.folders.clone().unwrap();
-        assert_eq!(folders, [home.join("Pictures"), "/mnt/raid6/photos".into()]);
+        assert_eq!(folders, [home.join("Pictures"), mount.into()]);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.toml");
         Config::save_gallery(&file, &config.gallery).unwrap();

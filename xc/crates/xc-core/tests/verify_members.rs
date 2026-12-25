@@ -39,6 +39,7 @@ fn full_test_reads_once_and_selection_reports_matching_members() {
             MemberSelector::Path("dir/first".into()),
             MemberSelector::Glob("**/first".into()),
         ],
+        matching: Default::default(),
     }));
     assert_eq!(result.entries, 1);
     assert_eq!(
@@ -50,6 +51,7 @@ fn full_test_reads_once_and_selection_reports_matching_members() {
     let result = engine.run(Request::TestSelected(TestSelected {
         archive,
         selection: vec![MemberSelector::Path("missing".into())],
+        matching: Default::default(),
     }));
     assert_eq!(result.error.unwrap().kind, ErrorKind::InvalidRequest);
 }
@@ -124,6 +126,7 @@ fn selected_zip_members_are_checked_independently() {
     let result = engine.run(Request::TestSelected(TestSelected {
         archive: archive.clone(),
         selection: vec![MemberSelector::Id(good.id)],
+        matching: Default::default(),
     }));
     assert_eq!(
         result.into_outcome().unwrap(),

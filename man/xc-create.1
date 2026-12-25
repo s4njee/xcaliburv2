@@ -8,7 +8,7 @@ xc\-create \- Create an archive from one or more files or directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-verify\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-no\-config\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-armor\fR] [\fB\-\-classic\-ok\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
+\fBxc create\fR [\fB\-f\fR|\fB\-\-format\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-level\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-fast\fR] [\fB\-\-strict\fR] [\fB\-\-balanced\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-smallest\fR] [\fB\-\-no\-config\fR] [\fB\-\-overwrite\fR] [\fB\-\-error\-format\fR] [\fB\-\-frame\-size\fR] [\fB\-\-long\fR] [\fB\-\-no\-seekable\fR] [\fB\-\-dry\-run\fR] [\fB\-\-budget\fR] [\fB\-\-verify\fR] [\fB\-\-no\-verify\fR] [\fB\-\-checksum\fR] [\fB\-\-manifest\fR] [\fB\-\-no\-manifest\fR] [\fB\-\-sign\fR] [\fB\-\-sign\-also\fR] [\fB\-\-hash\fR] [\fB\-\-outboard\fR] [\fB\-\-plain\-hashes\fR] [\fB\-\-for\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-print\-size\-hint\fR] [\fB\-\-reproducible\fR] [\fB\-\-no\-xattrs\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-\-as\fR] [\fB\-\-files\-from\fR] [\fB\-0\fR|\fB\-\-null\fR] [\fB\-\-no\-recursion\fR] [\fB\-\-absolute\-names\fR] [\fB\-\-prefix\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-\-exclude\-vcs\fR] [\fB\-\-gitignore\fR] [\fB\-\-no\-xcignore\fR] [\fB\-\-git\fR] [\fB\-\-split\-size\fR] [\fB\-\-volume\-size\fR] [\fB\-\-encrypt\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-weak\-ok\fR] [\fB\-r\fR|\fB\-\-recipient\fR] [\fB\-R\fR|\fB\-\-recipients\-file\fR] [\fB\-\-work\-factor\fR] [\fB\-\-classic\-ok\fR] [\fB\-\-armor\fR] [\fB\-\-pad\fR] [\fB\-\-no\-pad\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIPATHS\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -38,6 +38,8 @@ tar.xz
 .IP \(bu 2
 tar.zst
 .IP \(bu 2
+tar.lz4
+.IP \(bu 2
 zip
 .IP \(bu 2
 7z
@@ -51,12 +53,13 @@ Hide progress and routine messages. Errors and warning summaries still print
 \fB\-\-level\fR \fI<LEVEL>\fR
 Override the format\*(Aqs default compression level. Omit \-\-level for the default.
 
-tar       none (uncompressed)
+tar       none
 tar.gz    0\[u2013]9 (default 6)
 tar.bz2   1\[u2013]9 (default 6)
-tar.bz3   1\[u2013]32 MiB blocks (default 16 MiB)
+tar.bz3   1\[u2013]511 MiB blocks (default 16 MiB)
 tar.xz    0\[u2013]9 (default 6)
 tar.zst   0\[u2013]22 (default 3)
+tar.lz4   none
 ZIP       0\[u2013]9 (default 6)
 7z        0\[u2013]9 (default 6)
 RAR       0\[u2013]5 (default 3)
@@ -66,14 +69,14 @@ ZIP level 0 stores files without compression. See xc help levels for measured tr
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
-\fB\-\-overwrite\fR
-Replace an existing archive after creation succeeds
+\fB\-\-fast\fR
+Compress quickly, for a larger result
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-\-verify\fR
-Read back and verify every member before publishing the new archive
+\fB\-\-balanced\fR
+Compress well in reasonable time
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
@@ -93,14 +96,54 @@ always
 never
 .RE
 .TP
+\fB\-\-smallest\fR
+Compress as small as is practical, which can take long. See xc help presets
+.TP
+\fB\-\-no\-config\fR
+Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-overwrite\fR
+Replace an existing archive after creation succeeds
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
+.TP
+\fB\-\-frame\-size\fR \fI<SIZE>\fR
+Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves (default: 16M to 64M, by level).
+Smaller ones make it faster to read a single file, and the archive larger. \-\-memory\-limit can make them smaller than SIZE.
+.TP
+\fB\-\-long\fR
+Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies of the same files.
+It is one stream then: reading a single file decodes all before it. zstd and tar read it without an option, and need 128 MiB of memory.
+.TP
+\fB\-\-no\-seekable\fR
+Write a .tar.zst as one stream, which reads a single file only by decoding all before it
+.TP
+\fB\-\-dry\-run\fR
+Show what would go into the archive, without writing anything
+.TP
+\fB\-\-budget\fR \fI<TIME>\fR
+Choose the level that compresses best within TIME, such as 30s or 5m.
+It is for compressed tars, and measures some levels on samples of the files first. With \-\-dry\-run it shows what each format could do in that time. Other work on the computer can make it take longer.
+.TP
+\fB\-\-verify\fR
+Read back and verify every member before publishing the new archive
+.TP
 \fB\-\-no\-verify\fR
 Don\*(Aqt verify, even when create.verify is set
 .TP
 \fB\-\-checksum\fR
 Write a SHA\-256 checksum to ARCHIVE.sha256
-.TP
-\fB\-\-no\-config\fR
-Ignore the configuration file. XC_* variables still apply
 .TP
 \fB\-\-manifest\fR
 Write archive and member digests to ARCHIVE.manifest. Defaults to BLAKE3
@@ -142,6 +185,9 @@ sha512
 \fB\-\-outboard\fR
 Record BLAKE3 range proofs for members larger than 64 MiB
 .TP
+\fB\-\-plain\-hashes\fR
+For an archive inside age, record the hashes of its files as other tools compute them. By default they take the key of the archive, so that the manifest inside doesn\*(Aqt tell someone without the files which known files they are
+.TP
 \fB\-\-for\fR \fI<PLATFORM>\fR
 Use desktop\-compatible ZIP names and metadata
 .br
@@ -166,11 +212,23 @@ Print the exact encoded byte count for the receiver of a pipe
 \fB\-\-reproducible\fR
 Normalize release metadata using SOURCE_DATE_EPOCH. With \-\-sign, also write SHA256SUMS
 .TP
+\fB\-\-no\-xattrs\fR
+Leave extended attributes and ACLs out of a tar
+.TP
 \fB\-C\fR, \fB\-\-directory\fR \fI<DIR>\fR
 Resolve the inputs from this directory. The archive\*(Aqs own path is not affected
 .TP
 \fB\-\-as\fR \fI<SRC=DST>\fR
 Add SRC under the name DST. Repeat for more inputs. The last = separates the two
+.TP
+\fB\-\-files\-from\fR \fI<FILE>\fR
+Also add the names in this file, one on each line. Use \- to read them from standard input
+.TP
+\fB\-0\fR, \fB\-\-null\fR
+The names in \-\-files\-from end with a NUL byte instead of a line break
+.TP
+\fB\-\-no\-recursion\fR
+Add folders without what is in them
 .TP
 \fB\-\-absolute\-names\fR
 Store absolute inputs under their whole path, without the leading /
@@ -178,14 +236,32 @@ Store absolute inputs under their whole path, without the leading /
 \fB\-\-prefix\fR \fI<PATH>\fR
 Prepend this relative path to member names
 .TP
+\fB\-\-exclude\fR \fI<PATTERN>\fR
+Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+.TP
+\fB\-\-exclude\-from\fR \fI<FILE>\fR
+Read exclusions from a file, one on each line
+.TP
+\fB\-\-exclude\-vcs\fR
+Leave out the files and folders of version control systems, such as .git
+.TP
+\fB\-\-gitignore\fR
+Leave out what the .gitignore files in and above the inputs say
+.TP
+\fB\-\-no\-xcignore\fR
+Do not read .xcignore files
+.TP
 \fB\-\-git\fR
 Archive tracked working\-tree files, ignoring untracked files
 .TP
 \fB\-\-split\-size\fR \fI<SIZE>\fR
 Write independent tar shards of at most this size (for example 1G)
 .TP
+\fB\-\-volume\-size\fR \fI<SIZE>\fR
+Cut the archive into files of this size, named .001, .002 and on, which 7\-Zip opens too. All of them are needed to read it. The last can be smaller
+.TP
 \fB\-\-encrypt\fR \fI<ENCRYPT>\fR
-Encrypt a ZIP with AES or the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
+Encrypt a ZIP or 7z with AES, or a ZIP with the legacy ZipCrypto method, or put the whole archive in an age file (age, a preview), as a name ending in .age does
 .br
 
 .br
@@ -209,7 +285,7 @@ Read the password from an already\-open descriptor
 Accept a new passphrase or password that is easy to guess
 .TP
 \fB\-r\fR, \fB\-\-recipient\fR \fI<RECIPIENT>\fR
-Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum) or age1\[u2026] (X25519). Repeat for more; each can open the archive alone. Used with a name ending in .age, or \-\-encrypt age. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
+Encrypt to RECIPIENT: a name from xc key list, or a public key, age1pq1\[u2026] (post\-quantum), age1\[u2026] (X25519) or age1NAME1\[u2026] (hardware, with age\-plugin\-NAME). Repeat for more; each can open the archive alone. The default is the nearest .xc\-recipients file, then the setting encrypt.recipients, then a passphrase
 .TP
 \fB\-R\fR, \fB\-\-recipients\-file\fR \fI<FILE>\fR
 Encrypt to every recipient in FILE, one a line, as age \-R reads it
@@ -217,17 +293,29 @@ Encrypt to every recipient in FILE, one a line, as age \-R reads it
 \fB\-\-work\-factor\fR \fI<N>\fR
 For a passphrase, scrypt\*(Aqs work factor: log2 of N, 10 to 22. By default age picks one that takes about a second on this machine
 .TP
+\fB\-\-classic\-ok\fR
+Accept that a future quantum computer could open what goes to X25519 recipients, without a warning, or to hardware keys, which are refused otherwise
+.TP
 \fB\-\-armor\fR
 Write the age file as text, for mail and paste. For archives up to 16 MiB
 .TP
-\fB\-\-classic\-ok\fR
-Do not warn that X25519 recipients are open to a future quantum computer
+\fB\-\-pad\fR
+Pad the archive to one of a few sizes, so that the size of the file says little about what is inside. It gets 9% larger on average and 19% at most. This is the default for tar, tar.zst, tar.gz and tar.xz, unless the setting encrypt.pad is false
+.TP
+\fB\-\-no\-pad\fR
+Do not pad the archive
 .TP
 \fB\-T\fR, \fB\-\-threads\fR \fI<N>\fR
 Use at most N compression and hashing workers (default: one per processor)
 .TP
 \fB\-\-memory\-limit\fR \fI<SIZE>\fR
 Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

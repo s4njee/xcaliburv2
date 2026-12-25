@@ -1,5 +1,6 @@
 //! Archive creation from explicit disk-to-member mappings.
 
+use super::check::Expected;
 use super::{Asker, Ledger, Outcome, Stdout, archive_format, sink};
 use crate::archive::Format;
 use crate::capabilities::{Build, Solid};
@@ -8,8 +9,10 @@ use crate::entry::{self, Kind, WalkDecision, WalkSettings};
 use crate::progress::{Phase, Progress};
 use crate::questions::{Action, Answer, FileKind, QuestionKind, Snapshot};
 use crate::{Error, ErrorKind, Result};
+use filetime::FileTime;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,8 +68,20 @@ pub struct CreateEncoding {
     pub dictionary_bytes: Option<u32>,
     /// bzip3 block size, expressed in whole MiB.
     pub block_bytes: Option<u64>,
-    /// Maximum number of compression threads for seekable tar.zst.
+    /// Maximum number of compression threads for a compressed tar. Not with `dictionary_bytes`.
     pub threads: Option<usize>,
+    /// Make archives that are identical for the same names, contents and permissions, for tar and
+    /// ZIP. Every member gets this time, in seconds since 1970, and owner 0; a file is executable or
+    /// not; and extended attributes are left out.
+    pub reproducible: Option<i64>,
+    /// The RARLAB `rar` that writes a RAR archive. By default the one on `PATH`.
+    pub rar: Option<PathBuf>,
+    /// A comment for a ZIP archive, which programs can show when they open it.
+    pub comment: Option<String>,
+    /// Read the archive back before it gets its name: the bytes on the disk have to be those that were
+    /// written, and to hold every source with its size. Otherwise the job fails, and leaves what was
+    /// there. Not for a stream.
+    pub verify: bool,
 }
 
 /// Publication policy for an archive whose output name is already taken.
@@ -148,6 +163,11 @@ impl CreateMapped {
     ) -> Result<Outcome> {
         let request = self.prepare()?;
         let canonical = crate::canonical_output(&self.archive)?;
+        if self.encoding.verify && canonical.is_none() {
+            return Err(Error::invalid_request(
+                "only a named archive can be read back",
+            ));
+        }
         let destination = sink(stdout, canonical.as_deref().unwrap_or(&self.archive))?;
         let outputs = canonical.as_deref().into_iter().collect::<Vec<_>>();
         let mut approval = Approval {
@@ -165,7 +185,7 @@ impl CreateMapped {
             ));
         }
         progress.phase(Phase::Scanning);
-        let sources = entry::walk_sources(
+        let mut sources = entry::walk_sources(
             request.roots,
             &outputs,
             WalkSettings {
@@ -186,20 +206,44 @@ impl CreateMapped {
             |_, _, _| true,
         )?;
         check_members(&sources)?;
+        let stamp =
+            (self.encoding.reproducible).map(|seconds| FileTime::from_unix_time(seconds, 0));
+        if let Some(stamp) = stamp {
+            crate::reproducible::normalize(&mut sources, stamp);
+        }
         progress.start(request.format.payload_total(&sources)?);
-        crate::write_output_checked(
+        let expected = RefCell::new(Expected::new(self.encoding.verify));
+        for source in &sources {
+            let entry = &source.entry;
+            expected
+                .borrow_mut()
+                .member(&entry.path, &entry.kind, entry.size);
+        }
+        crate::write_output_verified(
             destination,
             |path| approval.check(path),
             None,
+            None,
             |output| {
-                request.format.encode_with(
-                    &mut progress.writer(output),
-                    request.level,
-                    request.compression,
-                    &sources,
-                    progress,
-                )
+                expected.borrow_mut().write(output, |_, output| {
+                    crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
+                        let mut output = progress.writer(output);
+                        let comment = self.encoding.comment.as_deref();
+                        crate::zip_comment::write(&mut output, comment, |output| {
+                            request.format.encode_with(
+                                output,
+                                request.level,
+                                request.compression,
+                                stamp,
+                                &sources,
+                                progress,
+                            )
+                        })
+                    })
+                    .map(|_| ())
+                })
             },
+            |file| expected.borrow_mut().check(&self.archive, file, progress),
         )?;
         progress.finish();
         ledger.wrote(&self.archive);
@@ -269,7 +313,7 @@ impl CreateEncoding {
                 || !(1..=u64::from(crate::codec::BZIP3_MAX_BLOCK_MIB)).contains(&blocks)
             {
                 return Err(Error::invalid_request(
-                    "the bzip3 block size must be a whole number of MiB from 1 to 32",
+                    "the bzip3 block size must be a whole number of MiB from 1 to 511",
                 ));
             }
             if level.is_some_and(|level| u64::from(level) != blocks) {
@@ -279,8 +323,29 @@ impl CreateEncoding {
             }
             level = Some(blocks as u32);
         }
+        if let Some(comment) = &self.comment {
+            if format != Format::Zip {
+                return Err(unsupported_setting(format, "a comment"));
+            }
+            crate::zip_comment::check(comment)?;
+        }
+        if self.rar.is_some() && format != Format::Rar {
+            return Err(unsupported_setting(format, "a rar program"));
+        }
+        if let Some(seconds) = self.reproducible {
+            if !matches!(format, Format::Tar(_) | Format::Zip) {
+                return Err(unsupported_setting(format, "reproducible output"));
+            }
+            if seconds < 0 {
+                return Err(Error::invalid_request(
+                    "the time for a reproducible archive must not be before 1970",
+                ));
+            }
+        }
         if let Some(threads) = self.threads {
-            if format != Format::Tar(Filter::Zstd) {
+            if !matches!(format, Format::Tar(filter) if filter != Filter::None)
+                || self.dictionary_bytes.is_some()
+            {
                 return Err(unsupported_setting(format, "compression threads"));
             }
             if threads == 0 {

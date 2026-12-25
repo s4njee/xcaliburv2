@@ -23,7 +23,7 @@ _xd() {
 
     case "${cmd}" in
         xd)
-            opts="-x -X -j --exec --exec-batch --threads --xd-hosts --xd-local-only --xd-fresh --xd-env --xd-apply-deletes --xd-dry-run --xd-progress --progress --xd-help"
+            opts="-x -X -j --exec --exec-batch --threads --xd-files --xd-hosts --xd-local-only --xd-fresh --xd-env --xd-apply-deletes --xd-dry-run --xd-progress --progress --xd-help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -50,6 +50,10 @@ _xd() {
                     return 0
                     ;;
                 -j)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --xd-files)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

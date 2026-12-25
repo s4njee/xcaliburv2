@@ -1,0 +1,50 @@
+# The xxplorer file manager, with Disk Usage (xxdu) and Disk Imager (xximg).
+# The latest release. For the newest changes, see xxplorer-git.
+# How to try and publish it: ../README.md
+
+pkgname=xxplorer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Finder-style file manager for KDE Plasma and Wayland, with a disk usage map'
+arch=(x86_64 aarch64)
+url='https://github.com/s4njee/xcaliburv2'
+license=('MIT OR Apache-2.0')
+# wayland and vulkan-icd-loader are opened while running, so nothing links to them.
+depends=(fontconfig freetype2 gcc-libs glib2 glibc hicolor-icon-theme libarchive libxcb
+         libxkbcommon libxkbcommon-x11 sqlite vulkan-driver vulkan-icd-loader wayland)
+makedepends=(cargo clang cmake pkgconf)
+optdepends=('cifs-utils: mount SMB shares'
+            'ffmpeg: video thumbnails and converting media'
+            'gst-libav: play more kinds of audio and video in Quick Look'
+            'gst-plugins-good: play audio and video in Quick Look'
+            'nfs-utils: mount NFS shares'
+            'polkit: mount shares and change protected files'
+            'udisks2: mount, unlock and format drives')
+# The C libraries built by the crates don't link with makepkg's LTO.
+options=(!lto)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Filled in by updpkgsums once that release is out; until then makepkg stops here.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+prepare() {
+  cd "xcaliburv2-$pkgver"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "xcaliburv2-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release -p xxplorer
+}
+
+check() {
+  "$srcdir/target/release/xxplorer" --version
+  "$srcdir/target/release/xxdu" --help
+  "$srcdir/target/release/xximg" --help
+}
+
+package() {
+  cd "xcaliburv2-$pkgver"
+  CARGO_TARGET_DIR="$srcdir/target" xxplorer/scripts/install-system.sh "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-APACHE LICENSE-MIT
+}

@@ -1,7 +1,5 @@
 //! Read HandBrake preset exports as data. Only typed settings leave the importer.
-use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -63,10 +61,7 @@ impl HandBrakeImport {
 
 pub fn read_handbrake_presets(path: &Path) -> Result<HandBrakeImport> {
     // Opening with NONBLOCK prevents a named pipe from stalling the import.
-    let file = File::options()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(path)
+    let file = crate::platform::open_now(path)
         .with_context(|| format!("Could not open {}", path.display()))?;
     ensure!(file.metadata()?.is_file(), "Choose a regular JSON file");
     let mut bytes = Vec::new();

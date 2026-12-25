@@ -1,353 +1,153 @@
-# xdis2 quickstart
+# The first encode
 
-xdis2 encodes video to AV1 on all of your computers at once. You give it a season or a film. It
-splits each file into short pieces, encodes the pieces on every machine, and puts one finished MKV
-in your output folder.
+From the installed programs to one finished episode on one machine, then on several, then a whole season.
 
-This guide is for people who already encode with HandBrake and own more than one fast computer.
+> [!IMPORTANT]
+> xdis2 is in development. You cannot install it from a fresh copy of this repository yet, because it needs a set of
+> encoding tools that nothing downloads for you. [Install](docs/install.md#2-install-the-runtime) says which step fails.
 
-> **Status, December 2026:** xdis2 is still in development. You build it from source, and it runs on
-> Linux (including Linux under WSL2 on Windows). Setting it up also needs a set of encoding tools
-> that cannot be downloaded yet. [Step 3](#3-install-the-encoding-tools) explains this.
+**Before you start:** the programs and the runtime are on the computer that has your videos ([install](docs/install.md),
+steps 1 and 2). If you know HandBrake, [this table](docs/coming-from-handbrake.md) translates its words.
 
-## The problem
+## Five words
 
-HandBrake encodes on the computer it runs on. If you own three workstations, two of them sit idle.
+- The **coordinator** is the computer with your videos. It leads, and can encode too.
+- A **worker** is another computer that encodes for it, over ssh.
+- A **chunk** is a piece of a video, 100 seconds long. A 45-minute episode has 27.
+- A **slot** is room for one chunk. A machine with 4 slots encodes 4 chunks at once.
+- The **runtime** is the set of encoding tools, which must be the same on every machine.
 
-You could install HandBrake on all three and share out the episodes by hand, but:
+## 1. Set up this computer
 
-- **One file still uses one machine.** A slow film encode does not get faster because you own more
-  computers.
-- **The work never divides evenly.** The fastest machine finishes its episodes and stops while the
-  slowest one still has hours left.
-- **One encode often cannot fill a big CPU.** AV1 encoders stop gaining speed before they use 24 or
-  32 threads.
-- **Interruptions are expensive.** If a machine restarts at 90%, that file starts again from zero.
-- **You do the bookkeeping.** You copy sources out, copy results back, and check that every machine
-  used the same settings and the same encoder version.
+```bash
+xdis2 setup
+```
 
-If you have one computer, or only a few files to encode, keep using HandBrake. It is simpler.
-
-## How it works
-
-One computer is the **coordinator**. It holds your video files and your output folder, and it
-decides what happens next. The other computers are **workers**. The coordinator can encode too.
+It asks a few questions, and proposes an answer to each. Press Enter to take it. Name no other machines yet. Then it
+checks this computer, and every line should say `ok`:
 
 ```text
-                        ┌─► workstation 1   pieces 1, 4, 7 … ─┐
- episode.mkv ─► coordinator ─► workstation 2   pieces 2, 5, 8 … ─► check ─► join ─► episode.av1.mkv
-                        └─► coordinator     pieces 3, 6, 9 … ─┘
+main
+  reachable: ok, local host
+  agent: ok, …
+  runtime: ok, 2c13fefe8538cb6c
+  FFmpeg: ok, n9.1-34-g0cad0744d7-20261210
+  scratch: ok, …
+  push: ok, 109969 checked bytes
+  encode: ok, 100 checked AV1 frames
+  pull: ok, 115331 verified bytes and 100 AV1 frames
 ```
 
-For each file, xdis2 does this:
+**If a line says `FAILED`**, it also says why. [This table](docs/troubleshooting.md#doctor-says-failed) has the cures.
+Run `xdis2 setup` again afterwards; what is done already stays.
 
-1. **Plans.** It reads the source and decides the frame rate, the audio and subtitle tracks, and
-   whether to deinterlace. Files it cannot handle correctly are refused now, not hours later.
-2. **Copies** the source to each worker's local disk. You do not need a network share.
-3. **Indexes** the source. The index lets a worker jump to any exact frame. One machine builds it and
-   the others get a copy, so each episode is indexed only once.
-4. **Encodes** pieces of 100 seconds each. When a machine finishes a piece, it gets the next one, so
-   a fast machine simply does more of them. A 45-minute episode is 27 pieces.
-5. **Checks** the format, frame rate and exact frame count of every piece.
-6. **Joins** the pieces with the audio, subtitles and chapters, checks the result, and moves it to
-   your output folder.
+## 2. Look at one episode
 
-**The joins do not cost quality.** xdis2 uses constant quality, like HandBrake's RF slider, so every
-piece aims for the same quality and there is no bitrate to share out. Pieces are cut at exact
-frames, and filters can see the frames on both sides of a cut.
-
-**The CPUs stay busy.** Each machine runs several pieces at the same time. While one episode
-encodes, the next ones are already being copied and indexed. When the current episode has no pieces
-left to give out, free machines start on the next episode.
-
-**Interruptions cost little.** Finished pieces are kept. If a worker disappears, only the pieces it
-was encoding are done again.
-
-## HandBrake terms in xdis2
-
-| In HandBrake | In xdis2 |
-|---|---|
-| RF (constant quality) | `crf`, on the same scale as HandBrake's SVT-AV1 encoder. Lower is better quality and bigger files. |
-| Encoder preset | `preset`, also the SVT-AV1 scale. Lower is slower and compresses better. |
-| A saved preset | A **profile** in `xdis2.toml` |
-| The queue | A **queue**. You can have several, for example `tv` and `films`. |
-| Start Encode | `xdis2 add` |
-| Deinterlace | `deinterlace = "auto"`, which uses QTGMC on interlaced sources only |
-| Audio and subtitle tabs | `audio` and `subtitles` in a profile or recipe |
-| Simultaneous encodes | **Slots**: how many pieces one machine encodes at once |
-
-Some things HandBrake does are missing: **cropping, resizing, denoising, burned-in subtitles, Dolby
-Vision, and any codec other than AV1**. Files with a variable frame rate are refused. HDR10 and HLG
-are kept as they are; a Dolby Vision file becomes its HDR10 base layer, and `xdis2 plan` says what
-is dropped.
-
-## Set it up
-
-You need:
-
-- Linux on every machine, with the same CPU type (for example, all x86-64).
-- SSH from the coordinator to each worker with a key. `ssh workstation1 true` must work without
-  asking for a password.
-- VapourSynth (`vspipe`) on every machine. Tesseract on the coordinator, if you want picture
-  subtitles turned into text.
-- Free disk space on every machine for about four full source files. Use an SSD.
-
-### 1. Build the programs
-
-On the coordinator, in the top folder of this repository:
+`plan` shows what would be made, and starts nothing:
 
 ```bash
-cargo build --release --locked -p xdis-cli -p xq
-```
-
-```bash
-install -m755 target/release/xdis2 target/release/xq ~/.local/bin/
-```
-
-`xq` is the job queue that xdis2 uses. If an older `xq` is already running jobs on this computer, wait
-until they finish, then restart its background service so that it uses the new version. Restarting it
-stops running jobs.
-
-Then copy `xdis2` to each worker. Change `workstation1` to the name you use with `ssh`:
-
-```bash
-ssh workstation1 'install -D -m755 /dev/stdin ~/.local/bin/xdis2' < target/release/xdis2
-```
-
-Every machine must run the same build. Each time you rebuild xdis2, copy it to the workers again.
-
-### 2. List your machines
-
-Create `~/.config/xcalibur/hosts.toml`. The machine without an `ssh` line is the coordinator.
-
-```toml
-[[host]]
-name = "main"
-roles = ["xdis"]
-
-[host.xdis]
-slots = 4
-min_free_mib = 6000              # start no new piece below this much free memory
-
-[[host]]
-name = "workstation1"
-ssh = "workstation1"             # what you type after "ssh"
-roles = ["xdis"]
-
-[host.xdis]
-slots = 4
-min_free_mib = 4500
-scratch = "~/.cache"             # a folder on a fast disk
-agent = "~/.local/bin/xdis2"     # the program you copied in step 1
-xs = "~/.local/bin/xdis2"        # the same program also receives the files
-```
-
-Add another `[[host]]` block, with its own `[host.xdis]`, for each extra worker.
-
-**How many slots?** Start with one for every 6 to 8 CPU threads, so 4 for a 24- or 32-thread CPU.
-Allow about 1.6 GB of memory for each slot, or 3.5 GB when deinterlacing. You can change the number
-while encodes run with `xdis2 fleet slots`; that change stays on top of this file until `xdis2 fleet reset`.
-An edit of `slots` or `min_free_mib` here counts when the coordinator next starts.
-
-### 3. Install the encoding tools
-
-Every machine must encode with exactly the same FFmpeg, encoder and filters. xdis2 packs them into
-one folder, called the **runtime**.
-
-> **This step does not work from a fresh copy of the repository yet.** `runtime build` collects
-> tools that must already be in `~/.local/share/xdis-war` on the coordinator, and nothing downloads
-> them for you. If you do not have that folder, stop here.
-
-Build the runtime, then send it to each worker:
-
-```bash
-xdis2 runtime build
-```
-
-```bash
-xdis2 runtime push workstation1
-```
-
-### 4. Choose your settings
-
-Create `~/.config/xcalibur/xdis2.toml`:
-
-```toml
-[fleet]
-coordinator_scratch = "/fast-disk/xdis2"   # working space on the coordinator
-
-[queue.tv]
-open = 3            # episodes in progress: one being joined, one encoding, one filling free slots
-prepare_ahead = 0   # extra episodes to copy and index before they start
-profile = "tv"
-
-[profile.tv]
-video = { crf = 23, preset = 4, deinterlace = "auto" }
-audio = { mode = "opus", stereo_kbps = 192, surround_kbps = 384 }
-subtitles = { mode = "copy" }
-```
-
-All audio and subtitle tracks are kept unless you choose some. `tracks = [0]` keeps the first one.
-
-| Setting | Choices |
-|---|---|
-| `audio.mode` | `opus`, `copy` (keep the original), `none` |
-| `subtitles.mode` | `copy`, `tesseract` (turn Blu-ray picture subtitles into text), `none` |
-| `subtitles.prefer_text` | `true` keeps only the text subtitles when the source has any. Needs `mode = "tesseract"`. |
-| `video.deinterlace` | `auto`, `qtgmc`, `none` |
-| `video.pixel_format` | `"yuv420p10le"` for 10-bit output, `"yuv420p"` for 8-bit. If you leave it out, the output matches the source, or is 10-bit after deinterlacing. |
-| `video.svt_av1_params` | Extra encoder options, like HandBrake's Advanced Options box: `"tune=0:film-grain=10"` |
-| `track_names` | `"clean"` gives audio tracks names such as "English 5.1". `"source"` keeps the original names. This one goes on its own line, beside `video` and `audio`. |
-
-By default there is a keyframe every 10 seconds. If you set `svt_av1_params`, the encoder chooses the
-interval instead, unless you include `keyint` in the options.
-
-### 5. Test every machine
-
-```bash
-xdis2 doctor
-```
-
-This encodes a two-second clip on each machine. Every line should say `ok`:
-
-```text
-workstation1
-  reachable ok · Linux x86_64
-  agent ok · …
-  runtime ok · 2c13fefe8538cb6c
-  FFmpeg ok · n9.1-34-g0cad0744d7-20261210
-  scratch ok · …
-  push ok · 109969 checked bytes
-  encode ok · 100 checked AV1 frames
-  pull ok · 115331 verified bytes and 100 AV1 frames
-```
-
-A line that says `failed` also says what to check.
-
-## Encode a season
-
-**Look first.** `plan` shows what would be made and starts nothing:
-
-```bash
-xdis2 plan -q tv -o /media/encodes/My-Show "/media/rips/My Show/Season 01"
+xdis2 plan -o /media/encodes/My-Show "/media/rips/My Show/Season 01/My.Show.S01E01.Pilot.1080p.mkv"
 ```
 
 ```text
 My Show  →  /media/encodes/My-Show
   My.Show.S01E01.Pilot.1080p.mkv
     → My.Show.S01E01.Pilot.1080p.av1.mkv
-      1080p → 1080p23.98, 27 chunks, Opus 384k 5.1, copy pgs_subtitle
+      1080p → 1080p23.98, 27 chunks, Opus 512k 5.1, copy pgs_subtitle
 ```
 
-A **chunk** is one of the pieces described above. Check the tracks and file names here.
+The last line has the picture before and after, the number of chunks, the audio and the subtitles.
+[Titles and names](docs/guides/titles.md#read-the-plan) explains every part.
 
-**Start it.** Use the same command with `add`:
+**If it says `refused:`**, xdis2 cannot encode this file correctly. The reason is on the same line, and
+[here](docs/troubleshooting.md#plan-refuses-a-file) is what to do.
+
+## 3. Encode it
+
+The same command with `add`:
 
 ```bash
-xdis2 add -q tv -o /media/encodes/My-Show "/media/rips/My Show/Season 01"
+xdis2 add -o /media/encodes/My-Show "/media/rips/My Show/Season 01/My.Show.S01E01.Pilot.1080p.mkv"
 ```
 
-You can close the terminal. The work continues in the background. Adding the same folder again is
-safe: episodes that are already in the queue or finished are skipped.
-
-**Watch it:**
+You can close the terminal now. The work goes on in the background. Watch it:
 
 ```bash
 xdis2 monitor
 ```
 
-This shows the queues, the encodes that are running now beside the log, and every CPU core, the
-graphics card and the power of each machine. Press `?` for the keys and `q` to leave. Leaving does
-not stop the encodes. For the waiting, finished and failed encodes, use `xdis2 queue`.
+<img src="assets/monitor.svg" alt="The monitor: queues at the top, encodes and a log in the middle, and a panel for each machine" width="100%">
 
-Finished episodes appear in the output folder one at a time. xdis2 never changes your source files
-and never replaces a file that is already in the output folder.
+First the source is indexed, which can take a few minutes. Then the bars of the processor fill up. `?` shows the keys,
+and `q` leaves without stopping anything.
 
-**Try one episode first.** Give `plan` and `add` a single file instead of a folder, then compare the
-result with the source before you start a whole season.
+**If nothing happens after some minutes**, `xdis2 fleet` says [why a machine is idle](docs/troubleshooting.md#a-machine-does-nothing).
 
-## Use a recipe for anything special
+When the episode is done, it appears in `/media/encodes/My-Show`. Every frame has been counted before that. **Compare it
+with the source** before you encode a season. If you want another quality, [compare several](docs/guides/quality.md) on
+short samples.
 
-A recipe is a small file that describes one show or film. Use one to pick tracks, change settings or
-choose file names. Save this as `my-film.toml`:
+## 4. Add a second computer
 
-```toml
-name = "My Film"
-input = ["/media/rips/my-film/title_t00.mkv"]
-output = "/media/encodes/films"
-profile = "tv"                        # start from this profile
-video = { crf = 20 }                  # then change only this
-audio = { tracks = [0] }              # the first audio track only
-
-[output_names]
-"title_t00.mkv" = "My Film (2024).mkv"
-```
+It needs Linux, `vspipe`, and ssh with a key. This must not ask you anything:
 
 ```bash
-xdis2 plan my-film.toml
+ssh workstation1 true
 ```
+
+Then:
 
 ```bash
-xdis2 add -q tv my-film.toml
+xdis2 fleet add workstation1
 ```
 
-Paths that do not start with `/` are read from the folder that the recipe is in.
+This copies the programs and the runtime there and encodes two seconds. Only when all of that works does the computer
+join. It ends with a line such as:
 
-To name a whole season by pattern, use `output_name` instead of `[output_names]`:
-
-```toml
-output_name = "{title}.S{season:02}E{episode:02}.{height}p.AV1.mkv"
+```text
+workstation1 is in /home/you/.config/xcalibur/hosts.toml
 ```
 
-This works when the source names contain the season and episode, such as `My.Show.S01E01.mkv`.
+**If it fails**, it says which check. Repair that, and run the command again.
+[Add, change and remove machines](docs/guides/machines.md) has more, also for Windows.
 
-## While it runs
+## 5. Encode the season
 
-| You want to | Command |
-|---|---|
-| Have a workstation's whole processor at once | `xdis2 fleet pause workstation1 --for 2h` |
-| Keep two cores for yourself, and let your programs go first | `xdis2 fleet set workstation1 cores=-2 yield=on` |
-| Keep more memory free | `xdis2 fleet set workstation1 min-free=6G` |
-| Use a workstation for something else | `xdis2 fleet drain workstation1` |
-| Give it back | `xdis2 fleet resume workstation1` |
-| Use fewer or more slots | `xdis2 fleet slots workstation1=2` |
-| Go back to the slots in `hosts.toml` | `xdis2 fleet reset workstation1` |
-| Take a workstation out of the fleet for good | `xdis2 fleet remove workstation1` |
-| Pause or continue a queue | `xdis2 queue pause tv`, `xdis2 queue resume tv` |
-| Find job numbers | `xdis2 job list` |
-| Stop one episode | `xdis2 job stop 3` |
-| Start it again and keep its finished pieces | `xdis2 job retry 3` |
-| See why a job failed | `xdis2 job log 3`, `xdis2 job show 3` |
-| Encode an episode sooner | `xdis2 job move 7 --before 4` |
+```bash
+xdis2 add -o /media/encodes/My-Show "/media/rips/My Show/Season 01"
+```
 
-`drain` lets the machine finish the pieces it has started. It gets no new ones until you resume it.
-`remove` does the same, then deletes what xdis2 made on the machine and takes it out of `hosts.toml`;
-add `--now` to stop its pieces, or `--keep-files` to delete nothing.
+The episode that you have already is skipped. Every machine takes the next chunk whenever it has a free slot, so a
+faster one does more. Finished episodes appear one at a time.
 
-Edit `hosts.toml` or `xdis2.toml` at any time: the coordinator reads them again a moment later. If
-there is a mistake in them, nothing changes and `xdis2 fleet` says what is wrong.
+New episodes later? Run the same command again.
 
-## If something is wrong
+## Three commands for every day
 
-- **A machine is doing nothing.** Run `xdis2 fleet`, then `xdis2 doctor workstation1`. Copying and
-  indexing the first episode can take several minutes before encoding starts.
-- **A machine has free slots but starts nothing.** It may be short of memory. Lower its `slots`, or
-  lower `min_free_mib` if you set it too high.
-- **`protocol error` while copying files.** The worker has a different build of xdis2. Copy the
-  current one to it again, as in step 1.
-- **The CPU is not fully used.** Add a slot and watch free memory: `xdis2 fleet slots main=5`.
-- **The working disk is filling up.** Source copies stay on each machine until free space drops below
-  4 GB, and then unused ones are deleted. To delete them sooner, set a higher limit in that machine's
-  `[host.xdis]`, for example `min_scratch_free_mib = 100000` for about 100 GB. Machines without
-  `library` get only the part of each source they encode, a chunk at a time, and delete it when
-  the chunk is done; QTGMC jobs still send whole sources. `staging = "whole"` there sends whole
-  sources instead, or `xdis2 fleet set workstation1 staging=whole` while it runs.
-- **`plan` refuses a file.** The reason is on the next line. `add` queues nothing until every file in
-  the list is accepted, so leave that file out or fix it.
-- **`already exists without a matching publication receipt`.** The output folder has a file with that
-  name that xdis2 did not make. Move it, or choose another name.
+You need a computer for yourself:
 
-## More detail
+```bash
+xdis2 fleet pause workstation1 --for 2h
+```
 
-- `xdis2 help` and `xdis2 help <command>` list every option.
-- [docs/events.md](docs/events.md) covers the monitor, notifications and the event stream.
+You work on it while it encodes:
+
+```bash
+xdis2 fleet set workstation1 yield=on cores=-2
+```
+
+An episode failed, and you want to know why:
+
+```bash
+xdis2 job list
+```
+
+`xdis2 job show 3` then has the reason for number 3, and `xdis2 job retry 3` goes on with what is finished.
+
+## Where to go from here
+
+- [Use a machine while it encodes](docs/guides/limits.md): slots, cores, hours, heat, and stepping back by itself.
+- [Quality, size and picture](docs/guides/quality.md): choose with your eyes, black bars, HDR, film grain.
+- [Subtitles](docs/guides/subtitles.md): turn Blu-ray pictures into text.
+- [Queues and watch folders](docs/guides/queues.md): films before series, and new files by themselves.
+- [All pages](docs/README.md)

@@ -1,7 +1,6 @@
 //! Finder's ways to rename several items at once (MAC-S13). Names stay bytes throughout.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -45,7 +44,7 @@ pub struct Item {
 
 /// The name without its extension, and the extension with its dot.
 fn parts(item: &Item) -> (&[u8], &[u8]) {
-    let name = item.name.as_bytes();
+    let name = item.name.as_encoded_bytes();
     // Folders are called whatever they are called, but packages have extensions too.
     let dot = (name.iter().rposition(|byte| *byte == b'.')).filter(|at| *at > 0);
     match dot {
@@ -70,10 +69,10 @@ impl Batch {
                 Batch::Add { text, place } => {
                     let (stem, extension) = parts(item);
                     let parts = match place {
-                        Place::Before => [text.as_bytes(), stem, extension],
-                        Place::After => [stem, text.as_bytes(), extension],
+                        Place::Before => [text.as_encoded_bytes(), stem, extension],
+                        Place::After => [stem, text.as_encoded_bytes(), extension],
                     };
-                    OsString::from_vec(parts.concat())
+                    join(parts)
                 }
                 Batch::Format {
                     name,
@@ -99,13 +98,13 @@ impl Batch {
                         Counting::Date if !name.is_empty() => b" ",
                         _ => b"",
                     };
-                    let (name, mark) = (name.as_bytes(), mark.as_bytes());
+                    let (name, mark) = (name.as_encoded_bytes(), mark.as_bytes());
                     let (_, extension) = parts(item);
                     let parts = match place {
                         Place::Before => [mark, gap, name, extension],
                         Place::After => [name, gap, mark, extension],
                     };
-                    OsString::from_vec(parts.concat())
+                    join(parts)
                 }
             })
             .collect()
@@ -113,18 +112,43 @@ impl Batch {
 }
 
 fn replace(name: &OsStr, from: &OsStr, to: &OsStr) -> OsString {
-    let (mut name, from) = (name.as_bytes(), from.as_bytes());
     if from.is_empty() {
-        return OsString::from_vec(name.to_vec());
+        return name.to_owned();
     }
+    #[cfg(windows)]
+    let Some(from) = from.to_str() else {
+        // Half of a character could be found inside another one.
+        return name.to_owned();
+    };
+    #[cfg(windows)]
+    let from = OsStr::new(from);
+    let (mut name, from) = (name.as_encoded_bytes(), from.as_encoded_bytes());
     let mut result = Vec::new();
     while let Some(at) = name.windows(from.len()).position(|bytes| bytes == from) {
-        result.extend_from_slice(&name[..at]);
-        result.extend_from_slice(to.as_bytes());
+        result.push(&name[..at]);
+        result.push(to.as_encoded_bytes());
         name = &name[at + from.len()..];
     }
-    result.extend_from_slice(name);
-    OsString::from_vec(result)
+    result.push(name);
+    join(result)
+}
+
+/// One name from parts of names, which end only beside a dot or a piece of text.
+#[cfg(unix)]
+fn join<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> OsString {
+    use std::os::unix::ffi::OsStringExt;
+    OsString::from_vec(parts.into_iter().flatten().copied().collect())
+}
+
+#[cfg(windows)]
+fn join<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> OsString {
+    let mut name = OsString::new();
+    for part in parts {
+        // SAFETY: every part is a whole `OsStr`'s bytes, or was cut from one right before or
+        // after a dot or a piece of valid text, where `OsStr` allows it.
+        name.push(unsafe { OsStr::from_encoded_bytes_unchecked(part) });
+    }
+    name
 }
 
 #[cfg(test)]
@@ -155,12 +179,24 @@ mod tests {
         };
         assert_eq!(nothing.names(&items(&["a.txt"])), ["a.txt"]);
         // A name that isn't UTF-8 keeps its bytes.
-        let odd = [Item {
-            name: OsString::from_vec(b"IMG\xff.jpg".to_vec()),
+        #[cfg(unix)]
+        let odd = |stem: &str| {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec([stem.as_bytes(), b"\xff.jpg"].concat())
+        };
+        #[cfg(windows)]
+        let odd = |stem: &str| {
+            use std::os::windows::ffi::OsStringExt;
+            let mut name = OsString::from(stem);
+            name.push(OsString::from_wide(&[0xd800, 0x2e, 0x6a, 0x70, 0x67]));
+            name
+        };
+        let item = Item {
+            name: odd("IMG"),
             folder: false,
             date: String::new(),
-        }];
-        assert_eq!(batch.names(&odd)[0].as_bytes(), b"Trip\xff.jpg");
+        };
+        assert_eq!(batch.names(&[item]), [odd("Trip")]);
     }
 
     #[test]

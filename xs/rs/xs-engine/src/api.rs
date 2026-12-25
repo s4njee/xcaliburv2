@@ -86,6 +86,15 @@ impl Cancel {
         }
     }
 
+    /// Stops the runs of now as [`Cancel::cancel`] does, and leaves the token usable: the caller
+    /// starts them again, for example with another `--bwlimit`.
+    pub fn stop_runs(&self) {
+        let runs = std::mem::take(&mut self.0.lock().unwrap().runs);
+        for run in runs.iter().filter_map(Weak::upgrade) {
+            run.cancel();
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.0.lock().unwrap().cancelled
     }
@@ -98,11 +107,8 @@ impl Cancel {
         for active in state.runs.iter().filter_map(Weak::upgrade) {
             let stats = &active.stats;
             let total = stats.planned_bytes.load(Relaxed);
-            let done = if stats.acknowledged.load(Relaxed) {
-                stats.acked_bytes.load(Relaxed)
-            } else {
-                stats.done_bytes.load(Relaxed)
-            };
+            let done =
+                if stats.acknowledged.load(Relaxed) { stats.acked_bytes.load(Relaxed) } else { stats.done_bytes.load(Relaxed) };
             progress.total_bytes = progress.total_bytes.saturating_add(total);
             progress.bytes = progress.bytes.saturating_add(done.min(total));
         }
@@ -306,8 +312,9 @@ impl Transfer {
                 return 1;
             }
         };
-        if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch {
-            eprintln!("xs: --server, --help, --version, --install and --watch are for the xs program");
+        // --stop-at ends the whole program.
+        if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch || cli.stop_at.is_some() {
+            eprintln!("xs: --server, --help, --version, --install, --watch, --stop-at and --stop-after are for the xs program");
             return 1;
         }
         if let Some(content) = &self.files {
@@ -322,7 +329,11 @@ impl Transfer {
             Ok(code) => code,
             Err(error) => {
                 eprintln!("xs: {error}");
-                if error.kind() == std::io::ErrorKind::InvalidData { 2 } else { 12 }
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    2
+                } else {
+                    12
+                }
             }
         }
     }

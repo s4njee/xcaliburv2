@@ -56,6 +56,11 @@ or use a snapshot device. The Rust flash and backup commands use local devices o
 
 ## Releases
 
+A pushed `v*` tag builds xs and xxplorer and puts them on the GitHub release page
+(`.github/workflows/release.yml`). Those files are unsigned, and xs built there has no release
+keys (`XS_RS_ALLOW_NO_KEYS=1`), so it doesn't download releases itself. The rest of this section
+is about signed releases.
+
 Build Linux amd64 and Linux arm64 binaries and the two macOS slices with
 `scripts/build-release.sh TARGET OUTPUT`, then combine the macOS slices with
 `lipo`. Set `XS_RS_RELEASE_KEY_DIR` on each builder to the same directory

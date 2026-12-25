@@ -1,7 +1,7 @@
 [package]
 name = "xx-ui"
 description = "xxplorer GPUI views (the only library crate that depends on GPUI/mkit)"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -21,6 +21,7 @@ syntect = { workspace = true, features = ["default-syntaxes", "default-themes", 
 pulldown-cmark.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["fs"] }
+xx-term.workspace = true
 xx-thumb.workspace = true
 xx-preview.workspace = true
 xx-core.workspace = true
@@ -41,13 +42,13 @@ mkit = { workspace = true, features = ["segmented-control", "search-field", "bre
 anyhow.workspace = true
 url.workspace = true
 unicode-segmentation.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
 tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::sync::OnceLock;
 use xc_core::Result;
 use xc_core::archive::Format;
-use xc_core::capabilities::{self, Availability, Build, LevelUnit, Levels, WriteTo};
+use xc_core::capabilities::{self, Availability, Build, LevelUnit, Levels, Preset, WriteTo};
 use xc_core::codec::Filter;
 
 pub const SEE_ALSO: &str = "See also: man xc.";
@@ -25,16 +25,26 @@ pub const ROOT_EXAMPLES: &str = examples!(
     "xc info backup.tar.zst",
     "xc cat backup.tar.zst project/README.md",
     "xc compress input.log",
+    "xc -c project",
+    "xc project.tar.zst",
     "xc help formats",
 );
 pub const CREATE_EXAMPLES: &str = examples!(
-    "xc create daily.tar.zst project/ --manifest",
+    "xc create daily.tar.zst project/ --manifest --exclude '*.tmp'",
     "xc create release.tar.zst project/ --reproducible --sign release",
     "xc create app.tar.zst -C build --as out=app-1.2 LICENSE",
     "xc create - --format tar.gz project/ | xc list -",
 );
-pub const LIST_EXAMPLES: &str = examples!("xc list backup.tar.zst", "xc list - < backup.tar.gz",);
-pub const VERIFY_EXAMPLES: &str = examples!("xc verify backup.tar.zst", "xc verify backup.tar.gz");
+pub const LIST_EXAMPLES: &str = examples!(
+    "xc list backup.tar.zst",
+    "xc list backup.tar.zst project/ --exclude '**/*.rs'",
+    "xc list - < backup.tar.gz",
+);
+pub const VERIFY_EXAMPLES: &str = examples!(
+    "xc verify backup.tar.zst",
+    "xc verify backup.tar.gz",
+    "xc verify private.tar.zst.age --members",
+);
 pub const SIGN_EXAMPLES: &str = examples!(
     "xc sign backup.tar.zst --key release",
     "xc verify backup.tar.zst --key release",
@@ -43,6 +53,12 @@ pub const KEY_EXAMPLES: &str = examples!(
     "xc key new --sign release",
     "xc key show --sign release > release.xc-sign.pub",
     "xc key trust release release.xc-sign.pub --for 'release-*.tar.zst'",
+);
+pub const REKEY_EXAMPLES: &str = examples!(
+    "xc rekey private.tar.zst.age --add -r new-laptop",
+    "xc rekey private.tar.zst.age -r laptop -r new-laptop",
+    "xc rekey private.tar.zst.age --fresh-key -r laptop",
+    "xc rekey backups/ --recursive --keep-going -r laptop",
 );
 pub const MANIFEST_EXAMPLES: &str = examples!(
     "xc manifest backup.tar.gz --hash blake3,sha256 > backup.tar.gz.manifest",
@@ -53,6 +69,7 @@ pub const MANIFEST_EXAMPLES: &str = examples!(
 pub const CONVERT_EXAMPLES: &str = examples!(
     "xc convert backup.tar.gz converted.tar.zst",
     "xc convert backup.tar.zst converted.tar.gz",
+    "xc convert backup.zip private.tar.zst.age -r laptop",
 );
 pub const RECOMPRESS_EXAMPLES: &str = examples!(
     "xc recompress backup.tar.gz --format tar.zst -o smaller.tar.zst",
@@ -65,6 +82,24 @@ pub const APPEND_EXAMPLES: &str = examples!(
 pub const GREP_EXAMPLES: &str = examples!(
     "xc grep readme backup.tar.zst",
     "xc grep -in 'fn main' backup.tar.gz"
+);
+pub const DESKTOP_EXAMPLES: &str = examples!(
+    "xc desktop install",
+    "xc desktop install --for dolphin",
+    "xc desktop remove",
+);
+pub const CATALOG_EXAMPLES: &str = examples!("xc catalog .", "xc catalog project --json",);
+pub const SUM_EXAMPLES: &str = examples!(
+    "xc sum backup.tar.zst",
+    "xc sum backup.tar.zst project/README.md --hash sha512",
+);
+pub const FIND_EXAMPLES: &str = examples!(
+    "xc find --hash notes.txt .",
+    "xc find --name '*.md' backup.tar.zst",
+);
+pub const DIFF_EXAMPLES: &str = examples!(
+    "xc diff backup.tar.gz backup.tar.zst",
+    "xc diff backup.tar.zst . --content",
 );
 pub const ADD_EXAMPLES: &str = examples!(
     "xc add backup.tar.zst notes.txt --dry-run",
@@ -94,8 +129,9 @@ pub const BROWSE_EXAMPLES: &str = examples!(
 );
 pub const EXTRACT_EXAMPLES: &str = examples!(
     "xc extract backup.tar.zst -C restored/",
-    "xc extract backup.tar.gz --here --skip-existing",
-    "xc extract backup.tar.gz --strip-components 1 -C contents/",
+    "xc extract backup.tar.gz --here --skip-existing --dry-run",
+    "xc extract backup.tar.gz --strip-components 1 --sums backup.tar.gz.sha256 -C contents/",
+    "xc extract backup.tar.zst project/src --glob '**/*.md' -C selected/",
 );
 pub const COMPRESS_EXAMPLES: &str = examples!(
     "xc compress input.log",
@@ -118,6 +154,7 @@ pub const WORKER_EXAMPLES: &str = examples!(
 );
 pub const CONFIG_EXAMPLES: &str =
     examples!("xc config", "xc config --json", "xc config --example",);
+pub const DOCTOR_EXAMPLES: &str = examples!("xc doctor", "xc doctor --json",);
 pub const HELP_EXAMPLES: &str = examples!("xc help extract", "xc help formats", "xc help presets",);
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -127,6 +164,7 @@ pub enum Topic {
     Verify,
     Sign,
     Key,
+    Rekey,
     Manifest,
     Convert,
     Recompress,
@@ -135,6 +173,11 @@ pub enum Topic {
     Rm,
     Mv,
     Grep,
+    Diff,
+    Find,
+    Sum,
+    Catalog,
+    Desktop,
     #[value(aliases = ["l", "ls"])]
     List,
     #[value(alias = "i")]
@@ -150,6 +193,7 @@ pub enum Topic {
     Test,
     Worker,
     Config,
+    Doctor,
     Help,
     Formats,
     Levels,
@@ -196,7 +240,7 @@ fn level_label(levels: Option<Levels>) -> String {
         unit,
     }) = levels
     else {
-        return "none (uncompressed)".into();
+        return "none".into();
     };
     match unit {
         LevelUnit::Effort => format!("{min}–{max} (default {default})"),
@@ -298,19 +342,20 @@ fn formats(build: &Build) -> String {
     }
     out.push_str("\nList/extract accept tar from stdin (-). ZIP, 7z, and RAR need named files.\nInfo/cat need named files in all formats. Encrypted entries cannot be extracted.\n\nRaw streams (xc compress, decompress)\n");
     for filter in Filter::STREAMS {
-        let levels = filter.levels().expect("stream codecs take levels");
-        let unit = if levels.unit == LevelUnit::BlockMib {
-            " MiB blocks"
-        } else {
-            ""
-        };
+        let level = filter.levels().map_or("none".into(), |levels| {
+            let unit = if levels.unit == LevelUnit::BlockMib {
+                " MiB blocks"
+            } else {
+                ""
+            };
+            format!("{}{unit}", levels.default)
+        });
         let support = Format::Tar(filter).support_with(build);
         let _ = writeln!(
             out,
-            "  {:<9} {:<27} default level: {}{unit}",
+            "  {:<9} {:<27} default level: {level}",
             filter.name(),
             suffix_label(filter.suffixes()),
-            levels.default
         );
         let _ = writeln!(
             out,
@@ -361,6 +406,24 @@ const DENSE_XZ: Measurement = Measurement {
     ratio: 4.9915,
     seconds: 266.956,
 };
+const QUICK_XZ: Measurement = Measurement {
+    format: "tar.xz",
+    level: 1,
+    ratio: 4.5304,
+    seconds: 38.532,
+};
+const QUICK_BZIP3: Measurement = Measurement {
+    format: "tar.bz3",
+    level: 8,
+    ratio: 4.9978,
+    seconds: 338.237,
+};
+const MIDDLE_BZIP3: Measurement = Measurement {
+    format: "tar.bz3",
+    level: 16,
+    ratio: 5.0611,
+    seconds: 364.064,
+};
 const SMALLEST: Measurement = Measurement {
     format: "tar.bz3",
     level: 32,
@@ -372,7 +435,7 @@ const BENCH_NOTE: &str = "Recorded codec-only results on the same 12.67 GB csear
 
 fn levels() -> String {
     let mut out = format!(
-        "Compression levels\n\nArchives (xc create)\n{}\n\nRaw streams (xc compress)\n{}\n\nPlain tar does not compress. ZIP level 0 stores files without compression.\nFor bzip3, --level sets a block size in MiB, not compression effort.\n\nMeasured trade-offs\n{BENCH_NOTE}\n  Setting           Ratio    Encode\n",
+        "Compression levels\n\nArchives (xc create)\n{}\n\nRaw streams (xc compress)\n{}\n\nPlain tar does not compress, and LZ4 has one way to. ZIP level 0 stores files without compression.\nFor bzip3, --level sets a block size in MiB, not compression effort.\n\nMeasured trade-offs\n{BENCH_NOTE}\n  Setting           Ratio    Encode\n",
         archive_ranges(),
         stream_ranges(),
     );
@@ -388,59 +451,72 @@ fn levels() -> String {
 }
 
 fn presets(build: &Build) -> String {
-    let mut out = format!(
-        "Compression presets for tar archives\n\nUse these settings with --format and --level. The preset names aren't flags.\n{BENCH_NOTE}\n"
+    let mut out = String::from(
+        "Compression presets\n\n--fast, --balanced and --smallest choose the level for the format of the output.\n\n  Format     --fast  --balanced  --smallest\n",
     );
-    let (smallest, smallest_guidance) = if build.bzip3 {
-        (
-            SMALLEST,
-            "Smallest among these xc settings on this input. Requires experimental-bzip3.",
-        )
-    } else {
-        (
-            DENSE_XZ,
-            "Smallest of these settings available in this build.",
-        )
-    };
-    for (label, row, guidance) in [
-        (
-            "Fast",
-            FAST,
-            "The default for .tar.zst. Start here for day-to-day backups.",
-        ),
-        (
-            "Balanced",
-            BALANCED,
-            "Trade longer compression for a smaller archive. For a quicker step up, try tar.zst level 9.",
-        ),
-        ("Smallest", smallest, smallest_guidance),
-    ] {
-        let _ = writeln!(out, "{label}  ({:.2}×, {:.1} s)", row.ratio, row.seconds);
-        let _ = writeln!(out, "  {guidance}");
-        let _ = writeln!(
-            out,
-            "  xc create {}.{} --format {} --level {} project/",
-            label.to_ascii_lowercase(),
-            row.format,
-            row.format,
-            row.level
-        );
-        if label == "Smallest" && !build.bzip3 {
+    let archives = Filter::STREAMS.map(Format::Tar);
+    for format in archives
+        .into_iter()
+        .chain([Format::Zip, Format::SevenZip, Format::Rar])
+    {
+        let levels = Preset::ALL.map(|preset| preset.level(format));
+        if let [Some(fast), Some(balanced), Some(smallest)] = levels {
             let _ = writeln!(
                 out,
-                "  With experimental-bzip3, tar.bz3 level 32 reached {:.2}× in {:.1} s.",
-                SMALLEST.ratio, SMALLEST.seconds
+                "  {:<9} {fast:>7}  {balanced:>10}  {smallest:>10}",
+                format.name(),
             );
         }
-        out.push('\n');
     }
-    out.push_str("See also: xc help formats, xc help levels, man xc.\n");
+    let _ = write!(
+        out,
+        "\nFor bzip3 the level is a block size in MiB.\n\nMeasured trade-offs\n{BENCH_NOTE}\n"
+    );
+    for (format, rows) in [
+        ("tar.zst", [FAST, MIDDLE, DENSE_ZSTD]),
+        ("tar.xz", [QUICK_XZ, BALANCED, DENSE_XZ]),
+        ("tar.bz3", [QUICK_BZIP3, MIDDLE_BZIP3, SMALLEST]),
+    ] {
+        let _ = writeln!(out, "  {format}");
+        for (name, row) in ["--fast", "--balanced", "--smallest"].iter().zip(rows) {
+            let _ = writeln!(
+                out,
+                "    {name:<11} {:.2}×  {:>6.1} s",
+                row.ratio, row.seconds
+            );
+        }
+    }
+    if !build.bzip3 {
+        out.push_str("\nThis build can't write bzip3. It needs the experimental-bzip3 feature.\n");
+    }
+    out.push_str(
+        "\nExamples\n  xc create daily.tar.zst project/ --fast\n  xc create keep.tar.zst project/ --balanced\n  xc create small.tar.xz project/ --smallest\n\nSee also: xc help formats, xc help levels, man xc.\n",
+    );
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preset_measurements_are_for_the_presets_levels() {
+        for rows in [
+            [FAST, MIDDLE, DENSE_ZSTD],
+            [QUICK_XZ, BALANCED, DENSE_XZ],
+            [QUICK_BZIP3, MIDDLE_BZIP3, SMALLEST],
+        ] {
+            for (preset, row) in Preset::ALL.into_iter().zip(rows) {
+                let format = Format::from_path(std::path::Path::new(&format!("a.{}", row.format)));
+                assert_eq!(
+                    preset.level(format.unwrap()),
+                    Some(row.level),
+                    "{}",
+                    row.format
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_argument_has_help() {

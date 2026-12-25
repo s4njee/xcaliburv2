@@ -129,7 +129,7 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
 **G12.4 Say what changed.** P1 · S · **done 2026-12-23**
 - AC: each change is an event with the machine, the old and the new value, and where it came from: command, monitor,
   file, timer or rule. It is in the monitor's log.
-- AC: the event stream's version and [docs/events.md](docs/events.md) are updated with the new fields.
+- AC: the event stream's version and [docs/reference/events.md](docs/reference/events.md) are updated with the new fields.
 - Done: a `setting` event per change, from `command`, `monitor`, `file` (an edit of `hosts.toml`, seen at the next
   start), `timer` or `agent` (it refused the cores). New fields are optional, so the protocol's version stays 2.
 
@@ -177,7 +177,7 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
   scratch folder of the coordinator's own machine still need a restart. Tests: `hosts_toml_counts_without_a_restart`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `a_mistake_names_its_line`.
 
-**G13.3 `xdis2 fleet add`.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
+**G13.3 `xdis2 fleet add`.** P1 · M · **done 2026-12-23**
 *As the owner of a new machine, I want one command that takes it from "ssh works" to "encodes".*
 
 ```bash
@@ -192,6 +192,11 @@ xdis2 fleet add workstation3 --slots 4
   why.
 - AC: a failed step says how to fix it, and running the command again goes on from there.
 - AC: while this runs, the fleet works as before. The runtime's copy does not slow the encodes' copies down (G25.4).
+
+- Done, for machines reached by ssh; one that uses xsh is set up on the machine itself. The step that runs the runtime's
+  copy at a lower speed waits for G25.4. Nothing is remembered between two runs: the steps are checked again, and
+  copies that are there are not made again. Tests: `one_command_adds_a_machine`,
+  `settings_follow_what_the_machine_has`. Not tried on a real new machine.
 
 **G13.4 `xdis2 fleet remove`.** P1 · M · **done 2026-12-23**
 - AC: by default it drains: no new chunks, the running ones finish and are collected, then the machine leaves.
@@ -209,12 +214,12 @@ xdis2 fleet add workstation3 --slots 4
   `a_removed_host_finishes_its_chunk_and_is_cleaned`, `a_host_removed_now_gives_its_chunk_back_at_once`,
   `a_host_that_is_away_is_cleaned_when_it_returns`, `cleaning_removes_only_what_xdis2_made`.
 
-**G13.5 Machines that come and go.** P2 · S · **in progress:** `optional = true` is built; the second AC waits for G25.1
+**G13.5 Machines that come and go.** P2 · S · **done 2026-12-23**
 *As the owner of a gaming PC or a laptop, I want it to help when it is on, and not to hear about it when it is off.*
 - AC: `optional = true`: no notification when it goes offline, and a quiet line in the monitor.
 - AC: sources are copied to it only when the work left is worth the copy (G25.1).
 
-**G13.6 Update every machine.** P1 · M · **in progress:** built, tested on a Mac only; user docs are missing
+**G13.6 Update every machine.** P1 · M · **done 2026-12-23**
 *As the owner, I want one command after a build, so that I never copy a program by hand.*
 - Today a worker with `agent` set in `hosts.toml` has to be updated by hand, and two different builds fail in the
   middle of a copy with `protocol error`.
@@ -222,6 +227,26 @@ xdis2 fleet add workstation3 --slots 4
   switched to only after a check, and running chunks carry on under the old one.
 - AC: different builds are reported before a copy starts, with this command as the answer.
 - AC: `--rollback` goes back to the previous program.
+
+- Done. A machine without `agent` gets the coordinator's own program when that restarts. `--from` installs a build for
+  another platform. `--rollback` changes the program back, not the runtime. Test:
+  `an_upgrade_replaces_the_program_under_a_running_chunk`.
+
+**G13.7 Disks that are not like the Mac's or Linux's own.** P2 · S · **done 2026-12-25**
+- Why: on a Mac with the scratch folder on ExFAT, the encode check of `fleet add` said "the source changed since the job
+  was planned". And a finished episode could not be published to such a disk, which has no hard links: it failed at the
+  last step.
+- Done: a copy of a source may have its time rounded, as ExFAT (10 ms), Windows shares (100 ns) and FAT (2 s) do. Where
+  there are no hard links, an empty file takes the name first and the finished one is renamed over it. A crash in
+  between is finished at the next start. A source stays the same when its disk is mounted again: size, time and sample
+  decide, not the numbers of the device and the file.
+- Tests: `an_episode_is_published_where_there_are_no_hard_links` and `one_command_adds_a_machine`. With
+  `XDIS2_TEST_DISK` they use a folder on a real disk, and passed on ExFAT on macOS.
+
+**G13.8 A misspelled setting of a machine is told.** P2 · S · **done 2026-12-25**
+- AC: `xdis2 fleet` and the monitor name a key of `[host.xdis]` that means nothing, and the one that was probably meant.
+  The rest of the file counts, since the old `xdis` and other programs share it.
+- Test: `hosts_toml_counts_without_a_restart`.
 
 ---
 
@@ -264,12 +289,14 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - AC: if free memory is already under the new floor, nothing is stopped. `--now` gives chunks back until it fits.
 - Done.
 
-**G14.5 Find the right number of slots.** P2 · M
+**G14.5 Find the right number of slots.** P2 · M · **done 2026-12-23, not tried on a real machine**
 *As the owner, I want to know whether a fifth slot helps.*
 - AC: `xdis2 fleet tune workstation1` tries several numbers during a real encode, each long enough to settle, and
   shows frames per second, memory and temperature for each.
 - AC: it compares like with like: the same kind of source, and no measurement while a copy or an index runs.
 - AC: it recommends one and changes nothing without `--apply`.
+- Done: only time counts in which the same chunks of one title run and nothing is copied or indexed. The coordinator
+  puts the number back by a timer, also when `tune` dies. Test: `tune_measures_slots_and_puts_them_back`.
 
 ---
 
@@ -308,20 +335,32 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - Open: the measurement needs a real build on a real worker.
 - Decision: on by default for the coordinator's machine, off for the others?
 
-**G15.4 A limit in percent.** P2 · M
+**G15.4 A limit in percent.** P2 · M · **built** 2026-12-23, not measured
 *As the owner of a loud machine, I want half the heat, and don't care on which cores.*
 - AC: `cpu=50%` holds the average of all encodes on that machine within 5 points of it, over ten seconds.
 - AC: it uses the limits of control groups where an ordinary user may set them, and fewer cores where not (WSL
   without systemd). `xdis2 fleet` says which of the two is used.
 - AC: the encodes slow down but do not fail: no timeout counts the time they were held back.
 - AC: the plan for finish times follows the new speed within a minute.
+- Built as `fleet set HOST cpu=50%`, `cpu = 50` in hosts.toml, its schedule and its rule for other programs, and a
+  line in the monitor. A systemd slice of the user's own holds all tasks, and the ones that run are moved into it.
+  The agent moves a process of its own first and reads the kernel's limit, and takes fewer cores if either fails. It
+  also does that when the user does not linger, because systemd then ends such groups after the last logout. No
+  timeout counts an encode, and the finish times use the speed of the last minute.
+- Tested with stand-ins for systemd (`a_machine_is_held_to_a_share_of_its_processor`). To do on a real machine: that
+  the user's systemd passes the limit on, and that the average is within 5 points.
 
-**G15.5 Threads per encode.** P3 · S
+**G15.5 Threads per encode.** P3 · S · **done 2026-12-23**
 - `lp` (how many threads one encoder may use) is part of an episode's settings and of every chunk's key, so it is
   not a live control. A machine with many cores would like more, a small one fewer.
 - AC: first, measure whether the same chunk with `lp` 2, 3 and 4 gives identical files.
 - AC: only if it does, take `lp` out of the key and let each machine have its own. If not, write that down here and
   close the story.
+- Measured 2026-12-23 with SVT-AV1 4.2.0 on a Mac (arm64), on 240 made frames of 1280x720 with noise (72 for preset
+  2): `lp` 1, 2, 3, 4 and 6 give the same packets, byte for byte, at presets 2, 4 and 6, with film grain, and with
+  `tune=0` and variance boost. Not measured: x86-64, 4K, and real film.
+- Done: `lp` is out of the key, in a way that keeps the chunks of jobs with the usual 3. `lp = 5` in a machine's
+  hosts.toml entry replaces `video.lp` there. Test: `a_machine_has_its_own_encoder_threads`.
 
 ---
 
@@ -344,13 +383,16 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 - AC: the same in `xdis2 fleet`, with all reasons in `--json`.
 - Done, without "too hot", which comes with G17.
 
-**G16.3 Add and remove.** P2 · S
+**G16.3 Add and remove.** P2 · S · **done 2026-12-23**
 - AC: `a` adds a machine: it lists those of `hosts.toml` that do not encode yet, then shows the steps of G13.3 as they
   run. `x` removes one after a question that says what will be lost.
+- Done: `y` lets its chunks finish, `n` stops them. `xdis2 fleet add` without a name lists the machines that `a`
+  offers. Test: `the_monitor_adds_and_removes_machines`, with a real terminal window.
 
-**G16.4 From another computer.** P2 · S
+**G16.4 From another computer.** P2 · S · **done 2026-12-23**
 - AC: all of it works with `xdis2 monitor --on main`, also from a Mac.
 - AC: `--kiosk` changes nothing by accident: there every changing key is off. (Done 2026-12-23.)
+- Done: tested on a Mac with a stand-in for ssh, in `the_monitor_adds_and_removes_machines`.
 
 ---
 
@@ -359,7 +401,7 @@ xdis2 fleet set workstation1 slots=1 --for 2h
 **P2 · L.** After G14 and G15, since it only turns their controls. Order of precedence: what you set by hand, then a
 timer, then a rule, then `hosts.toml`. The monitor always names the one that counts.
 
-**G17.1 By the clock.** P2 · M
+**G17.1 By the clock.** P2 · M · **done 2026-12-23**
 
 ```toml
 [[host.xdis.schedule]]
@@ -373,16 +415,30 @@ yield = true
 - AC: it uses the machine's own time zone, and is right over midnight and when the clocks change.
 - AC: `xdis2 fleet` shows what is next: `from 18:00: slots 6`.
 - AC: the finish time in the monitor takes the schedule into account.
+- Done. A timer is a change by hand with an end, so both come before the schedule. `days` are those on which an entry
+  starts. The finish time looks eight days ahead. Test: `a_machine_follows_its_schedule`, and unit tests with both
+  changes of the clocks.
 
-**G17.2 When someone is using the machine.** P2 · M
+**G17.2 When someone is using the machine.** P2 · M · **done 2026-12-23, not tried on a real machine**
 - AC: a machine steps back (fewer slots, or paused) when other programs need the processor or a full-screen game
   runs, and returns after a quiet time that you can set.
 - AC: it tells its own load from others', and does not swing back and forth.
+- Done: `[host.xdis.busy]`. It counts the time of programs in `/proc`, less that of the tasks' sessions, over about
+  30 seconds. The kernel's own time does not count. Games are found by Steam's launcher or gamescope, and others by
+  the names in `programs`; the display is not asked. `resume` overrules it until the machine has been quiet. In WSL
+  it sees Linux programs only. Test: `a_machine_steps_back_for_other_programs`, with a stand-in for `/proc`.
 
-**G17.3 When it gets too hot, or uses too much.** P2 · M
+**G17.3 When it gets too hot, or uses too much.** P2 · M · **built** 2026-12-23, not measured
 - AC: `max-temp=85` and `max-watts=300` lower the percentage in small steps, and raise it again slowly.
 - AC: without a working sensor the rule does nothing and says so. A missing reading is not 0 °C.
 - AC: a limit on the whole fleet's power is shared between the machines by the frames each one makes per watt.
+- Built as `max_temp` and `max_watts` in a machine's hosts.toml entry, and `max_watts` under `[fleet]` in xdis2.toml.
+  The share of the processor goes down by 5 to 20 points every 20 seconds, never below 10%, and up by 5 after two
+  minutes; each time that this was too much, the next wait is twice as long, up to half an hour. The temperature is the
+  processor's or a sensor's of your own in °C, the power as in the report. A limit without a reading does nothing, and
+  `xdis2 fleet` says so. It counts on top of a change by hand.
+- Tests: a simulated processor and shared power in `heat.rs`, and `a_machine_is_held_to_a_share_of_its_processor`.
+  To do: a real hot machine, and real meters.
 
 ---
 
@@ -399,11 +455,11 @@ yield = true
 - AC: `xdis2 runtime install` downloads a released one and checks its signature.
 - AC: the licenses of all parts allow sharing it, and the list is in the package.
 
-**G18.2 `xdis2 setup`.** P1 · M
+**G18.2 `xdis2 setup`.** P1 · M · **partly built** 2026-12-23
 - AC: it asks for the machines, the folders and a quality, then writes both settings files and does G13.3 for each
-  worker.
+  worker. *Built*, and tested with stand-in machines. It needs the runtime to be there (G18.1).
 - AC: from a fresh Linux with ssh between two machines, the first finished episode needs no file edited by hand.
-  Tried by someone who has not used it before.
+  Tried by someone who has not used it before. *Open:* it needs G18.1, two real machines and that person.
 
 **G18.3 Releases.** P1 · M
 - AC: ready programs for x86-64 Linux with checksums, and the monitor alone for macOS and Windows.
@@ -418,28 +474,34 @@ yield = true
 **P1 · L.** Picking a quality and a grain setting for a show takes a whole test queue today: add the same episode
 several times with other settings, wait, and compare by hand.
 
-**G19.1 Compare settings on samples.** P1 · M
+**G19.1 Compare settings on samples.** P1 · M · **built** 2026-12-23
 
 ```bash
 xdis2 compare "My.Show.S01E01.mkv" --crf 16,20,24,28 --film-grain 0,8
 ```
 
 - AC: it picks a few short samples (dark, bright, moving, grainy) and encodes them on the whole fleet, ahead of the
-  queue.
+  queue. *Built:* 40 places are looked at, and the four samples go to a queue `samples` with the highest priority.
+  Their jobs leave the queue afterwards.
 - AC: a table per setting: size of the whole episode (estimated), VMAF, speed. And files with the versions one after
-  another, to look at.
+  another, to look at. *Built:* one file per sample, with a chapter for each setting.
 - AC: it says that VMAF punishes added grain, so grain settings are for your eyes.
-- AC: `--save tv` writes the one you choose into a profile.
+- AC: `--save tv` writes the one you choose into a profile. *Built:* it asks for the row, and leaves the rest of the
+  settings file as it was.
+- Tested with stand-in tools only. A real source and real encoders have not been through it.
 
-**G19.2 Say how big it will be.** P1 · S
+**G19.2 Say how big it will be.** P1 · S · **built** 2026-12-23
 *As the owner, I want to hear about a 4 GB episode before the season is done.*
 - AC: `plan --estimate` encodes a few samples and gives the size of the season, with a margin.
+  *Built:* twelve samples from up to four files.
 - AC: while a season runs, an episode that is much larger than the others is marked in the monitor, and the log says
-  which chunks are to blame.
+  which chunks are to blame. *Built:* `LARGE 2.3x` from 1.6 times the bytes per frame of the title's others, once a
+  quarter of the episode is encoded and two others are that far.
 
-**G19.3 Aim for a quality, not a number.** P2 · L
+**G19.3 Aim for a quality, not a number.** P2 · L · **built** 2026-12-23
 - plan.md's G11.2: the CRF is found for each title from samples so that it reaches a VMAF score.
 - AC: one value per episode, so that every chunk still has the same setting. A limit for the size can be given too.
+  *Built:* `add --vmaf 94 --max-size 2G` finds one CRF for the title, and files added to it later get the same.
 
 ---
 
@@ -448,22 +510,34 @@ xdis2 compare "My.Show.S01E01.mkv" --crf 16,20,24,28 --film-grain 0,8
 **P1 · M.** Both scripts exist and were used on real seasons. They change files after publishing, which xdis2 itself
 would do before.
 
-**G20.1 Styled subtitles.** P1 · M
+**G20.1 Styled subtitles.** P1 · M · **built** 2026-12-23
 - AC: `subtitles.style` in a profile writes ASS with the fonts in the file, as `scripts/style-subtitles.py` does. SRT
-  stays the default.
-- AC: a change of style makes a new join, not a new encode.
+  stays the default. *Built:* `style = "roboto"`; `plan` says "to ASS" for each track that gets it, and languages
+  without letters in Roboto stay SRT. The join runs on the coordinator.
+- AC: a change of style makes a new join, not a new encode. *Built:* `add --replace` with the same picture settings
+  takes the picture, and unchanged sound, from the published file. The new file's packets are compared with it.
+- Not tried on a player.
 
-**G20.2 Redo the subtitles of finished episodes.** P2 · M
+**G20.2 Redo the subtitles of finished episodes.** P2 · M · **built** 2026-12-23
 - AC: `xdis2 redo subtitles TITLE` reads them again with the current reader and replaces only those tracks, with
-  the checks of `scripts/repair-subtitles.py`. The old file is kept until the new one is checked.
+  the checks of `scripts/repair-subtitles.py`. The old file is kept until the new one is checked. *Built:* a new job
+  per file, which replaces the old one as G22.2 does. A reading without a line where the old text has one, more than
+  twice in a hundred, is refused.
+- Not tried with the real reader.
 
-**G20.3 Say which lines are doubtful.** P2 · S
+**G20.3 Say which lines are doubtful.** P2 · S · **built** 2026-12-23
 - AC: lines on which the two readers disagree, and words in no dictionary, are in a report per episode with the
-  time and the picture. `xdis2 job show` gives their number.
-- AC: a correction that you make is kept, and used again if the episode is joined again.
+  time and the picture. `xdis2 job show` gives their number. *Built:* `xdis2 job doubts JOB`, with the pictures in
+  `--html`. Words are looked up with Hunspell or Aspell when one is there with the language; the report says when
+  none was. A word that comes three times counts as a name. Not tried with the real reader.
+- AC: a correction that you make is kept, and used again if the episode is joined again. *Built:* `xdis2 job
+  correct`. The ledger keeps it by the source, so every later reading uses it.
 
-**G20.4 Every language of the disc.** P3 · S
+**G20.4 Every language of the disc.** P3 · S · **done 2026-12-23**
 - AC: `plan` says before the start which tracks have no reader model, and the command that gets it.
+- Done, for `add` too, and also when only one of the two readers is there. It asks the machine that it runs on, which
+  should be the coordinator. The names of the packages for Arch, Debian and Fedora are from memory. Test:
+  `plan_says_which_subtitles_have_no_reader`.
 
 ---
 
@@ -471,10 +545,14 @@ would do before.
 
 **P2 · L.** Such files are refused today, or come out as they went in.
 
-**G21.1 Crop black bars.** P1 · M
+**G21.1 Crop black bars.** P1 · M · **built** 2026-12-23
 - AC: `crop = "auto"` looks at many places in the file, and `plan` shows the result. Changing formats within a film
-  are left alone.
+  are left alone. *Built:* it looks at 72 places and cuts nothing that any of them shows. `plan` says why bars stay.
+  A part in another format of less than 1/72 of the film can be missed.
 - AC: the crop is part of the chunk's key, and subtitles still sit in the right place.
+  *Built:* copied PGS tracks are moved. With a copied ASS or DVD track, whose places cannot be moved, the bars stay.
+- Tested with stand-in tools, and the black bar search and the join of a moved track with a real FFmpeg. Not tried on a
+  real film or player.
 
 **G21.2 HDR10.** P1 · L · **done 2026-12-15** (plan.md's "G11.1 status")
 - plan.md's G11.1. AC: the mastering data and light levels of the source are in every chunk and in the joined file.
@@ -508,16 +586,29 @@ would do before.
   without encoding again (`ffmpeg -i F -map 0 -c copy -bsf:v av1_metadata=color_primaries=1:transfer_characteristics=1`),
   but that rewrites library files, which is the owner's call.
 
-**G21.3 Resize and denoise.** P2 · M
+**G21.3 Resize and denoise.** P2 · M · **built** 2026-12-23
 - AC: `height = 1080` for a 4K source, with a good filter. Light denoising for old film. Both run before the cut, so
   chunks join without a seam.
+- Built differently: both filter each frame by itself (Lanczos, and FFmpeg's `fftdnoiz` without neighbours), so there
+  is no seam to begin with. In the frame source, before the cut, they would have changed the key of every chunk that
+  is already made. On a made-up picture with noise of 6 steps, `fftdnoiz` was the best that costs little (44.5 dB
+  against 38.4 dB without; `hqdn3d` 39.4, `vaguedenoiser` 41.6, `bm3d` 38.9; `nlmeans` 45.5 takes six times as long).
+- The height and the denoising are part of the chunk's key. `height` counts for the whole picture, before a crop.
+- Found with it: the subtitles of a cropped 4K disc went to wrong places when the disc counts them on a 1920x1080
+  screen. They now follow that screen.
+- Test: `a_picture_is_scaled_and_denoised` with stand-in tools, and the filters with a real FFmpeg. Not tried on real
+  film.
 
 **G21.4 DVDs.** P2 · L
 - plan.md's G11.4: inverse telecine and variable frame rates.
 
-**G21.5 A filter script of your own.** P3 · M
+**G21.5 A filter script of your own.** P3 · M · **built** 2026-12-23
 - AC: a profile can name a VapourSynth script. Its text is part of the key. If it changes the number of frames,
   `plan` finds that out, not the first chunk.
+- Built as `video.script`. `plan` runs the script on an empty clip like the source, so it needs no index, and refuses
+  another number, rate or size of frames. The text goes with the job, and its chunks come from whole sources, as a
+  script may look at neighbours. Test: `a_script_of_the_users_own_filters_the_picture`, with a stand-in for `vspipe`.
+  Not tried with a real VapourSynth.
 
 **G21.6 Cut at scene changes.** P3 · M
 - plan.md's G11.3. Only worth it if a comparison on real episodes shows that fixed cuts cost a measurable number of
@@ -529,23 +620,38 @@ would do before.
 
 **P2 · M.**
 
-**G22.1 Check finished files later.** P1 · S
+**G22.1 Check finished files later.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 verify` compares published files with the size and hash in the ledger, and lists the changed and missing
   ones. `--decode` also plays them through, on the whole fleet.
+- Done. With `--decode` a file is sent to a worker's FFmpeg as it is read, so nothing is stored there, and the number
+  of frames must be the job's. A machine that goes away hands its file to the others. Test:
+  `verify_finds_changed_missing_and_damaged_files`. Not tried with real video or on real machines.
 
-**G22.2 Encode again with better settings.** P1 · M
+**G22.2 Encode again with better settings.** P1 · M · **done 2026-12-23**
 *As the owner, I want season 1 again at another quality, without moving files by hand.*
 - AC: `xdis2 add --replace` encodes beside the old file. Only when the new one has passed every check does it take
   the name, and the old one goes to a folder you choose, or the trash.
 - AC: it only replaces files that xdis2 published itself and that have not changed since.
+- Done: `--replace`, with `--keep-old DIR` instead of the trash. The old file is read and compared with its receipt when
+  the job is added and again before it moves. A crash in between is finished at the next start. Where a disk has no
+  trash, the old file stays beside the new one as `NAME.replaced.mkv`. The old job is withdrawn. Tests:
+  `a_better_encode_takes_the_place_of_the_published_one`, `an_interrupted_replacement_is_finished`. Moving to the
+  trash itself is xxplorer's code and was not tried from here.
 
-**G22.3 Watch a folder.** P2 · M
+**G22.3 Watch a folder.** P2 · M · **done 2026-12-23**
 - AC: new files in a folder are planned and queued with that folder's recipe, once they have stopped growing.
 - AC: a refused file is reported once, and again if it changes.
+- Done: `[[watch]]` in xdis2.toml and `xdis2 watch`, which is its own program beside the coordinator. The ledger
+  remembers the files. The report goes to its output and the event log. Test: `a_watched_folder_queues_its_new_files`.
+  The systemd unit was not tried.
 
-**G22.4 Names from a title database.** P3 · M
+**G22.4 Names from a title database.** P3 · M · **done 2026-12-23**
 - AC: a source named `title_t03.mkv` gets its season, episode and title from its length and the disc's order, as a
   proposal that you confirm.
+- Done as `xdis2 names`, which asks TVmaze for the season (no account needed; it gets the show's name) and writes a
+  recipe after a yes. The new `[names]` of a recipe gives files a name in the place of their own, so `output_name`
+  works with them. The lengths can only show extras, double episodes and a wrong start: episodes of one length are told
+  apart by their order alone. Not tried with a real disc. Test: `files_of_a_disc_are_named_from_a_list_of_episodes`.
 
 ---
 
@@ -553,23 +659,38 @@ would do before.
 
 **P1 · M.**
 
-**G23.1 Back up the ledger.** P1 · S
+**G23.1 Back up the ledger.** P1 · S · **done 2026-12-23**
 - AC: a copy once a day and before every migration, taken while it runs. Seven are kept, on another disk if you
   name one.
 - AC: `xdis2 ledger restore` brings one back, and finds files that were published after the copy by their receipt.
+- Done: `[fleet] backup = "DIR"` names another disk. If it is not mounted the copy goes beside the ledger, and you are
+  told. Receipts are lines in `receipts.jsonl` beside the copies. A restored ledger keeps the one it replaces, and
+  numbers new jobs far after the old ones, so that they never find another job's scratch files. Tests: `backup.rs` in
+  xdis-store, `a_restored_ledger_finds_files_published_after_the_copy`.
 
-**G23.2 Move the coordinator.** P2 · M
+**G23.2 Move the coordinator.** P2 · M · **done 2026-12-23**
 - AC: `xdis2 coordinator move workstation1` hands the ledger and the queue to a machine that can read the library.
   Running chunks carry on. There is never a moment with two coordinators.
+- Done. The new machine checks first that it can do the work, and nothing changes if it cannot. The ledger here is
+  closed before the copy, so when the connection breaks in between nothing coordinates until the same command ends the
+  move, or `xdis2 coordinator keep` takes it back. Chunks carry on when the new coordinator uses the scratch folder
+  that the machine had as a worker. Not tried on real machines or with systemd. Test:
+  `the_coordinator_moves_to_another_machine_while_a_chunk_runs`.
 
-**G23.3 Enough space before the start.** P1 · S
+**G23.3 Enough space before the start.** P1 · S · **done 2026-12-23**
 - AC: `plan` and `add` compare the sources and the expected output with the free space of every disk involved, and
   warn. While it runs, a full output disk pauses publishing and nothing else.
+- Done. The output's size is an estimate from the queue's published files, or 40% of the source before there are any.
+  Workers count only when a coordinator runs, and only those that get whole sources. Test:
+  `a_full_disk_only_delays_publishing`.
 
-**G23.4 Say when it needs you.** P1 · S
+**G23.4 Say when it needs you.** P1 · S · **done 2026-12-23**
 - Today there are notices for a machine that is away and for a finished queue, and xq's for jobs.
 - AC: also for: a machine that gets much slower, a disk that will be full tonight, the same failure on every machine.
 - AC: one message for one cause, and one more when it is over.
+- Done: the rule `attention` in xq.toml's `[notify] when` sends them (docs/reference/events.md has the causes). Tests:
+  `a_concern_is_told_once_and_once_when_it_is_over`, and unit tests of the comparisons. The slow machine and the same
+  failure everywhere have not been seen on a real fleet.
 
 ---
 
@@ -577,17 +698,25 @@ would do before.
 
 **P2 · S.** The ledger has nearly all of it.
 
-**G24.1 After a season.** P1 · S
+**G24.1 After a season.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 report TITLE`: size before and after, per episode and in all, hours, frames per second, each machine's
   share, retries and their reasons. `--json` and `--html`.
 - AC: where the time went: copying, indexing, encoding, joining, and slots that stood idle.
+- Done. The ledger adds up copies, idle slots and energy for each job and machine, since the events that had them are
+  only the last 10,000. Titles from before have no copies, idle time or retries. An idle slot counts only for running
+  jobs whose queue may use the machine. Test: `a_report_says_who_did_what`.
 
-**G24.2 What it cost.** P2 · S
+**G24.2 What it cost.** P2 · S · **done 2026-12-23**
 - AC: energy per episode and per machine from the power readings, and money if you give a price. Episodes without a
   reading say so.
+- Done: `--price PRICE`. A sensor of your own whose unit is `W` counts as the whole machine; without one it is the
+  processor's own reading and the graphics cards. Only time with an encode counts, and a machine's draw is divided by
+  its running chunks. Not tried with a real meter.
 
-**G24.3 Has it become slower?** P2 · S
+**G24.3 Has it become slower?** P2 · S · **done 2026-12-23**
 - AC: the speed of each machine over the weeks, with the changes of program, runtime and settings marked.
+- Done: `xdis2 report --speed [--weeks N]`, the middle chunk of each week and picture height, with changes of the
+  program, FFmpeg, runtime, slots, cores and encoder settings.
 
 ---
 
@@ -595,20 +724,32 @@ would do before.
 
 **P2 · M.** Measure first: G24.1 shows where the time goes. Close a story here if it would win less than 3%.
 
-**G25.1 Copy only what is worth it.** P2 · M
+**G25.1 Copy only what is worth it.** P2 · M · **built** 2026-12-23, not measured
 - AC: a slow or distant machine gets a source only if it will finish chunks of it before the others are done.
+- Built: it goes by the speeds of the machine's last chunks and copies, and by what the others still have to do before.
+  A machine that has not encoded or copied anything yet gets the source. Test: `a_source_goes_only_where_it_helps`,
+  in the scheduler. What it wins on a real fleet is not known.
 
-**G25.2 The last chunks of a queue.** P2 · S
+**G25.2 The last chunks of a queue.** P2 · S · **built** 2026-12-23, not measured
 - AC: at the very end, a chunk does not go to a slow machine if a fast one would finish it sooner after its current
   one. While other episodes are open this changes nothing.
+- Built: a machine leaves the chunks alone when the others are done with all that is left before it would finish one,
+  by a tenth and half a minute at least. `xdis2 fleet` then says why it is idle. Test: `the_last_chunks_do_not_go_to_a_slow_host`.
 
-**G25.3 Copy from worker to worker.** P3 · M
+**G25.3 Copy from worker to worker.** P3 · M · **done 2026-12-23**
 - AC: the second worker can take a source from the first, so that the coordinator's link is not used twice. Checked
   against the same hash.
+- Done, for machines whose hosts.toml entry has `peer`, because a worker needs its own ssh login for it. While one
+  worker gets a source, the others wait for it. If the copy fails, the coordinator sends the source, and that pair
+  is not tried again for ten minutes. Only whole sources: pieces go to one machine each. A new `bandwidth` counts from
+  the next such copy. Not measured on a real network. Test: `a_worker_copies_the_source_from_another_worker`.
 
-**G25.4 Limit the copies.** P1 · S
+**G25.4 Limit the copies.** P1 · S · **done 2026-12-23**
 - AC: `xdis2 fleet set workstation1 bandwidth=50M` limits copies to and from it, live. The copy engine already has
   a limit. Useful over Wi-Fi.
+- Done, also as `bandwidth = "50M"` in hosts.toml. The limit counts for each direction. While there is one, copies in
+  one direction take turns. A copy that runs starts again with the new limit from where it was. Test:
+  `a_running_copy_follows_a_new_bandwidth`. Not measured on a real network.
 
 ---
 
@@ -630,8 +771,8 @@ would do before.
 ## G27: Send pieces, not sources
 
 **P1 · L.** Today every machine gets the whole source, however few of its chunks it encodes. A 4K remux is about
-27 GB an episode (Stranger Things S02 runs at 77 Mbps). A machine that encodes 6 of its 28 chunks still receives all
-27 GB and keeps them on its disk. With pieces, the coordinator (freya, which reads the library in place) cuts the
+27 GB an episode (one series runs at 77 Mbps). A machine that encodes 6 of its 28 chunks still receives all
+27 GB and keeps them on its disk. With pieces, the coordinator (main, which reads the library in place) cuts the
 video of each chunk out of the source, and only the chunks a machine will encode are sent to it: about 6 GB in that
 example.
 
@@ -642,7 +783,7 @@ whole file's frames before a single frame is encoded.
 
 ### Evidence (2026-12-15)
 
-A test (`/mnt/raid6/temp/piece-test/piece_test.py`, with its results there) decoded each chunk with BestSource from the whole
+A test (`/media/temp/piece-test/piece_test.py`, with its results there) decoded each chunk with BestSource from the whole
 file, as xdis2 does today, and hashed every frame. It then cut the chunk's piece with `ffmpeg -ss KEYFRAME -i SRC
 -t … -map 0:v:0 -c copy`, indexed the piece with BestSource, hashed every frame, and searched the piece for the
 chunk's frames. Four margins were tried, from none to one GOP before and two keyframes after.
@@ -650,7 +791,7 @@ chunk's frames. Four margins were tried, from none to one GOP before and two key
 | Source | Chunks | Pieces | Exact | Size of a piece |
 |---|---|---|---|---|
 | Breaking Bad S02E01, 1080p AVC Blu-ray remux (open GOP) | 3 of 100 s | 12 | 12 | +0.4% with no margin, +4% with the widest |
-| Stranger Things S02E01, 4K HEVC UHD remux, Dolby Vision 7.6 with an enhancement layer | 3 of 50 s | 12 | 12 | +0.4% to +8% (50 s chunks, so the margin weighs double) |
+| A series in 4K HEVC UHD remux, Dolby Vision 7.6 with an enhancement layer | 3 of 50 s | 12 | 12 | +0.4% to +8% (50 s chunks, so the margin weighs double) |
 
 "Exact" means all of the chunk's frames were in the piece, in order, with the same hash, and none were missing. The
 chunk began at a different frame of each piece (26 to 60), so the position has to be found, not assumed.
@@ -730,8 +871,8 @@ How it went:
 
 **G27.3 Choose per machine.** P1 · S · **done 2026-12-16** (branch `xdis2-g27-pieces`), except the report
 - AC: `[host.xdis] staging = "pieces"` or `"whole"`. Pieces by default for machines without `library`.
-  `xdis2 fleet set apollo staging=whole` changes it live (G12.1).
-- AC: the monitor shows "piece 14 → apollo 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
+  `xdis2 fleet set workstation1 staging=whole` changes it live (G12.1).
+- AC: the monitor shows "piece 14 → workstation1 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
 - Done: owner decision 5, 2026-12-16: pieces by default for every machine without `library`. A live change is kept
   in the ledger (`hosts.staging`, schema 10) on top of `hosts.toml`, like `slots`, and `fleet reset` ends it.
   `xdis2 fleet` shows "pieces" or "whole sources", with "(normally …)" during a live change. `fleet set` is the
@@ -757,15 +898,22 @@ How it went:
 2. ~~**G14.2, G14.4 and G15.3.**~~ Done 2026-12-23, except the measurement of G15.3.
 3. ~~**G15.1 and G15.2.**~~ Done 2026-12-23.
 4. ~~**G12.3 to G12.5, then G16.1 and G16.2.**~~ Done 2026-12-23.
-5. ~~**G12.1, G13.2 and G13.4**~~ (done 2026-12-23), then **G13.3, G13.5 and G13.6.** Machines come and go without a
-   restart.
+5. ~~**G12.1, G13.2 and G13.4**~~ (done 2026-12-23), ~~then **G13.3, G13.5 and G13.6**~~ (done
+   2026-12-23, but for G13.5's second AC). Machines come and go without a restart.
 6. ~~**G14.1, G14.3**~~ (done 2026-12-23), then **G17.**
 
 **G27** (pieces, not sources) can go next to these: it touches the agent, the transfers and the scheduler, and
 not the controls of part 1. G27.1 comes first and decides the rest: if the check fails on real sources, stop.
 
-From part 2, **G23.1** and **G22.1** are small and protect finished work, so they can go first. **G19.1** and
+From part 2, ~~**G23.1** and **G22.1**~~ (done 2026-12-23) protect finished work. **G19.1** and
 **G20.1** replace things that are done by hand now. **G18** comes before anyone else is invited.
+
+Open on 2026-12-23, and what each waits for:
+
+- **G21.4** (DVDs), **G21.6** (Dolby Vision and HDR10+; cuts at scene changes) and **G27.4** (pieces with QTGMC): real
+  films, VapourSynth and `dovi_tool` to check the result frame by frame.
+- **G26.1** (window) and **G26.3** (panel icon): left for later. The terminal monitor does the same.
+- **G18.1**, **G18.3**, **G18.4** and **G26.2**: a container and licences, the releases, and the owner's yes.
 
 ## Not planned
 

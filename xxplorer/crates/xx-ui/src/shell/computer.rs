@@ -91,7 +91,7 @@ pub(crate) fn tilde(path: &Path) -> String {
     let home = xx_desktop::xdg::home();
     match path.strip_prefix(&home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => path.display().to_string(),
     }
 }
@@ -143,9 +143,10 @@ impl Shell {
             recent: Vec::new(),
             loaded: false,
         });
-        let load = cx.background_spawn(async {
-            let all = crate::recents::all();
-            xx_desktop::recent::files(&all, RECENT_LIMIT)
+        let by_activity = crate::recents::by_activity(cx);
+        let load = cx.background_spawn(async move {
+            let all = crate::recents::all(by_activity);
+            xx_desktop::recent::files(&crate::recents::readable(all), RECENT_LIMIT)
         });
         cx.spawn(async move |this, cx| {
             let recent = load.await;
@@ -969,7 +970,9 @@ mod tests {
     fn paths_show_from_home() {
         let home = xx_desktop::xdg::home();
         assert_eq!(tilde(&home), "~");
-        assert_eq!(tilde(&home.join("Documents/tax")), "~/Documents/tax");
+        let tax = Path::new("Documents").join("tax");
+        let shown = Path::new("~").join(&tax).display().to_string();
+        assert_eq!(tilde(&home.join(&tax)), shown);
         assert_eq!(tilde(Path::new("/mnt/raid6")), "/mnt/raid6");
     }
 }

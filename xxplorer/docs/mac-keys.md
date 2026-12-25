@@ -60,7 +60,7 @@ key can be changed in Settings ▸ Keyboard.
 | ⌥⌘W | Close all windows | Same | CloseAllWindows |
 | ⌘X | Cut (text only) | Different: cuts files too; they move on Paste | CutFiles |
 | ⌘Y | Quick Look | Same | ToggleQuickLook |
-| ⌥⌘Y | Slideshow | None: arrow keys move through items in Quick Look | |
+| ⌥⌘Y | Slideshow | Same: the selected items, or the folder's pictures | Slideshow |
 | ⌘Z | Undo | Same | UndoFileOperation |
 | ⇧⌘Z | Redo | Same | RedoFileOperation |
 | ⌘1 | As icons | Same | ShowIcons |

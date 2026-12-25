@@ -58,33 +58,40 @@
 //! ```
 
 use crate::archive::{self, Format};
+use crate::browse::{Encoding, with_name_encoding};
 use crate::cancel::{self, CancelToken};
 use crate::capabilities::Attribute;
 use crate::capabilities::{self, Support};
 use crate::codec::Filter;
 use crate::diagnostics;
 use crate::diagnostics::Warning;
-use crate::entry::{self, Destination, EntryContent, Extractor, Kind, Restore};
+use crate::downloaded::Mark;
+use crate::entry::{self, Destination, EntryContent, Extractor, Kind};
 use crate::error::Context;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
-    self, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
+    self, Action, Answer, Asker, Conflict, ConflictKind, FileKind, Mailbox, OnConflict, QuestionId,
     QuestionKind, Resolution, Scope, Snapshot,
 };
+use crate::tarball::Attributes;
 use crate::{Error, ErrorKind, ErrorReport, Result, Sink, tarball};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-mod conflicts;
+mod check;
+pub(crate) mod conflicts;
 mod create;
 mod integrity;
 mod limits;
-mod names;
+pub(crate) mod names;
 mod preflight;
+mod rewrite;
+mod salvage;
 pub(crate) mod selection;
+mod sync;
 pub use crate::questions::OnConflict as ConflictPolicy;
 #[doc(hidden)]
 pub use conflicts::Comparison;
@@ -92,13 +99,25 @@ pub use create::{CreateEncoding, CreateMapped, OverwritePolicy, SourceMapping};
 pub use limits::{
     DECODER_MEMORY, Limits, RATIO_FLOOR, Totals as LimitTotals, free_bytes, name as limit_name,
 };
+#[doc(hidden)]
+pub use preflight::archive_stem;
 pub use preflight::{
     DestinationChoice, ExtractPlan, ExtractPreview, ExtractPublication, MetadataOmission,
     PlannedAction, PlannedEntry,
 };
 #[doc(hidden)]
-pub use selection::Selected;
-pub use selection::{ExtractSelected, MemberSelector};
+pub use rewrite::{
+    Changes, check_editable, clean_name, clean_names, conversion_losses, emit_member, encrypted,
+    kept_comment,
+};
+pub use rewrite::{Loss, Renaming};
+#[doc(hidden)]
+pub use salvage::salvage_frontend;
+#[doc(hidden)]
+pub use selection::{Exclusions, Selected};
+pub use selection::{ExtractSelected, Matching, MemberSelector, SpecialPermissions};
+#[doc(hidden)]
+pub use sync::{Leftover, leftovers, remove_leftovers};
 
 /// Synchronous frontend for the same conflict questions used by a worker.
 #[doc(hidden)]
@@ -124,7 +143,19 @@ pub struct ExtractOptions<'a> {
     pub decision: Option<&'a mut RestoreDecision<'a>>,
     /// Used instead of a question when the request's limits ask.
     pub limit_prompt: Option<&'a mut LimitPrompt<'a>>,
+    /// Undo everything when the extraction fails or is cancelled, and set this when that is done.
+    /// It stays unset where the destination cannot hold an undo journal.
+    pub undo: Option<Arc<AtomicBool>>,
+    pub before_publish: Option<BeforePublish>,
+    /// Which extended attributes and ACLs of a tar to restore. By default, the attributes of the
+    /// files' owner and no ACLs.
+    pub attributes: Option<crate::tarball::Attributes>,
 }
+
+/// Called once, before anything is written where others can see it: with `true` when everything was
+/// extracted out of sight, and with `false` when extraction has yet to begin.
+#[doc(hidden)]
+pub type BeforePublish = Arc<dyn Fn(bool) -> Result<()> + Send + Sync>;
 
 #[doc(hidden)]
 #[derive(Default)]
@@ -135,9 +166,46 @@ pub struct ExtractSummary {
     pub unchanged: usize,
     pub renamed: usize,
     pub backed_up: usize,
+    pub left_out: LeftOut,
+    /// Salvaged from an archive without checksums, so damaged contents may be among them.
+    pub unchecked: bool,
+}
+
+/// Extracted entries that had metadata which was not restored.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub owner: u64,
+    pub special_permissions: u64,
+    pub attributes: u64,
+}
+
+impl LeftOut {
+    fn add(&mut self, entry: &entry::Entry, extras: entry::Extras, set_id: bool) {
+        let user = rustix::process::geteuid().as_raw();
+        self.owner += u64::from(extras.uid.is_some_and(|uid| uid != u64::from(user)));
+        self.attributes += u64::from(extras.attributes);
+        // The mode of a link says nothing: a hard link has that of its file.
+        self.special_permissions += u64::from(
+            matches!(entry.kind, Kind::File | Kind::Directory)
+                && entry.mode & if set_id { 0o1000 } else { 0o7000 } != 0,
+        );
+    }
+
+    pub(crate) fn limitations(self) -> Vec<Limitation> {
+        [
+            (Attribute::Owner, self.owner),
+            (Attribute::SpecialPermissions, self.special_permissions),
+            (Attribute::ExtendedAttributes, self.attributes),
+        ]
+        .into_iter()
+        .filter(|&(_, entries)| entries > 0)
+        .map(|(attribute, entries)| Limitation::NotRestored { attribute, entries })
+        .collect()
+    }
 }
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -154,6 +222,11 @@ pub enum Request {
     Extract(Extract),
     /// Extract an explicit archive selection.
     ExtractSelected(ExtractSelected),
+    /// Extract what is left of a damaged archive: every member, or the selected ones. Damaged and
+    /// lost members are the result's failed entries; a part of the archive that held unknown ones
+    /// is there under the archive's path. `re_root`, `keep_going` and selection by id do not
+    /// apply, and what was recovered is kept.
+    Salvage(ExtractSelected),
     /// Create an archive.
     Create(Create),
     /// Create an archive from sources with explicit member names.
@@ -162,7 +235,7 @@ pub enum Request {
     Test(Test),
     /// Check selected members of an archive.
     TestSelected(TestSelected),
-    /// Change an archive's members (not implemented yet).
+    /// Change an archive's members.
     Edit(Edit),
     /// Rewrite an archive in another format.
     Convert(Convert),
@@ -249,21 +322,49 @@ pub struct TestSelected {
     /// The archive to read. Tar supports standard input at `-`.
     pub archive: PathBuf,
     /// Members to verify. IDs refer to positions in archive order.
+    #[serde(default)]
     pub selection: Vec<MemberSelector>,
+    /// How names are compared, and what to leave out.
+    #[serde(default)]
+    pub matching: Matching,
 }
 
-/// Add members to an archive or remove them. Not implemented yet (backlog
-/// CRT-4): starting it fails with `UnsupportedFormat`.
+impl TestSelected {
+    fn selectors(&self) -> Result<selection::Selectors> {
+        selection::Selectors::new(&[], &self.selection, &self.matching)
+    }
+}
+
+/// Change an archive's members: remove some, give some new names, and add files, in this order. The
+/// archive is written again beside the old one, which it replaces only when everything went well.
+///
+/// Tar, ZIP and 7z can be changed, also inside age: whoever could open the archive can open the new
+/// one, and a manifest inside is kept up to date. It takes the key
+/// ([`with_identities`](crate::envelope::with_identities)) or the passphrase
+/// ([`Engine::start_with_password`]). A ZIP or 7z with a password of its own is refused. So is an
+/// archive with a manifest in or beside it, which `xc add`, `rm` and `mv` keep up to date.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     /// The archive to change.
     pub archive: PathBuf,
+    /// Files and directories to add under their own names. A member with the same name is replaced.
     #[serde(default)]
-    /// Files and directories to add.
     pub add: Vec<PathBuf>,
+    /// Files and directories to add under other names.
     #[serde(default)]
-    /// Member names to remove.
+    pub add_as: Vec<SourceMapping>,
+    /// Members to remove, each with everything below it.
+    #[serde(default)]
     pub remove: Vec<PathBuf>,
+    /// Members to rename or move.
+    #[serde(default)]
+    pub rename: Vec<Renaming>,
+    /// The new comment of a ZIP archive. An empty one takes it away, and by default it stays.
+    #[serde(default)]
+    pub comment: Option<String>,
+    /// Read the new archive back before it replaces the old one. See [`CreateEncoding::verify`].
+    #[serde(default)]
+    pub verify: bool,
 }
 
 /// Rewrite an archive in another format.
@@ -282,6 +383,9 @@ pub struct Convert {
     #[serde(default)]
     /// Replace an existing output.
     pub overwrite: bool,
+    /// The RARLAB `rar` that writes a RAR archive. By default the one on `PATH`.
+    #[serde(default)]
+    pub rar: Option<PathBuf>,
 }
 
 /// Compress one stream without wrapping it in an archive.
@@ -326,6 +430,9 @@ pub struct Member {
     pub size: u64,
     /// Its permission bits.
     pub mode: u32,
+    /// When it was last modified, when the archive says so.
+    #[serde(default)]
+    pub modified: Option<questions::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +516,13 @@ pub enum Outcome {
         /// Members read from the original.
         entries: u64,
     },
+    /// The archive's members were changed.
+    Edited {
+        /// The archive's format.
+        format: Format,
+        /// Members it has now.
+        entries: u64,
+    },
     /// The stream was compressed.
     Compressed {
         /// The codec used.
@@ -442,13 +556,12 @@ impl Request {
                 filter.check_level(compress.level)
             }
             Self::ExtractSelected(request) => request.validate(),
-            Self::TestSelected(request) => selection::selectors(&[], &request.selection).map(drop),
-            Self::Edit(_) => Err(Error::unsupported_format(
-                "editing archives is not implemented yet",
-            )),
+            Self::TestSelected(request) => request.selectors().map(drop),
+            Self::Edit(edit) => edit.validate(),
             Self::Open(_)
             | Self::List(_)
             | Self::Extract(_)
+            | Self::Salvage(_)
             | Self::Test(_)
             | Self::Decompress(_) => Ok(()),
         }
@@ -461,9 +574,21 @@ impl Request {
     pub fn asks_questions(&self) -> bool {
         match self {
             Self::Extract(extract) => extract.conflicts == OnConflict::Ask,
-            Self::ExtractSelected(request) => request.extract.conflicts == OnConflict::Ask,
+            Self::ExtractSelected(request) | Self::Salvage(request) => {
+                request.extract.conflicts == OnConflict::Ask
+                    || request.special_permissions == SpecialPermissions::Ask
+            }
             Self::CreateMapped(create) => create.asks_questions(),
             _ => false,
+        }
+    }
+
+    /// The encoding that the caller chose for the archive's names.
+    fn name_encoding(&self) -> Option<Encoding> {
+        match self {
+            Self::ExtractSelected(request) | Self::Salvage(request) => request.matching.encoding,
+            Self::TestSelected(request) => request.matching.encoding,
+            _ => None,
         }
     }
 
@@ -481,6 +606,7 @@ impl Request {
             Self::Open(_)
             | Self::Extract(_)
             | Self::ExtractSelected(_)
+            | Self::Salvage(_)
             | Self::Test(_)
             | Self::TestSelected(_)
             | Self::Edit(_) => false,
@@ -598,6 +724,7 @@ pub fn extract_frontend(
         &request.destination,
         Selection {
             report_restored: true,
+            undoable: options.undo.is_some(),
             ..request.into()
         },
         progress,
@@ -616,6 +743,15 @@ pub fn extract_frontend(
 #[doc(hidden)]
 pub fn prepare_selection(request: &ExtractSelected, progress: &Progress) -> Result<Selected> {
     Selected::open(request, progress)
+}
+
+/// Like [`prepare_selection`], for an archive that is already open.
+#[doc(hidden)]
+pub fn prepare_opened_selection(
+    index: crate::browse::ArchiveIndex,
+    request: &ExtractSelected,
+) -> Result<Selected> {
+    Selected::for_members(Arc::new(index), request)
 }
 
 /// Stage members from the supplied index, preserving their archive paths.
@@ -641,6 +777,9 @@ pub fn stage_selection(
         },
         selection: members.into_iter().map(MemberSelector::Id).collect(),
         re_root: false,
+        flatten: false,
+        special_permissions: Default::default(),
+        matching: Matching::default(),
     };
     let selected = Selected::for_members(index, &request)?;
     selected.check_limits(max_entries, max_bytes)?;
@@ -654,6 +793,20 @@ pub fn stage_selection(
         &mut Ledger::default(),
         None,
     )
+}
+
+/// What an extraction by the CLI would do, and the first error that would stop it: a refused member
+/// or a limit. `here` chooses the destination as [`Engine::plan_here`] does. `skip_mac_metadata`
+/// counts for ZIPs only. Nothing is written.
+#[doc(hidden)]
+pub fn preview_extraction(
+    request: Request,
+    here: bool,
+    skip_mac_metadata: bool,
+) -> Result<(ExtractPreview, Option<Error>)> {
+    let publication = ExtractPublication::PerFile;
+    ExtractPlan::prepare(request, here, publication, skip_mac_metadata)
+        .map(ExtractPlan::into_preview)
 }
 
 /// Restore an indexed selection with the CLI's synchronous conflict prompts.
@@ -713,6 +866,13 @@ fn restore_selection(
         report_restored: true,
         limits: request.limits,
         publication,
+        special_permissions: selected.special_permissions,
+        // The caller of a bounded one cleans up its own destination.
+        undoable: frontend
+            .as_ref()
+            .map_or(!bounded && !request.keep_going, |options| {
+                options.undo.is_some()
+            }),
         ..Selection::default()
     };
     restore_entries(
@@ -721,7 +881,11 @@ fn restore_selection(
         progress,
         asker,
         frontend,
-        archive_size(&request.archive, None),
+        (
+            archive_size(&request.archive, None),
+            Mark::read(&request.archive, None)?,
+            identity(fs::metadata(&request.archive)),
+        ),
         ledger,
         |visit| {
             selected.read(
@@ -762,6 +926,8 @@ pub fn extract_raw_frontend(
     let mut stage = tempfile::tempfile().context("staging a compressed file for extraction")?;
     // EXT-4: the decoded size is known only once it is staged, so cap the staging itself.
     let compressed = file.metadata().ok().map(|m| m.len());
+    let mark = Mark::read(&request.archive, Some(&file))?;
+    let identity = identity(file.metadata());
     let allowance = limits::Budget::stream_allowance(request.limits, compressed);
     let decode = Decompress {
         input: request.archive.clone(),
@@ -816,7 +982,7 @@ pub fn extract_raw_frontend(
         progress,
         None,
         Some(options),
-        compressed,
+        (compressed, mark, identity),
         &mut ledger,
         |visit| {
             let mut reader: &mut dyn Read = &mut stage;
@@ -902,6 +1068,10 @@ struct Ledger {
     renamed: usize,
     backed_up: usize,
     restored_bytes: u64,
+    left_out: LeftOut,
+    unchecked: bool,
+    /// What writing an archive again did not carry over.
+    losses: Vec<Limitation>,
 }
 
 impl Ledger {
@@ -913,6 +1083,8 @@ impl Ledger {
             unchanged: self.unchanged,
             renamed: self.renamed,
             backed_up: self.backed_up,
+            left_out: self.left_out,
+            unchecked: self.unchecked,
         }
     }
 
@@ -924,6 +1096,18 @@ impl Ledger {
 }
 
 fn run_recording(
+    request: &Request,
+    stdout: Option<&mut Stdout<'_>>,
+    progress: &Progress,
+    asker: Option<&Asker>,
+    ledger: &mut Ledger,
+) -> Result<Outcome> {
+    with_name_encoding(request.name_encoding(), || {
+        run_request(request, stdout, progress, asker, ledger)
+    })
+}
+
+fn run_request(
     request: &Request,
     mut stdout: Option<&mut Stdout<'_>>,
     progress: &Progress,
@@ -960,6 +1144,7 @@ fn run_recording(
                     kind: MemberKind::from(&entry.kind),
                     size: entry.size,
                     mode: entry.mode,
+                    modified: entry.mtime.map(Into::into),
                 });
                 Ok(())
             })?;
@@ -980,6 +1165,10 @@ fn run_recording(
             )?;
             Ok(Outcome::Extracted { entries })
         }
+        Request::Salvage(request) => {
+            let entries = salvage::run(request, progress, asker, None, ledger)?;
+            Ok(Outcome::Extracted { entries })
+        }
         Request::ExtractSelected(request) => {
             let selected = Selected::open(request, progress)?;
             let entries = restore_selection(
@@ -995,11 +1184,12 @@ fn run_recording(
             Ok(Outcome::Extracted { entries })
         }
         Request::Test(test) => {
-            let entries = test_members(&test.archive, &[], progress, ledger)?;
+            let entries =
+                test_members(&test.archive, &selection::Selectors::ALL, progress, ledger)?;
             Ok(Outcome::Tested { entries })
         }
         Request::TestSelected(test) => {
-            let selectors = selection::selectors(&[], &test.selection)?;
+            let selectors = test.selectors()?;
             let entries = test_members(&test.archive, &selectors, progress, ledger)?;
             Ok(Outcome::Tested { entries })
         }
@@ -1017,51 +1207,7 @@ fn run_recording(
             Ok(Outcome::Created { format })
         }
         Request::CreateMapped(create) => create.run(&mut stdout, progress, asker, ledger),
-        Request::Convert(convert) => {
-            let format = archive_format(convert.format, &convert.output)?;
-            // Stage the members on disk, then create from them (CRT-5 will
-            // stream from one format to the other). The output archive owns
-            // the progress counters and the single Finished event.
-            progress.phase(Phase::StagingConversion);
-            crate::check_interrupt()?;
-            let staging = tempfile::tempdir().context("creating a staging directory")?;
-            let entries = extract_into(
-                (&convert.archive, None),
-                staging.path(),
-                Selection::default(),
-                &Progress::default(),
-                None,
-                None,
-                &mut Ledger::default(),
-            )?;
-            crate::check_interrupt()?;
-            let mut tops = fs::read_dir(staging.path())?
-                .map(|entry| {
-                    crate::check_interrupt()?;
-                    Ok(entry?.path())
-                })
-                .collect::<Result<Vec<_>>>()?;
-            tops.sort();
-            if tops.is_empty() {
-                return Err(Error::invalid_request(
-                    "the archive has no members to convert",
-                ));
-            }
-            // Each staged top-level entry keeps its own name as a member.
-            let roots = tops.into_iter().map(|disk| {
-                let name = PathBuf::from(disk.file_name().expect("a directory entry"));
-                (disk, name)
-            });
-            format.create(
-                sink(&mut stdout, &convert.output)?,
-                convert.level,
-                roots,
-                convert.overwrite,
-                progress,
-            )?;
-            ledger.wrote(&convert.output);
-            Ok(Outcome::Converted { format, entries })
-        }
+        Request::Convert(convert) => convert.run(&mut stdout, progress, ledger),
         Request::Compress(compress) => {
             let format = stream_format(compress.format, &compress.output)?;
             compress_stream(compress, format, &mut stdout, progress)?;
@@ -1073,7 +1219,7 @@ fn run_recording(
             ledger.wrote(&decompress.output);
             Ok(Outcome::Decompressed { format })
         }
-        Request::Edit(_) => unreachable!("validation refuses edits"),
+        Request::Edit(edit) => edit.run(progress, ledger),
     }
 }
 
@@ -1081,37 +1227,28 @@ fn run_recording(
 /// `ledger.failed` and the check goes on; the error is the first one's.
 fn test_members(
     archive: &Path,
-    selectors: &[selection::Selector],
+    selectors: &selection::Selectors,
     progress: &Progress,
     ledger: &mut Ledger,
 ) -> Result<u64> {
     let mut position = 0;
     let mut checked = 0;
     let mut first_error = None;
-    let mut matched = vec![false; selectors.len()];
+    let mut matched = selectors.unmatched();
     // The members the reader reached, in case it stops at a damaged one. Paths can repeat.
     let mut reached = std::collections::HashMap::<PathBuf, u32>::new();
-    let indexed_zip = selectors
-        .iter()
-        .any(|selector| matches!(selector, selection::Selector::Id(_)))
-        && zip_file(archive).map_err(|error| error.in_archive(archive))?;
+    let indexed_zip =
+        selectors.by_id() && zip_file(archive).map_err(|error| error.in_archive(archive))?;
     let resumable = !indexed_zip && zip_file(archive).unwrap_or(false);
     let mut include = |entry: &entry::Entry| {
-        if selectors.is_empty() {
+        if selectors.is_all() {
             return true;
         }
         let id = crate::browse::EntryId(position);
         position += 1;
         let normalized = entry::stripped(&entry.path, 0).ok().flatten();
         let path = normalized.as_deref().unwrap_or(&entry.path);
-        let mut include = false;
-        for (selector, matched) in selectors.iter().zip(&mut matched) {
-            if selector.matches(id, path) {
-                *matched = true;
-                include = true;
-            }
-        }
-        include
+        selectors.matches(id, path, &mut matched)
     };
     let failed = &mut ledger.failed;
     let mut check = |entry: &entry::Entry, data: &mut dyn Read| {
@@ -1214,13 +1351,9 @@ fn test_members(
     if let Some(error) = first_error {
         return Err(error);
     }
-    if let Some(position) = matched.iter().position(|matched| !matched) {
-        return Err(Error::no_such_member(format!(
-            "member selector {} matched nothing",
-            position + 1
-        ))
-        .in_archive(archive));
-    }
+    selectors
+        .check(&matched)
+        .map_err(|error| error.in_archive(archive))?;
     progress.finish();
     Ok(checked)
 }
@@ -1244,7 +1377,7 @@ fn visit_test_source(
     visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if !indexed_zip {
-        return archive::visit_past_damage(path, progress, include, visit);
+        return archive::visit_past_damage(path, None, progress, include, visit);
     }
 
     // ZIP entry IDs identify central-directory positions. Local headers
@@ -1256,7 +1389,7 @@ fn visit_test_source(
 }
 
 /// Visit members one at a time through an index, each read on its own.
-fn visit_index(
+pub(crate) fn visit_index(
     index: &crate::browse::ArchiveIndex,
     mut include: impl FnMut(&entry::Entry) -> bool,
     mut visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
@@ -1325,10 +1458,15 @@ struct Selection<'a> {
     strip: usize,
     members: &'a [PathBuf],
     keep_going: bool,
+    /// With `keep_going`: past damaged members too.
+    salvage: bool,
     report_restored: bool,
     limits: Limits,
     skip_root_marker: bool,
     publication: Option<ExtractPublication>,
+    special_permissions: SpecialPermissions,
+    /// Without a publication mode: undo everything on failure, where the destination allows it.
+    undoable: bool,
 }
 
 impl<'a> From<&'a Extract> for Selection<'a> {
@@ -1338,10 +1476,13 @@ impl<'a> From<&'a Extract> for Selection<'a> {
             strip: request.strip_components,
             members: &request.members,
             keep_going: request.keep_going,
+            salvage: false,
             report_restored: false,
             limits: request.limits,
             skip_root_marker: false,
             publication: None,
+            special_permissions: SpecialPermissions::default(),
+            undoable: !request.keep_going,
         }
     }
 }
@@ -1379,7 +1520,14 @@ fn archive_size(archive: &Path, file: Option<&File>) -> Option<u64> {
     match file {
         Some(file) => file.metadata().ok().map(|m| m.len()),
         None if archive == Path::new("-") => None,
-        None => fs::metadata(archive).ok().map(|m| m.len()),
+        None => match crate::browse::volumes::Volumes::find(archive) {
+            Ok(Some(volumes)) => volumes
+                .paths()
+                .iter()
+                .map(|path| fs::metadata(path).ok().map(|m| m.len()))
+                .sum(),
+            _ => fs::metadata(archive).ok().map(|m| m.len()),
+        },
     }
 }
 
@@ -1394,38 +1542,61 @@ fn extract_into(
     frontend: Option<ExtractOptions<'_>>,
     ledger: &mut Ledger,
 ) -> Result<u64> {
-    let opened = match file {
-        Some(file) => Some(file),
-        None if archive == Path::new("-") => None,
-        None => {
-            Some(File::open(archive).with_context(|| format!("opening {}", archive.display()))?)
-        }
+    let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let named = match &file {
+        Some(file) => file.metadata()?.is_file(),
+        None => archive != Path::new("-") && fs::metadata(archive).is_ok_and(|m| m.is_file()),
     };
-    if let Some(file) = opened.as_ref()
-        && file.metadata()?.is_file()
-    {
+    let opened = archive::Input::open(archive, file, Some((progress, size_hint)))?;
+    let (file, stream) = match opened {
+        archive::Input::File(file) => (Some(file), None),
+        archive::Input::Stream(stream) => (None, Some(stream)),
+    };
+    if let Some(file) = &file {
         authenticate_archive(archive, file, &selection)?;
     }
-    let size_hint = frontend.as_ref().and_then(|options| options.size_hint);
+    let mut frontend = frontend;
+    if !named && let Some(options) = &mut frontend {
+        // The caller could not look at the format of a pipe.
+        options.skip_mac_metadata &= match &file {
+            Some(file) => is_zip(file)?,
+            None => false,
+        };
+    }
     let verify_manifest = frontend
         .as_ref()
         .is_some_and(|options| options.verify_manifest);
-    let archive_bytes = archive_size(archive, opened.as_ref()).or(size_hint);
+    let archive_bytes = match &file {
+        Some(file) => Some(file.metadata()?.len()),
+        None => size_hint,
+    };
+    let mark = Mark::read(archive, file.as_ref())?;
     restore_entries(
         destination,
         selection,
         progress,
         asker,
         frontend,
-        archive_bytes,
+        (
+            archive_bytes,
+            mark,
+            file.as_ref().and_then(|file| identity(file.metadata())),
+        ),
         ledger,
         |visit| {
             if verify_manifest {
-                return integrity::read_archive(archive, opened, progress, size_hint, visit);
+                let input = match stream {
+                    Some(stream) => archive::Input::Stream(stream),
+                    None => archive::Input::open(archive, file, None)?,
+                };
+                return integrity::read_archive(archive, input, progress, size_hint, visit);
+            }
+            if let Some(stream) = stream {
+                return stream.visit(Some((progress, Phase::Extracting, size_hint)), visit);
             }
             archive::visit_with_progress_hint(
                 archive,
-                opened,
+                file,
                 progress,
                 Phase::Extracting,
                 size_hint,
@@ -1433,6 +1604,20 @@ fn extract_into(
             )
         },
     )
+}
+
+/// The device and inode of an archive that is a file.
+fn identity(archive: io::Result<fs::Metadata>) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = archive.ok().filter(fs::Metadata::is_file)?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+fn is_zip(file: &File) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    let mut prefix = [0; 8];
+    let len = file.read_at(&mut prefix, 0)?;
+    Ok(Format::detect(&prefix[..len]) == Format::Zip)
 }
 
 fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
@@ -1451,13 +1636,16 @@ fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) 
         return Ok(());
     }
     let index = ArchiveIndex::open_file(archive, file.try_clone()?, &OpenOptions::new())?;
-    for info in index.entries().filter(|info| info.encrypted) {
-        let entry = index.extraction_entry(&info);
-        if matches!(entry.kind, Kind::File) && selection.includes(&entry.path) {
-            index.authenticate(info.id)?;
-        }
-    }
-    Ok(())
+    let ids = index
+        .entries()
+        .filter(|info| info.encrypted)
+        .filter(|info| {
+            let entry = index.extraction_entry(info);
+            matches!(entry.kind, Kind::File) && selection.includes(&entry.path)
+        })
+        .map(|info| info.id)
+        .collect();
+    index.authenticate_all(ids)
 }
 
 type RestoreVisitor<'a> = dyn FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()> + 'a;
@@ -1469,7 +1657,7 @@ fn restore_entries(
     progress: &Progress,
     asker: Option<&Asker>,
     frontend: Option<ExtractOptions<'_>>,
-    archive_bytes: Option<u64>,
+    (archive_bytes, mark, identity): (Option<u64>, Option<Mark>, Option<(u64, u64)>),
     ledger: &mut Ledger,
     read: impl FnOnce(&mut RestoreVisitor<'_>) -> Result<()>,
 ) -> Result<u64> {
@@ -1480,6 +1668,8 @@ fn restore_entries(
     let fail = selection.conflicts == OnConflict::Fail;
     let mut extractor = if selection.publication.is_some() {
         Extractor::transactional(destination, !fail, selection.strip)?
+    } else if selection.undoable {
+        Extractor::undoable(destination, !fail, selection.strip)?
     } else {
         fs::create_dir_all(destination)?;
         Extractor::new(destination, !fail, false, selection.strip)?
@@ -1487,8 +1677,32 @@ fn restore_entries(
     // After the destination exists, so that its free space can be read.
     let mut budget = limits::Budget::new(selection.limits, archive_bytes, destination);
     if selection.conflicts == OnConflict::Backup {
-        extractor.keep_backups();
+        extractor.keep_backups(true);
     }
+    extractor.mark_downloaded(mark);
+    if selection.publication != Some(ExtractPublication::PerFile) {
+        // A planned job reports each entry that fails, so it can't learn of one later.
+        extractor.publish_at_once(selection.undoable.then_some(destination))?;
+    }
+    let before_publish = frontend
+        .as_mut()
+        .and_then(|options| options.before_publish.take());
+    if !extractor.is_out_of_sight()
+        && let Some(check) = &before_publish
+        && let Err(error) = check(false)
+    {
+        if extractor.rollback()?
+            && let Some(undone) = frontend.as_ref().and_then(|options| options.undo.as_ref())
+        {
+            undone.store(true, Ordering::Relaxed);
+        }
+        return Err(error);
+    }
+    extractor.protect_archive(identity);
+    let attributes = frontend
+        .as_mut()
+        .and_then(|options| options.attributes.take())
+        .unwrap_or_else(|| Attributes::everyday(true, false));
     let compare = frontend
         .as_ref()
         .is_some_and(|options| options.skip_identical);
@@ -1566,7 +1780,7 @@ fn restore_entries(
         let (entry, renamed) = match resolver.as_mut() {
             None => (entry, false),
             Some(resolver) => match resolver.place(
-                extractor.destination().0,
+                &mut extractor,
                 selection.strip,
                 entry,
                 &mut data,
@@ -1614,7 +1828,41 @@ fn restore_entries(
                 }
             },
         };
-        match extractor.restore_entry(entry, &mut data, Restore::default()) {
+        let mut extras = data.extras();
+        let stored = data.take_attributes();
+        let known = stored.records().next().is_some();
+        let (restore, missed) = attributes
+            .restore_stored(&entry.kind, stored)
+            .map_err(|error| error.at_member(&entry.path))?;
+        if known {
+            extras.attributes = missed;
+        }
+        // Otherwise it could be linked to an older file with that name.
+        if selection.salvage
+            && let Kind::Hardlink(target) = &entry.kind
+            && let Some(failed) = ledger.failed.iter().find(|failed| failed.path == *target)
+        {
+            let message = format!(
+                "the file that it links to, {}, was not recovered",
+                failed.path.display()
+            );
+            let error = Error::new(failed.reason.kind.clone(), message);
+            ledger.failed.push(EntryReport {
+                path: entry.path.clone(),
+                reason: ErrorReport::from(&error),
+            });
+            progress.file_failed();
+            return Ok(());
+        }
+        let set_id = selection.special_permissions == SpecialPermissions::Ask
+            && matches!(entry.kind, Kind::File)
+            && entry.mode & 0o6000 != 0
+            && allow_set_id(entry, asker)?;
+        extractor.keep_set_id(set_id);
+        if selection.conflicts == OnConflict::Ask {
+            extractor.keep_backups(resolver.as_ref().is_some_and(|resolver| resolver.back_up));
+        }
+        match extractor.restore_entry(entry, &mut data, restore) {
             Ok(outcome) => {
                 if let Some(resolver) = &mut resolver
                     && matches!(entry.kind, Kind::Directory)
@@ -1624,7 +1872,16 @@ fn restore_entries(
                 if per_file {
                     extractor.commit_member()?;
                 }
-                entries += 1;
+                if compare
+                    && resolver
+                        .as_ref()
+                        .is_some_and(|resolver| resolver.folder_matches)
+                {
+                    ledger.unchanged += 1;
+                } else {
+                    entries += 1;
+                }
+                ledger.left_out.add(entry, extras, set_id);
                 if matches!(entry.kind, Kind::File) {
                     ledger.restored_bytes = ledger.restored_bytes.saturating_add(entry.size);
                 }
@@ -1632,7 +1889,10 @@ fn restore_entries(
                 ledger.backed_up += usize::from(outcome.backed_up.is_some());
                 progress.file_done();
             }
-            Err(error) if selection.keep_going && !ends_the_job(&error) => {
+            Err(error)
+                if selection.keep_going
+                    && (!ends_the_job(&error) || selection.salvage && salvage::goes_on(&error)) =>
+            {
                 if per_file {
                     extractor.rollback_member()?;
                 }
@@ -1647,22 +1907,41 @@ fn restore_entries(
         }
         Ok(())
     });
+    let undone = frontend.as_ref().and_then(|options| options.undo.clone());
+    let undo =
+        |extractor: &mut Extractor, error: Error, ledger: &mut Ledger| match extractor.rollback() {
+            Ok(false) => error,
+            Ok(true) => {
+                ledger.restored_bytes = 0;
+                ledger.left_out = LeftOut::default();
+                if let Some(undone) = &undone {
+                    undone.store(true, Ordering::Relaxed);
+                }
+                error
+            }
+            Err(failed) => failed.context(format!("rolling back extraction after {error}")),
+        };
     if let Err(error) = result {
-        extractor
-            .rollback()
-            .with_context(|| format!("rolling back extraction after {error}"))?;
-        return Err(error);
+        return Err(undo(&mut extractor, error, ledger));
     }
     if selection.publication == Some(ExtractPublication::Transactional) && !ledger.failed.is_empty()
     {
         extractor.rollback()?;
         ledger.restored_bytes = 0;
+        ledger.left_out = LeftOut::default();
         return Ok(0);
     }
     if extractor.has_deferred_work() {
         progress.phase(Phase::FinishingExtraction);
     }
-    extractor.finish()?;
+    let checked = match before_publish {
+        Some(check) if extractor.is_out_of_sight() => check(true),
+        _ => Ok(()),
+    };
+    if let Err(error) = checked.and_then(|()| extractor.complete()) {
+        return Err(undo(&mut extractor, error, ledger));
+    }
+    ledger.left_out.attributes += extractor.without_attributes();
     if entries > 0 {
         ledger.wrote(destination);
     }
@@ -1670,8 +1949,48 @@ fn restore_entries(
     Ok(entries)
 }
 
+/// Ask whether `entry` keeps its setuid and setgid bits. No answer in time means no.
+fn allow_set_id(entry: &entry::Entry, asker: Option<&Asker>) -> Result<bool> {
+    let bits = match entry.mode & 0o6000 {
+        0o4000 => "setuid bit",
+        0o2000 => "setgid bit",
+        _ => "setuid and setgid bits",
+    };
+    let answer = asker
+        .ok_or_else(|| Error::invalid_request(NO_ANSWERS))?
+        .ask(QuestionKind::Confirmation {
+            action: Action::KeepSpecialPermissions,
+            path: entry.path.clone(),
+            message: format!(
+                "Keep the {bits} of {}? Whoever runs it then does so with your rights.",
+                entry.path.display()
+            ),
+        })?;
+    Ok(matches!(answer, Some(Answer::Confirm { yes: true })))
+}
+
+/// Whether two paths in `root` are one regular file.
+fn same_file(root: &entry::Destination, one: &Path, other: &Path) -> bool {
+    use cap_std::fs::MetadataExt;
+    let file = |path| root.symlink_metadata(path).ok().filter(|m| m.is_file());
+    file(one)
+        .zip(file(other))
+        .is_some_and(|(one, other)| (one.dev(), one.ino()) == (other.dev(), other.ino()))
+}
+
+/// Whether a folder has the time and permissions of `entry`, but for those the umask takes away.
+fn same_folder(there: &cap_std::fs::Metadata, entry: &entry::Entry) -> bool {
+    use cap_std::fs::MetadataExt;
+    let mode = there.mode();
+    entry
+        .mtime
+        .is_none_or(|time| time.unix_seconds() == there.mtime())
+        && (mode ^ entry.mode) & 0o700 == 0
+        && mode & !entry.mode & 0o777 == 0
+}
+
 /// Where an entry goes, after conflicts are settled.
-enum Placement {
+pub(crate) enum Placement {
     Write,
     /// Change the entry path or its hardlink target. Count only explicit renames.
     Rewrite {
@@ -1693,7 +2012,7 @@ struct Remembered {
 
 /// Settles conflicts during one extraction: by policy, by a remembered
 /// answer, or by asking.
-struct Resolver<'a> {
+pub(crate) struct Resolver<'a> {
     policy: OnConflict,
     asker: Option<&'a Asker>,
     remembered: Vec<Remembered>,
@@ -1704,10 +2023,15 @@ struct Resolver<'a> {
     rules: names::NameRules,
     directory_spellings: std::collections::HashMap<PathBuf, PathBuf>,
     keep_both_first: u64,
+    /// Whether the last entry is a folder that is there already, as the archive has it. It is still
+    /// restored, because files that go into it change its time.
+    folder_matches: bool,
+    /// Whether what the last entry replaces gets a backup name.
+    pub(crate) back_up: bool,
 }
 
 impl<'a> Resolver<'a> {
-    fn new(
+    pub(crate) fn new(
         policy: OnConflict,
         asker: Option<&'a Asker>,
         rules: names::NameRules,
@@ -1722,10 +2046,12 @@ impl<'a> Resolver<'a> {
             rules,
             directory_spellings: std::collections::HashMap::new(),
             keep_both_first,
+            folder_matches: false,
+            back_up: false,
         }
     }
 
-    fn record_directory(&mut self, path: &Path, strip: usize) {
+    pub(crate) fn record_directory(&mut self, path: &Path, strip: usize) {
         if (self.rules.fold_case || self.rules.normalize)
             && let Ok(Some(path)) = entry::stripped(path, strip)
         {
@@ -1735,7 +2061,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn renamed(&self, path: PathBuf) -> PathBuf {
+    pub(crate) fn renamed(&self, path: PathBuf) -> PathBuf {
         for (from, to) in self.renames.iter().rev() {
             if let Some(rest) = self.rules.remainder(&path, from) {
                 return if rest.as_os_str().is_empty() {
@@ -1749,14 +2075,16 @@ impl<'a> Resolver<'a> {
     }
 
     /// Decide where `entry` goes in `root`.
-    fn place(
+    pub(crate) fn place(
         &mut self,
-        root: &Destination,
+        extractor: &mut Extractor,
         strip: usize,
         entry: &entry::Entry,
         data: &mut conflicts::Replay<'_>,
         mut frontend: Option<&mut ExtractOptions<'_>>,
     ) -> Result<Placement> {
+        self.folder_matches = false;
+        self.back_up = false;
         // A name the extractor will refuse or ignore needs no decision.
         let Ok(Some(original)) = entry::stripped(&entry.path, strip) else {
             return Ok(Placement::Write);
@@ -1776,8 +2104,7 @@ impl<'a> Resolver<'a> {
         let incoming = conflicts::file_state(entry);
         loop {
             crate::check_interrupt()?;
-            let Some(existing) = Snapshot::from_metadata(root.symlink_metadata(&path), &path)?
-            else {
+            let Some(existing) = Snapshot::from_metadata(extractor.look(&path)?, &path)? else {
                 break;
             };
             if existing.state.kind == FileKind::Directory
@@ -1787,6 +2114,9 @@ impl<'a> Resolver<'a> {
                     .get(self.rules.key(&path).as_ref())
                     .is_none_or(|prior| *prior == path)
             {
+                self.folder_matches = extractor
+                    .look(&path)?
+                    .is_ok_and(|there| same_folder(&there, entry));
                 break;
             }
             let conflict = Conflict {
@@ -1795,26 +2125,38 @@ impl<'a> Resolver<'a> {
                 incoming,
                 keep_both_name: if matches!(self.policy, OnConflict::KeepBoth | OnConflict::Ask) {
                     questions::keep_both_name(&path, self.keep_both_first, |candidate| {
-                        Snapshot::from_metadata(root.symlink_metadata(candidate), candidate)
+                        Snapshot::from_metadata(extractor.look(candidate)?, candidate)
                             .map(|snap| snap.is_some())
                     })?
                 } else {
                     path.clone()
                 },
             };
-            if matches!(entry.kind, Kind::File)
-                && frontend
-                    .as_ref()
-                    .is_some_and(|options| options.skip_identical)
+            if frontend
+                .as_ref()
+                .is_some_and(|options| options.skip_identical)
             {
-                let identical = data.identical(root, &conflict)?;
-                if Snapshot::from_metadata(root.symlink_metadata(&path), &path)? != Some(existing) {
+                let root = extractor.destination().0;
+                let identical = match &entry.kind {
+                    Kind::File => data.identical(root, &conflict)?,
+                    Kind::Symlink(target) => {
+                        existing.state.kind == FileKind::Symlink
+                            && root.read_link(&path).is_ok_and(|there| there == *target)
+                    }
+                    Kind::Hardlink(target) => entry::stripped(target, strip)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|target| same_file(root, &path, &self.renamed(target))),
+                    _ => false,
+                };
+                if Snapshot::from_metadata(extractor.look(&path)?, &path)? != Some(existing) {
                     continue;
                 }
                 if identical {
                     return Ok(Placement::Unchanged);
                 }
             }
+            let root = extractor.destination().0;
             let directory = path.parent().map(Path::to_owned).unwrap_or_default();
             let mut preview = || {
                 if matches!(entry.kind, Kind::File) {
@@ -1835,6 +2177,10 @@ impl<'a> Resolver<'a> {
             };
             match resolution {
                 Resolution::Replace => break,
+                Resolution::Backup => {
+                    self.back_up = true;
+                    break;
+                }
                 Resolution::Skip => {
                     if incoming.kind == FileKind::Directory {
                         self.skipped_dirs.push(path.clone());
@@ -2061,6 +2407,7 @@ fn decompress_stream(
         None => None,
     };
     let metadata = metadata.filter(fs::Metadata::is_file);
+    let mark = Mark::read(&request.input, file.as_ref())?;
     let total = metadata.as_ref().map(fs::Metadata::len);
     progress.begin(total, Phase::Decompressing);
     progress.file(
@@ -2085,10 +2432,11 @@ fn decompress_stream(
         ));
     }
     let mut reader = filter.reader(reader)?;
-    crate::write_output(
+    crate::write_output_checked(
         sink(stdout, &request.output)?,
-        request.overwrite,
+        |_| Ok(request.overwrite),
         metadata.as_ref(),
+        mark.as_ref(),
         |writer| {
             let mut writer = limits::Capped::new(progress.writer(writer), allowance, ask);
             crate::copy(&mut reader, &mut writer)?;
@@ -2210,7 +2558,8 @@ impl Engine {
         password: questions::Secret,
     ) -> Result<ExtractPlan> {
         let password = password.into_archive_password()?;
-        crate::archive_secret::with(Some(password), None, || self.plan(request))
+        let keys = crate::envelope::Inherited::new(Some(&password));
+        crate::archive_secret::with(Some(password), None, || keys.scope(|| self.plan(request)))
     }
 
     /// Plan "Extract here" using the request's destination as the containing
@@ -2230,7 +2579,7 @@ impl Engine {
     ) -> Result<ExtractPlan> {
         let appledouble = self.appledouble_for(&request)?;
         crate::macos_metadata::scope(appledouble, || {
-            ExtractPlan::prepare(request, here, publication)
+            ExtractPlan::prepare(request, here, publication, false)
         })
     }
 
@@ -2273,6 +2622,7 @@ impl Engine {
         } else {
             self.appledouble_for(&request)?
         };
+        let keys = crate::envelope::Inherited::new(password.as_deref());
         let thread = thread::Builder::new()
             .name(format!("xc-job-{}", id.0))
             .spawn(move || {
@@ -2285,23 +2635,30 @@ impl Engine {
                 let outcome = diagnostics::scope(
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
-                        cancel::scope(&job_token, || {
-                            crate::archive_secret::with(password, None, || {
-                                let password_asker = ask_password.then(|| Arc::clone(&asker));
-                                crate::archive_secret::with_questions(password_asker, || {
-                                    crate::macos_metadata::scope(appledouble, || match plan {
-                                        Some(plan) => plan.execute(&progress, &asker, &mut ledger),
-                                        None => run_recording(
-                                            &request,
-                                            None,
-                                            &progress,
-                                            Some(&asker),
-                                            &mut ledger,
-                                        ),
+                        let run = || {
+                            cancel::scope(&job_token, || {
+                                crate::archive_secret::with(password, None, || {
+                                    let password_asker = ask_password.then(|| Arc::clone(&asker));
+                                    crate::archive_secret::with_questions(password_asker, || {
+                                        crate::macos_metadata::scope(appledouble, || match plan {
+                                            Some(plan) => {
+                                                with_name_encoding(request.name_encoding(), || {
+                                                    plan.execute(&progress, &asker, &mut ledger)
+                                                })
+                                            }
+                                            None => run_recording(
+                                                &request,
+                                                None,
+                                                &progress,
+                                                Some(&asker),
+                                                &mut ledger,
+                                            ),
+                                        })
                                     })
                                 })
                             })
-                        })
+                        };
+                        keys.scope(run)
                     },
                 );
                 JobResult::new(&request, outcome, ledger, &recorder, started.elapsed())
@@ -2347,9 +2704,10 @@ impl Engine {
 /// process or in a worker (`crate::worker`).
 pub(crate) trait Control: Send + Sync {
     fn cancel(&self);
+    fn pause(&self, paused: bool);
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()>;
     /// Nobody holds the job's handle or a [`JobControl`] any more, so
-    /// nobody can answer its questions.
+    /// nobody can answer its questions, or resume it.
     fn close(&self);
 }
 
@@ -2364,11 +2722,20 @@ impl Control for Local {
         self.token.cancel();
     }
 
+    fn pause(&self, paused: bool) {
+        if paused {
+            self.token.pause();
+        } else {
+            self.token.resume();
+        }
+    }
+
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()> {
         self.mailbox.answer(id, answer)
     }
 
     fn close(&self) {
+        self.token.resume();
         self.mailbox.close();
     }
 }
@@ -2396,6 +2763,18 @@ impl JobControl {
     /// is [`Status::Cancelled`].
     pub fn cancel(&self) {
         self.0.0.cancel();
+    }
+
+    /// Ask the job to wait where it is. It does so within 250 ms, keeps its files open and its
+    /// destination as it is, and can still be cancelled. A program that it started, such as `rar`,
+    /// runs on. When nobody can resume the job any more, it goes on by itself.
+    pub fn pause(&self) {
+        self.0.0.pause(true);
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.0.0.pause(false);
     }
 
     /// Answer the question `id`, which the job asked in an
@@ -2445,6 +2824,17 @@ impl JobHandle {
     /// is [`Status::Cancelled`].
     pub fn cancel(&self) {
         self.control.cancel();
+    }
+
+    /// Ask the job to wait; see [`JobControl::pause`]. [`wait`](Self::wait) resumes it, unless there is
+    /// another [`JobControl`].
+    pub fn pause(&self) {
+        self.control.pause();
+    }
+
+    /// Let a paused job go on.
+    pub fn resume(&self) {
+        self.control.resume();
     }
 
     /// Answer the question `id`; see [`JobControl::answer`].
@@ -2515,6 +2905,24 @@ pub enum Limitation {
         /// The format that cannot keep it.
         format: Format,
     },
+    /// The archive holds this kind of metadata and the extraction left it out, for safety. An
+    /// owner is counted when it is not the user who extracts.
+    NotRestored {
+        /// The metadata left out.
+        attribute: Attribute,
+        /// How many extracted entries had it.
+        entries: u64,
+    },
+    /// The new archive does not have something that the old one had.
+    NotCopied {
+        /// What was lost.
+        loss: Loss,
+        /// How many members had it.
+        entries: u64,
+    },
+    /// The entries were salvaged from an archive that has no checksum for each of its parts or
+    /// members, so damage inside some of them can have gone unseen.
+    NotChecked,
 }
 
 /// Everything a job did, for a summary, a history list, "show in folder" or
@@ -2622,7 +3030,14 @@ impl JobResult {
                     attribute,
                     format: *format,
                 })
+                .chain(ledger.losses)
                 .collect()
+            }
+            (Some(Outcome::Edited { .. }), _) => ledger.losses,
+            (Some(Outcome::Extracted { .. }), _) => {
+                let mut limitations = ledger.left_out.limitations();
+                limitations.extend(ledger.unchecked.then_some(Limitation::NotChecked));
+                limitations
             }
             _ => Vec::new(),
         };

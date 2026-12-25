@@ -14,7 +14,7 @@
 │                       │ │  Safari Web Content                              7712    18.4  1.23 GiB│
 │                       │ │  Zed                                             2931    12.8   642 MiB│
 ╰ NORMAL ───────────────╯ │  kernel_task                                        0     8.6   284 MiB│
-╭ 3 disk / all physical ╮ │  Safari                                          7680     7.2   382 MiB│
+╭ 3 disk / tank 97% ────╮ │  Safari                                          7680     7.2   382 MiB│
 │ read       24.8 MiB/s │ │  mds_stores                                       541     6.5   193 MiB│
 │ ⠤⠤⠤⣄⣠⠴⠲⣄⣠⠤⠤⣤⠤⠤⠤⢤⣠⠖⠲⢤⣠ │ │  Terminal                                        1892     4.1   108 MiB│
 │ write       8.2 MiB/s │ │  Finder                                           691     2.8   184 MiB│

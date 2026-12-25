@@ -32,7 +32,16 @@
       }
     },
     "part_target_size": {"type": "integer", "minimum": 16777216, "maximum": 4294967296},
-    "id_hash": {"enum": ["blake3", "blake3-keyed"]}
+    "id_hash": {"enum": ["blake3", "blake3-keyed"]},
+    "object_lock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "days"],
+      "properties": {
+        "mode": {"enum": ["governance", "compliance"]},
+        "days": {"type": "integer", "minimum": 1, "maximum": 4294967295}
+      }
+    }
   },
   "if": {"properties": {"encryption": {"const": "age"}}},
   "then": {"properties": {"id_hash": {"const": "blake3-keyed"}}},

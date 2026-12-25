@@ -34,6 +34,7 @@ impl Shell {
             cols: 1,
             tile_w,
             tile_h,
+            gap: 2.,
             row_h: tile_h + 2.,
             icon,
             pad: TILE_PAD,
@@ -142,6 +143,20 @@ mod tests {
             let strip = shell.read(cx).view_bounds;
             assert!(strip.size.width < window.viewport_size().width * 0.45);
             assert!(strip.right() >= window.viewport_size().width - gpui::px(20.));
+        });
+        // F11 puts the details beside both.
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.move_cursor(super::super::Move::Left, false, cx);
+                shell.toggle_inspector(cx);
+            })
+        });
+        cx.run_until_parked();
+        let details = cx.debug_bounds("preview-rows").unwrap();
+        cx.update(|window, cx| {
+            let strip = shell.read(cx).view_bounds;
+            assert!(details.left() >= strip.right());
+            assert!(details.right() <= window.viewport_size().width);
         });
     }
 }

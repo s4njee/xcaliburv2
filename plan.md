@@ -133,7 +133,7 @@ xcalibur/
   xtop/        xtop
   xxplorer/    xxplorer and its 15 headless xx-* crates
   xxtract/     xxtract
-  xxbackup/    plan and design only
+  xxbackup/    engine, CLI, daemon and desktop app
 ```
 
 On the owner's machine, `~/Projects/<name>` is a symlink to `~/Projects/xcalibur/<name>`, so every
@@ -174,7 +174,8 @@ xcalibur/
   tools/                the other tools: xdis, xdis2, xdisk, xdu, xnet, xon, xq, xsend, xsh, xsum,
                         xt, xtop, xv
   crates/
-    common/   x-term, x-hosts, x-time, x-config, x-docs, x-link, x-process, x-sockets
+    common/   x-term, x-hosts, x-time, x-config, x-docs, x-link, x-process, x-sockets,
+              x-block
     gui/      blackbird (theme, client-side decorations, shared widgets)
     xcalibur/ the optional binary that holds the command-line tools
   legacy/xs-cpp/        the retired C++ xs, deleted one release after MONO-7
@@ -210,7 +211,7 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 | `xtop` | `tools/xtop/` | btop | Rust | M1–M3 done |
 | `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
 | `xxtract` | `apps/xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
-| `xxbackup` | `apps/xxbackup/` | restic, borg | Rust, GPUI | plan and design |
+| `xxbackup` | `apps/xxbackup/` | restic, borg | Rust, GPUI | M3 (daemon and desktop) |
 | `xxv` | `apps/xxv/` | Remote desktop apps, as the window to `xv` | Rust, GPUI | plan and design |
 
 ### 4.2 Tools this plan adds
@@ -392,8 +393,8 @@ not slower to work in than the separate repositories were.*
   - Tools pinned where the runner's differ from the developers': libarchive 3.8 (archive and GUI
     jobs), 7-Zip 26 (GUI job), and plain GNU tar 1.35 (xc job), the oracle `xct` is checked
     against: Ubuntu's 1.35 carries security patches (CVE-2025-45582, CVE-2026-5704) that change
-    absolute names, `--one-top-level` and directory entries. Whether `xct` should follow those
-    changes is open.
+    absolute names, `--one-top-level` and directory entries. `xct` gives the safe result for both
+    faults and otherwise keeps to plain 1.35 (2026-12-24, XC-N4; `xc/docs/restore-policies.md`).
   - Not carried over: xs's `experimental.yml` (the lab's auto-merge branch, MONO-9 decides it), xc's
     semver check (it needs `v*` release tags), xv's macOS and Windows matrix (xv is out of CI until
     MONO-12).
@@ -1171,8 +1172,12 @@ dependencies do.
 | 2026-12-15 | xc encrypts with stock age (owner's choice), through the upstream `age` crate 0.13.0 with its `legacy` feature for X25519. Post-quantum recipients (`age1pq1…`) are the ones to use. X25519 works with a warning; a mix is refused, because the classical key would undo the post-quantum one. The whole tar goes inside the age file, so names and sizes are hidden; other formats inside age, manifests, signing and splitting wait. Keys reach the engine through a thread-local scope, like ZIP passwords, so engine jobs such as xxtract can't take one yet (API-6). Encryption is a preview until CR1.5's outside review. | Stock recovery with `age -d \| tar -x`, and xxbackup already chose age. The thread-local keeps keys out of serialized job requests. See [xc/docs/encryption.md](xc/docs/encryption.md). |
 | 2026-12-20 | MONO-7: the C++ xs is retired to `legacy/xs-cpp/`, its file manager contract (`xs --app`) and the SFTP plan (SF-*) with it, and C++ work stops. The Rust engine is the only `xs`; `xs-rs` remains as a link and a release-asset name for compatibility. |
 | 2026-12-22 | xs, xc and xxplorer are the main apps and stay at the top of the repository. The other desktop apps move to `apps/`, the other tools to `tools/` (§3.3). This replaces the `crates/engine`, `cli`, `gui` target. |
+| 2026-12-22 | xs and xxplorer binaries come from one release: a `v*` tag builds both for Linux (x86-64, ARM64) and macOS (universal) in `.github/workflows/release.yml` and publishes them on GitHub. They are unsigned until xs K20's keys and an Apple certificate exist. |
+| 2026-12-23 | QH-5: tools share a machine's cores through a lease table (`x_hosts::leases`, SQLite in the runtime folder), not through one process. xdis's workers yield to jobs of the same or a higher priority. An interrupted xdis or xd run exits with the suite's 20, not 130. |
 | 2026-12-23 | New desktop app `xxv`, a GPUI app for xv with xxplorer's design, in `apps/xxv/`. Its plan takes over from `backlog-xv.md` under the same story IDs. |
 | 2026-12-23 | `blackbird-tokens` supplies the suite's palettes, tint and bundled fonts to Blackbird and the xv viewer without pulling GPUI into xv. See [xxv G0](apps/xxv/plan.md#g0--groundwork). |
+| 2026-12-24 | `x-block` is the suite's one reader of drives: what lies on what, and how busy each is. `HostSampler` and xtop use it, and `xdisk` will. |
+| 2026-12-24 | Pages for language models (backlog-LLM.md, D1 to D5): hand-written once, in `docs/llm/`, one short file per tool; `llms.txt` and the combined file are made from them; each tool will print its own page with `--help-llm`. |
 
 ### Open questions
 

@@ -8,37 +8,39 @@ xc\-extract \- Extract an archive or unpack one compressed file
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc extract\fR [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-here\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-overwrite\fR] [\fB\-\-strict\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-no\-verify\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
+\fBxc extract\fR [\fB\-\-dry\-run\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-C\fR|\fB\-\-directory\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-here\fR] [\fB\-\-strict\fR] [\fB\-\-overwrite\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-skip\-existing\fR] [\fB\-\-keep\-newer\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-rename\fR] [\fB\-\-backup\fR] [\fB\-\-on\-conflict\fR] [\fB\-\-skip\-identical\fR] [\fB\-\-sync\fR] [\fB\-\-keep\-partial\fR] [\fB\-\-salvage\fR] [\fB\-\-expect\fR] [\fB\-\-sums\fR] [\fB\-\-sig\fR] [\fB\-\-by\fR] [\fB\-\-keep\fR] [\fB\-\-no\-verify\fR] [\fB\-\-no\-sandbox\fR] [\fB\-\-keep\-mac\-metadata\fR] [\fB\-\-no\-xattrs\fR] [\fB\-\-acls\fR] [\fB\-\-size\-hint\fR] [\fB\-\-no\-input\fR] [\fB\-\-strip\-components\fR] [\fB\-\-glob\fR] [\fB\-\-exclude\fR] [\fB\-\-exclude\-from\fR] [\fB\-i\fR|\fB\-\-ignore\-case\fR] [\fB\-\-allow\-empty\fR] [\fB\-\-encoding\fR] [\fB\-\-re\-root\fR] [\fB\-\-max\-ratio\fR] [\fB\-\-max\-entries\fR] [\fB\-\-max\-size\fR] [\fB\-\-max\-depth\fR] [\fB\-\-no\-limits\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-fd\fR] [\fB\-\-identity\fR] [\fB\-\-identity\-fd\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> [\fIMEMBER\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
 Extract an archive or unpack one compressed file.
 .PP
 A lone top\-level folder is kept as is. Other archives get a new folder named after the archive. A raw compressed file unpacks next to itself.
+.PP
+Entries that would land outside the destination are refused, and named with the reason: https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
 .TP
-\fB\-C\fR, \fB\-\-directory\fR \fI<DIR>\fR
-Use this destination instead of choosing one automatically
+\fB\-\-dry\-run\fR
+Show what would be written, replaced, skipped or refused, without writing anything
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Hide progress and routine messages. Errors and warning summaries still print
 .TP
-\fB\-\-here\fR
-Extract into the current directory, the same as \-C 
+\fB\-C\fR, \fB\-\-directory\fR \fI<DIR>\fR
+Use this destination instead of choosing one automatically
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Print processed entries to stderr. Repeat to explain decisions
 .TP
-\fB\-\-overwrite\fR
-Replace existing files when they conflict with archive members
+\fB\-\-here\fR
+Extract into the current directory, the same as \-C 
 .TP
 \fB\-\-strict\fR
 Fail if the operation encounters any warnings
 .TP
-\fB\-\-skip\-existing\fR
-Keep existing files and continue extracting other members
+\fB\-\-overwrite\fR
+Replace existing files when they conflict with archive members
 .TP
 \fB\-\-warnings\-file\fR \fI<FILE>\fR
 Write every warning to a new file
@@ -58,11 +60,27 @@ always
 never
 .RE
 .TP
+\fB\-\-skip\-existing\fR
+Keep existing files and continue extracting other members
+.TP
 \fB\-\-keep\-newer\fR
 Replace an existing entry only if the archive\*(Aqs copy is newer
 .TP
 \fB\-\-no\-config\fR
 Ignore the configuration file. XC_* variables still apply
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
+.RE
 .TP
 \fB\-\-rename\fR
 Keep both versions, naming the incoming file like a (2).txt
@@ -94,11 +112,48 @@ backup
 \fB\-\-skip\-identical\fR
 Leave byte\-for\-byte identical files untouched, regardless of policy
 .TP
+\fB\-\-sync\fR
+Afterwards, remove what the archive doesn\*(Aqt have from the folders it holds.
+
+When the archive holds more than one folder at its top, or \-\-strip\-components is given, this includes the folder given with \-C itself. With member names, globs or \-\-exclude, only what they select is removed. Look at it with \-\-dry\-run first.
+.TP
+\fB\-\-keep\-partial\fR
+After an error or Ctrl\-C, keep what was extracted instead of undoing it
+.TP
+\fB\-\-salvage\fR
+Extract what can be read of a damaged archive, and name what is lost
+.TP
+\fB\-\-expect\fR \fI<DIGEST>\fR
+Extract only if the archive has this digest: sha256:HEX, sha512:HEX or blake3:HEX
+.TP
+\fB\-\-sums\fR \fI<FILE>\fR
+Extract only if the archive matches its line in this file, such as SHA256SUMS
+.TP
+\fB\-\-sig\fR \fI<FILE>\fR
+Extract only if this signature of the archive is good: a .minisig, or the .manifest.sig of xc
+.TP
+\fB\-\-by\fR \fI<KEY>\fR
+Who must have signed: a trusted signer, a public key file or a minisign public key.
+
+Without it, any signer that `xc key trust` pinned will do.
+.TP
+\fB\-\-keep\fR
+Keep an archive given by its URL, in the current folder
+.TP
 \fB\-\-no\-verify\fR
 Skip digest checks against a detached or embedded manifest
 .TP
+\fB\-\-no\-sandbox\fR
+Do not limit what xc can reach while it extracts. See docs/security.md
+.TP
 \fB\-\-keep\-mac\-metadata\fR
 Keep AppleDouble and Finder metadata when unpacking ZIPs
+.TP
+\fB\-\-no\-xattrs\fR
+Don\*(Aqt restore the extended attributes that a tar holds
+.TP
+\fB\-\-acls\fR
+Restore the access control lists that a tar holds. Linux only
 .TP
 \fB\-\-size\-hint\fR \fI<BYTES>\fR
 Expected number of archive bytes when reading a pipe
@@ -111,6 +166,39 @@ Drop this many leading path components from each member name
 .TP
 \fB\-\-glob\fR \fI<PATTERN>\fR
 Match a glob against archive paths. May be repeated
+.TP
+\fB\-\-exclude\fR \fI<PATTERN>\fR
+Leave out what matches this name or glob, with everything below it. One without a / matches at any depth. May be repeated
+.TP
+\fB\-\-exclude\-from\fR \fI<FILE>\fR
+Read exclusions from a file, one on each line
+.TP
+\fB\-i\fR, \fB\-\-ignore\-case\fR
+Ignore case when matching names and patterns
+.TP
+\fB\-\-allow\-empty\fR
+Do not fail when a name or glob matches nothing
+.TP
+\fB\-\-encoding\fR \fI<ENCODING>\fR
+Read names in this encoding instead of guessing.
+
+For ZIPs from older Windows and DOS programs, and for tars. A ZIP name that is marked as UTF\-8 stays as it is. Without this, xc guesses for a ZIP, and keeps the bytes of a tar\*(Aqs names.
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+utf8
+.IP \(bu 2
+cp437
+.IP \(bu 2
+cp866
+.IP \(bu 2
+shift\-jis
+.IP \(bu 2
+gbk
+.RE
 .TP
 \fB\-\-re\-root\fR
 Drop the parent of each selected member or subtree
@@ -142,6 +230,12 @@ Open an age\-encrypted archive with this key: a name from xc key list, or a file
 \fB\-\-identity\-fd\fR \fI<FD>\fR
 Read age identities from an already\-open descriptor
 .TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
+.TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)
 .br
@@ -165,7 +259,7 @@ json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
 Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIARCHIVE\fR>
-Archive to extract. Use \- to read a tar stream from stdin
+Archive to extract, or its HTTPS address. Use \- to read a tar stream from stdin
 .TP
 [\fIMEMBER\fR]
 Extract only these archive members or directory subtrees

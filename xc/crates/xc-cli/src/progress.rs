@@ -306,6 +306,15 @@ impl Drop for State {
 /// Start rendering progress for `job` on standard error, as `mode` and the
 /// terminal allow. Returns an inactive display when nothing should be shown.
 pub fn terminal(mode: Mode, job: Job) -> Display {
+    let kind = job.kind;
+    let mut display = shown(mode, job);
+    if crate::report::on() {
+        display.progress = crate::report::observe(&display.progress, kind);
+    }
+    display
+}
+
+fn shown(mode: Mode, job: Job) -> Display {
     if matches!(mode, Mode::Json) || crate::events::on() {
         return Display {
             progress: Progress::new(Arc::new(crate::events::Observe::new(&job))),

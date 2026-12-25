@@ -2,7 +2,7 @@
 
 use super::{Extract, RestoreVisitor};
 use crate::archive::Format;
-use crate::browse::{Access, ArchiveIndex, EntryId, EntryKind, OpenOptions};
+use crate::browse::{Access, ArchiveIndex, Encoding, EntryId, EntryKind, OpenOptions};
 use crate::codec::Filter;
 use crate::entry::{self, Entry, Kind};
 use crate::manifest::{ExtractionVerifier, VerifiedContent};
@@ -12,6 +12,7 @@ use crate::{Error, Result};
 use filetime::FileTime;
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -33,6 +34,48 @@ pub struct ExtractSelected {
     /// `strip_components`. Glob matches retain their full archive paths.
     #[serde(default)]
     pub re_root: bool,
+    /// Extract every file right into the destination, without the folders it is in. Folders are left
+    /// out. Files with the same name are in conflict, as with one that is there already.
+    #[serde(default)]
+    pub flatten: bool,
+    /// What happens to the setuid and setgid bits of files.
+    #[serde(default)]
+    pub special_permissions: SpecialPermissions,
+    /// How names are compared, and what to leave out.
+    #[serde(default)]
+    pub matching: Matching,
+}
+
+/// What happens to the setuid and setgid bits of files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SpecialPermissions {
+    /// They are cleared, and the result counts the files.
+    #[default]
+    Clear,
+    /// Ask for each file ([`crate::questions::Action::KeepSpecialPermissions`]).
+    Ask,
+}
+
+/// How a selection compares names, and what it leaves out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Matching {
+    /// Names and globs to leave out, each with everything below it. One without a `/` matches at
+    /// any depth, and others from the top, as does one that starts with `/`. One that matches
+    /// nothing is not an error. With these and no selector, everything else is selected.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Compare names and globs without regard to case.
+    #[serde(default)]
+    pub ignore_case: bool,
+    /// Accept a selector that matches nothing.
+    #[serde(default)]
+    pub allow_empty: bool,
+    /// Read names in this encoding instead of guessing. It counts for ZIP names without the UTF-8
+    /// mark and for every tar name. With this and no selector, everything is selected.
+    #[serde(default)]
+    pub encoding: Option<Encoding>,
 }
 
 /// How to match members. IDs come from an index of the same archive.
@@ -54,38 +97,229 @@ impl ExtractSelected {
         self.selectors().map(drop)
     }
 
-    fn selectors(&self) -> Result<Vec<Selector>> {
-        selectors(&self.extract.members, &self.selection)
+    pub(super) fn selectors(&self) -> Result<Selectors> {
+        Selectors::new(&self.extract.members, &self.selection, &self.matching)
     }
 }
 
-pub(super) fn selectors(paths: &[PathBuf], selection: &[MemberSelector]) -> Result<Vec<Selector>> {
-    if selection.is_empty() && paths.is_empty() {
-        return Err(Error::invalid_request(
-            "at least one archive member selector is required",
-        ));
-    }
-    paths
-        .iter()
-        .map(|path| literal(path, true))
-        .chain(selection.iter().map(|selector| {
-            match selector {
+/// The members that a request selects.
+pub(crate) struct Selectors {
+    include: Vec<Selector>,
+    exclude: Exclusions,
+    ignore_case: bool,
+    /// An unmatched selector is no error.
+    allow_empty: bool,
+}
+
+impl Selectors {
+    /// Every member, without looking at names.
+    pub(super) const ALL: Self = Self {
+        include: Vec::new(),
+        exclude: Exclusions {
+            rules: Vec::new(),
+            ignore_case: false,
+        },
+        ignore_case: false,
+        allow_empty: true,
+    };
+
+    pub(crate) fn new(
+        paths: &[PathBuf],
+        selection: &[MemberSelector],
+        matching: &Matching,
+    ) -> Result<Self> {
+        let everything = selection.is_empty() && paths.is_empty();
+        if everything && matching.exclude.is_empty() && matching.encoding.is_none() {
+            return Err(Error::invalid_request(
+                "at least one archive member selector is required",
+            ));
+        }
+        let ignore_case = matching.ignore_case;
+        let literal = |path: &Path, subtree| literal(path, subtree, ignore_case);
+        let mut include = paths
+            .iter()
+            .map(|path| literal(path, true))
+            .chain(selection.iter().map(|selector| match selector {
                 MemberSelector::Path(path) => literal(path, false),
                 MemberSelector::Tree(path) => literal(path, true),
-                MemberSelector::Glob(pattern) => GlobBuilder::new(pattern)
-                    .literal_separator(true)
-                    .build()
-                    .map(|glob| Selector::Glob(glob.compile_matcher()))
-                    .map_err(|error| Error::invalid_request(error.to_string())),
+                MemberSelector::Glob(pattern) => {
+                    self::glob(pattern, ignore_case).map(Selector::Glob)
+                }
                 MemberSelector::Id(id) => Ok(Selector::Id(*id)),
+            }))
+            .collect::<Result<Vec<_>>>()?;
+        if everything {
+            include.push(literal(Path::new(""), true)?);
+        }
+        Ok(Self {
+            include,
+            exclude: Exclusions::new(&matching.exclude, ignore_case)?,
+            ignore_case,
+            allow_empty: everything || matching.allow_empty,
+        })
+    }
+
+    /// Whether this is [`Self::ALL`].
+    pub(super) fn is_all(&self) -> bool {
+        self.include.is_empty()
+    }
+
+    /// Whether some selector goes by position in the archive.
+    pub(super) fn by_id(&self) -> bool {
+        self.include
+            .iter()
+            .any(|selector| matches!(selector, Selector::Id(_)))
+    }
+
+    /// A record of which selectors matched something, for [`Self::check`].
+    pub(super) fn unmatched(&self) -> Vec<bool> {
+        vec![false; self.include.len()]
+    }
+
+    /// Whether the member is selected, noting which selectors matched it.
+    pub(super) fn matches(&self, id: EntryId, name: &Path, matched: &mut [bool]) -> bool {
+        let name = &*folded(name, self.ignore_case);
+        let mut include = false;
+        for (selector, matched) in self.include.iter().zip(matched) {
+            if selector.matches(id, name) {
+                *matched = true;
+                include = true;
             }
+        }
+        include && !self.exclude.has_folded(name)
+    }
+
+    /// Whether a member with this name would be selected.
+    pub(super) fn would_select(&self, name: &Path) -> bool {
+        let name = &*folded(name, self.ignore_case);
+        // No member has such an id.
+        let nowhere = EntryId(usize::MAX as _);
+        self.include
+            .iter()
+            .any(|selector| selector.matches(nowhere, name))
+            && !self.exclude.has_folded(name)
+    }
+
+    /// Refuse a selection of which a part matched nothing.
+    pub(super) fn check(&self, matched: &[bool]) -> Result<()> {
+        if self.allow_empty {
+            return Ok(());
+        }
+        let Some(position) = matched.iter().position(|matched| !matched) else {
+            return Ok(());
+        };
+        Err(Error::no_such_member(match &self.include[position] {
+            Selector::Literal { path, .. } => format!("no member named {}", path.display()),
+            Selector::Glob(glob) => format!("no member matches {}", glob.glob()),
+            Selector::Id(id) => format!("there is no entry {}", id.0),
         }))
-        .collect()
+    }
 }
 
-fn literal(path: &Path, subtree: bool) -> Result<Selector> {
+fn glob(pattern: &str, ignore_case: bool) -> Result<GlobMatcher> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .case_insensitive(ignore_case)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|error| Error::invalid_request(error.to_string()))
+}
+
+/// Names and globs that leave files out: of what is read from an archive, and of what goes in.
+/// [`Matching::exclude`] has the rules.
+#[doc(hidden)]
+pub struct Exclusions {
+    rules: Vec<Exclusion>,
+    ignore_case: bool,
+}
+
+struct Exclusion {
+    pattern: Pattern,
+    /// Compare with the name at every level instead of the path from the top.
+    any_level: bool,
+}
+
+enum Pattern {
+    Name(PathBuf),
+    Glob(GlobMatcher),
+}
+
+impl Exclusions {
+    pub fn new<T: AsRef<str>>(patterns: &[T], ignore_case: bool) -> Result<Self> {
+        let rules = patterns
+            .iter()
+            .map(|text| {
+                let text = text.as_ref();
+                let end = text.trim_end_matches('/');
+                let trimmed = end.trim_start_matches("./").trim_start_matches('/');
+                if trimmed.is_empty() || trimmed == "." {
+                    return Err(Error::invalid_request(format!(
+                        "the exclusion {text:?} would leave everything out"
+                    )));
+                }
+                let pattern = if trimmed.bytes().any(|byte| b"*?[]{}\\".contains(&byte)) {
+                    Pattern::Glob(glob(trimmed, ignore_case)?)
+                } else {
+                    // An unsafe name can be left out too, so that the rest can be extracted.
+                    let name = entry::stripped(Path::new(trimmed), 0)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| trimmed.into());
+                    Pattern::Name(folded(&name, ignore_case).into_owned())
+                };
+                Ok(Exclusion {
+                    pattern,
+                    any_level: !end.contains('/'),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { rules, ignore_case })
+    }
+
+    /// Whether `path`, or a folder it is in, is left out.
+    pub fn has(&self, path: &Path) -> bool {
+        !self.rules.is_empty() && self.has_folded(&folded(path, self.ignore_case))
+    }
+
+    fn has_folded(&self, path: &Path) -> bool {
+        // As in the rules, so that `/etc/passwd` leaves out a member with that name.
+        let path = path.strip_prefix("/").unwrap_or(path);
+        self.rules.iter().any(|rule| {
+            if rule.any_level {
+                path.components().any(|name| rule.pattern.is(name.as_ref()))
+            } else {
+                path.ancestors().any(|path| rule.pattern.is(path))
+            }
+        })
+    }
+}
+
+impl Pattern {
+    fn is(&self, path: &Path) -> bool {
+        match self {
+            Self::Name(name) => path == name,
+            Self::Glob(glob) => glob.is_match(path),
+        }
+    }
+}
+
+fn literal(path: &Path, subtree: bool, ignore_case: bool) -> Result<Selector> {
     let path = entry::stripped(path, 0)?.unwrap_or_default();
-    Ok(Selector::Literal { path, subtree })
+    Ok(Selector::Literal {
+        path: folded(&path, ignore_case).into_owned(),
+        subtree,
+    })
+}
+
+/// `path` in the form in which names are compared.
+fn folded(path: &Path, ignore_case: bool) -> Cow<'_, Path> {
+    if !ignore_case {
+        return Cow::Borrowed(path);
+    }
+    Cow::Owned(match path.to_str() {
+        Some(text) => text.to_lowercase().into(),
+        None => path.as_os_str().to_ascii_lowercase().into(),
+    })
 }
 
 pub(super) enum Selector {
@@ -95,7 +329,8 @@ pub(super) enum Selector {
 }
 
 impl Selector {
-    pub(super) fn matches(&self, id: EntryId, name: &Path) -> bool {
+    /// `name` is folded as the selector was.
+    fn matches(&self, id: EntryId, name: &Path) -> bool {
         match self {
             Self::Literal { path, subtree } => {
                 if *subtree {
@@ -109,9 +344,17 @@ impl Selector {
         }
     }
 
-    fn parent<'a>(&'a self, name: &'a Path) -> Option<&'a Path> {
+    /// The folder of `name` that re-rooting drops.
+    fn parent<'a>(&self, name: &'a Path) -> Option<&'a Path> {
         match self {
-            Self::Literal { path, .. } => path.parent(),
+            // By depth: `name` can differ from the selector in case.
+            Self::Literal { path, .. } => {
+                let below = name
+                    .components()
+                    .count()
+                    .checked_sub(path.components().count())?;
+                name.ancestors().nth(below)?.parent()
+            }
             Self::Id(_) => name.parent(),
             Self::Glob(_) => None,
         }
@@ -177,6 +420,7 @@ impl<'a> SelectorIndex<'a> {
 pub struct Selected {
     index: Arc<ArchiveIndex>,
     rows: Vec<Row>,
+    pub(super) special_permissions: SpecialPermissions,
 }
 
 struct Row {
@@ -185,6 +429,54 @@ struct Row {
     entry: Entry,
     contents: Option<EntryId>,
     sparse: bool,
+    extras: entry::Extras,
+}
+
+/// Content with what the index knows of its member.
+struct Indexed<'a> {
+    input: &'a mut dyn entry::EntryContent,
+    extras: entry::Extras,
+    /// Its attributes, when they don't come with `input`.
+    attributes: Option<crate::tarball::Pax>,
+}
+
+impl Read for Indexed<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.input.read(output)
+    }
+}
+
+impl entry::EntryContent for Indexed<'_> {
+    fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
+        self.input.write_file(file)
+    }
+
+    fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {
+        self.input.write_file_within(file, size)
+    }
+
+    fn write_to(&mut self, output: &mut entry::FileOutput<'_>) -> io::Result<u64> {
+        self.input.write_to(output)
+    }
+
+    fn extras(&self) -> entry::Extras {
+        self.extras
+    }
+
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.attributes
+            .take()
+            .unwrap_or_else(|| self.input.take_attributes())
+    }
+
+    fn extraction_digest(&self) -> Option<&crate::manifest::ExtractionDigest> {
+        self.input.extraction_digest()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "libarchive"))]
+    fn take_macos_metadata(&mut self) -> Option<Vec<u8>> {
+        self.input.take_macos_metadata()
+    }
 }
 
 pub(super) struct BoundedContent<'a> {
@@ -199,6 +491,14 @@ impl Read for BoundedContent<'_> {
 }
 
 impl entry::EntryContent for BoundedContent<'_> {
+    fn extras(&self) -> entry::Extras {
+        self.input.extras()
+    }
+
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.input.take_attributes()
+    }
+
     fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
         self.input
             .write_to(&mut entry::FileOutput::bounded(file, self.size))
@@ -209,7 +509,7 @@ impl entry::EntryContent for BoundedContent<'_> {
     }
 }
 
-fn source(path: &Path) -> Result<File> {
+pub(super) fn source(path: &Path) -> Result<File> {
     fn spool(mut input: impl Read) -> Result<File> {
         let mut file = tempfile::tempfile()?;
         crate::copy(&mut input, &mut file)?;
@@ -219,7 +519,7 @@ fn source(path: &Path) -> Result<File> {
     if path == Path::new("-") {
         return spool(crate::cancel::stdin()?);
     }
-    let file = File::open(path).map_err(|error| Error::io(error, "opening", path))?;
+    let file = crate::browse::volumes::open(path)?;
     if file.metadata()?.is_file() {
         Ok(file)
     } else {
@@ -249,7 +549,7 @@ impl Selected {
         file: File,
         progress: &Progress,
         omitted: Option<&mut super::preflight::Omissions>,
-        selectors: &[Selector],
+        selectors: &Selectors,
     ) -> Result<Self> {
         // Extraction owns the final progress event.
         progress.phase(Phase::Scanning);
@@ -268,12 +568,12 @@ impl Selected {
     fn resolve(
         index: Arc<ArchiveIndex>,
         request: &ExtractSelected,
-        selectors: &[Selector],
+        selectors: &Selectors,
         mut omitted: Option<&mut super::preflight::Omissions>,
     ) -> Result<Self> {
-        let lookup = SelectorIndex::new(selectors)?;
+        let lookup = SelectorIndex::new(&selectors.include)?;
         let mut selected = Vec::new();
-        let mut matched = vec![false; selectors.len()];
+        let mut matched = selectors.unmatched();
         for info in index.entries() {
             crate::check_interrupt()?;
             let member = index.extraction_entry(&info);
@@ -283,8 +583,11 @@ impl Selected {
                 .ok()
                 .and_then(Option::as_deref)
                 .unwrap_or(&member.path);
-            if let Some(selector) = lookup.find(info.id, name, &mut matched) {
-                let selector = &selectors[selector];
+            let folded = folded(name, selectors.ignore_case);
+            if let Some(selector) = lookup.find(info.id, &folded, &mut matched)
+                && !selectors.exclude.has_folded(&folded)
+            {
+                let selector = &selectors.include[selector];
                 let normalized = match normalized {
                     Ok(path) => path.unwrap_or_default(),
                     Err(error) => match &mut omitted {
@@ -304,9 +607,18 @@ impl Selected {
                 } else {
                     normalized
                 };
-                if let Some(path) = entry::stripped(name, request.extract.strip_components)?
-                    && (!path.as_os_str().is_empty() || !matches!(member.kind, Kind::Directory))
+                let directory = matches!(member.kind, Kind::Directory);
+                if request.flatten && directory {
+                    continue;
+                }
+                if let Some(mut path) = entry::stripped(name, request.extract.strip_components)?
+                    && (!path.as_os_str().is_empty() || !directory)
                 {
+                    if request.flatten
+                        && let Some(name) = path.file_name()
+                    {
+                        path = name.into();
+                    }
                     selected.push(Row {
                         id: info.id,
                         original: member.path.clone(),
@@ -316,23 +628,20 @@ impl Selected {
                         },
                         contents: matches!(member.kind, Kind::File).then_some(info.id),
                         sparse: info.sparse,
+                        extras: index.extras(&info),
                     });
                 } else if let Some(omitted) = omitted.as_deref_mut() {
                     omitted.stripped(&member);
                 }
             }
         }
-        if let Some(position) = matched.iter().position(|matched| !matched) {
-            return Err(Error::no_such_member(format!(
-                "member selector {} matched nothing",
-                position + 1
-            )));
-        }
+        selectors.check(&matched)?;
 
         Self::resolve_hardlinks(&index, &mut selected, request.extract.conflicts)?;
         Ok(Self {
             index,
             rows: selected,
+            special_permissions: request.special_permissions,
         })
     }
 
@@ -483,17 +792,16 @@ impl Selected {
     }
 
     pub(super) fn authenticate(&self, skip_mac_metadata: bool) -> Result<()> {
-        let mut authenticated = HashSet::new();
-        for row in &self.rows {
-            if let Some(id) = row.contents
-                && (!skip_mac_metadata || !entry::is_mac_metadata(&row.original))
-                && self.index.entry(id).is_some_and(|info| info.encrypted)
-                && authenticated.insert(id)
-            {
-                self.index.authenticate(id)?;
-            }
-        }
-        Ok(())
+        let mut seen = HashSet::new();
+        let ids = self
+            .rows
+            .iter()
+            .filter(|row| !skip_mac_metadata || !entry::is_mac_metadata(&row.original))
+            .filter_map(|row| row.contents)
+            .filter(|&id| self.index.entry(id).is_some_and(|info| info.encrypted))
+            .filter(|&id| seen.insert(id))
+            .collect();
+        self.index.authenticate_all(ids)
     }
 
     pub(super) fn read(
@@ -509,15 +817,20 @@ impl Selected {
         } else {
             None
         };
+        let mut decoded = 0u64;
         let indexed = self.rows.iter().all(|row| {
             !row.sparse
-                && row.contents.is_none_or(|id| {
-                    matches!(
-                        self.index.access(id),
-                        Ok(Access::Direct | Access::Decoded { .. } | Access::Framed { .. })
-                    )
+                && row.contents.is_none_or(|id| match self.index.access(id) {
+                    Ok(Access::Direct | Access::Decoded { .. }) => true,
+                    Ok(Access::Framed { decoded: more, .. }) => {
+                        decoded = decoded.saturating_add(more);
+                        true
+                    }
+                    _ => false,
                 })
         });
+        // Each member decodes its frames again, so for many small ones, reading everything is less.
+        let indexed = indexed && self.index.framed_size().is_none_or(|size| decoded <= size);
         if indexed {
             progress.begin(None, Phase::Extracting);
             for row in &self.rows {
@@ -540,7 +853,24 @@ impl Selected {
                     );
                 }
                 if !skip_mac_metadata || !entry::is_mac_metadata(&row.original) {
-                    self.restore(row, visit, Some(data), progress, verifier.as_ref())?;
+                    // A link in an encrypted 7z shows where it goes once there is a password, which
+                    // can be after the selection was made.
+                    let known = match (&row.entry.kind, &entry.kind) {
+                        (Kind::Symlink(before), Kind::Symlink(_))
+                            if before.as_os_str().is_empty() =>
+                        {
+                            Some(Entry {
+                                kind: entry.kind.clone(),
+                                ..row.entry.clone()
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(known) = known {
+                        visit(&known, data)?;
+                    } else {
+                        self.restore(row, visit, Some(data), progress, verifier.as_ref())?;
+                    }
                 }
             }
             Ok(())
@@ -557,7 +887,7 @@ impl Selected {
                     if matches!(header.entry_type().as_byte(), b'V' | b'g') {
                         return Ok(());
                     }
-                    selected(entry, data)
+                    selected(&crate::browse::tar_entry(entry), data)
                 },
             )?;
         } else {
@@ -591,7 +921,13 @@ impl Selected {
         } else {
             None
         };
-        let mut restore = |data: &mut dyn entry::EntryContent| {
+        let mut restore = |input: &mut dyn entry::EntryContent, attributes| {
+            let extras = row.extras;
+            let data = &mut Indexed {
+                input,
+                extras,
+                attributes,
+            };
             if let Some(digest) = &digest {
                 visit(&row.entry, &mut VerifiedContent::new(data, digest))
             } else {
@@ -599,17 +935,20 @@ impl Selected {
             }
         };
         let Some(id) = row.contents else {
+            if let Some(stream) = stream {
+                return restore(stream, None);
+            }
             let mut empty: &mut dyn Read = &mut io::empty();
-            return restore(&mut empty);
+            return restore(&mut empty, Some(self.index.attributes(row.id)?));
         };
         if id == row.id
             && let Some(stream) = stream
         {
-            return restore(stream);
+            return restore(stream, None);
         }
         let mut input = progress.reader(self.index.read(id)?);
         let mut data: &mut dyn Read = &mut input;
-        restore(&mut data)
+        restore(&mut data, Some(self.index.attributes(id)?))
     }
 }
 
@@ -642,4 +981,32 @@ pub(crate) fn indexed_entry(
 
 pub(crate) fn raw_path(bytes: &[u8]) -> PathBuf {
     OsString::from(OsStr::from_bytes(bytes)).into()
+}
+
+impl ArchiveIndex {
+    /// The entries that a selection matches, in archive order. A selector that matches nothing
+    /// is an error unless `matching` allows it.
+    pub fn select(
+        &self,
+        selection: &[MemberSelector],
+        matching: &Matching,
+    ) -> Result<Vec<EntryId>> {
+        let selectors = Selectors::new(&[], selection, matching)?;
+        let mut matched = selectors.unmatched();
+        let mut selected = Vec::new();
+        for info in self.entries() {
+            crate::check_interrupt()?;
+            let path = self.extraction_entry(&info).path;
+            let normalized = entry::stripped(&path, 0).ok().flatten();
+            if selectors.matches(
+                info.id,
+                normalized.as_deref().unwrap_or(&path),
+                &mut matched,
+            ) {
+                selected.push(info.id);
+            }
+        }
+        selectors.check(&matched)?;
+        Ok(selected)
+    }
 }

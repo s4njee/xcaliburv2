@@ -30,9 +30,11 @@
 use crate::archive::{Format, Metadata, ReadAccess, WriteAccess};
 use crate::codec::Filter;
 use crate::error::{Context, Result};
+pub use crate::read_only::ReadOnly;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -112,6 +114,41 @@ pub enum LevelUnit {
     BlockMib,
 }
 
+/// A choice between speed and size, for those who don't know the levels of each format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// Little time, for a larger archive.
+    Fast,
+    /// More time than the default takes where that pays, and the default elsewhere.
+    Balanced,
+    /// The smallest archive that doesn't take an unreasonable time or amount of memory.
+    Smallest,
+}
+
+impl Preset {
+    /// All of them, the fastest first.
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Balanced, Self::Smallest];
+
+    /// The level for `format`. `None` for one that has no levels, or can't be created.
+    pub fn level(self, format: Format) -> Option<u32> {
+        let [fast, balanced, smallest] = match format {
+            Format::Tar(Filter::None | Filter::Lz4) | Format::ReadOnly => return None,
+            Format::Tar(Filter::Zstd) => [3, 9, 19],
+            Format::Tar(Filter::Bzip3) => [8, 16, 32],
+            Format::Rar => [1, 3, 5],
+            Format::Tar(Filter::Gzip | Filter::Bzip2 | Filter::Xz)
+            | Format::Zip
+            | Format::SevenZip => [1, 6, 9],
+        };
+        Some(match self {
+            Self::Fast => fast,
+            Self::Balanced => balanced,
+            Self::Smallest => smallest,
+        })
+    }
+}
+
 /// Whether the archives xc writes compress members together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +197,10 @@ pub enum Attribute {
     Symlinks,
     /// Hard links, as links rather than copies.
     Hardlinks,
+    /// The setuid, setgid and sticky bits.
+    SpecialPermissions,
+    /// Extended attributes, access control lists and security labels.
+    ExtendedAttributes,
 }
 
 /// An external program a format needs.
@@ -194,7 +235,7 @@ pub struct Support {
     pub read_encrypted: Availability,
     /// Creating encrypted archives.
     pub write_encrypted: Availability,
-    /// Archives split into volumes.
+    /// Reading an archive that is split into volumes, from any of them.
     pub volumes: Availability,
     /// Levels for create and convert; none when the format takes no level.
     pub levels: Option<Levels>,
@@ -263,6 +304,19 @@ impl Build {
         }
     }
 
+    /// Use this `rar` instead of the one on `PATH`, and run it to ask its version. For a program that
+    /// the user has chosen, which a job then names in [`crate::job::CreateEncoding::rar`].
+    pub fn with_rar(self, program: &Path) -> Self {
+        Self {
+            rar: if runs(program) {
+                rar_version(program.to_owned())
+            } else {
+                HelperState::Missing
+            },
+            ..self
+        }
+    }
+
     /// Every feature, with every helper present: what xc can do at best.
     /// The documentation's format matrix shows this.
     pub fn full() -> Self {
@@ -290,10 +344,10 @@ pub fn all() -> Vec<Support> {
 }
 
 impl Filter {
-    /// The levels the codec accepts; none for [`Filter::None`].
+    /// The levels the codec accepts; none for [`Filter::None`] and [`Filter::Lz4`].
     pub const fn levels(self) -> Option<Levels> {
         let (min, max, default, unit) = match self {
-            Self::None => return None,
+            Self::None | Self::Lz4 => return None,
             Self::Gzip => (0, 9, 6, LevelUnit::Effort),
             Self::Bzip2 => (1, 9, 6, LevelUnit::Effort),
             Self::Bzip3 => (
@@ -322,6 +376,7 @@ impl Filter {
             Self::Bzip3 => "bzip3",
             Self::Xz => "xz",
             Self::Zstd => "zstd",
+            Self::Lz4 => "lz4",
         }
     }
 }
@@ -329,7 +384,14 @@ impl Filter {
 fn attributes(metadata: Metadata) -> Vec<Attribute> {
     use Attribute::*;
     match metadata {
-        Metadata::TarRecords => vec![Mode, ModifiedTime, Owner, Symlinks, Hardlinks],
+        Metadata::TarRecords => vec![
+            Mode,
+            ModifiedTime,
+            Owner,
+            Symlinks,
+            Hardlinks,
+            ExtendedAttributes,
+        ],
         Metadata::UnixBasics => vec![Mode, ModifiedTime, Symlinks],
         Metadata::StagedFilesAndDirectories => vec![Mode, ModifiedTime],
     }
@@ -345,6 +407,7 @@ impl Format {
             Self::Tar(Filter::Bzip3) => "tar.bz3",
             Self::Tar(Filter::Xz) => "tar.xz",
             Self::Tar(Filter::Zstd) => "tar.zst",
+            Self::Tar(Filter::Lz4) => "tar.lz4",
             Self::Zip => "ZIP",
             Self::SevenZip => "7z",
             Self::Rar => "RAR",
@@ -442,26 +505,22 @@ impl Format {
             _ => (read.clone(), None),
         };
         let (read_encrypted, write_encrypted, volumes) = match self {
-            Self::ReadOnly | Self::Tar(_) => (
-                Unsupported,
-                Unsupported,
-                Availability::not_implemented("FMT-1"),
-            ),
-            Self::Zip => (
-                read.clone(),
-                read.clone(),
-                Availability::not_implemented("FMT-1"),
-            ),
+            Self::ReadOnly | Self::Tar(_) => (Unsupported, Unsupported, read.clone()),
+            Self::Zip => (read.clone(), read.clone(), read.clone()),
             Self::SevenZip => (
                 read.clone(),
                 Availability::not_implemented("ENC-2"),
-                Availability::not_implemented("FMT-1"),
+                read.clone(),
             ),
             Self::Rar => (
                 Unsupported,
                 Availability::not_implemented("ENC-2"),
-                Availability::not_implemented("FMT-1"),
+                read.clone(),
             ),
+        };
+        let edit = match self {
+            Self::ReadOnly | Self::Rar => Unsupported,
+            _ => create.clone(),
         };
         Support {
             format: self,
@@ -470,7 +529,7 @@ impl Format {
             list: read.clone(),
             extract: read.clone(),
             test: read,
-            edit: Availability::not_implemented("CRT-4"),
+            edit,
             read_encrypted,
             write_encrypted,
             volumes,
@@ -539,23 +598,72 @@ pub fn of_archive(path: &Path) -> Result<ArchiveSupport> {
     })
 }
 
+/// The version of libarchive in use, and of the libraries inside it. None in a build without it.
+pub fn libarchive_version() -> Option<String> {
+    #[cfg(feature = "libarchive")]
+    return Some(crate::native::version());
+    #[cfg(not(feature = "libarchive"))]
+    None
+}
+
 /// Look for RARLAB `rar` on `PATH` and ask its version.
 fn find_rar() -> HelperState {
-    let Some(path) = std::env::var_os("PATH") else {
-        return HelperState::Missing;
-    };
-    let Some(program) = std::env::split_paths(&path)
+    rar_on_path().map_or(HelperState::Missing, rar_version)
+}
+
+fn runs(candidate: &Path) -> bool {
+    fs::metadata(candidate)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn rar_on_path() -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join("rar"))
-        .find(|candidate| {
-            fs::metadata(candidate).is_ok_and(|meta| {
-                !meta.file_type().is_dir()
-                    && !meta.file_type().is_fifo()
-                    && meta.permissions().mode() & 0o111 != 0
-            })
-        })
-    else {
-        return HelperState::Missing;
+        .find(|candidate| runs(candidate))
+}
+
+thread_local! {
+    static RAR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `program`, if there is one, in the place of the `rar` on `PATH`.
+pub(crate) fn with_rar<T>(program: Option<&Path>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RAR.set(self.0.take());
+        }
+    }
+    let _restore = Restore(RAR.replace(program.map(Path::to_owned)));
+    f()
+}
+
+/// The program that writes RAR archives: the one that the job names, or else the one on `PATH`.
+#[cfg(feature = "rar-create")]
+pub(crate) fn rar_program() -> crate::Result<PathBuf> {
+    let missing =
+        |text: String| crate::Error::new(crate::ErrorKind::HelperMissing { helper: "rar" }, text);
+    let program = match RAR.with_borrow(Clone::clone) {
+        Some(chosen) if runs(&chosen) => chosen,
+        Some(chosen) => {
+            return Err(missing(format!(
+                "{} is not a program that can run",
+                chosen.display()
+            )));
+        }
+        None => rar_on_path().ok_or_else(|| {
+            missing(
+                "RARLAB rar not found (install rar and put it on PATH to create RAR archives)"
+                    .into(),
+            )
+        })?,
     };
+    // The archive is made in another directory, where a relative path means something else.
+    fs::canonicalize(&program)
+        .map_err(|error| crate::Error::io(error, "locating RARLAB rar at", &program))
+}
+
+fn rar_version(program: PathBuf) -> HelperState {
     // `rar` with no arguments prints "RAR 7.01   Copyright ..." first.
     let version = Command::new(&program)
         .stdin(Stdio::null())
@@ -626,7 +734,25 @@ pub fn markdown_matrix() -> String {
             support.write_to.label(),
         ));
     }
+    out.push_str(
+        "\nThese are only read, through libarchive, and need a seekable file:\n\n\
+         | Format | File names | Needs |\n\
+         | --- | --- | --- |\n",
+    );
+    for format in read_only() {
+        let needs = match format.helper {
+            Some(program) => format!("The program `{program}`, unless libarchive has it built in"),
+            None => "—".into(),
+        };
+        let names = format.extensions.join("`, `");
+        out.push_str(&format!("| {} | `{names}` | {needs} |\n", format.name));
+    }
     out
+}
+
+/// The formats that xc reads but never writes. [`Format::ReadOnly`] stands for all of them.
+pub fn read_only() -> &'static [ReadOnly] {
+    crate::read_only::ALL
 }
 
 impl Solid {
@@ -669,6 +795,8 @@ impl Attribute {
             Self::Owner => "owner",
             Self::Symlinks => "symlinks",
             Self::Hardlinks => "hardlinks",
+            Self::SpecialPermissions => "special permissions",
+            Self::ExtendedAttributes => "extended attributes",
         }
     }
 }

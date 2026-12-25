@@ -14,7 +14,7 @@ use std::{fs, io};
 
 use anyhow::{Context, ensure};
 
-use crate::control::Reservation;
+use crate::control::{JobControl, Reservation};
 use crate::coordinate::{self, Access};
 use crate::tree::{self, Kind, PinnedDir, Stamp, component};
 use crate::undo::EntryRef;
@@ -192,12 +192,25 @@ pub(crate) fn open_attributes(path: &Path, extra: rustix::fs::OFlags) -> io::Res
     let access = OFlags::PATH;
     #[cfg(target_os = "macos")]
     let access = OFlags::from_bits_retain(libc::O_EVTONLY as u32);
-    Ok(open(
-        path,
-        access | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra,
-        Mode::empty(),
-    )?
-    .into())
+    let flags = access | OFlags::NOFOLLOW | OFlags::CLOEXEC | extra;
+    if crate::tree::Elevated::now().is_some() {
+        #[cfg(target_os = "linux")]
+        return Ok(rustix::fs::openat2(
+            rustix::fs::CWD,
+            path,
+            flags,
+            Mode::empty(),
+            rustix::fs::ResolveFlags::NO_SYMLINKS,
+        )?
+        .into());
+        #[cfg(target_os = "macos")]
+        {
+            // The two can't be asked for together, and this one covers the last part as well.
+            let flags = flags.difference(OFlags::NOFOLLOW) | OFlags::NOFOLLOW_ANY;
+            return Ok(open(path, flags, Mode::empty())?.into());
+        }
+    }
+    Ok(open(path, flags, Mode::empty())?.into())
 }
 
 #[cfg(target_os = "linux")]
@@ -610,6 +623,7 @@ pub(crate) fn erase(
     name: &OsStr,
     path: PathBuf,
     unlock: bool,
+    step: &mut dyn FnMut() -> io::Result<()>,
 ) -> anyhow::Result<()> {
     if !unlock {
         let itself = crate::locked::flags(dir, name)? != 0;
@@ -619,7 +633,7 @@ pub(crate) fn erase(
             return Err(crate::Locked { path, inside }.into());
         }
     }
-    dir.erase(name, unlock)
+    dir.erase(name, unlock, step)
         .map_err(|err| crate::locked::explain(dir, name, err.into()))
 }
 
@@ -634,6 +648,11 @@ pub struct ErasePlan {
 
 impl ErasePlan {
     pub fn prepare(path: &Path) -> anyhow::Result<Self> {
+        Self::prepare_with(path, &JobControl::default())
+    }
+
+    /// [`prepare`](Self::prepare), which reads the whole item, stopping when `control` says so.
+    pub(crate) fn prepare_with(path: &Path, control: &JobControl) -> anyhow::Result<Self> {
         xx_core::shares::refuse_writes(path)?;
         let parent = PinnedDir::resolve(path.parent().context("Missing parent folder")?)?;
         let name = component(Path::new(
@@ -641,7 +660,7 @@ impl ErasePlan {
         ))?;
         let dir = parent.open()?;
         let original = dir.stamp(name)?.context("Item no longer exists")?;
-        tree::scan(&dir, name, original, Rules::EXACT, &mut |_| Ok(()))?;
+        tree::scan(&dir, name, original, Rules::EXACT, &mut |_| control.check())?;
         Ok(Self {
             locked: crate::locked::count(&dir, name)?,
             unlock: false,
@@ -649,6 +668,10 @@ impl ErasePlan {
             name: name.to_os_string(),
             original,
         })
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.parent.path.0.join(&self.name)
     }
 
     /// How many items this would delete are locked: ask before [`unlocking`](Self::unlocking).
@@ -663,8 +686,18 @@ impl ErasePlan {
     }
 
     pub fn run(&self) -> anyhow::Result<()> {
+        self.run_with(&JobControl::default(), &mut || {})
+    }
+
+    /// [`run`](Self::run), stopping when `control` says so, with what came before gone. `step`
+    /// is called before each file and folder goes.
+    pub(crate) fn run_with(
+        &self,
+        control: &JobControl,
+        step: &mut dyn FnMut(),
+    ) -> anyhow::Result<()> {
         let _reservation =
-            Reservation::acquire(HashSet::from([self.original.inode.dev]), || Ok(()))?;
+            Reservation::acquire(HashSet::from([self.original.inode.dev]), || control.check())?;
         let dir = self.parent.open()?;
         let path = self.parent.path.0.join(&self.name);
         let _claim = coordinate::claim(&path, Access::Delete, &mut coordinate::patience())?;
@@ -673,9 +706,13 @@ impl ErasePlan {
         }
         // Refuse new nested mounts even if the selected folder itself has the same inode.
         tree::scan(&dir, &self.name, self.original, Rules::EXACT, &mut |_| {
+            control.check()
+        })?;
+        erase(&dir, &self.name, path, self.unlock, &mut || {
+            control.check()?;
+            step();
             Ok(())
         })?;
-        erase(&dir, &self.name, path, self.unlock)?;
         dir.sync()?;
         Ok(())
     }

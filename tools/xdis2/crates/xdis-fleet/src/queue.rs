@@ -57,6 +57,10 @@ impl Queue {
         Ok(Self { paths, start })
     }
 
+    pub fn socket(&self) -> &std::path::Path {
+        &self.paths.socket
+    }
+
     fn connect(&self) -> Result<UnixStream> {
         let stream = if self.start {
             xq::connect_with(&self.paths, || {

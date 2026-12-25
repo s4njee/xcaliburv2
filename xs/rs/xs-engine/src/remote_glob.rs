@@ -10,7 +10,8 @@ use std::path::Path;
 pub(super) const MATCH_BUDGET: usize = 32 << 20;
 
 pub(super) fn has_pattern(path: &[u8]) -> bool {
-    path.iter().any(|byte| matches!(byte, b'*' | b'?' | b'[' | b'\\'))
+    // A backslash only quotes in a pattern; alone it is part of a name.
+    path.iter().any(|byte| matches!(byte, b'*' | b'?' | b'['))
 }
 
 pub(super) fn charge(path: &OsStr) -> usize {

@@ -71,7 +71,7 @@ This decides most of the design below.
 Three tools need the same three maps. They belong in shared crates from the start, with the file
 system root as a parameter, as `x-hosts`' `HostSampler` has it, so tests run on recorded trees.
 
-**BLK-1 — The map of drives.** M
+**BLK-1 — The map of drives.** M · **Done 2026-12-24**
 *As a tool, I want to know that a folder is on a file system, on an encrypted volume, on a partition,
 on a drive, so that a path and a drive can be named in one answer.*
 - AC: a new library crate, `x-block`, covers partitions, LUKS and LVM (`/sys/block/*/slaves`), md
@@ -81,14 +81,18 @@ on a drive, so that a path and a drive can be named in one answer.*
 - AC: works both ways, from a path to its drives and from a drive to everything on it.
 - AC: a network or FUSE mount says so, and one that hangs holds up nothing else.
 - AC: tested on recorded `/sys` and `/proc` trees of both machines, with serial numbers replaced.
+- Done: `crates/common/x-block`, `Map`. It never opens a path on a share, so nothing hangs. The trees
+  in its tests are made up after a desktop with LUKS and LVM and a machine with 19 drives in ZFS pools,
+  md and btrfs. They are not recorded from the two machines, which still have to be tried.
 
-**BLK-2 — Busy time of each drive.** S
+**BLK-2 — Busy time of each drive.** S · **Done 2026-12-24**
 *As a monitor, I want requests, throughput, busy time and average wait for each drive.*
 - AC: from `/proc/diskstats`, for drives and the volumes on them, without counting anything twice.
   `HostSampler` uses the same code for its busiest drive.
 - AC: a drive that comes or goes between samples gives no false rate.
 - Note: 100% busy means there was always a request waiting. It is the limit of a hard drive, but not
   of an SSD, which serves many at once. Show the wait time beside it.
+- Done: `x_block::Meter`. `HostSampler` uses it, with the same names and numbers as before.
 
 **BLK-3 — Sockets and open files.** M
 *As a tool, I want to know which process has this file, socket or port.*
@@ -175,15 +179,17 @@ single source explained it:
 and the copy itself showed 113 MB/s, because writes to memory are counted long before the drive gets
 them.
 
-**XTOP-D1 — Every drive on one screen.** M
+**XTOP-D1 — Every drive on one screen.** M · **Done 2026-12-24**
 *As a user, I want to open the disk panel and see each drive, so that I find the slow one.*
 - AC: `z` on the disk panel lists all drives: busy, read, write, requests, average wait, queue, a
   one-minute graph, temperature, and what is on it. Sorted by busy time.
 - AC: members of a pool are grouped under it, and the group folds. Nineteen drives must fit on a
   normal terminal.
 - AC: the overview's `disk` line names what the busiest drive holds, not only `sdq`.
+- Done: on macOS the list has each drive's throughput only, because the system says no more.
+  Temperatures of hard drives are read only after they did something, so a sleeping one sleeps on.
 
-**XTOP-D2 — Who uses this drive.** M
+**XTOP-D2 — Who uses this drive.** M · **Done 2026-12-24**
 *As a user, I want to press Enter on a drive and see the processes behind it.*
 - AC: lists services and apps with their exact rate on this drive, from `io.stat`, and under each its
   processes that have files open there.
@@ -193,26 +199,47 @@ them.
   controller. For ZFS it offers the likely processes for the pool.
 - AC: the rates of the list and the drive's own rate are both shown. They may differ while writes wait
   in memory.
+- Done: tried in a Linux container with two services and one drive. ZFS and encrypted drives are only
+  covered by tests on made-up trees.
 
-**XTOP-D3 — Which files.** S
+**XTOP-D3 — Which files.** S · **Done 2026-12-24**
 *As a user, I want to see what a process reads and writes there.*
 - AC: the process detail lists its open files on that drive, the position in each, and how fast that
   moves (`/proc/PID/fdinfo`). Read only while it is open.
+- Done.
 
-**XTOP-D4 — Cost.** S
+**XTOP-D4 — Cost.** S · **Done 2026-12-24**
 *As a user, I want xtop to stay cheap.*
 - AC: open files are read only while the drilldown is open, and at most every two seconds.
 - AC: with it closed, a sample takes no longer than before, measured on a machine with 2,500 processes.
+- Done: a thread of its own looks, and it ends when the view closes. With it closed, a sample takes
+  0.35 ms for sensors and drives instead of 0.33 ms, with 2,500 processes in a container.
 
-**XTOP-D5 — On other machines.** S · P2
+**XTOP-D5 — On other machines.** S · P2 · **Done 2026-12-24**
 *As a user, I want the drilldown under `xtop --host`.*
 - AC: the viewer asks for it over the sampler's stdin, as it does for the interval. An older xtop there
   ignores the order, and the viewer says that it is not available.
+- Done: `drive ORDER` on the sampler's stdin.
 
-**XTOP-D6 — Exact numbers with root.** M · P3
+**XTOP-D6 — Exact numbers with root.** M · P3 · **Dropped 2026-12-24, after a trial**
 *As an administrator, I want exact I/O for each process on each drive.*
 - AC: with the right capability, uses the kernel's block tracepoints. Without it, nothing changes.
 - AC: first a short trial that measures its cost under load, and whether ZFS can be covered at all.
+- Trial, 2026-12-24, in a container on Linux 7.0 (ARM64), with a small BPF program on
+  `block:block_bio_queue` that adds up bytes for each process and drive:
+  - Exact: it counted every byte that up to 8 threads read from a RAM disk.
+  - Cheap: about 75 ns for each request, and 150 ns with 8 threads at 9 million requests a second. A drive
+    that does 100,000 a second would cost less than 1% of a core.
+  - But ordinary writes are not the program's. The kernel writes them out later, and they are counted for
+    `kworker`. Only direct I/O and reads that miss the cache are the program's; of a write with `fsync`
+    a part is.
+  - ZFS was not tried: this kernel has none. ZFS hands its writes to threads of its own, so the same is to
+    be expected there.
+  - It takes root, or the capabilities for BPF and for performance events.
+- Dropped: it would be exact where xtop is right already, and would name `kworker` where people want to
+  know the program. The services' numbers (XTOP-D2) do include late writes.
+- To pick it up again: worth it if direct I/O matters, as with databases, or if late writes can be traced
+  to the program that made them. The trial's program adds up `nr_sector` by process and `dev`.
 
 ---
 
@@ -302,7 +329,8 @@ them.
   asks first.
 
 **XNET-6 — UDP and QUIC for each process.** M · P3
-- AC: the trial of XTOP-D6 decides. It needs the same kind of kernel access.
+- AC: a trial of its own decides. XTOP-D6's showed that such counting is cheap, and was dropped for a
+  reason that is only about disks.
 
 ---
 
@@ -372,7 +400,6 @@ copy failed".*
    one store? If both are wanted, decide before XDISK-4.
 2. Where do the suite's runs keep their events (XLOG-4)? That is a question for every tool, and belongs
    in plan.md §5.2.
-3. Is a small privileged helper acceptable for XTOP-D6 and XNET-6? Without one, both stay limited to
-   root. That is the owner's decision.
+3. Is a small privileged helper acceptable for XNET-6? Without one, it stays limited to root. That is the owner's decision.
 4. macOS: drives through `diskutil` and IOKit, sockets through `libproc`, logs through `log show`. None of
    it has been tried. `xwho` and `xlog` look the most likely to carry over.

@@ -16,7 +16,10 @@ globset.workspace = true
 grep-searcher.workspace = true
 grep-regex.workspace = true
 grep-matcher.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
+xx-archive.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Spotlight (MAC-X1, X4).

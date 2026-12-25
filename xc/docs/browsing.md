@@ -15,7 +15,7 @@ entries once and keeps it.
 `xc create` writes every `.tar.zst` with a seek table; see
 [Seekable tar.zst](#seekable-tarzst) below.
 
-A self-extracting ZIP (an executable with a ZIP appended) opens as a ZIP.
+A self-extracting ZIP or 7z file (an executable with the archive behind it) opens as a ZIP or 7z.
 Split ZIP archives (`.z01`, `.zip.001`) fail with `UnsupportedFormat`.
 
 ## Entries
@@ -125,8 +125,8 @@ the first 4 KiB, and at most one more 4 KiB block at one of two places:
 
 | `kind` | Formats |
 |---|---|
-| `archive` | tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, ZIP, self-extracting ZIP, 7z, RAR. xc opens these, and `format` says which. Also ar, Debian packages, cpio, Cabinet and RPM, which xc only names. |
-| `compressed` | gzip, bzip2, bzip3, xz and Zstandard files that hold one file. `filter` says which. |
+| `archive` | tar, tar.gz, tar.bz2, tar.bz3, tar.xz, tar.zst, tar.lz4, ZIP, self-extracting ZIP, 7z, RAR, and those that xc only reads, such as Debian packages, cpio and Cabinet. xc opens these, and `format` says which. |
+| `compressed` | gzip, bzip2, bzip3, xz, Zstandard and LZ4 files that hold one file. `filter` says which. |
 | `disk_image` | ISO 9660, UDF, VHD, VHDX, QCOW, VMDK, SquashFS, WIM, Apple disk images, and raw disk images with an MBR or GPT. |
 
 `mime` is the MIME type and `icon` a freedesktop icon name, for example
@@ -160,7 +160,8 @@ JSON.
 | `packed_size` | Their total size inside the archive, where every entry records it (ZIP). |
 | `archive_size`, `ratio` | The archive file's size, and that divided by `unpacked_size`. |
 | `creator` | The system and program version, where the archive records them, such as `Unix, ZIP 3.0`. |
-| `frames` | For a `.tar.zst` with a seek table, its number of independent frames. `xc info` shows `tar.zst, seekable (N frames)`. |
+| `frames` | For a `.tar.zst` with a seek table, a `.tar.xz` of several blocks and a `.tar.bz2`, the number of parts that decode on their own. `xc info` shows `tar.zst, seekable (N frames)`. |
+| `tested` | When a test last found the whole archive in order, in seconds since 1970, if the archive was opened with a cache that knows it. |
 
 For 7z, xc reads the header block itself. Unless it is encrypted, it is
 usually compressed with LZMA or LZMA2, which xc decodes. A header larger
@@ -253,8 +254,15 @@ device and inode. A cached index is used only while all of them match;
 otherwise the archive is read again and the cache file replaced. A damaged
 cache file is ignored. `IndexCache::default_location()` is
 `$XDG_CACHE_HOME/xcalibur/xc/index` or `~/.cache/xcalibur/xc/index` (before the suite's
-layout it was `~/.cache/xc/index`, which can be deleted). Nothing removes old
-entries, so clear the directory now and then.
+layout it was `~/.cache/xc/index`, which can be deleted). When the directory
+grows past 512 MiB, or what `limit(bytes)` says, the indexes that were not used
+for the longest time are deleted.
+
+The cache also remembers which archives passed a test. Call `testing(path)`
+before a job that tests the whole archive, and `passed()` on what it returns
+after the job succeeded. Until the file changes, `ArchiveInfo::tested` then has
+the time, for any archive that is opened with this cache. Encrypted archives
+have this too: the note holds no name. `xc test` and `xc info` do the same.
 
 The 1,000,000-entry index above loads from the cache in about 30 ms in a
 release build. `is_cached()` says whether an index came from the cache.
@@ -325,7 +333,8 @@ The table is a skippable frame, so `zstd -d`, `tar --zstd` and every other
 zstd decoder read the file as one ordinary stream. The frames are
 compressed on several threads, fewer for larger frames; the output is the
 same for any number of threads. [Performance](performance.md#seekable-tarzst)
-has the frame sizes and what they cost.
+has the frame sizes and what they cost. `--frame-size 4M` chooses another
+one, and `--no-seekable` writes one stream without a table.
 
 When an index opens a `.tar.zst`, it looks for the table at the end of the
 file, its own or one that `t2sz` or zstd's contrib tools wrote. It uses

@@ -8,6 +8,7 @@ use super::{Facts, sevenzip};
 use crate::Error;
 use crate::archive::{Container, Format};
 use crate::codec::Filter;
+use crate::codec::blocks::unbzip2;
 use crate::entry::Kind;
 use crate::error::Result;
 use crate::progress::Progress;
@@ -45,7 +46,7 @@ pub(super) fn build(
     let mut packed = None;
     let (format, facts) = match detected {
         Format::Tar(Filter::None)
-            if crate::archive::is_zip_stub(&prefix[..read])
+            if crate::archive::is_program(&prefix[..read])
                 && crate::archive::prefixed_zip_tail(source.len(), |at, buf| {
                     read_at_most(&**source, buf, at)
                 })? =>
@@ -53,17 +54,34 @@ pub(super) fn build(
             (Format::Zip, scan_zip(source, &mut builder, progress)?)
         }
         Format::Tar(filter) => {
-            let frames = match filter {
+            let mut frames = match filter {
                 Filter::Zstd => SeekTable::read(&**source)?.map(Arc::new),
+                Filter::Xz => SeekTable::read_xz(&**source)?.map(Arc::new),
                 _ => None,
             };
-            let dialect = scan_tar(source, filter, frames.as_ref(), &mut builder, progress)?;
+            let mut dialect = None;
+            if filter == Filter::Bzip2 {
+                match scan_bzip2(source, &mut builder, progress) {
+                    Ok(scanned) => (dialect, frames) = (scanned.0, Some(Arc::new(scanned.1))),
+                    Err(error) if error.is_cancelled() => return Err(error),
+                    // The reader below says what is wrong, if anything is.
+                    Err(_) => builder = Builder::default(),
+                }
+            }
+            if filter != Filter::Bzip2 || frames.is_none() {
+                let input = match &frames {
+                    Some(table) => Input::Frames(table),
+                    None => Input::Stream,
+                };
+                dialect = scan_tar(source, filter, input, &mut builder, progress)?;
+            }
             let facts = Facts {
                 // A compressed tar is one stream: reaching any member
                 // decodes those before it. With a seek table, only the
                 // frames that hold it.
                 solid: Some(filter != Filter::None && frames.is_none()),
                 creator: dialect.map(str::to_owned),
+                blocks: frames.filter(|_| filter == Filter::Bzip2),
                 ..Facts::default()
             };
             (detected, facts)
@@ -178,17 +196,46 @@ fn scan_zip(source: &Arc<dyn Source>, builder: &mut Builder, progress: &Progress
         solid: Some(false),
         multi_volume: facts.disks > 1,
         prefix: facts.prefix,
+        blocks: None,
     })
+}
+
+/// How a tar is read.
+enum Input<'a> {
+    Stream,
+    /// Passing over frames without headers.
+    Frames(&'a Arc<SeekTable>),
+    Bzip2(&'a mut unbzip2::Blocks),
+}
+
+/// Read a tar.bz2 and note where its blocks are.
+fn scan_bzip2(
+    source: &Arc<dyn Source>,
+    builder: &mut Builder,
+    progress: &Progress,
+) -> Result<(Option<&'static str>, SeekTable)> {
+    let mut blocks = unbzip2::Blocks::new(source.clone(), progress.clone())?;
+    let input = Input::Bzip2(&mut blocks);
+    let dialect = scan_tar(source, Filter::Bzip2, input, builder, progress)?;
+    // What is after the end of the tar.
+    crate::copy(&mut blocks, &mut std::io::sink())?;
+    let table = blocks.pieces().and_then(SeekTable::of_bzip2);
+    let table = table.ok_or_else(|| Error::corrupt("the bzip2 file has no blocks"))?;
+    Ok((dialect, table))
 }
 
 fn scan_tar(
     source: &Arc<dyn Source>,
     filter: Filter,
-    frames: Option<&Arc<SeekTable>>,
+    how: Input<'_>,
     builder: &mut Builder,
     progress: &Progress,
 ) -> Result<Option<&'static str>> {
     let input = BufReader::with_capacity(64 * 1024, Cursor::whole(source.clone()));
+    let frames = match &how {
+        Input::Frames(table) => Some(*table),
+        _ => None,
+    };
     let seek = |input: &mut BufReader<Cursor>, to: u64| input.seek(SeekFrom::Start(to)).map(drop);
     let mut dialect = 0;
     let mut add = |entry: &crate::entry::Entry,
@@ -255,6 +302,9 @@ fn scan_tar(
             record.gid = gid;
             record.flags |= flag::GID;
         }
+        if tar_reader::has_attributes(pax) {
+            record.flags |= flag::ATTRIBUTES;
+        }
         if let Some(user) = pax.get(b"uname").or_else(|| header.username_bytes()) {
             record.user = builder.owner(user);
         }
@@ -304,11 +354,13 @@ fn scan_tar(
         tar_reader::scan_members(input, Some(&seek), &mut add)
     } else if let Some(table) = frames {
         // Members' data is skipped, so only frames with headers decode.
-        let mut decoded = FramedReader::new(source.clone(), table.clone())?;
+        let mut decoded = FramedReader::new(source.clone(), table.clone())?.ahead();
         let skip =
             |reader: &mut &mut FramedReader, to: u64| reader.seek(SeekFrom::Start(to)).map(drop);
         tar_reader::scan_members(&mut decoded, Some(&skip), &mut add)
             .map_err(|error| crate::archive::tar_error(filter, error, &mut decoded))
+    } else if let Input::Bzip2(blocks) = how {
+        tar_reader::scan_members(blocks, None, &mut add)
     } else {
         // Offsets are then positions in the decoded stream.
         let mut decoded = crate::archive::decode_tar(filter, progress.reader(input))?;

@@ -1,4 +1,7 @@
 //! External, supervised media encodes. Settings are independent of selection and UI.
+// The parts that run encoders are unused on Windows until those can be run there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 mod apple;
 mod audio;
 mod command;
@@ -18,8 +21,10 @@ mod image_metadata;
 mod metadata;
 mod mp4_colour;
 mod naming;
+mod platform;
 mod presets;
 mod preview;
+#[cfg_attr(windows, path = "process_windows.rs")]
 mod process;
 mod queue;
 mod range;

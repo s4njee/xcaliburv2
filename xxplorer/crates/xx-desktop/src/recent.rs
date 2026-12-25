@@ -6,8 +6,10 @@
 //!   Kate, Okular and other Plasma apps feed.
 //!
 //! Both are merged by path, newest use first. Nothing is written to either.
+//!
+//! Windows keeps a folder of shortcuts instead, one for each file or folder used.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -87,8 +89,9 @@ pub fn from_xbel(text: &str) -> Vec<Recent> {
 }
 
 /// Resources in KDE's activity database: local paths and `file://` URLs, last use from
-/// `lastUpdate`, the app from `initiatingAgent`. The database is opened read-only.
-pub fn from_activities(db: &Path) -> Vec<Recent> {
+/// `lastUpdate`, the app from `initiatingAgent`. The database is opened read-only. `activity`
+/// asks for what was used in that one only.
+pub fn from_activities(db: &Path, activity: Option<&str>) -> Vec<Recent> {
     use rusqlite::{Connection, OpenFlags};
     let Ok(conn) = Connection::open_with_flags(
         db,
@@ -97,11 +100,12 @@ pub fn from_activities(db: &Path) -> Vec<Recent> {
         return Vec::new();
     };
     let query = "SELECT targettedResource, initiatingAgent, MAX(lastUpdate) \
-                 FROM ResourceScoreCache GROUP BY targettedResource";
+                 FROM ResourceScoreCache WHERE ?1 IS NULL OR usedActivity IN (?1, ':global') \
+                 GROUP BY targettedResource";
     let Ok(mut stmt) = conn.prepare(query) else {
         return Vec::new();
     };
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map([activity], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, Option<String>>(1)?,
@@ -129,6 +133,41 @@ pub fn from_activities(db: &Path) -> Vec<Recent> {
         .collect()
 }
 
+/// The activities that all of `paths` are linked to, by id: links for every app, as Dolphin
+/// makes them. The database has canonical paths.
+pub fn linked_activities(data_home: &Path, paths: &[PathBuf]) -> Vec<String> {
+    use rusqlite::{Connection, OpenFlags};
+    let find = || {
+        let conn = Connection::open_with_flags(
+            data_home.join(ACTIVITIES_DB),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_millis(50))?;
+        let mut stmt = conn.prepare(
+            "SELECT usedActivity FROM ResourceLink \
+             WHERE targettedResource = ?1 AND initiatingAgent = ':global'",
+        )?;
+        let mut common: Option<Vec<String>> = None;
+        for path in paths {
+            let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            // A name that isn't text can't be linked.
+            let Some(path) = path.to_str() else {
+                return Ok(Vec::new());
+            };
+            let of_this: Vec<String> =
+                (stmt.query_map([path], |row| row.get(0))?).collect::<rusqlite::Result<_>>()?;
+            let common = common.get_or_insert_with(|| of_this.clone());
+            common.retain(|id| of_this.contains(id));
+            if common.is_empty() {
+                break;
+            }
+        }
+        Ok(common.unwrap_or_default())
+    };
+    // No database, or an older one: nothing is linked.
+    find().unwrap_or_else(|_: rusqlite::Error| Vec::new())
+}
+
 /// Merge lists by path, keeping the latest use, newest first.
 pub fn merge(lists: impl IntoIterator<Item = Vec<Recent>>) -> Vec<Recent> {
     let mut by_path: HashMap<PathBuf, Recent> = HashMap::new();
@@ -145,13 +184,71 @@ pub fn merge(lists: impl IntoIterator<Item = Vec<Recent>>) -> Vec<Recent> {
     all
 }
 
-/// Everything recorded, from the standard locations under `data_home`.
-pub fn all(data_home: &Path) -> Vec<Recent> {
+/// The activity manager's database, under the data home.
+const ACTIVITIES_DB: &str = "kactivitymanagerd/resources/database";
+
+/// Everything recorded, from the standard locations under `data_home`. With an `activity`,
+/// without what was used in other activities only (B25). GTK's apps don't say in which one a
+/// file was used, so what no activity knows stays.
+pub fn all(data_home: &Path, activity: Option<&str>) -> Vec<Recent> {
     let xbel = std::fs::read_to_string(data_home.join("recently-used.xbel"))
         .map(|text| from_xbel(&text))
         .unwrap_or_default();
-    let kde = from_activities(&data_home.join("kactivitymanagerd/resources/database"));
+    let db = data_home.join(ACTIVITIES_DB);
+    let kde = from_activities(&db, activity);
+    let mut xbel = xbel;
+    if activity.is_some() {
+        let here: HashSet<&Path> = kde.iter().map(|recent| &*recent.path).collect();
+        let elsewhere: HashSet<PathBuf> = (from_activities(&db, None).into_iter())
+            .map(|recent| recent.path)
+            .filter(|path| !here.contains(&**path))
+            .collect();
+        xbel.retain(|recent| !elsewhere.contains(&recent.path));
+    }
     merge([xbel, kde])
+}
+
+/// What Windows' own list has, or nothing if it is turned off there.
+#[cfg(windows)]
+pub fn all_windows() -> Vec<Recent> {
+    use xx_winapi::known_folders::{KnownFolder, keeps_recent};
+    let folder = KnownFolder::Recent.path().ok();
+    folder
+        .filter(|_| keeps_recent())
+        .map_or_else(Vec::new, |folder| from_shortcuts(&folder))
+}
+
+/// Where the newest shortcuts in `folder` lead. A shortcut is written again with each use, so its
+/// date is that of the last one. No item is looked at: some are on computers that are off.
+#[cfg(windows)]
+pub fn from_shortcuts(folder: &Path) -> Vec<Recent> {
+    /// More than any view shows.
+    const NEWEST: usize = 600;
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut links: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| {
+            let name = PathBuf::from(entry.file_name());
+            (name.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    links.sort_by(|a, b| b.cmp(a));
+    links.truncate(NEWEST);
+    let (dates, files): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    let targets = xx_winapi::shortcut::targets(&files).unwrap_or_default();
+    let recent = (dates.into_iter().zip(targets))
+        .filter_map(|(used, target)| Some((used, target?)))
+        // Nobody can tell later that this was a folder without asking the other computer.
+        .filter(|(_, target)| !target.directory || !xx_winapi::volumes::is_remote(&target.path))
+        .map(|(used, target)| Recent {
+            path: target.path,
+            used,
+            app: None,
+        });
+    merge([recent.collect()])
 }
 
 /// Recent files that still exist, newest first, at most `limit`.
@@ -215,7 +312,7 @@ fn timestamp(text: &str) -> Option<SystemTime> {
     Some(SystemTime::from(ts))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -250,6 +347,69 @@ mod tests {
         assert!(from_xbel("not xml at all").is_empty());
     }
 
+    /// B25: links are for every item of a selection, and a file used in another activity only
+    /// goes from Recents even if GTK's list has it too.
+    #[test]
+    fn activities_have_their_links_and_their_recent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (a, b) = (root.join("a.txt"), root.join("it's b.txt"));
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        std::os::unix::fs::symlink(&b, root.join("to-b")).unwrap();
+        assert!(linked_activities(&root, std::slice::from_ref(&a)).is_empty());
+        std::fs::create_dir_all(root.join(ACTIVITIES_DB).parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(root.join(ACTIVITIES_DB)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ResourceLink (usedActivity TEXT, initiatingAgent TEXT, \
+             targettedResource TEXT);
+             CREATE TABLE ResourceScoreCache (usedActivity TEXT, initiatingAgent TEXT, \
+             targettedResource TEXT, lastUpdate INTEGER);",
+        )
+        .unwrap();
+        for (activity, agent, path) in [
+            ("home", ":global", &a),
+            ("work", ":global", &a),
+            ("work", ":global", &b),
+            ("home", "org.kde.gwenview", &b),
+        ] {
+            let row = (activity, agent, path.to_str().unwrap());
+            conn.execute("INSERT INTO ResourceLink VALUES (?1, ?2, ?3)", row)
+                .unwrap();
+        }
+        let linked = |paths: &[PathBuf]| linked_activities(&root, paths);
+        assert_eq!(linked(&[a.clone(), b.clone()]), ["work"]);
+        assert_eq!(linked(&[root.join("to-b")]), ["work"], "the link's file");
+        assert!(linked(&[a.clone(), root.join("gone")]).is_empty());
+
+        for (activity, path) in [("home", &a), ("work", &b)] {
+            let row = (activity, path.to_str().unwrap());
+            conn.execute(
+                "INSERT INTO ResourceScoreCache VALUES (?1, 'x', ?2, 5)",
+                row,
+            )
+            .unwrap();
+        }
+        let mark = |name: &str| {
+            format!(
+                "<bookmark href=\"file://{}/{name}\" added=\"2026-11-01T10:00:00Z\"/>",
+                root.display()
+            )
+        };
+        let xbel = format!("<xbel>{}{}</xbel>", mark("it's%20b.txt"), mark("gimp.png"));
+        std::fs::write(root.join("recently-used.xbel"), xbel).unwrap();
+        let names = |activity| {
+            let mut names: Vec<_> = (all(&root, activity).into_iter())
+                .map(|recent| recent.path.file_name().unwrap().to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(None), ["a.txt", "gimp.png", "it's b.txt"]);
+        assert_eq!(names(Some("home")), ["a.txt", "gimp.png"]);
+        assert_eq!(names(Some("work")), ["gimp.png", "it's b.txt"]);
+    }
+
     #[test]
     fn kde_activity_database_read_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -268,7 +428,15 @@ mod tests {
             )
             .unwrap();
         }
-        let mut list = from_activities(&db);
+        let other = from_activities(&db, Some("b"));
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].path, PathBuf::from("/home/u/notes.txt"));
+        assert_eq!(
+            other[0].used,
+            UNIX_EPOCH + Duration::from_secs(1764400000),
+            "when it was used there"
+        );
+        let mut list = from_activities(&db, None);
         list.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(list.len(), 2, "app launches aren't files");
         assert_eq!(list[0].path, PathBuf::from("/home/u/Projects"));
@@ -279,7 +447,7 @@ mod tests {
             UNIX_EPOCH + Duration::from_secs(1764600000),
             "the latest of its rows"
         );
-        assert!(from_activities(&dir.path().join("missing")).is_empty());
+        assert!(from_activities(&dir.path().join("missing"), None).is_empty());
     }
 
     #[test]
@@ -338,5 +506,45 @@ mod tests {
             [home.join("docs"), home.join("docs/2026")],
             "a file's folder, a recorded folder; home itself is left out"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_newest_first_and_each_place_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        // The Shell spells names like `RUNNER~1` out, so start from the full ones.
+        let there = std::fs::canonicalize(temp.path()).unwrap();
+        let there = Path::new(there.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+        let link = |name: &str, target: &Path, used: u64| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, xx_winapi::shortcut::encode(target).unwrap()).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(at(used)).unwrap();
+        };
+        let (old, new) = (there.join("old.txt"), there.join("new.txt"));
+        std::fs::write(&old, b"").unwrap();
+        std::fs::write(&new, b"").unwrap();
+        link("old.lnk", &old, 10);
+        link("new.LNK", &new, 20);
+        link("old (2).lnk", &old, 5);
+        link("folder.lnk", there, 1);
+        std::fs::write(folder.path().join("desktop.ini"), b"").unwrap();
+        std::fs::write(folder.path().join("broken.lnk"), b"no").unwrap();
+        let found: Vec<_> = (from_shortcuts(folder.path()).into_iter())
+            .map(|recent| (recent.path, recent.used))
+            .collect();
+        let folder = there.to_owned();
+        assert_eq!(found, [(new, at(20)), (old, at(10)), (folder, at(1))]);
+    }
+
+    #[test]
+    fn the_real_list_can_be_read() {
+        all_windows();
     }
 }

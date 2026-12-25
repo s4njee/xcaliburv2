@@ -35,12 +35,9 @@ fn run(root: &Path, args: &[&str], remote: Option<&Path>) -> Output {
     let (src, dst) = (format!("{}/src/", root.display()), format!("{}/dst/", root.display()));
     match remote {
         None => command.arg(src).arg(dst),
-        Some(server) => command
-            .arg("-e")
-            .arg(fakessh())
-            .arg(format!("--rsync-path={}", server.display()))
-            .arg(format!("fake:{src}"))
-            .arg(dst),
+        Some(server) => {
+            command.arg("-e").arg(fakessh()).arg(format!("--rsync-path={}", server.display())).arg(format!("fake:{src}")).arg(dst)
+        }
     };
     let output = command.output().unwrap();
     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
@@ -92,7 +89,10 @@ fn reports_ssh_negotiation_in_progress_and_the_library() {
     assert!(output.status.success(), "{stderr}");
     let details = "\"transport\":{\"kind\":\"ssh\",\"kex\":\"mlkem768x25519-sha256\",\"cipher\":\"aes128-gcm@openssh.com\",\"post_quantum\":true,\"shared\":false}";
     for kind in ["connection", "done"] {
-        assert!(stderr.lines().any(|line| line.starts_with(&format!("{{\"type\":\"{kind}\"")) && line.contains(details)), "{stderr}");
+        assert!(
+            stderr.lines().any(|line| line.starts_with(&format!("{{\"type\":\"{kind}\"")) && line.contains(details)),
+            "{stderr}"
+        );
     }
     assert!(text(&output.stdout).contains("transport is ssh mlkem768x25519-sha256 (post-quantum), cipher aes128-gcm"));
 
@@ -234,12 +234,13 @@ fn a_file_that_fails_is_an_error_event() {
 }
 
 #[test]
-fn info_accepts_rsyncs_progress_and_stats_words_only() {
+fn info_takes_rsyncs_words_and_refuses_others() {
     let root = fixture("info");
     let stdout = text(&run(&root, &["-a", "--info=stats2,progress0"], None).stdout);
     assert!(stdout.contains("Number of files: 6"), "{stdout}");
-    let output = Command::new(xs_rs()).args(["-a", "--info=flist2"]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
+    let output =
+        Command::new(xs_rs()).args(["-a", "--info=flast2"]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(text(&output.stderr).contains("--info=flist2"), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).to_lowercase().contains("flast"), "{}", text(&output.stderr));
     let _ = fs::remove_dir_all(&root);
 }

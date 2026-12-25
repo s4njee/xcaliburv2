@@ -37,7 +37,9 @@ jobs:
           fetch-depth: 0
       - id: pick
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          # A pull request is checked as its merge into main, whose first parent is that main.
+          # base.sha can be an older main, and then what others merged since would count too.
+          BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
           CI_PROJECTS: ${{ inputs.projects }}
         run: |
@@ -85,8 +87,15 @@ jobs:
             # The rsync comparison below.
             pkgs="$pkgs acl python3 rsync"
           fi
+          if [ "$PROJECT" = apps/xxbackup ]; then
+            pkgs="$pkgs minisign"
+          fi
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
+          fi
+          if [ "$PROJECT" = apps/xview ]; then
+            # The photo libraries it loads when they are installed.
+            pkgs="$pkgs libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libraw23t64"
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $pkgs
@@ -191,20 +200,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.project }}
+      # xc's steps are in xc/scripts/ci.sh, which `just ci` in xc/ runs too.
       - name: Check xc manifest exports with stock tools
         if: matrix.project == 'xc'
-        env:
-          XC_REQUIRE_MANIFEST_EXPORT_TOOLS: '1'
-        run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_export
+        run: xc/scripts/ci.sh exports
       - name: Check xc hybrid signatures with stock Minisign and NIST vectors
         if: matrix.project == 'xc'
-        env:
-          XC_REQUIRE_MINISIGN: '1'
-        run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_signatures
+        run: xc/scripts/ci.sh signatures
       - name: Check xc's encryption with Go age and rage
         if: matrix.project == 'xc'
-        env:
-          XC_REQUIRE_AGE: '1'
         run: |
           mkdir -p "$RUNNER_TEMP/age"
           scripts/fetch.sh \
@@ -216,50 +220,19 @@ jobs:
           for tool in age rage; do
             tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP/age" --strip-components=1
           done
-          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-cli --test age
+          PATH="$RUNNER_TEMP/age:$PATH" xc/scripts/ci.sh age
       - name: Check xc signing key unlock through Secret Service
         if: matrix.project == 'xc'
-        env:
-          XC_TEST_KEYRING: '1'
-        run: |
-          XC_KEYRING_FIXTURE=$(mktemp -d "$RUNNER_TEMP/xc-keyring.XXXXXX")
-          export XC_KEYRING_FIXTURE
-          export XDG_RUNTIME_DIR="$XC_KEYRING_FIXTURE/runtime"
-          export XDG_DATA_HOME="$XC_KEYRING_FIXTURE/data"
-          export XDG_CONFIG_HOME="$XC_KEYRING_FIXTURE/config"
-          install -d -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XC_KEYRING_FIXTURE/control"
-          env -u GNOME_KEYRING_CONTROL dbus-run-session --config-file=xxplorer/scripts/e2e/session.conf -- bash -ec '
-            printf xc-keyring-fixture |
-              gnome-keyring-daemon --foreground --unlock --components=secrets --control-directory="$XC_KEYRING_FIXTURE/control" >"$XC_KEYRING_FIXTURE/daemon.log" 2>&1 &
-            daemon=$!
-            trap "kill -- $daemon 2>/dev/null || true" EXIT
-            for _ in {1..50}; do
-              if busctl --user list 2>/dev/null | grep -q org.freedesktop.secrets; then break; fi
-              sleep .1
-            done
-            cargo test --locked -p xc-cli --test signing_keys secret_service_unlocks_the_key_in_the_next_process -- --exact
-          '
-      # The builds the main ones do not cover, and what the engine promises to other programs.
+        run: xc/scripts/ci.sh keyring
       - name: Check xc's smaller builds
         if: matrix.project == 'xc'
-        run: |
-          cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
-          cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
-          cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
+        run: xc/scripts/ci.sh small
       - name: Check that xc's engine is headless
         if: matrix.project == 'xc'
-        run: |
-          cargo tree --locked -p xc-core -e normal --prefix none > xc-core-tree.txt
-          if grep -E '^(clap|indicatif|console|shlex) ' xc-core-tree.txt; then
-            echo "::error::xc-core depends on a command-line crate"
-            exit 1
-          fi
-          rm xc-core-tree.txt
+        run: xc/scripts/ci.sh headless
       - name: Check xc's API documentation
         if: matrix.project == 'xc'
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked -p xc-core --no-deps
+        run: xc/scripts/ci.sh docs
       - name: bzip3 1.5.5 (prepare)
         if: matrix.project == 'xc'
         run: sudo install -d -o "$USER" /opt/bzip3
@@ -269,7 +242,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/bzip3
-          key: bzip3-1.5.5-ubuntu-24.04-${{ runner.arch }}
+          key: bzip3-1.5.5-generic-ubuntu-24.04-${{ runner.arch }}
       - name: bzip3 1.5.5 (build)
         if: matrix.project == 'xc' && steps.bzip3.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
@@ -279,7 +252,8 @@ jobs:
             https://github.com/iczelia/bzip3/releases/download/1.5.5/bzip3-1.5.5.tar.gz
           tar -xzf bzip3.tar.gz
           cd bzip3-1.5.5
-          ./configure --prefix=/opt/bzip3 --disable-static
+          # By default it is built for this processor, and the next runner can have another.
+          ./configure --prefix=/opt/bzip3 --disable-static --disable-arch-native
           make -j"$(nproc)"
           make install
       - name: Check xc's bzip3 build against the bzip3 program
@@ -289,12 +263,15 @@ jobs:
           export LD_LIBRARY_PATH="/opt/bzip3/lib:$LD_LIBRARY_PATH"
           export LIBRARY_PATH="/opt/bzip3/lib:$LIBRARY_PATH"
           export PATH="/opt/bzip3/bin:$PATH"
-          cargo clippy --locked -p xc-cli --features experimental-bzip3 --all-targets -- -D warnings
-          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --features experimental-bzip3 bzip3
+          xc/scripts/ci.sh bzip3
+      - name: Format, Clippy, build and test xc
+        if: matrix.project == 'xc'
+        run: xc/scripts/ci.sh fmt clippy build test
       - name: Format
-        if: matrix.fmt
+        if: matrix.fmt && matrix.project != 'xc'
         run: cargo fmt ${{ matrix.packages }} --check
       - name: Clippy
+        if: matrix.project != 'xc'
         run: |
           if [ "${{ matrix.deny }}" = "true" ]; then
             cargo clippy --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets -- -D warnings
@@ -302,6 +279,7 @@ jobs:
             cargo clippy --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
           fi
       - name: Build
+        if: matrix.project != 'xc'
         run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
       - name: Install xxbackup checksum tool
         if: matrix.project == 'apps/xxbackup'
@@ -318,18 +296,34 @@ jobs:
           cargo nextest run --locked ${{ matrix.packages }}
           cargo test --locked --doc ${{ matrix.packages }}
       - name: Test
-        if: matrix.project != 'apps/xxbackup'
+        if: matrix.project != 'apps/xxbackup' && matrix.project != 'xc'
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }}
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: What xtop can read here, as the release builds it
+        if: matrix.project == 'tools/xtop'
+        run: cargo run --locked --release -p xtop -- --diagnose
+      - name: Limits and accounting with cgroups
+        if: matrix.project == 'tools/xq'
+        # QC-3 needs a systemd of the user's own, which a runner has once the user lingers.
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done'
+          cargo test --locked -p xq --test queue cgroups -- --ignored
+      - name: HEIC, AVIF and camera RAW photos
+        if: matrix.project == 'apps/xview'
+        run: cargo test --locked -p xview --test image_worker -- --ignored
       - name: rsync comparison
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
         # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
-        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
+        run: |
+          python3 xs/tests/differences.py
+          python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
       - name: Memory does not grow with the tree
         if: matrix.project == 'xs'
         run: python3 xs/tests/memory.py --xs "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs"
@@ -406,15 +400,9 @@ jobs:
         # xs links the system xxhash and zstd; its build script finds them with pkg-config.
         run: brew install xxhash zstd pkgconf
       - name: Test
-        # The download tests need the fix in #5 to pass on a Mac; add them once it is in.
         run: |
-          suites=()
-          for file in xs/rs/xs-rs/tests/*.rs; do
-            suite=$(basename "$file" .rs)
-            [ "$suite" = download ] || suites+=(--test "$suite")
-          done
           cargo test --locked -p xs-wire -p xs-browse -p xs-engine --no-fail-fast
-          cargo test --locked -p xs "${suites[@]}" --no-fail-fast
+          cargo test --locked -p xs --no-fail-fast
 
   # xv's server and viewer on Apple silicon: capture, encode and input are per-OS code.
   xv-macos:
@@ -449,6 +437,49 @@ jobs:
       - run: cargo test --locked -p xt
       - name: Verify launchd scheduling and catch-up
         run: 'cargo test --locked -p xt --test cli launch_agent:: -- --ignored'
+
+  # xq on macOS (QI-4): its launchd agent, and jobs that end with a daemon that died.
+  xq-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xq')
+    name: xq (macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xq-macos
+      - run: cargo test --locked -p xq
+      - name: Start the daemon through launchd
+        run: cargo test --locked -p xq --test queue launchd -- --ignored
+
+  # xtop on Apple silicon: it reads another system there, and its terminal tests need real ones.
+  xtop-macos:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.matrix).*.project, 'tools/xtop')
+    name: xtop (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install && rustup target add x86_64-apple-darwin && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xtop-macos
+      - name: Clippy
+        run: cargo clippy --locked -p xtop --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -p xtop --no-fail-fast
+      - name: The download, installed and started
+        run: |
+          tools/xtop/scripts/package.sh macos-universal "$RUNNER_TEMP/out"
+          python3 tools/xtop/scripts/try-package.py "$RUNNER_TEMP/out/xtop-macos-universal.tar.gz"
+      - name: What it can read here
+        run: |
+          sw_vers
+          target/aarch64-apple-darwin/release/xtop --diagnose
 
   # xxplorer on Apple silicon (MAC-T1): the matrix above builds only what Linux compiles.
   xxplorer-macos:

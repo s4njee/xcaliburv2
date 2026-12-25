@@ -11,6 +11,11 @@
 //!     xs -a -e 'xs-helper connect' SRC/ ID:DST/    push to the machine whose ID that is
 //!     xs -a -e 'xs-helper connect' ID:SRC/ DST/    pull from it
 //!
+//!     xs-helper serve [--config FILE] [--port N]   offer folders read-only to media players, as
+//!                                                  ~/.config/xs/serve.toml says (xs/mc.md, xs-access)
+//!     xs-helper pair ROOT... [--config FILE]       show a code that lets one device in
+//!     xs-helper find                               list the servers of folders on this network
+//!
 //! xs runs the remote shell as `RSH HOST PROGRAM --server`, so `connect` gets the peer's ID as HOST.
 //! The listener never runs what the client names: it runs its own `--program`, and only with the
 //! arguments in ALLOWED_ARGUMENTS. The key lives in $XS_HELPER_KEY or ~/.config/xs-helper/secret.key.
@@ -146,7 +151,11 @@ fn validate_data_transport(via: u8, require_pq: bool) -> Result<()> {
 }
 
 fn encrypted_tcp_via(alpn: &[u8]) -> u8 {
-    if alpn == ALPN_CHACHA { VIA_TCP_CHACHA } else { VIA_TCP_AES }
+    if alpn == ALPN_CHACHA {
+        VIA_TCP_CHACHA
+    } else {
+        VIA_TCP_AES
+    }
 }
 
 fn data_transport(mode: Option<&str>, streams: u32) -> Result<u8> {
@@ -211,10 +220,7 @@ impl EndpointHooks for KeyExchange {
                 "xs-helper: refused the connection with {}: X25519MLKEM768 is required (negotiated {name})",
                 conn.remote_id().fmt_short()
             );
-            AfterHandshakeOutcome::Reject {
-                error_code: CLASSICAL_REFUSED.into(),
-                reason: b"X25519MLKEM768 is required".to_vec(),
-            }
+            AfterHandshakeOutcome::Reject { error_code: CLASSICAL_REFUSED.into(), reason: b"X25519MLKEM768 is required".to_vec() }
         } else {
             AfterHandshakeOutcome::accept()
         };
@@ -527,7 +533,8 @@ async fn serve(
         // One TCP connection per data stream: the client connects them with the transfer's token.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         let sockets = loop {
-            let ready = tcp.lock().unwrap().get(&token).is_some_and(|v| v.len() >= streams as usize && v.iter().all(Option::is_some));
+            let ready =
+                tcp.lock().unwrap().get(&token).is_some_and(|v| v.len() >= streams as usize && v.iter().all(Option::is_some));
             if ready {
                 break tcp.lock().unwrap().remove(&token).unwrap();
             }
@@ -597,7 +604,13 @@ async fn serve(
     Ok(())
 }
 
-async fn listen(allowed: HashSet<EndpointId>, any: bool, program: PathBuf, port: Option<u16>, tcp_port: Option<u16>) -> Result<()> {
+async fn listen(
+    allowed: HashSet<EndpointId>,
+    any: bool,
+    program: PathBuf,
+    port: Option<u16>,
+    tcp_port: Option<u16>,
+) -> Result<()> {
     let endpoint = make_endpoint(helper_alpns(xs_wire::hardware::has_aes()), port).await?;
     let sessions: Sessions = Default::default();
     let tcp: TcpSessions = Default::default();
@@ -673,6 +686,69 @@ async fn listen(allowed: HashSet<EndpointId>, any: bool, program: PathBuf, port:
     Ok(())
 }
 
+fn library(config: Option<PathBuf>) -> Result<xs_access::server::Config> {
+    let path = match config {
+        Some(path) => path,
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".config/xs/serve.toml"),
+    };
+    xs_access::server::Config::read(&path).map_err(|why| anyhow!(why))
+}
+
+/// Show a code for `roots`, and wait until a device used it.
+async fn pair(config: Option<PathBuf>, roots: &[String]) -> Result<()> {
+    use qrcode::render::unicode::Dense1x2;
+    let config = library(config)?;
+    let invitation = config.invite(secret_key()?.public(), roots).map_err(|why| anyhow!(why))?;
+    let text = invitation.to_string();
+    let picture = qrcode::QrCode::new(&text)?.render::<Dense1x2>().build();
+    // Black on white whatever the terminal's colours, or a camera may not read it.
+    let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let (on, off) = if color { ("\x1b[38;5;16;48;5;231m", "\x1b[0m") } else { ("", "") };
+    for line in picture.lines() {
+        println!("{on}{line}{off}");
+    }
+    println!("\n{text}\n\nScan or enter this on the device within 10 minutes. It lets one device read {}.", roots.join(", "));
+    println!("xs-helper serve must be running here. Ctrl-C takes the code back.");
+    let end = tokio::time::Instant::now() + xs_access::pairing::VALID;
+    let used = async {
+        while config.is_waiting(&invitation) {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    };
+    tokio::select! {
+        () = used => {}
+        _ = tokio::signal::ctrl_c() => {
+            config.withdraw(&invitation);
+            bail!("the code was taken back");
+        }
+    }
+    if tokio::time::Instant::now() >= end {
+        config.withdraw(&invitation);
+        bail!("no device used the code in time");
+    }
+    println!("The code was used. paired.toml beside serve.toml lists the devices.");
+    Ok(())
+}
+
+/// Offer the folders in `config` to media players until stopped.
+async fn serve_library(config: Option<PathBuf>, port: Option<u16>, announce: bool) -> Result<()> {
+    let config = library(config)?;
+    let endpoint = make_endpoint(vec![xs_access::ALPN.to_vec()], port).await?;
+    let (roots, clients) = config.offers();
+    eprintln!("xs-helper offers {} to {} known devices as {}", roots.join(", "), clients.len(), endpoint.id());
+    let say = |text| eprintln!("xs-helper: {text}");
+    let port = endpoint.bound_sockets().iter().find(|socket| socket.is_ipv4()).map(|socket| socket.port());
+    let _announced = port.filter(|_| announce).and_then(|port| {
+        let announced = xs_helper::lan::announce(&xs_helper::lan::computer_name(), endpoint.id(), port, false);
+        announced.map_err(|why| say(format!("devices on this network will not find the server by themselves: {why}"))).ok()
+    });
+    tokio::select! {
+        () = xs_access::server::serve(&endpoint, config.into(), say) => {}
+        _ = tokio::signal::ctrl_c() => endpoint.close().await,
+    }
+    Ok(())
+}
+
 /// With XS_HELPER_VERBOSE: the path the connection uses (direct, or through a relay) whenever it changes,
 /// so a slow transfer can be told apart from one that never got past the relay.
 async fn report_paths(conn: Connection) {
@@ -703,8 +779,16 @@ fn report_stats(label: &str, conn: &Connection) {
         eprintln!(
             "xs-helper: {label}: rtt {:?} cwnd {} congestion events {} lost {}/{} packets, {} B a packet, \
              tx {} datagrams in {} calls ({tx_batch:.1} each), rx {} in {} ({rx_batch:.1} each)",
-            s.rtt, s.cwnd, s.congestion_events, s.lost_packets, s.sent_packets, per_packet,
-            s.udp_tx.datagrams, s.udp_tx.ios, s.udp_rx.datagrams, s.udp_rx.ios
+            s.rtt,
+            s.cwnd,
+            s.congestion_events,
+            s.lost_packets,
+            s.sent_packets,
+            per_packet,
+            s.udp_tx.datagrams,
+            s.udp_tx.ios,
+            s.udp_rx.datagrams,
+            s.udp_rx.ios
         );
     }
 }
@@ -786,8 +870,11 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
         }
     }
     let (side_tx, side_rx) = tokio::sync::oneshot::channel();
-    let sinks: Sinks =
-        std::sync::Arc::new(std::sync::Mutex::new(if streams > 0 { recv_fds.into_iter().map(Some).collect() } else { Vec::new() }));
+    let sinks: Sinks = std::sync::Arc::new(std::sync::Mutex::new(if streams > 0 {
+        recv_fds.into_iter().map(Some).collect()
+    } else {
+        Vec::new()
+    }));
     tokio::spawn(accept_streams(conn.clone(), sinks.clone(), Some(side_tx)));
     for (_, data_conn) in &extra {
         tokio::spawn(accept_streams(data_conn.clone(), sinks.clone(), None));
@@ -835,7 +922,10 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
 fn usage() -> ! {
     eprintln!(
         "usage: xs-helper id\n       xs-helper listen (--allow ID ... | --allow-any) [--program PATH] [--port N] [--tcp-port N] [--require-pq]\n       \
-         xs-helper connect ID PROGRAM --server   (as xs's -e 'xs-helper connect')"
+         xs-helper connect ID PROGRAM --server   (as xs's -e 'xs-helper connect')\n       \
+         xs-helper serve [--config FILE] [--port N] [--no-announce] [--require-pq]   (folders for media players, from ~/.config/xs/serve.toml)\n       \
+         xs-helper pair ROOT... [--config FILE]   (a code that lets one device in)\n       \
+         xs-helper find   (servers of folders on this network)"
     );
     std::process::exit(2);
 }
@@ -871,6 +961,44 @@ async fn main() -> Result<()> {
             }
             listen(allowed, any, program, port, tcp_port).await?;
         }
+        Some("serve") => {
+            let (mut config, mut port, mut announce) = (None, None, true);
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--no-announce" => announce = false,
+                    "--config" => config = Some(PathBuf::from(rest.next().unwrap_or_else(|| usage()))),
+                    "--port" => port = Some(rest.next().unwrap_or_else(|| usage()).parse().context("--port takes a number")?),
+                    "--require-pq" => REQUIRE_PQ.store(true, std::sync::atomic::Ordering::Relaxed),
+                    _ => usage(),
+                }
+            }
+            serve_library(config, port, announce).await?;
+        }
+        Some("pair") => {
+            let (mut config, mut roots) = (None, Vec::new());
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--config" => config = Some(PathBuf::from(rest.next().unwrap_or_else(|| usage()))),
+                    root if !root.starts_with('-') => roots.push(root.to_string()),
+                    _ => usage(),
+                }
+            }
+            if roots.is_empty() {
+                usage();
+            }
+            pair(config, &roots).await?;
+        }
+        Some("find") if args.len() == 1 => {
+            let found = tokio::task::spawn_blocking(|| xs_helper::lan::find(std::time::Duration::from_secs(2), false)).await??;
+            if found.is_empty() {
+                bail!("no server answered on this network");
+            }
+            for (name, server) in found {
+                println!("{name}\t{}", server.id);
+            }
+        }
         Some("connect") if args.len() >= 3 => {
             if std::env::var("XS_HELPER_REQUIRE_PQ").is_ok_and(|value| !value.is_empty() && value != "0") {
                 REQUIRE_PQ.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -894,8 +1022,8 @@ mod tests {
     use rustls::NamedGroup;
 
     use super::{
-        check_plain_tcp_peer, data_transport, dial, encrypted_tcp_via, helper_alpns, key_exchange,
-        validate_data_transport, KeyExchange, ALPN_LEGACY, VIA_QUIC, VIA_TCP_AES, VIA_TCP_CHACHA, VIA_TCP_PLAIN_INSECURE,
+        check_plain_tcp_peer, data_transport, dial, encrypted_tcp_via, helper_alpns, key_exchange, validate_data_transport,
+        KeyExchange, ALPN_LEGACY, VIA_QUIC, VIA_TCP_AES, VIA_TCP_CHACHA, VIA_TCP_PLAIN_INSECURE,
     };
     use xs_helper::{crypto_provider, hybrid_only_provider};
 
@@ -912,25 +1040,13 @@ mod tests {
         assert!(validate_data_transport(VIA_TCP_AES, true).is_ok());
         assert!(validate_data_transport(255, false).is_err());
 
-        for addr in [
-            "10.0.0.2:9",
-            "172.31.255.255:9",
-            "192.168.0.2:9",
-            "127.0.0.1:9",
-            "[::1]:9",
-            "[fd00::2]:9",
-            "[::ffff:192.168.0.2]:9",
-        ] {
+        for addr in
+            ["10.0.0.2:9", "172.31.255.255:9", "192.168.0.2:9", "127.0.0.1:9", "[::1]:9", "[fd00::2]:9", "[::ffff:192.168.0.2]:9"]
+        {
             assert!(check_plain_tcp_peer(addr.parse().unwrap()).is_ok(), "{addr}");
         }
-        for addr in [
-            "172.32.0.1:9",
-            "100.64.0.1:9",
-            "198.51.100.2:9",
-            "0.0.0.0:9",
-            "[2001:db8::2]:9",
-            "[::ffff:198.51.100.2]:9",
-        ] {
+        for addr in ["172.32.0.1:9", "100.64.0.1:9", "198.51.100.2:9", "0.0.0.0:9", "[2001:db8::2]:9", "[::ffff:198.51.100.2]:9"]
+        {
             assert!(check_plain_tcp_peer(addr.parse().unwrap()).is_err(), "{addr}");
         }
     }
@@ -1014,12 +1130,10 @@ mod tests {
             let client_alpns = helper_alpns(client_aes);
             let connecting = dial(&client, peer_address(&server), &client_alpns);
             let accepting = async { server.accept().await.unwrap().await.unwrap() };
-            let (client_conn, server_conn) = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                async { tokio::join!(connecting, accepting) },
-            )
-            .await
-            .expect("the helper negotiation completed");
+            let (client_conn, server_conn) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), async { tokio::join!(connecting, accepting) })
+                    .await
+                    .expect("the helper negotiation completed");
             let client_conn = client_conn.unwrap();
             assert_eq!(client_conn.alpn(), server_conn.alpn());
             assert_eq!(encrypted_tcp_via(client_conn.alpn()), expected);

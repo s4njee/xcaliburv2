@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;

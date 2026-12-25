@@ -2,17 +2,18 @@
 //! that is not xdis2's stays as it is: comments, order, other tools' settings.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail, ensure};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value, value};
-use x_hosts::Hosts;
+use x_hosts::{Host, Hosts};
 use xdis_pipeline::files;
 
 /// The role of the machines that encode.
 const ROLE: &str = "xdis";
 
-/// Adds a machine, or the role and settings to an entry that other tools have made already.
-pub fn add(path: &Path, name: &str, ssh: &str, settings: &[(&str, Value)]) -> Result<()> {
+/// Adds a machine (without `ssh`, this one), or the role and settings to an entry that other tools have made already.
+pub fn add(path: &Path, name: &str, ssh: Option<&str>, settings: &[(&str, Value)]) -> Result<()> {
     let before = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -63,13 +64,20 @@ fn find<'a>(hosts: &'a mut ArrayOfTables, name: &str) -> Option<&'a mut Table> {
         .find(|host| host.get("name").and_then(Item::as_str) == Some(name))
 }
 
-fn with_host(text: &str, name: &str, ssh: &str, settings: &[(&str, Value)]) -> Result<String> {
+fn with_host(
+    text: &str,
+    name: &str,
+    ssh: Option<&str>,
+    settings: &[(&str, Value)],
+) -> Result<String> {
     let mut doc: DocumentMut = text.parse()?;
     let list = hosts(&mut doc)?;
     if find(list, name).is_none() {
         let mut host = Table::new();
         host.insert("name", value(name));
-        host.insert("ssh", value(ssh));
+        if let Some(ssh) = ssh {
+            host.insert("ssh", value(ssh));
+        }
         list.push(host);
     }
     let host = find(list, name).expect("just added");
@@ -133,9 +141,96 @@ pub(crate) fn locate(text: &str, message: &str) -> String {
     }
 }
 
+/// The keys of `[host.xdis]`, `[[host.xdis.schedule]]` and `[host.xdis.busy]`.
+pub fn keys() -> [Vec<&'static str>; 3] {
+    [
+        xdis_core::keys::keys::<crate::host::Options>(),
+        xdis_core::keys::keys::<crate::schedule::Entry>(),
+        xdis_core::keys::keys::<crate::busy::Entry>(),
+    ]
+}
+
+/// The keys of a machine's `[host.xdis]` that mean nothing, each with the one that was probably
+/// meant. Other programs may keep keys there, so these are no reason to refuse the file.
+pub(crate) fn unknown_keys(host: &Host) -> Vec<(String, Option<&'static str>)> {
+    static KNOWN: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        let [mut known, ..] = keys();
+        // For `monitor --on`, which reads it on another computer.
+        known.push("monitor");
+        known
+    });
+    host.tool(ROLE)
+        .into_iter()
+        .flat_map(|table| table.keys())
+        .filter(|key| !KNOWN.contains(&key.as_str()))
+        .map(|key| {
+            let nearest = KNOWN
+                .iter()
+                .map(|known| (distance(key, known), *known))
+                .min()
+                .filter(|(distance, _)| *distance <= 2.min(key.len() / 2));
+            (key.clone(), nearest.map(|(_, known)| known))
+        })
+        .collect()
+}
+
+/// How many letters must be added, removed or changed to make one word of the other.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let changed = before + usize::from(x != *y);
+            before = row[j + 1];
+            row[j + 1] = changed.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// Whether the coordinator would accept `text` as hosts.toml, machine by machine. A key of
+/// `[host.xdis]` that means nothing is an error here.
+pub fn check(text: &str) -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let defaults = crate::host::Defaults {
+        ssh: folder.path().into(),
+        scratch: "/scratch".into(),
+        slots: 2,
+        floor: 2048,
+    };
+    for host in x_hosts::Hosts::parse(text, "hosts.toml")?.iter() {
+        if let Some((key, _)) = unknown_keys(host).first() {
+            bail!("{key} means nothing");
+        }
+        crate::host::target(host.clone(), &defaults)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misspelled_key_is_found() {
+        let hosts = Hosts::parse(
+            "[[host]]\nname = \"main\"\n[host.xdis]\nslots = 2\nslot = 3\nmin_free_mb = 1\n\
+             monitor = [\"xdis2\"]\nxs_rs_path = \"xs-rs\"\ncolour = 1\n",
+            "hosts.toml",
+        )
+        .unwrap();
+        let mut found = unknown_keys(hosts.iter().next().unwrap());
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("colour".to_owned(), None),
+                ("min_free_mb".to_owned(), Some("min_free_mib")),
+                ("slot".to_owned(), Some("slots")),
+            ]
+        );
+    }
 
     const FILE: &str = r#"# My machines.
 [[host]]
@@ -167,7 +262,7 @@ fast = true
 
         // Back in, on the entry that is there; and a new machine at the end.
         let settings = [("slots", Value::from(2)), ("scratch", "/fast".into())];
-        let added = with_host(&removed, "north", "other", &settings).unwrap();
+        let added = with_host(&removed, "north", Some("other"), &settings).unwrap();
         let hosts = Hosts::parse(&added, "test").unwrap();
         let north = hosts.get("north").unwrap();
         assert_eq!(north.ssh.as_deref(), Some("me@north"));
@@ -177,7 +272,7 @@ fast = true
         assert!(
             added.contains("# The big one, in the cellar.") && added.contains("# not north.lan")
         );
-        let added = with_host(&added, "south", "south.lan", &settings).unwrap();
+        let added = with_host(&added, "south", Some("south.lan"), &settings).unwrap();
         assert!(added.starts_with("# My machines.\n[[host]]\nname = \"here\""));
         let hosts = Hosts::parse(&added, "test").unwrap();
         assert_eq!(hosts.len(), 3);
@@ -186,7 +281,7 @@ fast = true
             Some("south.lan")
         );
         // A file that does not exist yet.
-        let new = with_host("", "south", "south.lan", &settings).unwrap();
+        let new = with_host("", "south", Some("south.lan"), &settings).unwrap();
         assert_eq!(Hosts::parse(&new, "test").unwrap().len(), 1);
     }
 

@@ -46,10 +46,15 @@ fn recorded_events_render_at_supported_sizes() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor");
     let mut model = recorded();
     assert_eq!(model.state.jobs[&17].view.frames, 120_000);
-    assert_eq!(model.state.hosts["freya"].slots, 4);
-    assert_eq!(model.history["freya"].len(), 2);
+    assert_eq!(model.state.hosts["main"].slots, 4);
+    assert_eq!(model.history["main"].len(), 2);
     assert!(model.log.back().unwrap().contains("staged sample.mkv"));
-    model.state.hosts.get_mut("windows").unwrap().min_free_mib = 16_384;
+    model
+        .state
+        .hosts
+        .get_mut("workstation1")
+        .unwrap()
+        .min_free_mib = 16_384;
     for (width, height) in [(80, 24), (125, 40), (200, 60)] {
         let mut text = String::new();
         for line in draw(&model, width, height) {
@@ -58,7 +63,7 @@ fn recorded_events_render_at_supported_sizes() {
         }
         assert!(text.contains("QUEUES") && text.contains("ENCODES") && text.contains("FLEET"));
         assert_eq!(text.contains(" LOG "), width >= 96 || height >= 28);
-        assert!(text.contains("Vietnam War") && text.contains("freya"));
+        assert!(text.contains("Documentary") && text.contains("main"));
         assert!(text.contains("15.0 GiB / 16.0 GiB floor (low)"));
         let output = fixtures.join(format!("{width}x{height}.txt"));
         if std::env::var_os("XCAL_BLESS").is_some_and(|value| !value.is_empty() && value != "0") {
@@ -123,7 +128,7 @@ fn only_running_encodes_are_listed() {
 fn a_piece_on_its_way_names_its_chunk_and_machine() {
     let mut model = recorded();
     model.state.jobs.get_mut(&17).unwrap().transfers = vec![xdis_wire::MonitorTransfer {
-        host: "apollo".into(),
+        host: "laptop".into(),
         direction: xdis_wire::TransferDirection::Piece,
         batch: false,
         bytes: 62,
@@ -131,7 +136,7 @@ fn a_piece_on_its_way_names_its_chunk_and_machine() {
         chunk: Some(14),
     }];
     let text = draw(&model, 200, 60).join("\n");
-    assert!(text.contains("piece 14 → apollo 62%"), "{text}");
+    assert!(text.contains("piece 14 → laptop 62%"), "{text}");
 }
 
 #[test]
@@ -141,23 +146,32 @@ fn each_encode_says_which_episode_it_is() {
         (
             "/tv/Breaking.Bad.2008.S01E02.Cat's.in.the.Bag.1080p.BluRay.AV1.Opus.5.1-XDiS.mkv",
             None,
-            "#17  S01E02  Vietnam War",
+            "#17  S01E02  Documentary",
         ),
         (
             "/tv/Show.S03E13.crf14.mkv",
             Some("S03E99"),
-            "#17  S03E13  Vietnam War",
+            "#17  S03E13  Documentary",
         ),
         ("/tv/episode-5.mkv", Some("S01E05"), "#17  S01E05  "),
-        ("/films/Film.2001.1080p.mkv", None, "#17  Vietnam War"),
+        ("/films/Film.2001.1080p.mkv", None, "#17  Documentary"),
     ] {
         let job = model.state.jobs.get_mut(&17).unwrap();
         job.output = output.into();
         job.episode = source.map(Into::into);
-        job.view.title = "Vietnam War".into();
+        job.view.title = "Documentary".into();
         let text = draw(&model, 200, 60).join("\n");
         assert!(text.contains(expected), "{expected}: {text}");
     }
+}
+
+#[test]
+fn an_episode_much_larger_than_the_others_is_marked() {
+    let mut model = recorded();
+    let job = model.state.jobs.get_mut(&17).unwrap();
+    job.view.oversize = Some(2.3);
+    let screen = draw(&model, 160, 40).join("\n");
+    assert!(screen.contains("LARGE 2.3x"), "{screen}");
 }
 
 #[test]
@@ -234,20 +248,20 @@ fn every_cpu_is_drawn_until_there_is_no_room_for_one_cell_each() {
 #[test]
 fn power_and_gpu_readings_leave_a_gap_where_a_machine_has_none() {
     let mut model = recorded();
-    let stats = model.state.hosts.get_mut("freya").unwrap();
+    let stats = model.state.hosts.get_mut("main").unwrap();
     stats.stats.sensors.clear();
     stats.stats.host.as_mut().unwrap().cpu_watts = None;
     let mut built_in = stats.stats.gpus[0].clone();
     built_in.memory_total = Some(1 << 29);
     built_in.load_percent = Some(3);
     stats.stats.gpus.insert(0, built_in);
-    let apollo = model.state.hosts.get_mut("apollo").unwrap();
-    apollo.online = false;
-    apollo.stats = AgentStats::default();
+    let laptop = model.state.hosts.get_mut("laptop").unwrap();
+    laptop.online = false;
+    laptop.stats = AgentStats::default();
     model
         .state
         .hosts
-        .get_mut("windows")
+        .get_mut("workstation1")
         .unwrap()
         .stats
         .host
@@ -258,13 +272,13 @@ fn power_and_gpu_readings_leave_a_gap_where_a_machine_has_none() {
     assert!(text.contains("62%  66°C  4.0 / 12.0 GiB"), "{text}");
     assert_eq!(text.matches("gpu   —").count(), 1);
     assert_eq!(text.matches("power —").count(), 2);
-    assert!(text.contains("apollo  3/3 offline") && text.contains("disconnected"));
+    assert!(text.contains("laptop  3/3 offline") && text.contains("disconnected"));
 
     // The same machine's own readings fill the gaps in an older agent's.
-    let mut gpus = model.state.hosts["freya"].stats.gpus.clone();
+    let mut gpus = model.state.hosts["main"].stats.gpus.clone();
     gpus[1].watts = Some(31.4);
     model.local = Some(Local {
-        host: "freya".into(),
+        host: "main".into(),
         machine: "tower".into(),
         gpus,
         sensors: vec![SensorReading {
@@ -277,7 +291,7 @@ fn power_and_gpu_readings_leave_a_gap_where_a_machine_has_none() {
     for size in [(200, 60), (80, 24)] {
         let text = draw(&model, size.0, size.1).join("\n");
         assert!(text.contains("66°C  31 W"), "{text}");
-        assert!(text.contains("wall 522 W") && text.contains("freya (tower)"));
+        assert!(text.contains("wall 522 W") && text.contains("main (tower)"));
     }
 }
 
@@ -417,7 +431,7 @@ fn small_screens_render_without_panicking() {
 #[test]
 fn fleet_shows_xsh_reachability_next_to_agent_state() {
     let mut model = recorded();
-    let host = model.state.hosts.get_mut("freya").unwrap();
+    let host = model.state.hosts.get_mut("main").unwrap();
     host.online = false;
     host.xsh = Some(XshPeer {
         reachable: Some(true),
@@ -438,25 +452,27 @@ fn machines_follow_the_order_of_the_hosts_file() {
     let names = |model: &Model| -> Vec<String> {
         model.hosts().iter().map(|host| host.name.clone()).collect()
     };
-    assert_eq!(names(&model), ["apollo", "freya", "windows"]);
-    model.order = ["freya", "elsewhere", "windows"].map(String::from).into();
-    assert_eq!(names(&model), ["freya", "windows", "apollo"]);
-    model.order = ["freya", "apollo", "windows"].map(String::from).into();
+    assert_eq!(names(&model), ["laptop", "main", "workstation1"]);
+    model.order = ["main", "elsewhere", "workstation1"]
+        .map(String::from)
+        .into();
+    assert_eq!(names(&model), ["main", "workstation1", "laptop"]);
+    model.order = ["main", "laptop", "workstation1"].map(String::from).into();
     let text = draw(&model, 200, 60).join("\n");
     let fleet = text.find("FLEET").unwrap();
     let panels = &text[fleet..];
     let at_panel = |name: &str| panels.find(name).unwrap();
-    assert!(at_panel("freya") < at_panel("apollo") && at_panel("apollo") < at_panel("windows"));
+    assert!(at_panel("main") < at_panel("laptop") && at_panel("laptop") < at_panel("workstation1"));
 }
 
 #[test]
 fn a_machine_says_why_it_rests_and_for_how_long() {
     let mut model = recorded();
     let now = model.at_ms;
-    let freya = model.state.hosts.get_mut("freya").unwrap();
-    freya.idle = vec!["waiting for the source".into()];
-    freya.settling_seconds = Some(300);
-    let windows = model.state.hosts.get_mut("windows").unwrap();
+    let main = model.state.hosts.get_mut("main").unwrap();
+    main.idle = vec!["waiting for the source".into()];
+    main.settling_seconds = Some(300);
+    let windows = model.state.hosts.get_mut("workstation1").unwrap();
     windows.online = true;
     windows.paused = Some(xdis_wire::PauseView {
         since_ms: now,

@@ -263,7 +263,8 @@ impl Coordinator {
         for (name, queue) in &mut state.queues {
             queue.totals = Some(totals.get(name).copied().unwrap_or_default());
         }
-        self.monitor.update_estimates(&mut state);
+        self.monitor
+            .update_estimates(&mut state, &self.slot_plan()?);
         Ok(state)
     }
 
@@ -394,7 +395,8 @@ impl Publisher {
         }
     }
 
-    fn update_estimates(&self, state: &mut MonitorState) {
+    /// `plan` has the slots of the machines with a schedule, by seconds from now.
+    fn update_estimates(&self, state: &mut MonitorState, plan: &BTreeMap<String, Vec<(f64, u16)>>) {
         let (frames_per_second, slots) = self
             .rates
             .iter()
@@ -412,12 +414,24 @@ impl Publisher {
             .filter(|q| q.paused != Some(true) && q.remaining_frames > 0)
             .map(|q| (q.name.clone(), q.remaining_frames as f64))
             .collect();
-        // Approximate the weighted share at steady state. Once one queue finishes, recompute
-        // the shares, as every remaining queue can use the slots it freed.
+        let slots_at = |host: &HostView, seconds: f64| {
+            let steps = plan.get(&host.name).into_iter().flatten();
+            steps
+                .take_while(|(from, _)| *from <= seconds)
+                .last()
+                .map_or(host.slots, |(_, slots)| *slots)
+        };
+        // Approximate the weighted share at steady state. Once one queue finishes or a schedule
+        // changes a machine's slots, recompute the shares, as every remaining queue can use the
+        // slots it freed.
         while !active.is_empty() {
             let mut rates = BTreeMap::<String, f64>::new();
             for host in state.hosts.values().filter(|h| {
-                h.online && !h.draining && h.paused.is_none() && h.blocked.is_none() && h.slots > 0
+                h.online
+                    && !h.draining
+                    && h.paused.is_none()
+                    && h.blocked.is_none()
+                    && slots_at(h, seconds) > 0
             }) {
                 let eligible: Vec<_> = active
                     .keys()
@@ -435,26 +449,37 @@ impl Publisher {
                 };
                 let contenders = eligible.iter().filter(|q| q.policy.priority == priority);
                 let weight: f64 = contenders.clone().map(|q| f64::from(q.policy.weight)).sum();
-                let host_rate = f64::from(host.slots) * fps_per_slot;
+                let host_rate = f64::from(slots_at(host, seconds)) * fps_per_slot;
                 for queue in contenders {
                     *rates.entry(queue.name.clone()).or_default() +=
                         host_rate * f64::from(queue.policy.weight) / weight;
                 }
             }
-            let Some((first, elapsed)) = rates
+            let first = rates
                 .iter()
                 .map(|(name, speed)| (name, active[name] / speed))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-            else {
-                break;
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let change = plan
+                .values()
+                .flatten()
+                .map(|(from, _)| from - seconds)
+                .filter(|wait| *wait > 0.0)
+                .min_by(f64::total_cmp);
+            let (first, elapsed) = match (first, change) {
+                (Some((_, end)), Some(change)) if change < end => (None, change),
+                (None, Some(change)) => (None, change),
+                (Some((first, end)), _) => (Some(first), end),
+                (None, None) => break,
             };
             seconds += elapsed;
-            active.remove(first);
-            state
-                .queues
-                .get_mut(first)
-                .expect("estimated queue exists")
-                .eta_seconds = Some(seconds.ceil() as u64);
+            if let Some(first) = first {
+                active.remove(first);
+                state
+                    .queues
+                    .get_mut(first)
+                    .expect("estimated queue exists")
+                    .eta_seconds = Some(seconds.ceil() as u64);
+            }
             for (name, remaining) in &mut active {
                 *remaining =
                     (*remaining - elapsed * rates.get(name).copied().unwrap_or(0.0)).max(0.0);
@@ -635,8 +660,14 @@ mod tests {
                 },
             );
         }
-        publisher.update_estimates(&mut state);
+        publisher.update_estimates(&mut state, &BTreeMap::new());
         assert_eq!(state.queues["docs"].eta_seconds, Some(10));
         assert_eq!(state.queues["tv"].eta_seconds, Some(20));
+
+        // The east stops after 5 seconds and has two slots again after 60.
+        let plan = BTreeMap::from([("east".into(), vec![(0.0, 1), (5.0, 0), (60.0, 2)])]);
+        publisher.update_estimates(&mut state, &plan);
+        assert_eq!(state.queues["docs"].eta_seconds, Some(10));
+        assert_eq!(state.queues["tv"].eta_seconds, Some(35));
     }
 }

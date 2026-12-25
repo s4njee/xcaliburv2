@@ -1,0 +1,119 @@
+.TH XXPLORER 1 "2026-12-23" "xxplorer" "User Commands"
+.SH NAME
+xxplorer \- a file manager for Linux and macOS
+.SH SYNOPSIS
+.B xxplorer
+[\fB\-\-select\fR] [\fB\-\-new\-tab\fR|\fB\-\-new\-window\fR] [\fIPATH\fR|\fIADDRESS\fR]...
+.br
+.B xxplorer \-\-download
+\fIURL\fR... [\fB\-\-to\fR \fIDIR\fR]
+.br
+.B xxplorer \-\-service
+[\fB\-\-claim\-file\-manager1\fR]
+.br
+.B xxplorer \-\-help
+|
+.B \-\-version
+.SH DESCRIPTION
+Opens each \fIPATH\fR: a folder is shown, and a file is shown selected in its folder. Without
+one it opens a window as Settings says. A
+.B file://
+address is a path too.
+.PP
+An \fIADDRESS\fR of a server connects to it:
+.BR smb:// ", " cifs:// ", " nfs:// ", " sftp://
+and, on Linux,
+.BR xs:// .
+Don't put a password in the address: other users of the computer can read it there. xxplorer
+asks for it.
+.PP
+Only one xxplorer runs for each user. Another launch hands its paths to the one that runs and
+ends.
+.SH OPTIONS
+.TP
+.B \-\-select
+Show folders selected in the folder that holds them, instead of opening them.
+.TP
+.B \-\-new\-tab
+Open the paths in a new tab.
+.TP
+.B \-\-new\-window
+Open the paths in a new window.
+.TP
+.BI \-\-download " URL"
+Add web links to the list of downloads. Only
+.BR http " and " https
+links without a user name or password are taken.
+.TP
+.BI \-\-to " DIR"
+With \fB\-\-download\fR, the folder to download into, which has to exist. The usual one is set
+in Settings.
+.TP
+.B \-\-service
+Start without a window, as D-Bus does. Linux only.
+.TP
+.B \-\-claim\-file\-manager1
+Take the D-Bus name \fBorg.freedesktop.FileManager1\fR, through which other apps show a file in
+its folder. Linux only.
+.TP
+.B \-\-copied
+Print which files are copied on this computer, as JSON, and end. Another computer's xxplorer
+calls this over ssh to paste them there.
+.TP
+.BR \-h ", " \-\-help
+Print how to call it and end.
+.TP
+.BR \-V ", " \-\-version
+Print the version and end.
+.SH EXIT STATUS
+.TP
+.B 0
+The window closed, or a running xxplorer took over.
+.TP
+.B 2
+The links or the folder of \fB\-\-download\fR can't be used.
+.SH ENVIRONMENT
+.TP
+.B XXPLORER_LOG
+What goes into the log, such as \fBxx_ui=info\fR. Only warnings and errors do without it.
+.TP
+.B XXPLORER_FILEMANAGER1
+\fB1\fR is the same as \fB\-\-claim\-file\-manager1\fR.
+.TP
+.B XXPLORER_MULTI_INSTANCE
+Set to run a separate xxplorer even if one runs already.
+.TP
+.B XXPLORER_THUMBNAILS
+\fB0\fR makes no new thumbnails and shows only those that exist.
+.SH FILES
+.TP
+.I ~/.config/xxplorer/config.toml
+The settings. The Settings window writes this file too, and changes to it apply at once.
+.TP
+.I ~/.config/xxplorer/keymap.toml
+Changed keyboard shortcuts.
+.TP
+.I ~/.local/state/xxplorer/logs/
+The log and crash reports. On a Mac,
+.IR ~/Library/Logs/xxplorer/ .
+.PP
+The variables
+.BR XDG_CONFIG_HOME " and " XDG_STATE_HOME
+move these folders.
+.SH EXAMPLES
+Show a file in its folder, in a new tab:
+.PP
+.RS
+xxplorer \-\-new\-tab \-\-select ~/Documents/report.pdf
+.RE
+.PP
+Connect to a share:
+.PP
+.RS
+xxplorer smb://nas.local/photos
+.RE
+.SH SEE ALSO
+.BR xxdu (1),
+.BR xximg (1),
+.BR xs (1),
+.BR xc (1)

@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     config::{Config, SampleKind},
+    drives::Order,
     model::Snapshot,
 };
 
@@ -206,6 +207,7 @@ pub struct Feed {
     pub name: String,
     route: Route,
     config: Config,
+    drive: Option<Order>,
     link: Option<Link<Update>>,
     retry: Instant,
     /// Whether it ever sent a sample.
@@ -220,6 +222,7 @@ impl Feed {
             name,
             route,
             config,
+            drive: None,
             link: None,
             retry: Instant::now(),
             reached: false,
@@ -244,6 +247,9 @@ impl Feed {
             ) {
                 Ok(link) => {
                     self.link = Some(link);
+                    if self.drive.is_some() {
+                        self.order_drive();
+                    }
                     return None;
                 }
                 Err(error) => return Some(Err(self.lost(error.to_string()))),
@@ -268,6 +274,19 @@ impl Feed {
         self.link = None;
         self.retry = Instant::now() + REFRESH;
         format!("{}: {}", self.name, crate::model::safe_text(&reason))
+    }
+
+    /// Ask who uses this drive, or no longer. An older xtop there leaves the line alone.
+    pub fn look_into(&mut self, drive: Option<Order>) {
+        self.drive = drive;
+        self.order_drive();
+    }
+
+    fn order_drive(&mut self) {
+        let drive = self.drive.as_ref().map(Order::to_string);
+        if let Some(stdin) = self.link.as_mut().and_then(|link| link.stdin()) {
+            let _ = writeln!(stdin, "drive {}", drive.unwrap_or_default());
+        }
     }
 
     pub fn set_interval(&mut self, interval: Duration) {

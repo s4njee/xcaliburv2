@@ -32,10 +32,21 @@ pub(super) struct ExtractParams {
     pub source: PathBuf,
     pub output: PathBuf,
     pub placement: archive::Placement,
+    /// Put the contents straight into the output's folder, with the files there.
+    pub into: Option<crate::operations::Into>,
     pub options: archive::ReadOptions,
     pub trash_after: bool,
     /// Show the output in the file view when done (Extract To…'s "Open the destination").
     pub reveal: bool,
+}
+
+/// Where Extract Here puts the output; `None`: straight into the folder.
+pub(super) fn extract_here(how: xx_core::config::ExtractHere) -> Option<archive::Placement> {
+    match how {
+        xx_core::config::ExtractHere::Smart => Some(archive::Placement::Smart),
+        xx_core::config::ExtractHere::Folder => Some(archive::Placement::Unique),
+        xx_core::config::ExtractHere::Flat => None,
+    }
 }
 
 /// The Extract To… options dialog (plan-extract §5.4).
@@ -89,6 +100,8 @@ struct ArchiveView {
     encoding: Entity<Select>,
     /// Whether the archive is a zip, which `encoding` is offered for.
     zip: bool,
+    /// A member to show once the names are read: what a search found (S35).
+    show: Option<PathBuf>,
     cancel: JobControl,
     _reading: Task<()>,
     _probe: Task<()>,
@@ -96,7 +109,12 @@ struct ArchiveView {
 }
 
 impl ArchiveView {
-    fn new(path: PathBuf, shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: PathBuf,
+        show: Option<PathBuf>,
+        shell: WeakEntity<Shell>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let charset = crate::settings::archives(cx).zip_encoding;
         let encoding = crate::extract::options::encoding_select(&charset.unwrap_or_default(), cx);
         let changed = cx.subscribe(&encoding, |this, _, _: &ValueChanged, cx| this.read(cx));
@@ -120,6 +138,7 @@ impl ArchiveView {
             selected: BTreeSet::new(),
             encoding,
             zip: false,
+            show,
             cancel: JobControl::default(),
             _reading: Task::ready(()),
             _probe: probe,
@@ -153,10 +172,23 @@ impl ArchiveView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.result = Some(result);
+                this.show_member();
                 cx.notify();
             });
         });
         cx.notify();
+    }
+
+    /// Go to the member asked for, if it is there.
+    fn show_member(&mut self) {
+        let (Some(Ok(folders)), Some(member)) = (&self.result, self.show.take()) else {
+            return;
+        };
+        let folder = member.parent().unwrap_or(Path::new("")).to_path_buf();
+        if (folders.get(&folder)).is_some_and(|all| all.iter().any(|one| one.path == member)) {
+            self.folder = folder;
+            self.selected = BTreeSet::from([member]);
+        }
     }
 
     /// A click on a member: select it (Ctrl toggles it in the selection); a double click on a
@@ -266,12 +298,7 @@ impl Render for ArchiveView {
                         ready,
                         |shell, chosen, window, cx| {
                             let prefs = crate::settings::archives(cx);
-                            let placement =
-                                if prefs.extract_here == xx_core::config::ExtractHere::Folder {
-                                    archive::Placement::Unique
-                                } else {
-                                    archive::Placement::Smart
-                                };
+                            let placement = extract_here(prefs.extract_here);
                             shell.extract_named(
                                 chosen.source,
                                 placement,
@@ -549,7 +576,7 @@ pub(super) fn extract_menu(selected: &[&xx_core::Entry]) -> Vec<MenuItem> {
     }
     sub.push(MenuItem::new(
         "extract-here-trash",
-        "Extract Here, Then Move Archive to Trash",
+        crate::words::bin("Extract Here, Then Move Archive to Trash"),
     ));
     // Testing and browsing read through libarchive, which 7-Zip's formats are beyond (EXT-FMT).
     if archives.len() == 1
@@ -588,12 +615,12 @@ fn browsable(path: &std::path::Path) -> bool {
 
 impl Shell {
     /// Extract `source` next to itself as `placement` says (Extract Here, Extract to
-    /// “name/”), optionally moving the archive to the Trash afterwards, with the Extract
+    /// “name/”; `None`: the contents go in with the files there, asking about each conflict), optionally moving the archive to the Trash afterwards, with the Extract
     /// dialog showing progress and the console.
     pub(super) fn extract(
         &mut self,
         source: PathBuf,
-        placement: archive::Placement,
+        placement: Option<archive::Placement>,
         trash_after: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -606,7 +633,7 @@ impl Shell {
     fn extract_named(
         &mut self,
         source: PathBuf,
-        placement: archive::Placement,
+        placement: Option<archive::Placement>,
         trash_after: bool,
         charset: Option<String>,
         window: &mut Window,
@@ -620,7 +647,8 @@ impl Shell {
             ExtractParams {
                 source,
                 output,
-                placement,
+                placement: placement.unwrap_or(archive::Placement::Unique),
+                into: placement.is_none().then(Default::default),
                 options: archive::ReadOptions {
                     zip_charset: charset,
                     ..crate::extract::read_options(cx)
@@ -646,6 +674,7 @@ impl Shell {
                 source: params.source.clone(),
                 output: params.output.clone(),
                 placement: params.placement,
+                into: params.into,
                 options: params.options.clone(),
                 trash_after: params.trash_after,
                 events: Some(tx),
@@ -657,6 +686,7 @@ impl Shell {
         };
         let purpose = crate::extract::Purpose::Extract {
             output: params.output.clone(),
+            into: params.into.is_some(),
         };
         let reveal = params.reveal;
         let view = cx.new(|cx| {
@@ -769,6 +799,11 @@ impl Shell {
                         shell.navigate_and_select(parent.to_path_buf(), vec![path.clone()], cx);
                     }
                 }
+                crate::extract::DialogEvent::Open(folder) => {
+                    let folder = folder.clone();
+                    shell.close_extract_dialog(id, window, cx);
+                    shell.navigate_and_select(folder, Vec::new(), cx);
+                }
                 crate::extract::DialogEvent::Retry(password) => {
                     let Some(retry) = (shell.extract_prompts.iter())
                         .find(|p| p.view.entity_id() == id)
@@ -875,11 +910,10 @@ impl Shell {
                         ExtractParams {
                             source: source.clone(),
                             output: choice.destination.join(name),
-                            placement: if choice.subfolder.is_some() {
-                                archive::Placement::Unique
-                            } else {
-                                archive::Placement::Smart
-                            },
+                            placement: archive::Placement::Unique,
+                            into: (choice.subfolder.is_none()).then_some(crate::operations::Into {
+                                existing: choice.existing,
+                            }),
                             options: archive::ReadOptions {
                                 password: choice.password.clone(),
                                 zip_charset: choice.zip_charset.clone(),
@@ -946,7 +980,10 @@ impl Shell {
             self.open_disk_image(path, None, window, cx);
             return;
         }
-        let browse = crate::settings::archives(cx).open == xx_core::config::OpenArchives::Browse;
+        // Found for what is in it: that is what to show, whatever opens archives otherwise.
+        let inside = self.found_inside(&path).is_some();
+        let browse =
+            inside || crate::settings::archives(cx).open == xx_core::config::OpenArchives::Browse;
         if browse && !self.is_trash() && browsable(&path) {
             self.browse_archive(path, window, cx);
         } else {
@@ -965,8 +1002,9 @@ impl Shell {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let show = self.found_inside(&path).map(|inside| inside.first.clone());
         let shell = cx.weak_entity();
-        let archive = cx.new(|cx| ArchiveView::new(path.clone(), shell, cx));
+        let archive = cx.new(|cx| ArchiveView::new(path.clone(), show, shell, cx));
         let dialog = cx.new(move |cx| {
             let mut dialog = Dialog::with_content(title, move || div().child(archive.clone()));
             dialog.set_open(true, cx);
@@ -1025,6 +1063,7 @@ mod tests {
     }
 
     /// A zip holding 日本語/日本語.txt, its names in Shift-JIS without the UTF-8 flag.
+    #[cfg(unix)]
     const SHIFT_JIS: &[u8] =
         b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00!\x00\x0e\x0a\xe1\x16\x07\x00\x00\
         \x00\x07\x00\x00\x00\x11\x00\x00\x00\x93\xfa\x96{\x8c\xea/\x93\xfa\x96{\x8c\
@@ -1036,13 +1075,14 @@ mod tests {
 
     /// EXT-ENC: choosing an encoding reads the names again, and an extraction started from the
     /// browser gets it.
+    #[cfg(unix)]
     #[gpui::test]
     fn the_browser_reads_zip_names_in_the_chosen_encoding(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let folder = tempfile::tempdir().unwrap();
         let zip = folder.path().join("jp.zip");
         std::fs::write(&zip, SHIFT_JIS).unwrap();
-        let view = cx.new(|cx| ArchiveView::new(zip, WeakEntity::new_invalid(), cx));
+        let view = cx.new(|cx| ArchiveView::new(zip, None, WeakEntity::new_invalid(), cx));
         cx.run_until_parked();
         let in_root = |view: &ArchiveView| -> Vec<PathBuf> {
             let folders = view.result.as_ref().unwrap().as_ref().unwrap();

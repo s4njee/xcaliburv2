@@ -174,9 +174,10 @@ fn modes_choose_which_fields_matter() {
         .unwrap();
     let mut ctime_only = stamp;
     ctime_only.ctime.nanos ^= 1;
+    // The content is trusted. The attributes are read again.
     assert!(matches!(
         mtime.check(dir.path(), &file, &ctime_only).unwrap(),
-        Change::Unchanged(_)
+        Change::MetadataOnly(_)
     ));
     assert_eq!(
         mtime.check(dir.path(), &file, &touched).unwrap(),
@@ -188,10 +189,14 @@ fn modes_choose_which_fields_matter() {
         .unwrap();
     assert!(matches!(
         size.check(dir.path(), &file, &touched).unwrap(),
-        Change::Unchanged(_)
+        Change::MetadataOnly(_)
     ));
     assert!(matches!(
         size.check(dir.path(), &file, &inode).unwrap(),
+        Change::MetadataOnly(_)
+    ));
+    assert!(matches!(
+        size.check(dir.path(), &file, &stamp).unwrap(),
         Change::Unchanged(_)
     ));
     assert_eq!("size".parse::<Mode>().unwrap(), Mode::Size);
@@ -228,14 +233,14 @@ fn retain_seen_drops_vanished_files() {
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
     fs::write(&a, b"1").unwrap();
     fs::write(&b, b"2").unwrap();
-    let mut cache = FilesCache::in_memory(Mode::default()).unwrap();
+    let cache = FilesCache::in_memory(Mode::default()).unwrap();
     for p in [&a, &b] {
         cache
             .record(dir.path(), p, &stamp_of(p), LONG_AGO, b"p")
             .unwrap();
     }
     let removed = cache
-        .retain_seen(dir.path(), &mut |p| p == a.as_os_str())
+        .retain_seen(dir.path(), Path::new(""), &mut |p| p == a.as_os_str())
         .unwrap();
     assert_eq!(removed, 1);
     assert_eq!(

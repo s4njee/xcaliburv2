@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 xx-core.workspace = true
 xx-gallery.workspace = true
+anyhow.workspace = true
+flate2.workspace = true
 imagesize.workspace = true
 jiff.workspace = true
 kamadak-exif.workspace = true

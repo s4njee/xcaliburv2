@@ -1,23 +1,33 @@
 //! Version 1 snapshot publication and reading for plain repositories.
 //! The manifest is Zstandard-compressed independently of the part settings.
 
+mod checkpoint;
 mod manifest;
 mod publication;
 mod restore_kit;
 
+pub use checkpoint::{Checkpoint, CheckpointId};
 pub use manifest::{
-    Acl, ByteName, Device, Entry, EntryType, Extent, Location, Stats, VerificationAlias, Xattr,
+    Acl, ByteName, Device, Entries, Entry, EntryList, EntryType, Extent, Location, Stats,
+    VerificationAlias, Xattr,
 };
-pub use publication::{Object, Repository, SnapshotWriter, Store};
-pub use restore_kit::build_restore_kit;
+pub use publication::{
+    NewPart, Object, RecordStore, References, Repository, SPECIFICATION, SPECIFICATION_KEY,
+    SnapshotWriter, Store,
+};
 
-use crate::{Record, invalid};
+use crate::invalid;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 use std::io;
 use std::str::FromStr;
 
 const FORMAT: u8 = 1;
+
+/// A fresh 128-bit identifier for a key, lease or prune record.
+pub fn random_id() -> io::Result<String> {
+    random_hex::<16>()
+}
 
 pub(crate) fn random_hex<const N: usize>() -> io::Result<String> {
     let mut data = [0u8; N];
@@ -69,6 +79,23 @@ impl SnapshotId {
             timestamp(time)?.strftime("%Y%m%dT%H%M%SZ"),
             random_hex::<8>()?
         )))
+    }
+
+    /// An ID for a snapshot that takes the place of this one: with the same
+    /// content and time, but other parts.
+    pub fn successor(&self) -> io::Result<Self> {
+        Ok(Self(format!(
+            "{}{}",
+            self.successor_prefix(),
+            random_hex::<4>()?
+        )))
+    }
+
+    /// What the IDs of all successors start with.
+    pub fn successor_prefix(&self) -> String {
+        let time = self.0.split_once('-').map_or("", |(time, _)| time);
+        let mark = blake3::derive_key("xxbackup v1 successor", self.0.as_bytes());
+        format!("{time}-{}", hex::encode(&mark[..4]))
     }
 
     pub fn as_str(&self) -> &str {
@@ -167,6 +194,23 @@ impl Default for Chunking {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LockMode {
+    /// Someone with a special permission can end it.
+    Governance,
+    /// Nobody can end it.
+    Compliance,
+}
+
+/// How long storage has to refuse the deletion of an object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectLock {
+    pub mode: LockMode,
+    pub days: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -178,6 +222,8 @@ pub struct Config {
     pub chunking: Chunking,
     pub part_target_size: u64,
     id_hash: IdHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_lock: Option<ObjectLock>,
 }
 
 impl Config {
@@ -192,6 +238,7 @@ impl Config {
             chunking: Chunking::default(),
             part_target_size: 128 << 20,
             id_hash: IdHash::Blake3,
+            object_lock: None,
         })
     }
 
@@ -200,6 +247,13 @@ impl Config {
         config.compression = compression;
         config.encryption = Encryption::Age;
         config.id_hash = IdHash::Blake3Keyed;
+        Ok(config)
+    }
+
+    /// Read the config of a repository, which says how to open the rest.
+    pub fn read(store: &(impl Store + ?Sized)) -> io::Result<Self> {
+        let config: Self = publication::read_json(store.open("config.json")?)?;
+        config.validate()?;
         Ok(config)
     }
 
@@ -212,7 +266,8 @@ impl Config {
         format!("{extension}{compression}{}", self.age_suffix())
     }
 
-    fn age_suffix(&self) -> &'static str {
+    /// What the names of encrypted objects end with.
+    pub fn age_suffix(&self) -> &'static str {
         if self.encryption == Encryption::Age {
             ".age"
         } else {
@@ -228,6 +283,7 @@ impl Config {
             || c.min > c.avg
             || c.avg > c.max
             || c.max > c.threshold
+            || self.object_lock.is_some_and(|lock| lock.days == 0)
             || (self.encryption == Encryption::Age) != (self.id_hash == IdHash::Blake3Keyed)
         {
             return Err(invalid("invalid or unsupported repository config"));
@@ -390,18 +446,6 @@ impl Snapshot {
         for hash in [&h.manifest, &h.parts, &h.files, &h.restore_kit] {
             check_hex(hash, 64)?;
         }
-        if self.signed {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "signature verification requires SEC-4",
-            ));
-        }
         Ok(())
     }
-}
-
-/// Decoded index rows available to recovery-kit builders.
-pub struct IndexedPart<'a> {
-    pub part: &'a PartRef,
-    pub records: &'a [Record],
 }

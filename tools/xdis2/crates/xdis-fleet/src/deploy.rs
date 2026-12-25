@@ -33,7 +33,7 @@ pub struct Resources {
     pub memory_mib: u64,
     /// Free MiB and path of each filesystem that the user may write to, with the home folder's
     /// first.
-    pub disks: Vec<(u64, String)>,
+    pub disks: Vec<(Option<u64>, String)>,
 }
 
 pub struct Installed {
@@ -54,6 +54,52 @@ is_xdis2() {
     return 1
 }
 "#;
+
+const RESOURCES: &str = r#"threads=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+printf 'threads %s\n' "$threads"
+if [ -r /proc/meminfo ]; then
+    awk '/^MemTotal:/ { printf "memory %d\n", $2 / 1024 }' /proc/meminfo
+else
+    printf 'memory %s\n' "$(($(sysctl -n hw.memsize) / 1048576))"
+fi
+free() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'; }
+printf 'disk %s %s\n' "$(free "$HOME")" "$HOME"
+df -Pk 2>/dev/null | awk 'NR > 1 && $1 ~ /^\// { sub(/^.*% +/, ""); print }' |
+while IFS= read -r mount; do
+    if [ -d "$mount" ] && [ -w "$mount" ]; then
+        printf 'disk %s %s\n' "$(free "$mount")" "$mount"
+    fi
+done
+"#;
+
+/// What this machine offers.
+pub fn resources_here() -> Result<Resources> {
+    let out = std::process::Command::new("sh")
+        .args(["-c", RESOURCES])
+        .output()?;
+    let out = String::from_utf8_lossy(&out.stdout);
+    Resources::read(&out).with_context(|| format!("cannot tell what this machine has: {out}"))
+}
+
+impl Resources {
+    fn read(out: &str) -> Option<Self> {
+        let mut found = Resources::default();
+        for line in out.lines() {
+            match line.split_once(' ') {
+                Some(("threads", n)) => found.threads = n.trim().parse().unwrap_or(0),
+                Some(("memory", n)) => found.memory_mib = n.trim().parse().unwrap_or(0),
+                Some(("disk", rest)) => {
+                    // The first is the home folder, also when its free space is not known.
+                    if let Some((free, path)) = rest.split_once(' ') {
+                        found.disks.push((free.parse().ok(), path.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (found.threads > 0 && found.memory_mib > 0).then_some(found)
+    }
+}
 
 impl Machine {
     pub fn find(name: &str) -> Result<Self> {
@@ -82,11 +128,12 @@ impl Machine {
             remote: Remote::Ssh {
                 ssh: Ssh::for_host(&ssh::shared_dir()?.join("xdis2-deploy"), host)?,
                 xs: options.xs.unwrap_or_else(|| "xs-rs".into()),
+                pace: Default::default(),
             },
         })
     }
 
-    fn ssh(&self) -> &Ssh {
+    pub(crate) fn ssh(&self) -> &Ssh {
         self.remote.ssh().expect("made with SSH")
     }
 
@@ -96,46 +143,9 @@ impl Machine {
     }
 
     pub fn resources(&self) -> Result<Resources> {
-        let out = run(
-            self.ssh(),
-            r#"threads=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
-printf 'threads %s\n' "$threads"
-if [ -r /proc/meminfo ]; then
-    awk '/^MemTotal:/ { printf "memory %d\n", $2 / 1024 }' /proc/meminfo
-else
-    printf 'memory %s\n' "$(($(sysctl -n hw.memsize) / 1048576))"
-fi
-free() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'; }
-printf 'disk %s %s\n' "$(free "$HOME")" "$HOME"
-df -Pk 2>/dev/null | awk 'NR > 1 && $1 ~ /^\// { sub(/^.*% +/, ""); print }' |
-while IFS= read -r mount; do
-    if [ -d "$mount" ] && [ -w "$mount" ]; then
-        printf 'disk %s %s\n' "$(free "$mount")" "$mount"
-    fi
-done
-"#,
-        )?;
-        let mut found = Resources::default();
-        for line in out.lines() {
-            match line.split_once(' ') {
-                Some(("threads", n)) => found.threads = n.trim().parse().unwrap_or(0),
-                Some(("memory", n)) => found.memory_mib = n.trim().parse().unwrap_or(0),
-                Some(("disk", rest)) => {
-                    if let Some((free, path)) = rest.split_once(' ')
-                        && let Ok(free) = free.parse()
-                    {
-                        found.disks.push((free, path.to_owned()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        ensure!(
-            found.threads > 0 && found.memory_mib > 0,
-            "{} did not say what it has: {out}",
-            self.name
-        );
-        Ok(found)
+        let out = run(self.ssh(), RESOURCES)?;
+        Resources::read(&out)
+            .with_context(|| format!("{} did not say what it has: {out}", self.name))
     }
 
     /// The path of the program there, with links followed, so that they stay links.
@@ -170,6 +180,50 @@ printf '%s\n' "$to"
             self.name
         );
         Ok(path.to_owned())
+    }
+
+    /// Runs its own xdis2 there with `args`, gives it `input`, and returns what it printed.
+    pub fn xdis2(&self, args: &str, input: &[u8]) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let program = shell_program(self.program.as_deref().unwrap_or("xdis2"));
+        let mut child = self
+            .ssh()
+            .command(&format!("exec {program} {args}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped");
+        // It may refuse before it has read everything; its message says why.
+        let _ = stdin.write_all(input);
+        drop(stdin);
+        let output = child.wait_with_output()?;
+        ensure!(
+            output.status.success(),
+            "{}: {}",
+            self.name,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(output.stdout)
+    }
+
+    /// Copies a file, or everything in a folder, to an absolute path there.
+    pub fn copy_to(&self, from: &Path, to: &Path) -> Result<()> {
+        let folder = from.is_dir();
+        let named = |path: &std::ffi::OsStr| {
+            let mut path = path.to_owned();
+            if folder {
+                path.push("/");
+            }
+            path
+        };
+        let transfer = self
+            .remote
+            .transfer(named(from.as_os_str()), named(&self.remote.path(to)));
+        let transfer = if folder { transfer.arg("-r") } else { transfer };
+        let report = transfer.run(&Cancel::new(), |_| {});
+        ensure!(report.success(), "{}: {}", self.name, report.describe());
+        Ok(())
     }
 
     /// Whether [`Self::install`] has something to replace: hosts.toml names the program.
@@ -263,12 +317,17 @@ mv -f -- "$to.swap" "$to.previous"
         })
     }
 
-    /// The fingerprint of the runtime that [`runtime`] installed there.
-    pub fn runtime(&self) -> Result<Option<String>> {
-        let to = self.runtime.as_deref().map_or_else(
+    /// Where the runtime is there, quoted for its shell.
+    pub(crate) fn runtime_path(&self) -> String {
+        self.runtime.as_deref().map_or_else(
             || r#""${XDG_DATA_HOME:-$HOME/.local/share}/xdis-runtime""#.to_owned(),
             shell_program,
-        );
+        )
+    }
+
+    /// The fingerprint of the runtime that [`runtime`] installed there.
+    pub fn runtime(&self) -> Result<Option<String>> {
+        let to = self.runtime_path();
         let out = run(self.ssh(), &format!("readlink -- {to} || true"))?;
         let link = Path::new(out.trim_end_matches('\n'));
         let managed = link

@@ -8,8 +8,18 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+base64.workspace = true
 cap-std.workspace = true
+blake3.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 getrandom.workspace = true
+http.workspace = true
+jiff.workspace = true
+md-5.workspace = true
+opendal = { workspace = true, features = ["executors-tokio", "http-transport-reqwest-rustls", "layers-retry", "layers-timeout", "reqsign-rustcrypto", "services-s3"] }
+russh-sftp.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "sync", "time"] }
+url.workspace = true
 xb-format.workspace = true
 xs-wire.workspace = true
 
@@ -17,11 +27,14 @@ xs-wire.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
-blake3.workspace = true
+opendal = { workspace = true, features = ["layers-chaos"] }
 tar.workspace = true
 tempfile.workspace = true
+zstd.workspace = true
+serde_json.workspace = true
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]

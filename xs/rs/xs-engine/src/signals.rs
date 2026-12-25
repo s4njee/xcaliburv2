@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 /// rsync's `RERR_SIGNAL`.
 pub const EXIT_SIGNAL: i32 = 20;
+/// rsync's `RERR_TIMEOUT`, which `--stop-at` ends with.
+const EXIT_STOPPED: i32 = 30;
 
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
@@ -133,9 +135,32 @@ pub fn install(server: bool) {
     }
 }
 
-/// A watch's exit: its run (which a terminal's Ctrl-C reached too) is told to stop and
-/// waited for, so that it leaves no temporary files; then the watch ends.
-fn stop_watching() -> ! {
+/// `--stop-at` and `--stop-after`: at `when` (seconds since 1970) this run stops as a signal
+/// stops it, with rsync's words and its time-out exit code.
+pub fn stop_at(when: i64) {
+    let wait = move || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs() as i64);
+        u64::try_from(when - now).unwrap_or(0)
+    };
+    let _ = std::thread::Builder::new().name("stop-at".into()).spawn(move || {
+        // In steps, so that a clock set forward or a suspended machine is noticed.
+        while wait() > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(wait().min(30)));
+        }
+        end_child();
+        crate::transfer::abandon_temps();
+        crate::progress::restore_cursor();
+        crate::progress::complete(EXIT_STOPPED);
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "xs: stopping at requested limit");
+        let _ = stderr.flush();
+        // SAFETY: as in `install`.
+        unsafe { _exit(EXIT_STOPPED) }
+    });
+}
+
+/// Stop the run that `--watch` or `--reconnect` has going, if any, and wait for it: its pid.
+fn end_child() -> i32 {
     let pid = WATCH_CHILD.load(Ordering::Relaxed);
     if pid > 0 {
         let mut status = 0;
@@ -146,6 +171,13 @@ fn stop_watching() -> ! {
             waitpid(pid, &mut status, 0);
         }
     }
+    pid
+}
+
+/// A watch's exit: its run (which a terminal's Ctrl-C reached too) is told to stop and
+/// waited for, so that it leaves no temporary files; then the watch ends.
+fn stop_watching() -> ! {
+    let pid = end_child();
     if !WATCH_QUIET.load(Ordering::Relaxed) {
         let mut stderr = std::io::stderr().lock();
         let _ = writeln!(stderr, "xs: stopped watching");

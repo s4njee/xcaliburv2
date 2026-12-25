@@ -1,7 +1,7 @@
 [package]
 name = "xxplorer"
-description = "Finder-style file manager for Linux and macOS"
-version = "0.0.1"
+description = "Finder-style file manager for Linux, macOS and Windows"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -16,6 +16,7 @@ xx-thumb.workspace = true
 xx-ui.workspace = true
 xx-sys.workspace = true
 xx-du.workspace = true
+xx-ops.workspace = true
 xx-core.workspace = true
 async-channel.workspace = true
 url.workspace = true
@@ -29,6 +30,20 @@ gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit"] }
+
+[target.'cfg(windows)'.dependencies]
+gpui_platform.workspace = true
+xx-winapi.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+# The version GPUI uses.
+embed-resource = "=3.0.12"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

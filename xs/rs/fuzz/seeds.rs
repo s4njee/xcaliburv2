@@ -50,6 +50,20 @@ fn main() {
         save("stream", name, &from_sender);
         save("receiver", name, &from_sender);
         save("sender", name, &from_receiver);
+        if name == "plain" {
+            // --dedup's question comes before the data that it is about.
+            let mut question = Encoder::new();
+            question.var(0).var(1).var(0).var(2);
+            let mut stream = header(features, bits);
+            let mut question = Some(Frame::new(frame_type::TWIN_REQUEST, question.into_bytes()));
+            for frame in frames(&from_sender[HEADER..]) {
+                if frame.kind == frame_type::DATA {
+                    stream.extend(question.take().map(|question| question.to_bytes()).unwrap_or_default());
+                }
+                stream.extend(frame.to_bytes());
+            }
+            save("receiver", "dedup", &stream);
+        }
         // The delta signatures of the run, for the decoder alone.
         for (index, frame) in frames(&from_receiver[HEADER..]).iter().enumerate() {
             if frame.kind == frame_type::DELTA_SIGNATURE {
@@ -60,9 +74,11 @@ fn main() {
 
     let configs = [
         Config::DeltaSeed(std::num::NonZeroU64::new(7).unwrap()),
-        Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None },
-        Config::Extended { word: 16 | 1 << 11 | 1 << 12 | 1 << 14, memory: Some(64 << 20), age: Some((-5, 7)), block: Some(4096), maps: Some((b"0-9:1,a*:b".to_vec(), Vec::new())), run: None },
-        Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1766500000 1f-2e copy".to_vec()) },
+        Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None, charset: None, rates: None },
+        Config::Extended { word: 16 | 1 << 11 | 1 << 12 | 1 << 14, memory: Some(64 << 20), age: Some((-5, 7)), block: Some(4096), maps: Some((b"0-9:1,a*:b".to_vec(), Vec::new())), run: None, charset: None, rates: None },
+        Config::Extended { word: 1 << 25, memory: None, age: None, block: None, maps: None, run: None, charset: Some(b"latin1".to_vec()), rates: None },
+        Config::Extended { word: 3 << 26, memory: None, age: None, block: None, maps: None, run: None, charset: None, rates: Some((3600, b"08-18:5M,22:30-06:0,1M".to_vec())) },
+        Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1766500000 1f-2e copy".to_vec()), charset: None, rates: None },
         Config::Io { bwlimit: 1 << 20, timeout: 60 },
         Config::Compress { explicit_level: true, skip_compress: b"gz/zip/mp[34]".to_vec() },
         Config::Xattr(2),

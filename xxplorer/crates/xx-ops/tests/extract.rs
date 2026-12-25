@@ -3,6 +3,8 @@
 //! and 7z are on the owner's machine); RAR archives are built here, stored, since no free tool
 //! writes RAR.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;

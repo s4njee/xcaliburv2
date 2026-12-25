@@ -11,7 +11,7 @@ use xx_core::cloud::{CloudState, is_online_only};
 use crate::cloud;
 
 /// Files on their way at once: enough to keep the provider busy, few enough to ask about.
-const AT_ONCE: usize = 32;
+const AT_ONCE: usize = if cfg!(windows) { 8 } else { 32 };
 const TICK: Duration = Duration::from_millis(200);
 /// Ticks between asking the provider, which takes longer than looking at the files.
 const ASK_EVERY: usize = 5;
@@ -19,6 +19,7 @@ const ASK_EVERY: usize = 5;
 /// How macOS marks an item its user wants kept: Finder's "Keep Downloaded". There is no public
 /// call for it. **Measured on macOS 26.6:** the system's own code asks only whether the mark is
 /// there, and writes "1".
+#[cfg(unix)]
 const KEPT: &str = "com.apple.fileprovider.pinned#PX";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,16 +49,37 @@ trait Provider {
     fn remove(&self, path: &Path) -> anyhow::Result<()>;
     /// How much of the file has arrived, from 0 to 1, if the provider says.
     fn fraction(&self, path: &Path) -> Option<f64>;
+    /// Why the file won't come, where [`cloud::status`] doesn't say.
+    fn problem(&self, _path: &Path) -> Option<String> {
+        None
+    }
     fn pause(&self) {
         std::thread::sleep(TICK);
     }
 }
 
+#[cfg(unix)]
 struct System;
+
+#[cfg(unix)]
+fn system() -> System {
+    System
+}
+
+#[cfg(windows)]
+fn system() -> windows::System {
+    windows::System::default()
+}
 
 /// Whether copying `path` could need a download. Asks about the item only, so it's quick.
 pub fn may_need(path: &Path) -> bool {
-    cloud::available() && (path.parent().is_some_and(cloud::is_cloud_folder))
+    #[cfg(windows)]
+    if (path.parent().into_iter().chain([path]))
+        .any(|item| xx_winapi::file_identity::is_cloud_item(item).unwrap_or(false))
+    {
+        return true;
+    }
+    cloud::can_be_online_only() && (path.parent().is_some_and(cloud::is_cloud_folder))
 }
 
 /// Download everything in `paths` that is online only, folders included, and wait for it.
@@ -66,7 +88,7 @@ pub fn fetch(
     paths: &[PathBuf],
     report: &mut dyn FnMut(Progress) -> io::Result<()>,
 ) -> anyhow::Result<Fetched> {
-    fetch_from(&System, paths, report)
+    fetch_from(&system(), paths, report)
 }
 
 /// Remove the copies on this computer; the items stay in the cloud. Says what couldn't be removed.
@@ -80,7 +102,7 @@ pub fn remove(
         let removed = if is_kept(path) {
             Err(anyhow::anyhow!("It is set to be kept downloaded"))
         } else {
-            System.remove(path)
+            system().remove(path)
         };
         if let Err(error) = removed {
             failed.push((path.clone(), format!("{error:#}")));
@@ -100,9 +122,25 @@ pub fn kept_by(path: &Path) -> Option<&Path> {
         .enumerate()
         .take_while(|(up, at)| *up == 0 || cloud::below_a_root(at))
         .map(|(_, at)| at)
-        .find(|at| rustix::fs::lgetxattr(*at, mark(), &mut [0_u8; 0][..]).is_ok())
+        .find(|at| marked(at))
 }
 
+#[cfg(unix)]
+fn marked(at: &Path) -> bool {
+    rustix::fs::lgetxattr(at, mark(), &mut [0_u8; 0][..]).is_ok()
+}
+
+#[cfg(windows)]
+fn marked(_at: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn set_kept(_path: &Path, _kept: bool) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(unix)]
 pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
     if kept {
         rustix::fs::lsetxattr(path, mark(), b"1", rustix::fs::XattrFlags::empty())?;
@@ -120,6 +158,7 @@ pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
 }
 
 /// Linux only has the mark in tests, where it must be in the user's namespace.
+#[cfg(unix)]
 fn mark() -> String {
     if cfg!(target_os = "macos") {
         KEPT.into()
@@ -208,6 +247,7 @@ fn fetch_from(
                     return false;
                 }
                 Ok(_) if !ask => return true,
+                Ok(_) if let Some(problem) = provider.problem(&file.path) => problem,
                 Ok(_) => {
                     let status = cloud::status(&file.path);
                     match status {
@@ -311,7 +351,148 @@ fn explain(error: objc2::rc::Retained<objc2_foundation::NSError>) -> anyhow::Err
     }
 }
 
-#[cfg(test)]
+/// Windows downloads what is read, and has no call that only starts it. So a thread reads each
+/// file from start to end.
+#[cfg(windows)]
+mod windows {
+    use std::collections::HashMap;
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Instant;
+
+    #[derive(Default)]
+    struct Coming {
+        size: u64,
+        read: AtomicU64,
+        stop: AtomicBool,
+        ended: OnceLock<(Instant, Option<String>)>,
+    }
+
+    #[derive(Default)]
+    pub(super) struct System(Mutex<HashMap<PathBuf, Arc<Coming>>>);
+
+    impl System {
+        fn coming(&self, path: &Path) -> Option<Arc<Coming>> {
+            let all = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            all.get(path).cloned()
+        }
+    }
+
+    impl Drop for System {
+        fn drop(&mut self) {
+            let all = self.0.get_mut().unwrap_or_else(|error| error.into_inner());
+            for coming in all.values() {
+                coming.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl super::Provider for System {
+        fn start(&self, path: &Path) -> anyhow::Result<()> {
+            let mut file = std::fs::File::open(path)?;
+            let coming = Arc::new(Coming {
+                size: file.metadata()?.len(),
+                ..Coming::default()
+            });
+            let shared = coming.clone();
+            std::thread::Builder::new()
+                .name("cloud-download".into())
+                .spawn(move || {
+                    let mut buffer = vec![0; 1 << 20];
+                    let error = loop {
+                        if shared.stop.load(Ordering::Relaxed) {
+                            break None;
+                        }
+                        match file.read(&mut buffer) {
+                            Ok(0) => break None,
+                            Ok(n) => {
+                                shared.read.fetch_add(n as u64, Ordering::Relaxed);
+                            }
+                            Err(error) => break Some(error.to_string()),
+                        }
+                    };
+                    drop(file);
+                    let _ = shared.ended.set((Instant::now(), error));
+                })?;
+            let mut all = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            all.insert(path.to_owned(), coming);
+            Ok(())
+        }
+
+        /// What has arrived by then stays.
+        fn remove(&self, path: &Path) -> anyhow::Result<()> {
+            let Some(coming) = self.coming(path) else {
+                anyhow::bail!("Removing downloads isn't available on Windows yet");
+            };
+            coming.stop.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn fraction(&self, path: &Path) -> Option<f64> {
+            let coming = self.coming(path)?;
+            Some(coming.read.load(Ordering::Relaxed) as f64 / coming.size.max(1) as f64)
+        }
+
+        fn problem(&self, path: &Path) -> Option<String> {
+            /// For Windows to note that a file is here once its last byte was read.
+            const NOTED: std::time::Duration = std::time::Duration::from_secs(5);
+            let coming = self.coming(path)?;
+            match coming.ended.get()? {
+                (_, Some(error)) => Some(error.clone()),
+                (at, None) => (at.elapsed() > NOTED)
+                    .then(|| "Its provider doesn't leave it on this computer".into()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use xx_core::cloud::online_only;
+        use xx_winapi::test_cloud::Cloud;
+
+        /// T-CLOUD-01: with real online-only files.
+        #[test]
+        fn a_folder_is_downloaded_once_and_only_when_it_is_in_the_cloud() {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("cloud");
+            std::fs::create_dir(&root).unwrap();
+            let plain = temp.path().join("plain.txt");
+            std::fs::write(&plain, "x").unwrap();
+            assert!(!crate::downloads::may_need(&plain));
+
+            let cloud = Cloud::new(&root).unwrap();
+            let album = cloud.folder("Album").unwrap();
+            let songs = ["Album/one", "Album/two"].map(|name| cloud.file(name, b"song").unwrap());
+            let other = cloud.file("other", b"other").unwrap();
+            let provider = |path| crate::cloud::provider_of(std::slice::from_ref(path), &root);
+            assert_eq!(provider(&plain), None);
+            for path in [&other, &songs[0]] {
+                assert_eq!(provider(path).as_deref(), Some("xxplorer tests"));
+            }
+            for path in [&album, &songs[0], &other] {
+                assert!(crate::downloads::may_need(path), "{path:?}");
+            }
+            let mut last = None;
+            let paths = [album, plain];
+            let done = crate::downloads::fetch(&paths, &mut |progress| {
+                last = Some(progress);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!((done.files, done.bytes), (2, 8), "{done:?}");
+            assert!(done.failed.is_empty(), "{done:?}");
+            assert_eq!(last.unwrap().finished, 2);
+            assert_eq!(cloud.downloads(), 2);
+            assert!(songs.iter().all(|song| !online_only(song)));
+            assert!(online_only(&other));
+            assert_eq!(std::fs::read(&songs[1]).unwrap(), b"song");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::cell::RefCell;

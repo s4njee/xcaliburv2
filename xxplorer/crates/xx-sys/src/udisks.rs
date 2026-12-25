@@ -5,9 +5,8 @@
 //! The LUKS passphrase is passed straight to `Encrypted.Unlock` and never logged or stored.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -21,6 +20,7 @@ const FILESYSTEM: &str = "org.freedesktop.UDisks2.Filesystem";
 const ENCRYPTED: &str = "org.freedesktop.UDisks2.Encrypted";
 const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 const LOOP: &str = "org.freedesktop.UDisks2.Loop";
+const PARTITION: &str = "org.freedesktop.UDisks2.Partition";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UBlock {
@@ -43,6 +43,12 @@ pub struct UBlock {
     pub cleartext: Option<Option<String>>,
     /// A loop device: a disk image attached as a drive.
     pub loop_device: bool,
+    /// The file behind a loop device.
+    pub backing_file: PathBuf,
+    /// Who attached it: 0 for the system's own (snap packages).
+    pub loop_owner: u32,
+    /// The block whose partition this is.
+    pub partition_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -98,7 +104,7 @@ pub(crate) fn bytes_to_path(mut b: Vec<u8>) -> PathBuf {
     while b.last() == Some(&0) {
         b.pop();
     }
-    PathBuf::from(OsString::from_vec(b))
+    PathBuf::from(crate::os_string(b))
 }
 
 /// Turn `GetManagedObjects` output into plain data.
@@ -163,6 +169,15 @@ pub fn snapshot_from(objects: HashMap<OwnedObjectPath, Interfaces>) -> Snapshot 
             mount_points,
             cleartext,
             loop_device: ifaces.contains_key(LOOP),
+            backing_file: prop(&ifaces, LOOP, "BackingFile")
+                .and_then(|v| v.try_clone().ok())
+                .and_then(|v| Vec::<u8>::try_from(v).ok())
+                .map(bytes_to_path)
+                .unwrap_or_default(),
+            loop_owner: prop(&ifaces, LOOP, "SetupByUID")
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0),
+            partition_of: path_prop(&ifaces, PARTITION, "Table"),
         });
     }
     s.blocks.sort_by(|a, b| a.path.cmp(&b.path));
@@ -202,6 +217,21 @@ pub(crate) fn drive_of<'a>(s: &'a Snapshot, b: &UBlock) -> Option<&'a UDrive> {
         s.blocks.iter().find(|x| &x.path == backing)?.drive.clone()
     })?;
     s.drives.get(&drive)
+}
+
+/// The loop device under a block (itself, or what its partition or unlocked container is on)
+/// when a user attached it: a disk image (V9). The system's own, as snap packages, are none.
+pub(crate) fn image_of<'a>(s: &'a Snapshot, b: &'a UBlock) -> Option<&'a UBlock> {
+    let mut at = b;
+    // Partition, container and what is inside: no real stack is deeper.
+    for _ in 0..4 {
+        if at.loop_device {
+            return (at.loop_owner != 0).then_some(at);
+        }
+        let below = at.crypto_backing.as_ref().or(at.partition_of.as_ref())?;
+        at = s.blocks.iter().find(|x| &x.path == below)?;
+    }
+    None
 }
 
 /// A drive the user plugs in and takes away: removable, removable media, or on USB.
@@ -286,9 +316,16 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
         }
         let drive = drive_of(s, b);
         let removable = drive.is_some_and(is_removable);
-        let can_eject = drive.is_some_and(can_eject);
-        let on = drive.map(|d| d.path.clone());
-        let media = media_of(drive, b);
+        // The partitions of an installer's ISO are parts of the filesystem that is all of it.
+        if image_of(s, b).is_some_and(|i| i.path != b.path && i.mount_points.is_some()) {
+            continue;
+        }
+        // An image is ejected like a drive, which takes every volume on it.
+        let image = image_of(s, b);
+        let can_eject = image.is_some() || drive.is_some_and(can_eject);
+        let on = (drive.map(|d| &d.path)).or(image.map(|i| &i.path)).cloned();
+        let media = media_of(drive, image.unwrap_or(b));
+        let hidden = b.hint_system && !removable && image.is_none();
         let uuid = Some(b.uuid.clone()).filter(|uuid| !uuid.is_empty());
         match (&b.mount_points, &b.cleartext) {
             (Some(points), _) if !points.is_empty() => {
@@ -296,10 +333,10 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                     if v.mount_point.as_ref().is_some_and(|m| points.contains(m)) {
                         v.block = Some(b.path.clone());
                         v.removable = removable;
-                        v.can_unmount = v.kind != VolumeKind::Root
-                            && (!b.hint_system || removable || v.can_unmount);
+                        v.can_unmount = v.kind != VolumeKind::Root && (!hidden || v.can_unmount);
                         v.can_eject = can_eject;
                         v.drive.clone_from(&on);
+                        v.image = image.is_some();
                         v.media = media;
                         v.uuid.clone_from(&uuid);
                         if !b.label.is_empty() && v.kind == VolumeKind::Local {
@@ -308,7 +345,7 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                     }
                 }
             }
-            (Some(_), _) if !b.hint_system || removable => volumes.push(Volume {
+            (Some(_), _) if !hidden => volumes.push(Volume {
                 id: b.path.clone(),
                 label: b.display_label(),
                 kind: VolumeKind::Local,
@@ -322,13 +359,13 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                 can_eject,
                 locked: false,
                 drive: on,
-                image: false,
+                image: image.is_some(),
                 media,
                 read_only: false,
                 uuid: uuid.clone(),
                 pool: None,
             }),
-            (None, Some(None)) if !b.hint_system || removable => volumes.push(Volume {
+            (None, Some(None)) if !hidden => volumes.push(Volume {
                 id: b.path.clone(),
                 label: b.display_label(),
                 kind: VolumeKind::Local,
@@ -342,7 +379,7 @@ pub fn merge(mut volumes: Vec<Volume>, s: &Snapshot) -> Vec<Volume> {
                 can_eject,
                 locked: true,
                 drive: on,
-                image: false,
+                image: image.is_some(),
                 media,
                 read_only: false,
                 uuid: uuid.clone(),
@@ -385,13 +422,19 @@ impl UDisks {
 
     /// Mount a filesystem block; returns where udisks2 mounted it.
     pub fn mount(&self, block: &str) -> zbus::Result<PathBuf> {
-        let reply = self.conn.call_method(
-            Some(BUS),
-            block,
-            Some(FILESYSTEM),
-            "Mount",
-            &(Options::new(),),
-        )?;
+        self.mount_with(block, Options::new())
+    }
+
+    /// The same, but fail sooner than ask for a password: nobody asked for this mount just now.
+    pub fn mount_quietly(&self, block: &str) -> zbus::Result<PathBuf> {
+        let quietly = Options::from([("auth.no_user_interaction", Value::from(true))]);
+        self.mount_with(block, quietly)
+    }
+
+    fn mount_with(&self, block: &str, options: Options) -> zbus::Result<PathBuf> {
+        let reply =
+            self.conn
+                .call_method(Some(BUS), block, Some(FILESYSTEM), "Mount", &(options,))?;
         Ok(PathBuf::from(reply.body().deserialize::<String>()?))
     }
 
@@ -473,6 +516,9 @@ impl UDisks {
         let Some(b) = s.blocks.iter().find(|b| b.path == block) else {
             return Err(zbus::Error::Failure("No such device".into()));
         };
+        if let Some(image) = image_of(&s, b) {
+            return self.detach(&s, &image.path);
+        }
         let Some(drive) = drive_of(&s, b).cloned() else {
             return Err(zbus::Error::Failure("Not a removable drive".into()));
         };
@@ -500,6 +546,161 @@ impl UDisks {
             &(Options::new(),),
         )?;
         Ok(())
+    }
+}
+
+/// What attaching an image gave.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Attached {
+    /// Where its filesystems are mounted.
+    pub folders: Vec<PathBuf>,
+    /// It holds an encrypted volume, still locked.
+    pub locked: bool,
+}
+
+/// How long the kernel and udev may take to list what is on an image.
+const SETTLE: Duration = Duration::from_secs(5);
+/// Between two looks at it.
+const LOOK: Duration = Duration::from_millis(150);
+
+impl UDisks {
+    /// Attach a disk image read-only and mount what is on it (V9). udisks2 lets whoever is at
+    /// the computer do that without a password. An image that is attached already is not
+    /// attached twice, and one with nothing to open is let go again.
+    pub fn attach_image(&self, image: &Path) -> zbus::Result<Attached> {
+        let failed = |e: std::io::Error| zbus::Error::Failure(e.to_string());
+        let image = image.canonicalize().map_err(failed)?;
+        let s = self.snapshot()?;
+        let there = (s.blocks.iter()).find(|b| b.loop_owner != 0 && b.backing_file == image);
+        let (device, new) = match there {
+            Some(b) => (b.path.clone(), false),
+            None => (self.loop_setup(&image).map_err(failed)??, true),
+        };
+        let result = self.mount_image(&device);
+        let empty = (result.as_ref()).map_or(true, |a| a.folders.is_empty() && !a.locked);
+        if new && empty {
+            let _ = self.snapshot().and_then(|s| self.detach(&s, &device));
+        }
+        match result {
+            Ok(_) if empty => Err(zbus::Error::Failure(
+                "It has nothing on it that this computer can open".into(),
+            )),
+            other => other,
+        }
+    }
+
+    #[cfg(windows)]
+    fn loop_setup(&self, _image: &Path) -> std::io::Result<zbus::Result<String>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
+    fn loop_setup(&self, image: &Path) -> std::io::Result<zbus::Result<String>> {
+        let file =
+            zbus::zvariant::OwnedFd::from(std::os::fd::OwnedFd::from(std::fs::File::open(image)?));
+        let mut options = Options::new();
+        options.insert("read-only", Value::from(true));
+        let manager = format!("{ROOT}/Manager");
+        let reply = self.conn.call_method(
+            Some(BUS),
+            manager.as_str(),
+            Some("org.freedesktop.UDisks2.Manager"),
+            "LoopSetup",
+            &(file, options),
+        );
+        Ok(reply.and_then(|reply| {
+            let device: OwnedObjectPath = reply.body().deserialize()?;
+            Ok(device.to_string())
+        }))
+    }
+
+    /// Mount everything on the image attached as `device`.
+    fn mount_image(&self, device: &str) -> zbus::Result<Attached> {
+        let end = Instant::now() + SETTLE;
+        let mut before = Vec::new();
+        let volumes = loop {
+            let s = self.snapshot()?;
+            // An installer's ISO is a filesystem and has partitions as well: the filesystem is
+            // the whole of it.
+            let whole = s.blocks.iter().find(|b| b.path == device);
+            let found: Vec<UBlock> = match whole {
+                Some(b) if b.mount_points.is_some() || b.cleartext.is_some() => vec![b.clone()],
+                _ => (s.blocks.iter())
+                    .filter(|b| b.partition_of.as_deref() == Some(device) && !b.hint_ignore)
+                    .cloned()
+                    .collect(),
+            };
+            // Partitions arrive one by one, and are read after that.
+            let done = !found.is_empty()
+                && found == before
+                && found
+                    .iter()
+                    .any(|b| b.mount_points.is_some() || b.cleartext.is_some());
+            if done || Instant::now() >= end {
+                break found;
+            }
+            before = found;
+            std::thread::sleep(LOOK);
+        };
+        let mut attached = Attached::default();
+        let mut refused = None;
+        for b in volumes {
+            attached.locked |= b.cleartext == Some(None);
+            let Some(points) = b.mount_points else {
+                continue;
+            };
+            if let Some(at) = points.first() {
+                attached.folders.push(at.clone());
+                continue;
+            }
+            match self.mount(&b.path) {
+                Ok(at) => attached.folders.push(at),
+                // The desktop may have been quicker.
+                Err(e) => match self.mounted_at(&b.path) {
+                    Some(at) => attached.folders.push(at),
+                    None => refused = refused.or(Some(e)),
+                },
+            }
+        }
+        match refused {
+            Some(e) if attached == Attached::default() => Err(e),
+            _ => Ok(attached),
+        }
+    }
+
+    fn mounted_at(&self, block: &str) -> Option<PathBuf> {
+        let blocks = self.snapshot().ok()?.blocks;
+        let block = blocks.into_iter().find(|b| b.path == block)?;
+        block.mount_points?.into_iter().next()
+    }
+
+    /// Unmount and lock everything on the image attached as `device`, and let go of it.
+    fn detach(&self, s: &Snapshot, device: &str) -> zbus::Result<()> {
+        let on = |b: &&UBlock| image_of(s, b).is_some_and(|image| image.path == device);
+        for b in s.blocks.iter().filter(on) {
+            if b.mount_points.as_ref().is_some_and(|m| !m.is_empty()) {
+                self.unmount(&b.path)?;
+            }
+        }
+        for b in s.blocks.iter().filter(on) {
+            if let Some(Some(_)) = b.cleartext {
+                self.lock(&b.path)?;
+            }
+        }
+        let gone =
+            self.conn
+                .call_method(Some(BUS), device, Some(LOOP), "Delete", &(Options::new(),));
+        match gone {
+            Ok(_) => Ok(()),
+            // Attached by another program, to go with its last mount.
+            Err(_)
+                if !(self.snapshot()?.blocks.iter())
+                    .any(|b| b.path == device && !b.backing_file.as_os_str().is_empty()) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -557,7 +758,7 @@ pub fn busy_processes_in(proc_root: &Path, mount_point: &Path) -> Vec<(u32, Stri
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::mounts::{parse_mountinfo, volumes_from_mounts};

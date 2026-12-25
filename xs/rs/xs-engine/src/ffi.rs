@@ -229,6 +229,38 @@ pub fn from_local([year, month, day, hour, minute, second]: [i32; 6]) -> Option<
     (same && time != -1).then_some(time)
 }
 
+/// A local date and time, with `struct tm`'s year (from 1900) and month (from 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fields {
+    pub year: i32,
+    pub month: i32,
+    pub day: i32,
+    pub hour: i32,
+    pub minute: i32,
+    pub second: i32,
+}
+
+/// Local time's fields at `seconds` since 1970 (all zero if it cannot be represented).
+pub fn broken_down(seconds: i64) -> Fields {
+    // SAFETY: zeroed is a valid tm.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call.
+    if unsafe { libc::localtime_r(&seconds, &mut tm) }.is_null() {
+        return Fields::default();
+    }
+    Fields { year: tm.tm_year, month: tm.tm_mon, day: tm.tm_mday, hour: tm.tm_hour, minute: tm.tm_min, second: tm.tm_sec }
+}
+
+/// Seconds since 1970 at a local date and time; fields past their range carry over.
+pub fn seconds_at(fields: &Fields) -> Option<i64> {
+    // SAFETY: zeroed is a valid tm, and mktime changes only it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday) = (fields.year, fields.month, fields.day);
+    (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (fields.hour, fields.minute, fields.second, -1);
+    let seconds = unsafe { libc::mktime(&mut tm) };
+    (seconds != -1).then_some(seconds)
+}
+
 /// `render`'s `%t`: local time as `%Y/%m/%d %H:%M:%S`, or `?` when it is not representable.
 pub fn local_time(seconds: i64) -> String {
     let mut tm = Tm {
@@ -346,7 +378,11 @@ impl Xxh3_128 {
         let hash = Self { state };
         // SAFETY: the state came from createState and is live.
         let status = unsafe {
-            if seed == 0 { XXH3_128bits_reset(hash.state) } else { XXH3_128bits_reset_withSeed(hash.state, seed) }
+            if seed == 0 {
+                XXH3_128bits_reset(hash.state)
+            } else {
+                XXH3_128bits_reset_withSeed(hash.state, seed)
+            }
         };
         if status != 0 {
             return Err(io::Error::other("cannot reset an XXH3-128 state"));
@@ -811,7 +847,10 @@ pub fn current_umask() -> u32 {
         // Linux says it without changing it, which matters in a library caller's process: its
         // other threads may be creating files (XS-LIB).
         if let Some(mask) = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
-            status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|value| u32::from_str_radix(value.trim(), 8).ok())
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Umask:"))
+                .and_then(|value| u32::from_str_radix(value.trim(), 8).ok())
         }) {
             return mask & 0o777;
         }
@@ -978,6 +1017,105 @@ pub fn chown_path(path: &Path, uid: Option<u32>, gid: Option<u32>, nofollow: boo
     }
 }
 
+/// Whether files here have a creation time that can be set.
+pub const HAS_CRTIMES: bool = cfg!(target_os = "macos");
+
+/// Whether files here have a Mac's flags (`chflags`).
+pub const HAS_FILE_FLAGS: bool = cfg!(target_os = "macos");
+
+/// The flags `--fileflags` keeps: a user's `nodump`, `uchg`, `uappnd`, `opaque` and `hidden`, and
+/// root's `arch`, `schg`, `sappnd` and `sunlnk`. The others tell how the system keeps a file here
+/// (compressed, not downloaded, protected), which is no property of a copy.
+pub const KEPT_FILE_FLAGS: u32 = 0x0017_800f;
+
+/// The flags of a file that `--fileflags` keeps; 0 where there are none.
+#[cfg(target_os = "macos")]
+pub fn file_flags(metadata: &std::fs::Metadata) -> u32 {
+    std::os::macos::fs::MetadataExt::st_flags(metadata) & KEPT_FILE_FLAGS
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn file_flags(_metadata: &std::fs::Metadata) -> u32 {
+    0
+}
+
+/// Give `path` itself these of the flags that are kept, and leave its others.
+#[cfg(target_os = "macos")]
+pub fn set_file_flags(path: &Path, flags: u32) -> io::Result<()> {
+    use std::os::macos::fs::MetadataExt;
+    let others = std::fs::symlink_metadata(path)?.st_flags() & !KEPT_FILE_FLAGS;
+    let name = c_path(path)?;
+    // SAFETY: a NUL-terminated path.
+    if unsafe { libc::lchflags(name.as_ptr(), others | flags & KEPT_FILE_FLAGS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Some file systems take flags they cannot keep, and say nothing.
+    if file_flags(&std::fs::symlink_metadata(path)?) != flags & KEPT_FILE_FLAGS {
+        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_file_flags(_path: &Path, _flags: u32) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+}
+
+/// When a file was made, to the second; 0 where that cannot be kept.
+#[cfg(target_os = "macos")]
+pub fn crtime(metadata: &std::fs::Metadata) -> i64 {
+    std::os::macos::fs::MetadataExt::st_birthtime(metadata)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn crtime(_metadata: &std::fs::Metadata) -> i64 {
+    0
+}
+
+/// Set when `path` itself was made.
+#[cfg(target_os = "macos")]
+pub fn set_crtime(path: &Path, seconds: i64) -> io::Result<()> {
+    let path = c_path(path)?;
+    // SAFETY: zeroed is a valid value, and every pointer lasts for the call.
+    let rc = unsafe {
+        let mut wanted: libc::attrlist = std::mem::zeroed();
+        wanted.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        wanted.commonattr = libc::ATTR_CMN_CRTIME;
+        let mut time = libc::timespec { tv_sec: seconds, tv_nsec: 0 };
+        libc::setattrlist(
+            path.as_ptr(),
+            (&mut wanted as *mut libc::attrlist).cast(),
+            (&mut time as *mut libc::timespec).cast(),
+            std::mem::size_of::<libc::timespec>(),
+            libc::FSOPT_NOFOLLOW,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_crtime(_path: &Path, _seconds: i64) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+}
+
+/// Whether a symlink has permissions of its own that can be changed.
+pub const LINK_MODES: bool = cfg!(target_os = "macos");
+
+/// Set a symlink's own permissions.
+pub fn set_link_mode(path: &Path, mode: u32) -> io::Result<()> {
+    let path = c_path(path)?;
+    // SAFETY: a NUL-terminated path.
+    if unsafe { libc::fchmodat(libc::AT_FDCWD, path.as_ptr(), mode as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1001,9 +1139,9 @@ mod tests {
         // Hex from ZSTD_compressCCtx on the parent's libzstd, level 3, for this input.
         let raw = b"xs zstd compressor test\n".repeat(20);
         let expected = [
-            0x28, 0xb5, 0x2f, 0xfd, 0x60, 0xe0, 0x00, 0xfd, 0x00, 0x00, 0xc0, 0x78, 0x73, 0x20, 0x7a, 0x73, 0x74, 0x64,
-            0x20, 0x63, 0x6f, 0x6d, 0x70, 0x72, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x20, 0x74, 0x65, 0x73, 0x74, 0x0a, 0x01,
-            0x00, 0x14, 0xaf, 0x3a, 0xc7,
+            0x28, 0xb5, 0x2f, 0xfd, 0x60, 0xe0, 0x00, 0xfd, 0x00, 0x00, 0xc0, 0x78, 0x73, 0x20, 0x7a, 0x73, 0x74, 0x64, 0x20,
+            0x63, 0x6f, 0x6d, 0x70, 0x72, 0x65, 0x73, 0x73, 0x6f, 0x72, 0x20, 0x74, 0x65, 0x73, 0x74, 0x0a, 0x01, 0x00, 0x14,
+            0xaf, 0x3a, 0xc7,
         ];
         assert_eq!(zstd_compress_exact(&raw, 3).unwrap(), expected);
         assert_eq!(zstd_decompress(&expected, raw.len()).unwrap(), raw);
@@ -1073,6 +1211,9 @@ pub struct BulkEntry {
     pub ctime: i64,
     pub ctime_nsec: i64,
     pub atime: i64,
+    pub crtime: i64,
+    /// Those that `--fileflags` keeps.
+    pub flags: u32,
     /// Files only: directories do not report a link count.
     pub nlink: Option<u64>,
     pub complete: bool,
@@ -1102,12 +1243,14 @@ mod bulk {
     const ATTR_CMN_NAME: u32 = 0x0000_0001;
     const ATTR_CMN_DEVID: u32 = 0x0000_0002;
     const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
+    const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
     const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
     const ATTR_CMN_CHGTIME: u32 = 0x0000_0800;
     const ATTR_CMN_ACCTIME: u32 = 0x0000_1000;
     const ATTR_CMN_OWNERID: u32 = 0x0000_8000;
     const ATTR_CMN_GRPID: u32 = 0x0001_0000;
     const ATTR_CMN_ACCESSMASK: u32 = 0x0002_0000;
+    const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
     const ATTR_CMN_FILEID: u32 = 0x0200_0000;
     const ATTR_CMN_ERROR: u32 = 0x2000_0000;
     const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
@@ -1139,11 +1282,24 @@ mod bulk {
         thread_local! {
             static BUFFER: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0u8; 128 * 1024]);
         }
-        let want = ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_DEVID | ATTR_CMN_FILEID;
+        let want = ATTR_CMN_OBJTYPE
+            | ATTR_CMN_MODTIME
+            | ATTR_CMN_OWNERID
+            | ATTR_CMN_GRPID
+            | ATTR_CMN_ACCESSMASK
+            | ATTR_CMN_FLAGS
+            | ATTR_CMN_DEVID
+            | ATTR_CMN_FILEID;
         let mut attrs = AttrList {
             bitmapcount: ATTR_BIT_MAP_COUNT,
             reserved: 0,
-            commonattr: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | want | ATTR_CMN_CHGTIME | ATTR_CMN_ACCTIME,
+            commonattr: ATTR_CMN_RETURNED_ATTRS
+                | ATTR_CMN_ERROR
+                | ATTR_CMN_NAME
+                | want
+                | ATTR_CMN_CRTIME
+                | ATTR_CMN_CHGTIME
+                | ATTR_CMN_ACCTIME,
             volattr: 0,
             dirattr: 0,
             fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_DATALENGTH,
@@ -1199,6 +1355,8 @@ mod bulk {
                         ctime: 0,
                         ctime_nsec: 0,
                         atime: 0,
+                        crtime: 0,
+                        flags: 0,
                         nlink: None,
                         complete: false,
                     };
@@ -1210,6 +1368,10 @@ mod bulk {
                     if common & ATTR_CMN_OBJTYPE != 0 {
                         kind = u32_at(&buffer, field);
                         field += 4;
+                    }
+                    if common & ATTR_CMN_CRTIME != 0 {
+                        entry.crtime = u64_at(&buffer, field) as i64;
+                        field += 16;
                     }
                     if common & ATTR_CMN_MODTIME != 0 {
                         entry.mtime = u64_at(&buffer, field) as i64;
@@ -1235,6 +1397,10 @@ mod bulk {
                     }
                     if common & ATTR_CMN_ACCESSMASK != 0 {
                         entry.mode = u32_at(&buffer, field) & 0o7777;
+                        field += 4;
+                    }
+                    if common & ATTR_CMN_FLAGS != 0 {
+                        entry.flags = u32_at(&buffer, field) & super::KEPT_FILE_FLAGS;
                         field += 4;
                     }
                     if common & ATTR_CMN_FILEID != 0 {

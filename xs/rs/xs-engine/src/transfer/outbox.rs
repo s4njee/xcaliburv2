@@ -57,13 +57,7 @@ fn write_observed(
         control.note_write(activity);
     }
     if let (Some(started), Some(link)) = (started, link) {
-        link.observe(
-            total as u64,
-            started.elapsed().as_nanos() as u64,
-            Transport::Queued,
-            link_now(),
-            control.rate_limit(),
-        );
+        link.observe(total as u64, started.elapsed().as_nanos() as u64, Transport::Queued, link_now(), control.rate_limit());
     }
     Ok(())
 }
@@ -176,6 +170,26 @@ mod queue_tests {
         });
     }
 
+    /// OPT-W3: what a stalled writer holds counts as waiting too, and nothing does once it is written.
+    #[test]
+    fn what_waits_for_a_slow_link_is_known() {
+        let (reader, writer) = crate::ffi::make_pipe().unwrap();
+        let out = FrameOut::new(writer, None, Arc::new(IoControl::default()));
+        let tx = out.tx();
+        assert_eq!(tx.waiting(), 0);
+        tx.send_bounded(frame_type::DATA, vec![0; 4 << 20]).unwrap();
+        assert!(tx.waiting() >= 4 << 20);
+        let drain = std::thread::spawn(move || io::copy(&mut { reader }, &mut io::sink()));
+        let start = Instant::now();
+        while tx.waiting() != 0 {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(tx);
+        out.finish().unwrap();
+        assert!(drain.join().unwrap().unwrap() >= 4 << 20);
+    }
+
     /// The writer wakes one waiting thread, which wakes the next: none may be left asleep, whatever
     /// the frames' sizes, or the copy hangs.
     #[test]
@@ -228,6 +242,11 @@ impl FrameTx {
         self.outbox.push(kind, payload, true, true)
     }
 
+    /// Bytes that the writer has still to write.
+    pub(super) fn waiting(&self) -> usize {
+        self.outbox.queue.lock().unwrap().bytes
+    }
+
     /// Stop the stream: queued frames are still written, and waiting or later sends fail.
     pub(super) fn close(&self) {
         self.outbox.close();
@@ -239,9 +258,7 @@ impl<W: Write + Send + 'static> FrameOut<W> {
         Self::with_budget(output, link, control, MAX_QUEUED)
     }
 
-    pub(super) fn with_budget(
-        output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>, max_queued: usize,
-    ) -> Self {
+    pub(super) fn with_budget(output: W, link: Option<Arc<CompressionLink>>, control: Arc<IoControl>, max_queued: usize) -> Self {
         let outbox = Arc::new(Outbox::new(max_queued));
         control.set_writer_active(true);
         let worker_control = control.clone();

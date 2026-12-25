@@ -214,6 +214,8 @@ dependencies = [
  "sha2 0.11.3",
  "sha3",
  "subtle",
+ "which",
+ "wsl",
  "x25519-dalek",
  "zeroize",
 ]
@@ -235,6 +237,7 @@ dependencies = [
  "rand 0.10.5",
  "secrecy",
  "sha2 0.11.3",
+ "tempfile",
 ]
 
 [[package]]
@@ -259,6 +262,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "alacritty_terminal"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bda177466b9524d59f1b12f0dd30b68696788e9992a7e959021c4a0ed96fcf59"
+dependencies = [
+ "base64 0.22.1",
+ "bitflags 2.13.2",
+ "home",
+ "libc",
+ "log",
+ "miow",
+ "parking_lot",
+ "piper",
+ "polling",
+ "regex-automata",
+ "rustix 1.1.6",
+ "rustix-openpty",
+ "serde",
+ "signal-hook 0.4.6",
+ "unicode-width",
+ "vte",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -762,6 +790,12 @@ dependencies = [
  "pharos",
  "rustc_version",
 ]
+
+[[package]]
+name = "asyncband"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f8bb6c71aaeab1228c642815ce997b9a9a6ae8fe37f774afcf22361acbd349e"
 
 [[package]]
 name = "atomic"
@@ -2260,6 +2294,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
+name = "crc-fast"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
+dependencies = [
+ "digest 0.10.7",
+ "spin 0.10.1",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2798,6 +2842,15 @@ dependencies = [
  "libc",
  "once_cell",
  "winapi",
+]
+
+[[package]]
+name = "dlv-list"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "442039f5147480ba31067cb00ada1adae6892028e40e45fc5de7b7df6dcc1b5f"
+dependencies = [
+ "const-random",
 ]
 
 [[package]]
@@ -3728,6 +3781,16 @@ name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+
+[[package]]
+name = "futures-timer"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
+dependencies = [
+ "gloo-timers",
+ "send_wrapper",
+]
 
 [[package]]
 name = "futures-util"
@@ -4798,6 +4861,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
+]
+
+[[package]]
+name = "home"
+version = "0.5.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6418,6 +6490,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "lzma-rust2"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6704,6 +6782,15 @@ dependencies = [
  "libc",
  "log",
  "wasi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "miow"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
+dependencies = [
  "windows-sys 0.61.2",
 ]
 
@@ -8191,6 +8278,126 @@ dependencies = [
 ]
 
 [[package]]
+name = "opendal"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da37fca7d557555663b55e43c539e28bb56bc89c28e8a7865ad0993ae9c97558"
+dependencies = [
+ "opendal-core",
+ "opendal-executor-tokio",
+ "opendal-http-transport-reqwest",
+ "opendal-layer-chaos",
+ "opendal-layer-retry",
+ "opendal-layer-timeout",
+ "opendal-service-s3",
+]
+
+[[package]]
+name = "opendal-core"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa77e03b5e3a4cfdf822f4faec0b64cc52ec4e1c8d3cac578509e79417a0ef"
+dependencies = [
+ "anyhow",
+ "asyncband",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "http",
+ "jiff 1.1.1",
+ "log",
+ "md-5 0.11.0",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "reqsign",
+ "reqsign-core",
+ "reqsign-crypto-rustcrypto",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "opendal-executor-tokio"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb17eff1c1bc0387e28a9a22b7378be80962d3e59122266226d4749419e4be1a"
+dependencies = [
+ "opendal-core",
+ "tokio",
+]
+
+[[package]]
+name = "opendal-http-transport-reqwest"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18a2586961edd78cb6bdb65c8ca0b5f66997168524b3fc7bd5a9b2f5e097f2ad"
+dependencies = [
+ "futures",
+ "http",
+ "opendal-core",
+ "reqwest",
+ "serde",
+]
+
+[[package]]
+name = "opendal-layer-chaos"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74e4bef699544022053717dd1aedde3ea89be175e673dd43f7393a068a782c8d"
+dependencies = [
+ "opendal-core",
+ "rand 0.10.5",
+]
+
+[[package]]
+name = "opendal-layer-retry"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b9852daa9fd88734e89dbaa2057af3816f1beea99c68f6baffadfcd7df1d2ea"
+dependencies = [
+ "backon",
+ "log",
+ "opendal-core",
+]
+
+[[package]]
+name = "opendal-layer-timeout"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c847e40c317e00552f25ed7e517d6e0fa31b7c53a102227b451614633105067"
+dependencies = [
+ "futures",
+ "opendal-core",
+ "tokio",
+]
+
+[[package]]
+name = "opendal-service-s3"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9983dcd4ab76749f22933137b903efc11f1e12c7f1bf1326e8143e7cc1ddcdb"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "crc-fast",
+ "http",
+ "log",
+ "md-5 0.11.0",
+ "opendal-core",
+ "quick-xml 0.42.0",
+ "reqsign-aws-v4",
+ "reqsign-command-execute-tokio",
+ "reqsign-core",
+ "reqsign-file-read-tokio",
+ "serde",
+ "url",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8238,6 +8445,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "ordered-multimap"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49203cdcae0030493bad186b28da2fa25645fa276a51b6fec8010d281e02ef79"
+dependencies = [
+ "dlv-list",
+ "hashbrown 0.14.5",
 ]
 
 [[package]]
@@ -9210,6 +9427,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -9238,6 +9456,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.4",
  "lru-slab",
@@ -9768,6 +9987,109 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "reqsign"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "973cb8c06065ae231a314dc288cc0db85eed2bc7ae65b51c85b7548a709a279e"
+dependencies = [
+ "reqsign-core",
+ "reqsign-crypto-rustcrypto",
+]
+
+[[package]]
+name = "reqsign-aws-core"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "088172cee5d82bf47ea5b484c80fdb0826a27d434034d43369680235f06b72b6"
+dependencies = [
+ "asyncband",
+ "bytes",
+ "form_urlencoded",
+ "futures",
+ "futures-timer",
+ "http",
+ "log",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "reqsign-core",
+ "rust-ini",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+]
+
+[[package]]
+name = "reqsign-aws-v4"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35fec0b4efcf7863132c3834e751b83efc1c3c8cf4e5e8ed3afeea28c2315241"
+dependencies = [
+ "bytes",
+ "http",
+ "log",
+ "quick-xml 0.42.0",
+ "reqsign-aws-core",
+ "reqsign-core",
+ "serde",
+]
+
+[[package]]
+name = "reqsign-command-execute-tokio"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a5f4f45c2c09e9196bd10e1c54c4da1ff5cc8b4475a172a6a980a2bcbf14a53"
+dependencies = [
+ "reqsign-core",
+ "tokio",
+]
+
+[[package]]
+name = "reqsign-core"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d935aaf17bab409aed00d26fc22db7cd6cd9573dc3beb4929a0aaf068176d4d"
+dependencies = [
+ "anyhow",
+ "asyncband",
+ "base64 0.23.1",
+ "bytes",
+ "hex",
+ "http",
+ "jiff 1.1.1",
+ "log",
+ "percent-encoding",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "reqsign-crypto-rustcrypto"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df76c72cddf65ed5f5f329a14f045c4a034efaee35618dc609a90aa518b3c196"
+dependencies = [
+ "aes-gcm 0.11.1",
+ "getrandom 0.4.4",
+ "hmac 0.13.0",
+ "md-5 0.11.0",
+ "p256",
+ "reqsign-core",
+ "rsa",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "reqsign-file-read-tokio"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b03a6c8744287e22a6e6ccec9d5a6279ecf19dc82b390b02567b2d8ce6b9243d"
+dependencies = [
+ "anyhow",
+ "reqsign-core",
+ "tokio",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9788,6 +10110,7 @@ dependencies = [
  "log",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
@@ -10093,6 +10416,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-ini"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "796e8d2b6696392a43bea58116b667fb4c29727dc5abd27d6acf338bb4f688c7"
+dependencies = [
+ "cfg-if",
+ "ordered-multimap",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10161,6 +10494,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
 dependencies = [
  "once_cell",
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "rustix-openpty"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1de16c7c59892b870a6336f185dc10943517f1327447096bbb7bb32cd85e2393"
+dependencies = [
+ "errno",
+ "libc",
  "rustix 1.1.6",
 ]
 
@@ -12769,7 +13113,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
 dependencies = [
  "arrayvec",
+ "bitflags 2.13.2",
+ "cursor-icon",
+ "log",
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -14324,12 +14672,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "wsl"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8dab7ac864710bdea6594becbea5b5050333cf34fefb0dc319567eb347950d4"
+
+[[package]]
 name = "wyz"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05f360fc0b24296329c78fda852a1e9ae82de9cf7b27dae4b7f62f118f77b9ed"
 dependencies = [
  "tap",
+]
+
+[[package]]
+name = "x-block"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -14354,10 +14715,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "nix 0.32.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "x-block",
  "x-config",
 ]
 
@@ -14536,11 +14899,22 @@ dependencies = [
 name = "xb-core"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
+ "cap-std",
  "fastcdc",
+ "gethostname",
+ "glob",
  "hex",
+ "ignore",
  "insta",
+ "jiff 0.2.46",
  "libc",
+ "nix 0.32.0",
+ "opendal",
+ "proptest",
+ "rayon",
+ "regex",
  "rusqlite",
  "rustix 1.1.6",
  "serde",
@@ -14550,6 +14924,8 @@ dependencies = [
  "xb-format",
  "xb-store",
  "xc-core",
+ "zeroize",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -14563,7 +14939,9 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "jiff 0.2.46",
+ "minisign",
  "proptest",
+ "qrcode",
  "serde",
  "serde_json",
  "tar",
@@ -14583,30 +14961,53 @@ dependencies = [
 [[package]]
 name = "xb-proto"
 version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "xb-store"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "cap-std",
+ "futures-util",
  "getrandom 0.3.4",
+ "http",
+ "jiff 0.2.46",
+ "md-5 0.10.6",
+ "opendal",
+ "russh-sftp",
  "rustix 1.1.6",
+ "serde_json",
  "tar",
  "tempfile",
+ "tokio",
+ "url",
  "xb-format",
  "xs-wire",
+ "zstd 0.13.6",
 ]
 
 [[package]]
 name = "xb-ui"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "blackbird",
  "gpui-pre",
+ "jiff 0.2.46",
  "mkit",
  "resvg",
  "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "x-time",
  "xb-proto",
 ]
 
@@ -14631,6 +15032,7 @@ dependencies = [
  "jsonschema",
  "keyring",
  "libc",
+ "memchr",
  "minisign",
  "oo7",
  "qrcode",
@@ -14643,6 +15045,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shlex 2.0.1",
+ "similar",
  "slh-dsa",
  "strsim",
  "tar",
@@ -14652,6 +15055,7 @@ dependencies = [
  "x-config",
  "x-docs",
  "x-term",
+ "x-time",
  "xattr",
  "xc-core",
  "xct",
@@ -14673,13 +15077,18 @@ dependencies = [
  "bzip2",
  "cap-std",
  "crc32fast",
+ "deflate64",
  "encoding_rs",
  "filetime",
  "flate2",
  "globset",
+ "ignore",
  "libc",
+ "lz4_flex",
  "lzma-sys",
+ "memchr",
  "pkg-config",
+ "proptest",
  "rayon",
  "ring",
  "rustix 1.1.6",
@@ -14693,8 +15102,10 @@ dependencies = [
  "x-config",
  "xattr",
  "xc-sevenz-rust2",
+ "xxhash-rust",
  "xz2",
  "zeroize",
+ "zip",
  "zstd 0.13.6",
 ]
 
@@ -14809,6 +15220,7 @@ dependencies = [
 name = "xdis-agent"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "nix 0.32.0",
  "rustix 1.1.6",
  "serde",
@@ -14822,6 +15234,7 @@ dependencies = [
  "xdis-pipeline",
  "xdis-sched",
  "xdis-wire",
+ "xs-engine",
  "xxhash-rust",
 ]
 
@@ -14854,6 +15267,7 @@ dependencies = [
  "xdis-store",
  "xdis-wire",
  "xq",
+ "xs-download",
  "xxhash-rust",
 ]
 
@@ -14879,7 +15293,9 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+ "x-config",
  "x-hosts",
  "x-term",
  "x-time",
@@ -14891,6 +15307,7 @@ dependencies = [
  "xdis-wire",
  "xq",
  "xs-engine",
+ "xx-ops",
 ]
 
 [[package]]
@@ -15146,11 +15563,19 @@ name = "xq"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crossterm",
  "getrandom 0.3.4",
+ "globset",
+ "ignore",
  "libc",
+ "notify",
+ "proptest",
+ "ratatui",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "signal-hook 0.4.6",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "x-config",
@@ -15159,6 +15584,7 @@ dependencies = [
  "x-term",
  "x-time",
  "xdis-ledger",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -15169,6 +15595,21 @@ dependencies = [
  "mimalloc",
  "tempfile",
  "xs-engine",
+ "xs-wire",
+]
+
+[[package]]
+name = "xs-access"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "libc",
+ "notify",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "xs-helper",
  "xs-wire",
 ]
 
@@ -15216,6 +15657,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "xxhash-rust",
 ]
 
@@ -15226,6 +15668,7 @@ dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
  "blake3",
+ "kamadak-exif",
  "libc",
  "percent-encoding",
  "rustls",
@@ -15253,9 +15696,12 @@ dependencies = [
  "aws-lc-rs",
  "iroh",
  "libc",
+ "mdns-sd",
  "noq",
+ "qrcode",
  "rustls",
  "tokio",
+ "xs-access",
  "xs-wire",
 ]
 
@@ -15453,6 +15899,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vt100",
+ "x-block",
  "x-config",
  "x-docs",
  "x-hosts",
@@ -15621,6 +16068,7 @@ name = "xview"
 version = "0.0.1"
 dependencies = [
  "gpui-pre-platform",
+ "image",
  "tempfile",
  "xview-core",
  "xview-ui",
@@ -15662,6 +16110,7 @@ version = "0.0.1"
 dependencies = [
  "cfb",
  "image",
+ "libloading",
  "pdfium-render",
  "rustix 1.1.6",
  "tempfile",
@@ -15708,6 +16157,7 @@ name = "xx-core"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "blackbird-tokens",
  "glob",
  "jiff 0.2.46",
@@ -15725,6 +16175,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
  "unicode-normalization",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -15741,17 +16192,21 @@ dependencies = [
  "tempfile",
  "url",
  "xx-core",
+ "xx-winapi",
 ]
 
 [[package]]
 name = "xx-du"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "glob",
  "image",
  "rustix 1.1.6",
+ "serde_json",
  "tempfile",
  "xx-core",
+ "xx-ops",
+ "xx-winapi",
  "zstd 0.13.6",
 ]
 
@@ -15785,6 +16240,8 @@ dependencies = [
 name = "xx-meta"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
+ "flate2",
  "image",
  "imagesize",
  "jiff 0.2.46",
@@ -15805,6 +16262,7 @@ version = "0.0.1"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
+ "blake3",
  "block2 0.6.2",
  "bzip2",
  "cbc 0.1.2",
@@ -15830,6 +16288,7 @@ dependencies = [
  "xs-download",
  "xx-archive",
  "xx-core",
+ "xx-winapi",
  "zip",
  "zstd 0.13.6",
 ]
@@ -15861,6 +16320,7 @@ dependencies = [
  "jiff 0.2.46",
  "rustix 1.1.6",
  "tempfile",
+ "xx-archive",
  "xx-core",
  "xx-du",
  "xx-sys",
@@ -15922,6 +16382,7 @@ dependencies = [
  "russh-sftp",
  "rustix 1.1.6",
  "security-framework",
+ "serde",
  "serde_json",
  "ssh2-config",
  "tempfile",
@@ -15937,7 +16398,18 @@ dependencies = [
  "xx-core",
  "xx-image",
  "xx-ops",
+ "xx-winapi",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "xx-term"
+version = "0.0.1"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "tempfile",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -15946,6 +16418,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "image",
+ "libc",
  "md-5 0.10.6",
  "png 0.18.1",
  "resvg",
@@ -15954,11 +16427,12 @@ dependencies = [
  "xx-core",
  "xx-desktop",
  "xx-sys",
+ "xx-winapi",
 ]
 
 [[package]]
 name = "xx-ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -15988,8 +16462,10 @@ dependencies = [
  "xx-preview",
  "xx-search",
  "xx-sys",
+ "xx-term",
  "xx-thumb",
  "xx-watch",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 
@@ -16001,18 +16477,40 @@ dependencies = [
  "tempfile",
  "tracing",
  "xx-core",
+ "xx-winapi",
+]
+
+[[package]]
+name = "xx-winapi"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "xxbackup"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "regex",
+ "rpassword",
+ "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "x-docs",
  "xb-core",
+ "xb-format",
  "xb-fuse",
+ "xb-proto",
+ "xc-core",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -16028,7 +16526,20 @@ dependencies = [
 name = "xxbackupd"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "x-docs",
+ "x-time",
  "xb-core",
+ "xb-format",
  "xb-proto",
 ]
 
@@ -16040,19 +16551,24 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "xxplorer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-pre",
  "gpui-pre-platform",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "url",
+ "windows-sys 0.61.2",
  "xx-core",
  "xx-du",
+ "xx-ops",
  "xx-sys",
  "xx-thumb",
  "xx-ui",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 

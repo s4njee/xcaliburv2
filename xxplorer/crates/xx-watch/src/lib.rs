@@ -13,7 +13,24 @@ use std::sync::mpsc;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+#[cfg(not(windows))]
+use notify::Watcher;
+use notify::{EventKind, RecursiveMode};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{Native, native};
+
+#[cfg(not(windows))]
+type Native = notify::RecommendedWatcher;
+
+#[cfg(not(windows))]
+fn native(events: mpsc::Sender<notify::Result<notify::Event>>) -> notify::Result<Native> {
+    notify::recommended_watcher(move |event| {
+        let _ = events.send(event);
+    })
+}
 
 pub const COALESCE: Duration = Duration::from_millis(50);
 
@@ -47,9 +64,7 @@ impl DirWatcher {
     /// `deliver` is called from a background thread with each coalesced, de-duplicated batch.
     pub fn new(deliver: impl Fn(Vec<Change>) + Send + 'static) -> notify::Result<Self> {
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-        let watcher = notify::recommended_watcher(move |ev| {
-            let _ = tx.send(ev);
-        })?;
+        let watcher = native(tx)?;
         #[cfg(target_os = "macos")]
         let aliases = WatchedPaths::default();
         #[cfg(target_os = "macos")]
@@ -119,7 +134,7 @@ impl Placed {
 
 /// Apply the newest wanted set; requests that queued meanwhile collapse into the last.
 fn apply_loop(
-    mut watcher: RecommendedWatcher,
+    mut watcher: Native,
     requests: mpsc::Receiver<Request>,
     #[cfg(target_os = "macos")] aliases: WatchedPaths,
 ) {
@@ -201,7 +216,7 @@ fn restore_paths(batch: Vec<Change>, aliases: &WatchedPaths) -> Vec<Change> {
 /// Watches files or directory trees and reports backend errors to the caller.
 /// Registration is synchronous, so a successful return means every watch is ready.
 pub struct PathWatcher {
-    watcher: RecommendedWatcher,
+    watcher: Native,
 }
 
 impl PathWatcher {
@@ -210,9 +225,7 @@ impl PathWatcher {
         deliver: impl Fn(notify::Result<Vec<Change>>) + Send + 'static,
     ) -> notify::Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let mut watcher = notify::recommended_watcher(move |event| {
-            let _ = tx.send(event);
-        })?;
+        let mut watcher = native(tx)?;
         for (path, recursive) in paths {
             let mode = if recursive {
                 RecursiveMode::Recursive
@@ -261,7 +274,7 @@ fn coalesce_loop(
                     for p in &ev.paths {
                         #[cfg(target_os = "linux")]
                         let dir = p.parent().unwrap_or(p).to_path_buf();
-                        #[cfg(target_os = "macos")]
+                        #[cfg(not(target_os = "linux"))]
                         let dir = p.clone();
                         pending.insert(Change::Rescan(dir));
                     }
@@ -308,9 +321,10 @@ mod tests {
                 // FSEvents may combine the create, rename and delete of one inode.
                 break;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             if all.contains(&Change::Path(a.clone())) && all.contains(&Change::Path(b.clone())) {
                 // Everything happened within one coalescing window: one batch, deduplicated.
+                #[cfg(target_os = "linux")]
                 assert_eq!(got.lock().unwrap().len(), 1);
                 break;
             }

@@ -2,12 +2,14 @@
 #![cfg(target_os = "macos")]
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
 struct Stick {
     root: tempfile::TempDir,
+    detach: Child,
 }
 
 impl Stick {
@@ -20,9 +22,19 @@ impl Stick {
             fs::write(&path, name).unwrap();
             fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(time)).unwrap();
         }
-        let stick = Stick { root };
-        stick.hdiutil(&["create", "-quiet", "-size", "40m", "-fs", kind, "-volname", "XSTEST", "disk.dmg"]);
-        stick.hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", "disk", "disk.dmg"]);
+        // It waits for its input to end, so the disk is detached also when this test is killed.
+        let detach = Command::new("/bin/sh")
+            .args(["-c", "cat; exec hdiutil detach -quiet -force \"$0\""])
+            .arg(root.path().join("disk"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stick = Stick { root, detach };
+        stick.hdiutil(&["create", "-size", "40m", "-fs", kind, "-volname", "XSTEST", "disk.dmg"]);
+        stick.hdiutil(&["attach", "-nobrowse", "-mountpoint", "disk", "disk.dmg"]);
         stick
     }
 
@@ -30,9 +42,20 @@ impl Stick {
         self.root.path().join(name)
     }
 
+    /// On a busy machine it fails now and then, before xs has run at all.
     fn hdiutil(&self, args: &[&str]) {
-        let output = Command::new("hdiutil").current_dir(self.root.path()).args(args).output().unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
+        for wait in [2, 5, 10, 0] {
+            let output = Command::new("hdiutil").current_dir(self.root.path()).args(args).output().unwrap();
+            if output.status.success() {
+                return;
+            }
+            eprintln!("hdiutil {args:?}: {}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+            assert!(wait != 0, "hdiutil {args:?} failed every time");
+            if args[0] == "create" {
+                let _ = fs::remove_file(self.at("disk.dmg"));
+            }
+            std::thread::sleep(Duration::from_secs(wait));
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -56,7 +79,8 @@ impl Stick {
 
 impl Drop for Stick {
     fn drop(&mut self) {
-        let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(self.at("disk")).output();
+        // `wait` closes its input first.
+        let _ = self.detach.wait();
     }
 }
 

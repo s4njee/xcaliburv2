@@ -4,11 +4,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::RenderImage;
 use xx_du::treemap::{Layout, LayoutOptions, MapPalette, Rect, Style, dim, layout, render};
@@ -34,6 +33,56 @@ pub enum ListTab {
     Clean,
 }
 
+/// What the folder list is sorted by (ncdu's `s`, `n`, `C` and `M`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortBy {
+    #[default]
+    Size,
+    Name,
+    Items,
+    /// By the newest thing inside, for a folder.
+    Modified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListSort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+impl Default for ListSort {
+    fn default() -> Self {
+        Self {
+            by: SortBy::Size,
+            descending: true,
+        }
+    }
+}
+
+impl ListSort {
+    /// After asking for `by`: the other way round if it was that already, else names from A
+    /// and the rest from the largest or newest.
+    pub fn clicked(self, by: SortBy) -> Self {
+        Self {
+            by,
+            descending: if self.by == by {
+                !self.descending
+            } else {
+                by != SortBy::Name
+            },
+        }
+    }
+}
+
+/// An arrow key on the map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// What the view wants built: the zoom root, the map's size, the size mode, colours, the
 /// list's expanded folders and tab, and the legend's state. Shared with the scan thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +106,10 @@ pub struct Request {
     /// A legend row clicked: other classes stay dimmed until it's clicked again.
     pub filter: Option<Class>,
     pub list: ListTab,
+    /// The Folders list's order.
+    pub sort: ListSort,
+    /// Leave hidden items out of the Folders list (ncdu's `e`).
+    pub no_hidden: bool,
     /// The legend row whose top extensions are listed.
     pub legend_open: Option<Class>,
 }
@@ -77,6 +130,8 @@ impl Request {
             highlight: None,
             filter: None,
             list: ListTab::Folders,
+            sort: ListSort::default(),
+            no_hidden: false,
             legend_open: None,
         }
     }
@@ -116,6 +171,8 @@ pub struct Row {
     pub name: OsString,
     pub size: u64,
     pub items: u64,
+    /// The newest time inside, when the list is sorted by it.
+    pub modified: Option<SystemTime>,
     pub is_dir: bool,
     pub expanded: bool,
     pub class: Class,
@@ -187,6 +244,55 @@ impl Snapshot {
         }
         (!self.tiles.is_empty()).then_some(cur)
     }
+
+    /// The tile an arrow key goes to from tile `from`: the nearest one that way at the same
+    /// depth, or less deep where nothing is drawn inside it. The largest one to start with.
+    pub fn tile_towards(&self, from: Option<usize>, to: Direction) -> Option<usize> {
+        let Some((from, tile)) = from
+            .filter(|&i| i > 0)
+            .and_then(|i| Some((i, self.tiles.get(i)?)))
+        else {
+            // The first one after the zoom root's own.
+            return (self.tiles.len() > 1).then_some(1);
+        };
+        let mut holds = vec![false; self.tiles.len()];
+        for t in &self.tiles {
+            if let Some(parent) = holds.get_mut(t.parent as usize) {
+                *parent = true;
+            }
+        }
+        // As if every arrow were Right: `along` is where a tile begins and ends that way, and
+        // `across` the same for the other axis.
+        let along = |r: &Rect| match to {
+            Direction::Right => (r.x, r.x + r.w),
+            Direction::Left => (-(r.x + r.w), -r.x),
+            Direction::Down => (r.y, r.y + r.h),
+            Direction::Up => (-(r.y + r.h), -r.y),
+        };
+        let across = |r: &Rect| match to {
+            Direction::Right | Direction::Left => (r.y, r.y + r.h),
+            Direction::Down | Direction::Up => (r.x, r.x + r.w),
+        };
+        let end = along(&tile.rect).1;
+        let (low, high) = across(&tile.rect);
+        let middle = (low + high) / 2.;
+        let distance = |t: &TileView| {
+            let (low, high) = across(&t.rect);
+            let aside = (low - middle).max(middle - high).max(0.);
+            along(&t.rect).0 - end + 2. * aside
+        };
+        self.tiles
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|&(i, t)| {
+                i != from
+                    && (t.depth == tile.depth || t.depth < tile.depth && !holds[i])
+                    && along(&t.rect).0 >= end - 0.5
+            })
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .map(|(i, _)| i)
+    }
 }
 
 /// Build what `req` asks for from `tree`.
@@ -230,7 +336,7 @@ pub fn build(tree: &Tree, req: &Request) -> Snapshot {
                         .and_then(|p| index.get(&p).copied())
                         .unwrap_or(0)
                 },
-                name: OsString::from(std::ffi::OsStr::from_bytes(tree.name(t.node))),
+                name: tree.name_os(t.node),
                 size: tree.size(t.node, req.mode),
                 items: tree.items(t.node),
                 header: t.header,
@@ -284,10 +390,11 @@ pub fn build(tree: &Tree, req: &Request) -> Snapshot {
                         .and_then(|p| p.strip_prefix(&zoom_path).ok())
                         .map(|p| p.display().to_string())
                         .filter(|p| !p.is_empty()),
-                    name: OsString::from(std::ffi::OsStr::from_bytes(tree.name(f))),
+                    name: tree.name_os(f),
                     path,
                     size,
                     items: 0,
+                    modified: None,
                     is_dir: false,
                     expanded: false,
                     class: tree.class(f),
@@ -371,30 +478,23 @@ fn legend(tree: &Tree, zoom: NodeId, req: &Request) -> Vec<LegendRow> {
     if let Some(open) = req.legend_open
         && let Some(row) = rows.iter_mut().find(|r| r.class == open)
     {
-        let mut by_ext: HashMap<Vec<u8>, (u64, u64)> = HashMap::new();
+        let mut by_ext: HashMap<String, (u64, u64)> = HashMap::new();
         let mut stack = vec![zoom];
         while let Some(n) = stack.pop() {
             for c in tree.children(n) {
                 if tree.is_dir(c) {
                     stack.push(c);
                 } else if tree.class(c) == open {
-                    let name = tree.name(c);
-                    let ext = name
-                        .iter()
-                        .rposition(|&b| b == b'.')
-                        .filter(|&i| i > 0)
-                        .map(|i| name[i + 1..].to_ascii_lowercase())
-                        .unwrap_or_default();
+                    let name = tree.name_os(c);
+                    let ext = Path::new(&name).extension().unwrap_or_default();
+                    let ext = ext.to_string_lossy().to_ascii_lowercase();
                     let e = by_ext.entry(ext).or_default();
                     e.0 += tree.size(c, req.mode);
                     e.1 += 1;
                 }
             }
         }
-        let mut exts: Vec<_> = by_ext
-            .into_iter()
-            .map(|(e, (s, n))| (String::from_utf8_lossy(&e).into_owned(), s, n))
-            .collect();
+        let mut exts: Vec<_> = by_ext.into_iter().map(|(e, (s, n))| (e, s, n)).collect();
         exts.sort_by_key(|a| std::cmp::Reverse(a.1));
         exts.truncate(6);
         row.extensions = exts;
@@ -411,12 +511,33 @@ fn add_rows(
     rows: &mut Vec<Row>,
 ) {
     let parent_size = tree.size(node, req.mode).max(1) as f32;
-    for c in tree
+    // Largest first, so that equal ones stay in that order.
+    let mut children: Vec<(NodeId, Option<SystemTime>)> = tree
         .sorted_children(node, req.mode)
         .into_iter()
-        .take(MAX_ROWS)
-    {
-        let name = OsString::from(std::ffi::OsStr::from_bytes(tree.name(c)));
+        .filter(|&c| !req.no_hidden || !tree.name(c).starts_with(b"."))
+        .map(|c| {
+            let modified = (req.sort.by == SortBy::Modified).then(|| tree.newest(c));
+            (c, modified.flatten())
+        })
+        .collect();
+    match req.sort.by {
+        SortBy::Size => {}
+        SortBy::Name => children.sort_by_cached_key(|&(c, _)| {
+            let name = String::from_utf8_lossy(tree.name(c)).to_lowercase();
+            (
+                std::cmp::Reverse(name),
+                std::cmp::Reverse(tree.name(c).to_vec()),
+            )
+        }),
+        SortBy::Items => children.sort_by_key(|&(c, _)| std::cmp::Reverse(tree.items(c))),
+        SortBy::Modified => children.sort_by_key(|&(_, time)| std::cmp::Reverse(time)),
+    }
+    if !req.sort.descending {
+        children.reverse();
+    }
+    for (c, modified) in children.into_iter().take(MAX_ROWS) {
+        let name = tree.name_os(c);
         let child = path.join(&name);
         let is_dir = tree.is_dir(c);
         let expanded = is_dir && req.expanded.contains(&child);
@@ -427,6 +548,7 @@ fn add_rows(
             name,
             size,
             items: tree.items(c),
+            modified,
             is_dir,
             expanded,
             class: tree.class(c),
@@ -498,6 +620,7 @@ fn clean_rows(
             name,
             size: item.size,
             items: item.items,
+            modified: None,
             is_dir: true,
             expanded: false,
             class: Class::Build,
@@ -691,6 +814,101 @@ mod tests {
     /// Clean up lists each project's build output by its path under the zoom root, one row
     /// for a project's scattered `__pycache__` folders, and acts on the row's folders.
     #[test]
+    fn the_folder_list_sorts_as_asked() {
+        let d = tempfile::tempdir().unwrap();
+        write(&d.path().join("b.bin"), 90_000);
+        write(&d.path().join("A/1"), 100);
+        write(&d.path().join("A/2"), 100);
+        write(&d.path().join(".hidden"), 40_000);
+        let root = d.path().canonicalize().unwrap();
+        let tree = xx_du::scan_path(
+            &root,
+            &ScanOptions::default(),
+            &Arc::new(AtomicBool::new(false)),
+            |_, _| {},
+        );
+        let mut req = Request {
+            size: (400.0, 300.0),
+            mode: SizeMode::Apparent,
+            ..Request::new(root, MapPalette::new(true, [0, 0, 0]), true)
+        };
+        let names = |req: &Request| -> Vec<String> {
+            (build(&tree, req).rows.iter())
+                .map(|r| r.name.to_string_lossy().into_owned())
+                .collect()
+        };
+        // A folder's own size counts too, and differs between disks: only these two matter.
+        let by_size = names(&req);
+        let at = |list: &[String], name: &str| list.iter().position(|n| n == name).unwrap();
+        assert!(at(&by_size, "b.bin") < at(&by_size, ".hidden"));
+        req.sort = req.sort.clicked(SortBy::Size);
+        let smallest_first = names(&req);
+        assert!(at(&smallest_first, "b.bin") > at(&smallest_first, ".hidden"));
+        req.sort = req.sort.clicked(SortBy::Name);
+        assert_eq!(names(&req), [".hidden", "A", "b.bin"]);
+        req.no_hidden = true;
+        assert_eq!(names(&req), ["A", "b.bin"]);
+        req.sort = req.sort.clicked(SortBy::Name);
+        assert_eq!(names(&req), ["b.bin", "A"]);
+        req.sort = req.sort.clicked(SortBy::Items);
+        assert_eq!(names(&req)[0], "A");
+        req.sort = req.sort.clicked(SortBy::Modified);
+        assert!(build(&tree, &req).rows.iter().all(|r| r.modified.is_some()));
+    }
+
+    #[test]
+    fn arrows_go_to_the_tile_beside() {
+        // A folder with two files on the left; on the right a file over another.
+        let tile = |x, y, w, h, depth, parent, name: &str| TileView {
+            rect: Rect::new(x, y, w, h),
+            depth,
+            is_dir: name.starts_with("dir"),
+            class: Class::Other,
+            parent,
+            name: name.into(),
+            size: 1,
+            items: 0,
+            header: false,
+        };
+        let tiles = vec![
+            tile(0., 0., 100., 100., 0, u32::MAX, "dir"),
+            tile(0., 0., 60., 100., 1, 0, "dir-left"),
+            tile(0., 0., 60., 50., 2, 1, "upper"),
+            tile(0., 50., 60., 50., 2, 1, "lower"),
+            tile(60., 0., 40., 30., 1, 0, "top"),
+            tile(60., 30., 40., 70., 1, 0, "bottom"),
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let tree = xx_du::scan_path(
+            &root,
+            &ScanOptions::default(),
+            &Arc::new(AtomicBool::new(false)),
+            |_, _| {},
+        );
+        let request = Request::new(root, MapPalette::new(true, [0, 0, 0]), true);
+        let snap = Snapshot {
+            tiles,
+            ..build(&tree, &request)
+        };
+        let go = |from: Option<usize>, to| snap.tile_towards(from, to);
+        use Direction::*;
+        assert_eq!(go(None, Left), Some(1), "somewhere to start");
+        assert_eq!(
+            go(Some(1), Right),
+            Some(5),
+            "the one across from its middle"
+        );
+        assert_eq!(go(Some(5), Up), Some(4));
+        assert_eq!(go(Some(5), Left), Some(1));
+        assert_eq!(go(Some(4), Right), None);
+        // Inside the folder, and out of it to a file beside it.
+        assert_eq!(go(Some(2), Down), Some(3));
+        assert_eq!(go(Some(2), Right), Some(4));
+        assert_eq!(go(Some(3), Right), Some(5));
+    }
+
+    #[test]
     fn clean_up_rows() {
         let d = tempfile::tempdir().unwrap();
         write(&d.path().join("code/app/Cargo.toml"), 10);
@@ -714,7 +932,10 @@ mod tests {
         };
         let snap = build(&tree, &req);
         let names: Vec<_> = snap.rows.iter().map(|r| r.name.clone()).collect();
-        assert_eq!(names, ["code/app", "code/py"]);
+        assert_eq!(
+            names,
+            ["app", "py"].map(|name| Path::new("code").join(name).into_os_string())
+        );
         let rust = &snap.rows[0];
         assert_eq!(rust.path, root.join("code/app/target"));
         let detail = rust.detail.as_deref().unwrap();

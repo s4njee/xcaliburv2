@@ -8,14 +8,20 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::entry::Entry;
 use crate::group::GroupBy;
 use crate::sort::natural_cmp;
+#[cfg(windows)]
+#[path = "view_windows.rs"]
+mod windows;
 
 /// Which icons stand for an item's kind (plan §6.2): the design's line glyphs, one of the four
 /// bundled raster sets (`crates/xx-ui/assets/kind-icons`), or the desktop's icon theme.
@@ -294,8 +300,14 @@ impl SortSpec {
             }
             SortKey::Column(Column::Created) => a.created.cmp(&b.created),
             SortKey::Column(Column::Accessed) => a.accessed.cmp(&b.accessed),
+            SortKey::Column(Column::Permissions) if cfg!(windows) => {
+                a.permissions().cmp(&b.permissions())
+            }
             SortKey::Column(Column::Permissions) => a.mode.cmp(&b.mode),
-            SortKey::Column(Column::Owner) => a.owner.cmp(&b.owner),
+            SortKey::Column(Column::Owner) => {
+                let named = |e: &Entry| e.owner_name.as_deref().unwrap_or_default().to_lowercase();
+                (a.owner.cmp(&b.owner)).then_with(|| named(a).cmp(&named(b)))
+            }
             SortKey::Column(Column::Group) => a.group.cmp(&b.group),
             SortKey::Column(Column::Path) => a.path.cmp(&b.path),
             SortKey::Column(Column::OriginalLocation) => {
@@ -495,7 +507,12 @@ impl Column {
 
     /// Columns this system has values for.
     pub fn is_available(self) -> bool {
-        self != Column::CloudStatus || cfg!(target_os = "macos")
+        match self {
+            Column::CloudStatus => cfg!(target_os = "macos"),
+            // Windows keeps a group with each item, but nothing uses it.
+            Column::Group => !cfg!(windows),
+            _ => true,
+        }
     }
 
     /// The columns the header menu offers at its top level, in its order; the media ones are
@@ -518,6 +535,7 @@ impl Column {
             Column::Modified => "Date modified",
             Column::Size => "Size",
             Column::Kind => "Kind",
+            Column::Permissions if cfg!(windows) => "Attributes",
             Column::Permissions => "Permissions",
             Column::Extension => "Extension",
             Column::Created => "Date created",
@@ -551,6 +569,8 @@ impl Column {
             Column::Permissions => 110,
             Column::Extension => 80,
             Column::Created | Column::Accessed => 190,
+            // "COMPUTER\\ann"
+            Column::Owner if cfg!(windows) => 180,
             Column::Owner | Column::Group => 90,
             Column::Path => 200,
             Column::OriginalLocation => 260,
@@ -795,6 +815,8 @@ pub struct ViewSettings {
     pub sort: SortSpec,
     /// The list and icon views show groups with headings (MAC-A14).
     pub group: Option<GroupBy>,
+    /// Pictures of what is in the files, in place of their icons (S28).
+    pub thumbnails: bool,
     pub icon_zoom: u8,
     pub list_zoom: u8,
     /// The thumbnails of the gallery's strip, among [`ICON_SIZES`].
@@ -810,6 +832,7 @@ impl Default for ViewSettings {
             mode: ViewMode::List,
             sort: SortSpec::default(),
             group: None,
+            thumbnails: true,
             icon_zoom: DEFAULT_ICON_ZOOM,
             list_zoom: 0,
             strip_zoom: DEFAULT_STRIP_ZOOM,
@@ -918,7 +941,7 @@ impl ViewSettings {
     }
 
     pub fn set_column_width(&mut self, column: Column, width: u16) {
-        let width = width.clamp(56, 640);
+        let width = width.clamp(*COLUMN_WIDTHS.start(), *COLUMN_WIDTHS.end());
         if width == column.default_width() {
             self.column_widths.remove(&column);
         } else {
@@ -952,8 +975,13 @@ impl ViewSettings {
             .map(|(c, w)| format!("{}:{w}", c.token()))
             .collect::<Vec<_>>();
         let group = (self.group).map_or_else(String::new, |by| format!(" group={}", by.token()));
+        let thumbnails = if self.thumbnails {
+            ""
+        } else {
+            " no-thumbnails"
+        };
         format!(
-            "{mode} {key} {} {} z{} l{} g{} cols={} widths={} panes={},{}{group}",
+            "{mode} {key} {} {} z{} l{} g{} cols={} widths={} panes={},{}{group}{thumbnails}",
             if self.sort.descending { "desc" } else { "asc" },
             if self.sort.folders_first {
                 "folders-first"
@@ -984,6 +1012,7 @@ impl ViewSettings {
                 "desc" => v.sort.descending = true,
                 "folders-first" => v.sort.folders_first = true,
                 "mixed" => v.sort.folders_first = false,
+                "no-thumbnails" => v.thumbnails = false,
                 t => {
                     if let Some(by) = t.strip_prefix("group=") {
                         v.group = GroupBy::from_token(by);
@@ -1023,6 +1052,9 @@ impl ViewSettings {
     }
 }
 
+/// How narrow and how wide a List view column can be, in design units.
+pub const COLUMN_WIDTHS: std::ops::RangeInclusive<u16> = 56..=640;
+
 /// Per-folder view properties plus the default for folders never customised.
 #[derive(Debug, Default)]
 pub struct ViewStore {
@@ -1038,13 +1070,25 @@ pub struct ViewStore {
     /// folder with no view of its own takes the nearest one above it.
     below: HashMap<PathBuf, ViewSettings>,
     file: Option<PathBuf>,
+    /// The last change meant for folders already open: its number, and the folder it reaches
+    /// down from, if not everywhere.
+    pushed: (u64, Option<PathBuf>),
 }
 
 /// How the lines of `below` are marked in the file: real paths start with `/`.
+#[cfg(unix)]
 const BELOW: &[u8] = b"@below";
 
 impl ViewStore {
+    /// The file's name in the state folder.
+    pub const FILE: &str = if cfg!(windows) {
+        "views.windows-v1"
+    } else {
+        "views"
+    };
+
     /// `$XDG_STATE_HOME/xxplorer/views` (callers pass the state dir; xx-core has no XDG code).
+    #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {
         let mut store = std::fs::read(&file)
             .map(|b| Self::parse(&b))
@@ -1053,6 +1097,7 @@ impl ViewStore {
         store
     }
 
+    #[cfg(unix)]
     pub fn parse(bytes: &[u8]) -> Self {
         let mut store = ViewStore::default();
         for line in bytes.split(|&b| b == b'\n') {
@@ -1088,6 +1133,7 @@ impl ViewStore {
         store
     }
 
+    #[cfg(unix)]
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(self.default.encode().as_bytes());
@@ -1135,6 +1181,8 @@ impl ViewStore {
     /// with the last-used view's sorting and widths, else the last-used view.
     pub fn for_new_folder(&self) -> ViewSettings {
         let mut view = self.default.clone();
+        // Turned off for a folder, not for the next ones.
+        view.thumbnails = true;
         if let Some(chosen) = &self.new_folders {
             view.mode = chosen.mode;
             view.icon_zoom = chosen.icon_zoom.min(ICON_SIZES.len() as u8 - 1);
@@ -1175,6 +1223,32 @@ impl ViewStore {
         self.global.is_some()
     }
 
+    fn push(&mut self, below: Option<&Path>) {
+        self.pushed = (self.pushed.0 + 1, below.map(Path::to_path_buf));
+    }
+
+    /// The number of the last change meant for folders already open.
+    pub fn pushes(&self) -> u64 {
+        self.pushed.0
+    }
+
+    /// Whether a view that shows `dir`, and has followed up to push `seen`, takes the saved view
+    /// again. Two panes each keep their own sorting and view, so what one of them saves is for
+    /// the next time a folder opens. Only the view for all folders is shared, and what was asked
+    /// for several folders at once reaches those that are open.
+    pub fn reaches(&self, dir: &Path, seen: u64) -> bool {
+        let (number, below) = &self.pushed;
+        self.is_global() || *number != seen && below.as_ref().is_none_or(|top| dir.starts_with(top))
+    }
+
+    /// The view chosen in Settings for folders with none of their own (S16).
+    pub fn set_new_folders(&mut self, chosen: Option<NewFolderView>) {
+        if self.new_folders != chosen {
+            self.new_folders = chosen;
+            self.push(None);
+        }
+    }
+
     /// S15: give `dir` and every folder below it `settings`, as Dolphin's "Apply to all
     /// sub-folders": those with a view of their own get it, and the rest take it from `dir`
     /// (not the view for new folders). How many folders below with their own view changed.
@@ -1194,6 +1268,7 @@ impl ViewStore {
         self.below.retain(|path, _| !path.starts_with(dir));
         self.below.insert(dir.to_path_buf(), settings.clone());
         self.set(dir, settings.clone());
+        self.push(Some(dir));
         below
     }
 
@@ -1206,6 +1281,7 @@ impl ViewStore {
     /// the view for new folders (or the global one) again. What was forgotten, for
     /// [`Self::restore_folders`].
     pub fn forget_folders(&mut self) -> Forgotten {
+        self.push(None);
         Forgotten {
             folders: std::mem::take(&mut self.folders),
             below: std::mem::take(&mut self.below),
@@ -1214,6 +1290,7 @@ impl ViewStore {
 
     /// Undo [`Self::forget_folders`]; a folder given a view since keeps the newer one.
     pub fn restore_folders(&mut self, forgotten: Forgotten) {
+        self.push(None);
         for (path, settings) in forgotten.folders {
             self.folders.entry(path).or_insert(settings);
         }
@@ -1230,6 +1307,7 @@ impl ViewStore {
     }
 
     pub fn toggle_global(&mut self, current: ViewSettings) {
+        self.push(None);
         self.global = if self.global.is_some() {
             None
         } else {
@@ -1238,6 +1316,7 @@ impl ViewStore {
     }
 
     /// Write atomically (temp file + rename) so a crash never leaves a torn file.
+    #[cfg(unix)]
     pub fn save(&self) -> io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -1280,7 +1359,7 @@ pub(crate) fn unescape(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -1580,6 +1659,25 @@ mod tests {
             v.columns,
             [Column::Permissions, Column::Modified, Column::Size]
         );
+    }
+
+    #[test]
+    fn thumbnails_are_turned_off_for_one_folder() {
+        let card = Path::new("/media/card");
+        let mut s = ViewStore::default();
+        let off = ViewSettings {
+            thumbnails: false,
+            ..ViewSettings::default()
+        };
+        s.set(card, off.clone());
+        let mut s = ViewStore::parse(&s.serialize());
+        assert!(!s.get(card).thumbnails);
+        assert!(s.get(Path::new("/elsewhere")).thumbnails);
+        // Unless it's asked for everywhere, or below.
+        s.apply_below(card, &off);
+        assert!(!s.get(&card.join("DCIM")).thumbnails);
+        s.toggle_global(off);
+        assert!(!s.get(Path::new("/elsewhere")).thumbnails);
     }
 
     #[test]

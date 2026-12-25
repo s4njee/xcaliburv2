@@ -3,7 +3,6 @@
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -14,6 +13,7 @@ use xx_ops::JobControl;
 
 use crate::{
     ColourProfile, Format, GainMapMode, ImageJob, Tools, image_colour,
+    platform::symlink,
     process::{Deadline, supervise},
 };
 

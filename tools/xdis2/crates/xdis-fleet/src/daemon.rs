@@ -15,7 +15,9 @@ use x_term::exit;
 use xdis_core::{Config, FailureClass, JobState, Schedule, Spec, TaskKind, TaskState};
 use xdis_pipeline::{Layout, files};
 use xdis_sched::{self as sched, Action, JobStatus, SourceState};
-use xdis_store::{Artifact, CapabilityFailures, JobRow, SourceRow, Store, TaskRow, now_ms};
+use xdis_store::{
+    Artifact, CapabilityFailures, JobRow, SourceRow, Store, TaskRow, Usage, Used, now_ms,
+};
 use xdis_wire::{
     AgentReply, AgentRequest, FleetReply, FleetRequest, HostChange, HostView, JobView, Lease,
     LeaseReport, LeaseState, Manifest, MuxInput, Progress, VERSION,
@@ -28,19 +30,26 @@ use crate::{
     host::{self, LEASE_GRACE, Session},
     publish, queue,
     socket::Listener,
-    tasks::{task_for, task_list},
+    tasks::{keep_reading, task_for, task_list, with_corrections},
     transfer::{self, Completion, PullFile, PullRequest, Remote, StageFile, StageRequest},
 };
 
+pub mod backup;
 mod collect;
+mod concerns;
+mod heat;
+pub use concerns::alike;
 mod controls;
 mod indexes;
 mod machines;
 mod monitor;
+mod neighbours;
 mod notifications;
 mod peers;
 mod pieces;
 mod publishing;
+mod speeds;
+mod usage;
 
 pub(crate) use indexes::install as install_index;
 pub(crate) use publishing::Step as PublishStep;
@@ -77,6 +86,8 @@ enum Staging {
 struct Stage {
     job: i64,
     progress: Staging,
+    /// Another worker that gives the source, and since when it does.
+    peer: Option<(neighbours::Peer, Instant)>,
 }
 
 struct Eviction {
@@ -117,12 +128,16 @@ struct Coordinator {
     watch: machines::Watch,
     /// A mistake in hosts.toml or xdis2.toml, which are read again when they change.
     problem: Option<String>,
+    /// The ledger goes to another machine.
+    leaving: bool,
     here: usize,
     default_mux: usize,
     clients: BTreeMap<u64, Client>,
     staging: HashMap<usize, BTreeMap<String, Stage>>,
     next_stage_batch: u64,
     stage_retry: HashMap<(usize, String), Instant>,
+    /// Workers that could not copy from another one, by names, until then.
+    no_peer: HashMap<(String, String), Instant>,
     /// Indexes on their way to a host, and every host and source that had its attempt.
     index_copies: BTreeMap<(usize, String), Cancel>,
     copied_indexes: BTreeSet<(usize, String)>,
@@ -134,6 +149,8 @@ struct Coordinator {
     pending: BTreeMap<Lease, PendingPull>,
     imports: BTreeMap<Lease, collect::PendingImport>,
     publishing: BTreeMap<i64, publishing::Publishing>,
+    /// Jobs whose file does not fit on its disk, and when to try again.
+    no_space: BTreeMap<i64, Instant>,
     progress: BTreeMap<Lease, Progress>,
     reservations: Vec<(usize, Instant, u64)>,
     cancellations: BTreeSet<(usize, u64, Lease)>,
@@ -143,14 +160,37 @@ struct Coordinator {
     /// Pieces of sources for hosts that take them (G27), by encode task.
     pieces: BTreeMap<i64, pieces::Piece>,
     piece_retry: HashMap<usize, Instant>,
+    speeds: speeds::Speeds,
     /// Why hosts that accept work have free slots, by name.
     idle: BTreeMap<String, String>,
+    daily: backup::Daily,
+    concerns: concerns::Concerns,
+    /// Jobs that come out much larger than their title's others, and how many times.
+    oversize: BTreeMap<i64, f64>,
+    meter: usage::Meter,
+}
+
+/// Whether it is time to do again what was done `every` so often.
+/// Stands among the tools for the coordinator's own machine. A job that takes its picture from a
+/// published file has nothing for the others, so they do not get its source.
+const HERE: &str = "the published file";
+
+fn on_tick(next: &mut Option<Instant>, every: Duration) -> bool {
+    let due = next.is_none_or(|next| Instant::now() >= next);
+    if due {
+        *next = Some(Instant::now() + every);
+    }
+    due
 }
 
 pub fn run(options: Options) -> Result<()> {
     let listener = Listener::bind(&options.socket)?;
     let _ledger_lock = crate::socket::lock_ledger(&options.database)?;
-    let mut store = Store::open(&options.database)?;
+    let config = Config::load(&options.config)?;
+    let mut store = Store::open_with(
+        backup::backups(&config, &options.database),
+        &options.database,
+    )?;
     let layout = Layout::new(&options.scratch);
     let state_dir = options
         .socket
@@ -163,7 +203,10 @@ pub fn run(options: Options) -> Result<()> {
         floor: options.min_free_mib,
     };
     let watch = machines::Watch::new(&options.config);
-    let targets = host::load_targets(&defaults)?;
+    let mut targets = host::load_targets(&defaults)?;
+    for target in &mut targets {
+        target.follow_clock(&target.time(None));
+    }
     let here = targets
         .iter()
         .position(|host| host.remote.is_none())
@@ -179,7 +222,6 @@ pub fn run(options: Options) -> Result<()> {
     let (client_tx, clients) = mpsc::sync_channel(256);
     let (agent_tx, agents) = mpsc::sync_channel(512);
     let (transfer, transfers) = mpsc::sync_channel(128);
-    let config = Config::load(&options.config)?;
     let default_mux = if let Some(host) = &config.fleet.mux_host {
         targets
             .iter()
@@ -209,12 +251,14 @@ pub fn run(options: Options) -> Result<()> {
         defaults,
         watch,
         problem: None,
+        leaving: false,
         here,
         default_mux,
         clients: BTreeMap::new(),
         staging: HashMap::new(),
         next_stage_batch: 0,
         stage_retry: HashMap::new(),
+        no_peer: HashMap::new(),
         index_copies: BTreeMap::new(),
         copied_indexes: BTreeSet::new(),
         evicting: HashMap::new(),
@@ -225,6 +269,7 @@ pub fn run(options: Options) -> Result<()> {
         pending: BTreeMap::new(),
         imports: BTreeMap::new(),
         publishing: BTreeMap::new(),
+        no_space: BTreeMap::new(),
         progress: BTreeMap::new(),
         reservations: Vec::new(),
         cancellations: BTreeSet::new(),
@@ -233,7 +278,12 @@ pub fn run(options: Options) -> Result<()> {
         transfer,
         pieces: BTreeMap::new(),
         piece_retry: HashMap::new(),
+        speeds: speeds::Speeds::default(),
         idle: BTreeMap::new(),
+        daily: backup::Daily::default(),
+        concerns: concerns::Concerns::default(),
+        oversize: BTreeMap::new(),
+        meter: usage::Meter::default(),
     };
     coordinator.note_file_settings()?;
     coordinator.recover_returned()?;
@@ -259,7 +309,7 @@ pub fn run(options: Options) -> Result<()> {
         let mut force = false;
         loop {
             let signal = signals.load(Ordering::SeqCst);
-            if signal > 0 && draining.is_none() {
+            if (signal > 0 || coordinator.leaving) && draining.is_none() {
                 coordinator.drain_clients();
                 draining = Some(Instant::now());
             }
@@ -296,6 +346,9 @@ pub fn run(options: Options) -> Result<()> {
                 coordinator.tick_hosts(&agent_tx)?;
                 coordinator.tick_controls()?;
                 coordinator.tick_machines()?;
+                coordinator.tick_backup()?;
+                coordinator.tick_concerns()?;
+                coordinator.tick_usage()?;
                 for snapshot in queues.try_iter().take(4) {
                     coordinator.update_queues(snapshot)?;
                 }
@@ -494,6 +547,12 @@ impl Coordinator {
             } => FleetReply::Changed {
                 hosts: self.change(&hosts, &change, now, until_ms, &source)?,
             },
+            FleetRequest::HandOver => {
+                self.leaving = true;
+                FleetReply::Done {
+                    messages: vec!["the coordinator stops; running tasks go on".into()],
+                }
+            }
             FleetRequest::Reload => FleetReply::Done {
                 messages: self.reload()??,
             },
@@ -611,7 +670,9 @@ impl Coordinator {
         if !committing && let Err(error) = publish::source_unchanged(&row.spec) {
             return Ok(finished(job, exit::PARTIAL, error));
         }
-        if !committing && row.spec.output.exists() {
+        // A job that replaces a file is checked against it when it has a new one to put there.
+        let replaces = self.store.replaced(job)?.is_some();
+        if !committing && !replaces && row.spec.output.exists() {
             return Ok(finished(
                 job,
                 exit::REFUSED,
@@ -653,9 +714,17 @@ impl Coordinator {
     }
 
     fn ensure_tasks(&mut self, job: &JobRow) -> Result<()> {
+        // The published file is here, and an older agent would leave out the look or the crop.
+        let subtitles = &job.spec.decision.subtitles;
+        let styled = subtitles.iter().any(|track| track.look.is_some());
+        let mux = if styled || job.spec.decision.crop.is_some() || job.spec.reuse.is_some() {
+            self.here
+        } else {
+            self.default_mux
+        };
         self.store.choose_mux_host(
             job.id,
-            &self.hosts[self.default_mux].target.defaults.name,
+            &self.hosts[mux].target.defaults.name,
             &self.hosts[self.here].target.defaults.name,
         )?;
         self.store.ensure_tasks(
@@ -786,6 +855,7 @@ impl Coordinator {
                 }
                 self.store
                     .host_facts(&facts.host, &serde_json::to_value(&facts)?)?;
+                self.follow_clock(index)?;
                 if let Err(error) = self.send_limits(index) {
                     self.hosts[index].lose(error.to_string());
                     return Ok(());
@@ -809,7 +879,9 @@ impl Coordinator {
                         self.store.event("log", None, &json!({"host":facts.host,"message":"custom sensors require an updated agent"}))?;
                     }
                 }
-                self.store.host_online(&facts.host)?;
+                if let Some(notice) = self.store.host_online(&facts.host)? {
+                    notifications::send(&self.notifications, notice);
+                }
                 self.store
                     .event("host", None, &json!({"host":facts.host,"online":true}))?;
                 self.reconcile(index, leases)?;
@@ -817,7 +889,10 @@ impl Coordinator {
                 self.sync_pause(index)?;
             }
             AgentReply::Pong { sequence } => self.hosts[index].pong(sequence),
-            AgentReply::Stats { stats } => self.hosts[index].stats = stats,
+            AgentReply::Stats { stats } => {
+                self.hosts[index].stats = stats;
+                self.follow_clock(index)?;
+            }
             AgentReply::Started { lease } => self.record(index, lease, LeaseState::Running)?,
             AgentReply::Done { lease, manifest } => {
                 self.record(index, lease, LeaseState::Done { manifest })?
@@ -877,7 +952,12 @@ impl Coordinator {
                     &json!({"host":self.hosts[index].target.defaults.name,"message":message}),
                 )?;
             }
-            AgentReply::LimitsSet { cpus, lagging } => {
+            AgentReply::LimitsSet {
+                cpus,
+                lagging,
+                share,
+            } => {
+                self.hosts[index].share = share;
                 self.limits_set(index, cpus.as_deref(), lagging)?
             }
             AgentReply::LimitsRejected { message } => self.limits_rejected(index, &message)?,
@@ -996,6 +1076,9 @@ impl Coordinator {
             Some(task.job),
             &json!({"task":task.id,"failure":class,"message":message}),
         )?;
+        if let Some(host) = &task.host {
+            self.note_failure(host, message)?;
+        }
         Ok(())
     }
 
@@ -1017,15 +1100,25 @@ impl Coordinator {
                 .return_verified(task.id, task.epoch, artifact.as_ref())?;
         }
         self.progress.remove(&lease_of(&task));
+        if task.kind == TaskKind::Subs {
+            let spec = self.store.job(task.job)?.spec;
+            keep_reading(&self.store, &self.layout, task.job, &spec, task.ordinal);
+        }
         self.store.event(
             "task",
             Some(task.job),
             &json!({"task":task.id,"host":task.host,"state":"verified"}),
         )?;
+        if let Some(host) = &task.host {
+            self.note_success(host)?;
+        }
+        if task.kind == TaskKind::Encode {
+            self.judge_size(task.job)?;
+        }
         if task.kind == TaskKind::Mux {
             let job = self.store.job(task.job)?;
             if job.state == JobState::Muxing {
-                self.publish_mux(&job);
+                self.publish_mux(&job)?;
             }
         }
         Ok(())
@@ -1084,6 +1177,7 @@ impl Coordinator {
         for (host, key) in abandoned {
             self.remove_stage(host, &key);
         }
+        let sources = self.peer_sources()?;
         for (&index, stages) in &mut self.staging {
             if stages
                 .values()
@@ -1100,8 +1194,19 @@ impl Coordinator {
             };
             let mut files = Vec::new();
             let mut paths = BTreeSet::new();
+            let mut from_peer = None;
             for (key, stage) in stages.iter() {
                 let from = self.store.job(stage.job)?.spec.source;
+                match sources.get(&(index, key.clone())) {
+                    // It comes once to the first of them, and from there to this one.
+                    Some(neighbours::Source::Soon) => continue,
+                    Some(neighbours::Source::Peer(peer)) if files.is_empty() => {
+                        from_peer = Some(peer.clone());
+                    }
+                    Some(neighbours::Source::Peer(_)) => continue,
+                    None if from_peer.is_some() => continue,
+                    None => {}
+                }
                 // Different revisions of one pathname cannot share a relative upload.
                 if !paths.insert(from.clone()) {
                     continue;
@@ -1112,6 +1217,9 @@ impl Coordinator {
                     from,
                     to: layout.source_dir(key).join("source.mkv"),
                 });
+            }
+            if files.is_empty() {
+                continue;
             }
             let uploads = (files.len() > 1).then(|| layout.source_uploads());
             let keys: Vec<_> = files.iter().map(|file| file.key.clone()).collect();
@@ -1127,11 +1235,14 @@ impl Coordinator {
                         .target
                         .remote()
                         .context("local sources should be read in place")?,
+                    peer: from_peer.is_some(),
                 },
                 self.transfer.clone(),
             );
             for key in keys {
-                stages.get_mut(&key).expect("staging entry").progress = Staging::Copying {
+                let stage = stages.get_mut(&key).expect("staging entry");
+                stage.peer = from_peer.clone().map(|peer| (peer, Instant::now()));
+                stage.progress = Staging::Copying {
                     batch,
                     cancel: cancel.clone(),
                 };
@@ -1147,16 +1258,27 @@ impl Coordinator {
         {
             return Ok(());
         }
+        let peer = self.stage_mut(index, key).and_then(|s| s.peer.clone());
         if let Some(error) = error {
+            let Some((peer, _)) = peer else {
+                return self.stage_failed(index, key, error);
+            };
+            self.no_peer.insert(
+                (self.name(index).to_owned(), peer.host.clone()),
+                Instant::now() + neighbours::AGAIN,
+            );
+            let error = format!("from {}: {error}", peer.host);
             return self.stage_failed(index, key, error);
         }
-        let Staging::Checking(manifest) = self
-            .remove_stage(index, key)
-            .expect("staging entry")
-            .progress
-        else {
+        let stage = self.remove_stage(index, key).expect("staging entry");
+        let Staging::Checking(manifest) = stage.progress else {
             unreachable!()
         };
+        if let Some((peer, since)) = peer {
+            let millis = since.elapsed().as_millis();
+            let from = Some(peer.host.as_str());
+            self.transfer_event(stage.job, index, "push", manifest.size, millis, 1, from)?;
+        }
         self.store
             .cache_source(&self.hosts[index].target.defaults.name, key, &manifest.path)?;
         Ok(())
@@ -1194,15 +1316,24 @@ impl Coordinator {
                     }
                     match result {
                         Ok((manifest, uploaded)) => {
-                            self.transfer_event(
-                                job,
-                                host,
-                                "push",
-                                manifest.size,
-                                millis,
-                                batch_files,
-                            )?;
+                            let peer = self.stage_mut(host, &key).and_then(|s| s.peer.clone());
+                            if peer.is_none() {
+                                self.transfer_event(
+                                    job,
+                                    host,
+                                    "push",
+                                    manifest.size,
+                                    millis,
+                                    batch_files,
+                                    None,
+                                )?;
+                            }
                             let request = match uploaded {
+                                _ if peer.is_some() => AgentRequest::FetchSource {
+                                    key: key.clone(),
+                                    manifest: manifest.clone(),
+                                    peer: peer.expect("just checked").0.copy,
+                                },
                                 Some(uploaded) => AgentRequest::ImportSource {
                                     key: key.clone(),
                                     manifest: manifest.clone(),
@@ -1263,6 +1394,7 @@ impl Coordinator {
                                 file.manifest.size,
                                 millis,
                                 batch_files,
+                                None,
                             )?;
                         }
                         self.imports.insert(
@@ -1305,6 +1437,7 @@ impl Coordinator {
                                     file.manifest.size,
                                     millis,
                                     batch_files,
+                                    None,
                                 )?;
                             }
                             self.verify(task, Some(file.manifest))?;
@@ -1355,6 +1488,7 @@ impl Coordinator {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn transfer_event(
         &mut self,
         job: i64,
@@ -1363,9 +1497,27 @@ impl Coordinator {
         bytes: u64,
         millis: u128,
         batch_files: usize,
+        from: Option<&str>,
     ) -> Result<()> {
-        self.store.event("transfer", Some(job), &json!({"host":self.hosts[host].target.defaults.name,"direction":direction,"bytes":bytes,"batch_files":batch_files,
-            "bytes_per_second": bytes as f64 * 1000.0 / millis.max(1) as f64}))?;
+        let mut body = json!({"host":self.name(host),"direction":direction,"bytes":bytes,"batch_files":batch_files,
+            "bytes_per_second": bytes as f64 * 1000.0 / millis.max(1) as f64});
+        if let Some(from) = from {
+            body["from"] = from.into();
+        }
+        self.store.event("transfer", Some(job), &body)?;
+        // The files of a batch each report the time of the whole batch.
+        let ms = millis as u64 / batch_files.max(1) as u64;
+        self.store.add_usage(&[Usage {
+            job,
+            host: self.name(host).to_owned(),
+            what: if direction == "pull" {
+                Used::Out
+            } else {
+                Used::In
+            },
+            ms,
+            amount: bytes,
+        }])?;
         Ok(())
     }
 
@@ -1918,18 +2070,21 @@ impl Coordinator {
             {
                 data.insert(String::new(), SourceState::Staging);
             }
-            let busy = self
+            let running: Vec<_> = self
                 .store
                 .active_on(name)?
-                .iter()
-                .filter(|t| t.kind == TaskKind::Encode)
-                .count();
+                .into_iter()
+                .filter(|task| task.kind == TaskKind::Encode)
+                .collect();
             let mut tools = BTreeSet::new();
             if let Some(facts) = &host.facts {
                 tools.extend(facts.tools.iter().cloned());
                 if let Some(version) = &facts.ffmpeg_version {
                     tools.insert(format!("ffmpeg/{version}"));
                 }
+            }
+            if index == self.here {
+                tools.insert(HERE.to_owned());
             }
             let pieces = self.wants_pieces(index, settings.pieces) == Some(true)
                 && host.facts.as_ref().is_some_and(|facts| facts.pieces);
@@ -1942,7 +2097,12 @@ impl Coordinator {
                     && !host.paused
                     && self.compatible(index).is_none(),
                 slots: settings.slots,
-                running_slots: u16::try_from(busy).unwrap_or(u16::MAX),
+                running_slots: u16::try_from(running.len()).unwrap_or(u16::MAX),
+                busy: running
+                    .iter()
+                    .filter_map(|task| self.seconds_left(task))
+                    .collect(),
+                copy_rate: self.speeds.copies(index),
                 memory: sched::Memory {
                     free_mib: host.stats.mem_available_mib,
                     floor_mib: settings.min_free_mib,
@@ -1965,6 +2125,8 @@ impl Coordinator {
                 JobState::Failed => JobStatus::Held,
                 JobState::Stopped => JobStatus::Stopped,
                 JobState::Added | JobState::Preparing | JobState::Ready => JobStatus::Queued,
+                // Its encodes are done and others may go on.
+                _ if self.waits_for_space(job.id) => JobStatus::Held,
                 _ if self.is_running(job) => JobStatus::Open,
                 _ => JobStatus::Held,
             };
@@ -2012,6 +2174,7 @@ impl Coordinator {
                         && retry_at.is_none_or(|at| at <= now_ms()),
                     cost,
                     memory_mib: memory,
+                    frames: row.frames.unwrap_or_default(),
                     estimate_ms: 5_000,
                     tools: std::iter::once(version)
                         .chain(additional_tools.iter().map(|s| (*s).to_owned()))
@@ -2059,14 +2222,19 @@ impl Coordinator {
                 status,
                 schedule: job.spec.settings.video.schedule,
                 file_host: self.store.file_placement(job.id)?,
-                tools: BTreeSet::from([
+                tools: [
                     format!("ffmpeg/{}", job.spec.ffmpeg_version),
                     "ffprobe".into(),
                     "vspipe".into(),
-                ]),
+                ]
+                .into_iter()
+                .chain(job.spec.reuse.is_some().then(|| HERE.to_owned()))
+                .collect(),
                 pieces: job.spec.settings.video.schedule == Schedule::Chunks
                     && xdis_core::piece::refused(&job.spec.decision).is_none()
                     && !whole_only.contains_key(&job.id),
+                source_bytes: job.spec.source_id.size,
+                fps: self.speeds.chunks(job.id),
                 tasks,
             });
         }
@@ -2122,12 +2290,13 @@ impl Coordinator {
                 if job.state == JobState::Open {
                     self.store.set_job_state(job.id, JobState::Muxing, None)?;
                 }
-                self.publish_mux(job);
+                self.publish_mux(job)?;
             }
         }
         let mut sources = self.store.sources()?;
         self.evict_sources(&mut sources)?;
         let capability_failures = self.store.capability_failures()?;
+        self.measure_speeds(&jobs)?;
         let mut snapshot = self.scheduler(&jobs, &sources, &capability_failures)?;
         self.fail_unrunnable_jobs(&mut snapshot, &sources, &capability_failures)?;
         self.idle = snapshot
@@ -2198,6 +2367,7 @@ impl Coordinator {
                             Stage {
                                 job: job_id,
                                 progress: Staging::Preparing,
+                                peer: None,
                             },
                         );
                     } else {
@@ -2426,6 +2596,11 @@ impl Coordinator {
         source: PathBuf,
         piece: Option<xdis_wire::Task>,
     ) -> Result<()> {
+        let spec = if row.kind == TaskKind::Subs {
+            with_corrections(&self.store, &job.spec)?
+        } else {
+            job.spec.clone()
+        };
         let task = if let Some(piece) = piece {
             piece
         } else if row.kind == TaskKind::Mux && index != self.here {
@@ -2441,7 +2616,7 @@ impl Coordinator {
                 }
             }
         } else {
-            task_for(&job.spec, row).context("task no longer matches its frozen spec")?
+            task_for(&spec, row).context("task no longer matches its frozen spec")?
         };
         let epoch = self
             .store
@@ -2455,7 +2630,7 @@ impl Coordinator {
             assignment: Box::new(xdis_wire::Assignment {
                 lease,
                 task,
-                spec: job.spec.clone(),
+                spec,
                 source,
             }),
         };
@@ -2516,6 +2691,7 @@ impl Coordinator {
             frames,
             total_frames: row.spec.decision.frames,
             fps,
+            oversize: self.oversize.get(&row.id).copied(),
         }
     }
 
@@ -2561,10 +2737,23 @@ impl Coordinator {
                     .yields
                     .filter(|yields| *yields != session.target.yields)
                     .map(|_| session.target.yields),
+                cpu: session.target.cpu(settings),
+                held: session.target.heat.why().map(str::to_owned),
+                normal_cpu: settings
+                    .cpu
+                    .filter(|cpu| *cpu != session.target.cpu.unwrap_or(100))
+                    .map(|_| session.target.cpu.unwrap_or(100)),
+                share: session.share.clone(),
+                bandwidth: controls::limit_name(self.bandwidth(i, settings)),
+                normal_bandwidth: (self.bandwidth(i, settings) != session.target.bandwidth)
+                    .then(|| xdis_core::bandwidth::show(session.target.bandwidth)),
                 paused: self.pause_view(settings, &active)?,
                 leaving: self.leaving_view(i, running),
                 optional: session.target.optional,
                 timers: settings.timers.clone(),
+                rules: self.rules(i, settings),
+                busy: session.target.others.away().map(|away| away.why.clone()),
+                next: self.next_settings(i, settings),
                 settling_seconds: self.settling_seconds(settings, &active),
                 idle: self.idle_reasons(i, settings, running),
                 blocked: self.compatible(i).or_else(|| session.unavailable.clone()),

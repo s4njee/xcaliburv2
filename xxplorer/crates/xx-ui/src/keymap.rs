@@ -22,7 +22,7 @@ pub(crate) fn built_in() -> Vec<KeyBinding> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn platform_binding(binding: KeyBinding) -> Option<KeyBinding> {
     Some(binding)
 }
@@ -55,7 +55,7 @@ fn platform_binding(binding: KeyBinding) -> Option<KeyBinding> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn platform_key(_: &str, key: &str) -> String {
     key.into()
 }
@@ -99,6 +99,7 @@ const FINDER: &[(&str, &str, Option<&str>)] = &[
     ("cmd-d", "DuplicateFiles", Some("FileList")),
     ("cmd-y", "ToggleQuickLook", Some("FileList")),
     ("cmd-y", "CloseQuickLook", Some("QuickLook")),
+    ("cmd-alt-y", "Slideshow", Some("FileList")),
     ("cmd-j", "ShowViewOptions", Some("Shell")),
     ("ctrl-cmd-n", "NewFolderWithSelection", Some("FileList")),
     ("cmd-shift-backspace", "EmptyTrash", Some("Shell")),

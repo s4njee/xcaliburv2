@@ -16,14 +16,16 @@ use gpui::{
     actions, anchored, deferred, div, img, point, prelude::*, uniform_list,
 };
 use xx_core::fs::format_modified;
-use xx_core::{Entry, ViewMode, format_size};
+use xx_core::{Column, Entry, ViewMode, format_size};
 
 use super::Shell;
+use super::look_set::Looking;
 use super::rich::{self, Block, Inline, Mark, Rich};
 use super::rich_preview::{RichState, Special};
 use super::views::GlyphSize;
 use crate::theme::Palette;
 use crate::widgets::icon;
+use pulldown_cmark::Alignment;
 
 actions!(
     xxplorer,
@@ -34,6 +36,16 @@ actions!(
         QuickLookZoomIn,
         QuickLookZoomOut,
         QuickLookZoomFit,
+        /// From the grid of several items to one, and back.
+        QuickLookGrid,
+        QuickLookFullScreen,
+        QuickLookTurnRight,
+        QuickLookTurnLeft,
+        /// Space: close, or in full screen play and pause.
+        QuickLookPlay,
+        /// Play or pause a song or video (the Mac's own view has its buttons for it).
+        QuickLookPause,
+        Slideshow,
     ]
 );
 
@@ -56,7 +68,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("f11", TogglePreview, l),
         KeyBinding::new("escape", CloseQuickLook, q),
-        KeyBinding::new("space", CloseQuickLook, q),
+        KeyBinding::new("space", QuickLookPlay, q),
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("k", QuickLookPause, q),
+        KeyBinding::new("enter", QuickLookGrid, q),
+        KeyBinding::new("f", QuickLookFullScreen, q),
+        KeyBinding::new("r", QuickLookTurnRight, q),
+        KeyBinding::new("shift-r", QuickLookTurnLeft, q),
         KeyBinding::new("down", super::SelectNext, q),
         KeyBinding::new("up", super::SelectPrevious, q),
         KeyBinding::new("left", super::SelectLeft, q),
@@ -71,6 +89,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-a", super::SelectAll, q),
     ]
 }
+
+/// The tallest an image in a document is drawn.
+const IMAGE_SIZE: f32 = 480.;
 
 pub(super) struct TextPreview {
     pub lines: Vec<SharedString>,
@@ -100,8 +121,12 @@ pub(super) struct PreviewState {
     pub(super) rich: RichState,
     pub inspector: bool,
     pub quick_look: Option<FocusHandle>,
+    /// What Quick Look goes through, and how.
+    pub(super) looking: Looking,
     #[cfg(target_os = "macos")]
     pub(super) text: super::image_text::ImageText,
+    #[cfg(target_os = "linux")]
+    pub(super) media: Option<super::media::Media>,
     /// Quick Look image zoom (1 = fit) and pan offset; reset per item.
     zoom: f32,
     pan: gpui::Point<gpui::Pixels>,
@@ -141,6 +166,9 @@ pub(super) fn text_excerpt(data: &[u8], file_len: u64) -> Option<TextPreview> {
 impl Shell {
     /// The single item previews describe: the selection, or in column view the folder itself.
     pub(super) fn preview_target(&self) -> Option<Entry> {
+        if let Some(item) = self.preview.looking.item() {
+            return Some(item.clone());
+        }
         if self.settings.mode == ViewMode::Gallery {
             // The strip always shows the whole folder. Look up the one selected path directly.
             if self.listing.selection_len() != 1 {
@@ -180,6 +208,7 @@ impl Shell {
         let Some(e) = self.preview_target() else {
             return;
         };
+        self.sync_opener(&e, cx);
         let key = version(&e);
         if self.preview.wanted.as_ref() == Some(&key) {
             return;
@@ -196,6 +225,7 @@ impl Shell {
         let (path, len, is_dir) = (e.path.clone(), e.size, e.is_dir);
         let name = e.display_name.clone();
         let markdown = e.mime.as_deref() == Some("text/markdown");
+        let mime = cx.try_global::<crate::Desktop>().map(|d| d.mime.clone());
         let dark = crate::theme::palette(cx).dark;
         let media = is_media(e.mime.as_deref());
         let item = super::rich_preview::Item::new(&e, is_text, &crate::theme::palette(cx));
@@ -221,7 +251,15 @@ impl Shell {
             let rich = text.as_ref().and_then(|t| {
                 if markdown {
                     let source: Vec<&str> = t.lines.iter().map(|l| l.as_ref()).collect();
-                    Some(Rich::Markdown(rich::markdown(&source.join("\n"))))
+                    let image = |dest: &str| {
+                        let file = rich::image_path(path.parent()?, dest)?;
+                        let mut entry = xx_core::fs::stat_entry(&file)?;
+                        mime.as_ref()?.annotate(&mut entry);
+                        let shows = entry.is_regular_file()
+                            && (entry.mime.as_deref()).is_some_and(|m| m.starts_with("image/"));
+                        shows.then(|| Arc::new(entry))
+                    };
+                    Some(Rich::Markdown(rich::markdown(&source.join("\n"), &image)))
                 } else {
                     rich::highlight(&t.lines, &name, dark).map(Rich::Code)
                 }
@@ -294,10 +332,16 @@ impl Shell {
             self.toggle_system_panel(window, cx);
             return;
         }
+        self.open_our_quick_look(window, cx);
+    }
+
+    pub(super) fn open_our_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let several = self.look_at_selection();
         let Some(target) = self.preview_target() else {
             return;
         };
-        if target.is_regular_file()
+        if !several
+            && target.is_regular_file()
             && !target.is_symlink
             && xx_ops::archive::Format::from_path(&target.path).is_some()
         {
@@ -332,6 +376,7 @@ impl Shell {
 
     pub(super) fn close_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.quick_look.take().is_some() {
+            self.end_look(window);
             window.focus(&self.list_focus, cx);
             cx.notify();
         }
@@ -383,10 +428,7 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col();
-        #[cfg(target_os = "macos")]
         let actions = self.gallery_actions(cx);
-        #[cfg(target_os = "linux")]
-        let actions: Option<AnyElement> = None;
         let Some(entry) = self.preview_target() else {
             let n = self.listing.selection_len();
             return stage
@@ -402,16 +444,11 @@ impl Shell {
                 .into_any_element();
         };
         #[cfg(target_os = "linux")]
-        let actions = self
+        let xview = self
             .xview_button("gallery-xview", &entry, p, cx)
-            .map(|button| {
-                div()
-                    .pt(px(8.))
-                    .flex()
-                    .justify_center()
-                    .child(button)
-                    .into_any_element()
-            });
+            .map(|button| div().pt(px(8.)).flex().justify_center().child(button));
+        #[cfg(not(target_os = "linux"))]
+        let xview = None::<AnyElement>;
         // The neighbours are next, whichever way the arrows go (MAC-Q5).
         if let Some(at) = self.listing.index_of(&entry.path) {
             for near in [at + 1, at.wrapping_sub(1), at + 2] {
@@ -487,7 +524,8 @@ impl Shell {
                             .text_color(p.text_muted)
                             .child(entry.meta()),
                     )
-                    .children(actions),
+                    .children(actions)
+                    .children(xview),
             )
             .into_any_element()
     }
@@ -495,6 +533,8 @@ impl Shell {
     /// The inspector: column view's last column and the F11 pane.
     pub(super) fn render_inspector(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.listing.selected_entries();
+        // Gallery shows the item large already, with Quick Look under it.
+        let beside_picture = self.settings.mode == ViewMode::Gallery;
         let pane = div()
             .id("preview")
             .role(Role::Group)
@@ -510,14 +550,14 @@ impl Shell {
         if selected.len() > 1 {
             let bytes = self.listing.selected_bytes();
             return pane
-                .child(
+                .children((!beside_picture).then(|| {
                     div()
                         .min_h(px(120.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(self.big_glyph(selected[0], GlyphSize::Preview, p, cx)),
-                )
+                        .child(self.big_glyph(selected[0], GlyphSize::Preview, p, cx))
+                }))
                 .child(title_block(
                     format!("{} items", selected.len()),
                     format_size(bytes),
@@ -620,9 +660,12 @@ impl Shell {
                 .map(|(label, value)| (label, value, false)),
         );
         rows.push(("Where", where_, true));
-        rows.push(("Permissions", e.permissions(), true));
+        let permissions = e.permissions();
+        if !permissions.is_empty() {
+            rows.push((Column::Permissions.label(), permissions, true));
+        }
         rows.retain(|(label, _, _)| shown(label));
-        pane.child(visual)
+        pane.when(!beside_picture, |pane| pane.child(visual))
             .child(title_block(
                 e.display_name.clone(),
                 format!("{kind} · {meta}"),
@@ -665,7 +708,11 @@ impl Shell {
                             }))
                             .child("Open"),
                     )
-                    .children(self.xview_button("preview-xview", &e, p, cx))
+                    .children(
+                        (!beside_picture)
+                            .then(|| self.xview_button("preview-xview", &e, p, cx))
+                            .flatten(),
+                    )
                     .child(
                         action_button("preview-terminal", p, false)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -688,7 +735,7 @@ impl Shell {
                             )
                         },
                     )
-                    .child(
+                    .children((!beside_picture).then(|| {
                         action_button("preview-quick-look", p, false)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.toggle_quick_look(window, cx)
@@ -699,13 +746,13 @@ impl Shell {
                                     .text_size(px(12.))
                                     .text_color(p.text_muted)
                                     .child("Space"),
-                            ),
-                    ),
+                            )
+                    })),
             )
             .into_any_element()
     }
 
-    /// The F11 pane beside the list and icon views.
+    /// The F11 pane beside the list, icon and gallery views.
     pub(super) fn render_inspector_pane(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .relative()
@@ -730,12 +777,18 @@ impl Shell {
         let focus = self.preview.quick_look.clone()?;
         let e = self.preview_target()?;
         let viewport = window.viewport_size();
-        let (vw, vh) = (
-            crate::scale::units(viewport.width),
-            crate::scale::units(viewport.height),
-        );
-        let (w, h) = ((vw * 0.8).min(960.), (vh * 0.82).min(720.));
-        let body_h = h - 57.;
+        let looking = &self.preview.looking;
+        let (full, playing) = (looking.full, looking.playing());
+        let (w, h) = quick_look_card(full, window);
+        // A slideshow is the picture alone.
+        let body_h = if playing { h } else { h - 57. };
+        #[cfg(target_os = "linux")]
+        let body_h = match self.has_media_bar() {
+            true => body_h - super::media::BAR,
+            false => body_h,
+        };
+        let grid = self.look_grid(w, p, cx);
+        let in_grid = grid.is_some();
         let data = self.preview_data(&e);
         let rich = data.and_then(|d| d.rich.clone());
         let special = data.and_then(|d| d.special.clone());
@@ -743,7 +796,8 @@ impl Shell {
             && data.is_some_and(|d| d.text.is_some());
         // A dialog over Quick Look takes the focus. The system's view would cover it.
         #[cfg(target_os = "macos")]
-        let native = focus.contains_focused(window, cx)
+        let native = !in_grid
+            && focus.contains_focused(window, cx)
             && super::native_look::wanted(
                 &e,
                 data.map(|d| (d.text.is_some(), d.special.as_deref())),
@@ -752,16 +806,20 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let native = native.then(|| super::native_look::body(e.path.clone(), p.dark, window, cx));
         #[cfg(target_os = "linux")]
-        let native = None;
-        let body: AnyElement = if let Some(native) = native {
+        let native = self.media_picture();
+        #[cfg(windows)]
+        let native = None::<AnyElement>;
+        let body: AnyElement = if let Some(grid) = grid {
+            grid
+        } else if let Some(native) = native {
             native
         } else if let Some(body) = special
             .as_deref()
-            .and_then(|s| self.rich_quick_look(s, quick_look_body(window), p, cx))
+            .and_then(|s| self.rich_quick_look(s, quick_look_body(full, window), p, cx))
         {
             body
         } else if let Some(Rich::Markdown(blocks)) = rich.as_deref() {
-            render_markdown(blocks, p)
+            render_markdown(blocks, p, cx)
         } else if let Some(text) = data.and_then(|d| d.text.clone()) {
             let lines = text.lines.clone();
             let n = lines.len();
@@ -816,7 +874,7 @@ impl Shell {
             let (px_, py_) = (pan_x.clamp(-mx, mx), pan_y.clamp(-my, my));
             #[cfg(target_os = "macos")]
             let overlay = self.image_text_overlay(&e, (iw, ih), p, cx);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             let overlay: Option<AnyElement> = None;
             div()
                 .size_full()
@@ -910,7 +968,7 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let copy_text: Option<AnyElement> = None;
         #[cfg(target_os = "macos")]
         let copy_text = self.image_text_button(&e).map(|label| {
@@ -920,157 +978,230 @@ impl Shell {
                 },
             ))
         });
-        let card =
-            div()
-                .id("quick-look")
-                .key_context(QUICK_LOOK_CONTEXT)
-                .track_focus(&focus)
-                .role(Role::Dialog)
-                .aria_label(format!("Quick Look: {}", e.display_name))
-                .on_action(cx.listener(|this, _: &QuickLookZoomIn, _, cx| {
-                    let z = this.preview.zoom * 1.25;
-                    this.set_zoom(z, cx)
-                }))
-                .on_action(cx.listener(|this, _: &QuickLookZoomOut, _, cx| {
-                    let z = this.preview.zoom / 1.25;
-                    this.set_zoom(z, cx)
-                }))
-                .on_action(cx.listener(|this, _: &QuickLookZoomFit, _, cx| this.set_zoom(1., cx)))
-                .on_action(cx.listener(|this, _: &CloseQuickLook, window, cx| {
+        let place = self.preview.looking.place();
+        let card = div()
+            .id("quick-look")
+            .key_context(QUICK_LOOK_CONTEXT)
+            .track_focus(&focus)
+            .role(Role::Dialog)
+            .aria_label(format!("Quick Look: {}", e.display_name))
+            .on_action(cx.listener(|this, _: &QuickLookZoomIn, _, cx| {
+                let z = this.preview.zoom * 1.25;
+                this.set_zoom(z, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QuickLookZoomOut, _, cx| {
+                let z = this.preview.zoom / 1.25;
+                this.set_zoom(z, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QuickLookZoomFit, _, cx| this.set_zoom(1., cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseQuickLook, window, cx| {
                     this.close_quick_look(window, cx)
-                }))
-                .map(|card| {
-                    #[cfg(target_os = "macos")]
-                    let card = card
-                        .on_action(cx.listener(|this, _: &super::SelectAll, _, cx| {
-                            this.select_image_text(cx)
-                        }))
-                        .on_action(cx.listener(|this, _: &super::CopyFiles, _, cx| {
-                            if !this.copy_image_text(false, cx) {
-                                this.clipboard_copy(this.selected_paths(), false, cx);
-                            }
-                        }));
-                    card
-                })
-                .on_action(cx.listener(|this, _: &super::SelectNext, _, cx| {
-                    this.move_cursor(super::Move::Down, false, cx)
-                }))
-                .on_action(cx.listener(|this, _: &super::SelectPrevious, _, cx| {
-                    this.move_cursor(super::Move::Up, false, cx)
-                }))
-                .on_action(cx.listener(|this, _: &super::SelectLeft, _, cx| {
-                    this.move_cursor(super::Move::Left, false, cx)
-                }))
-                .on_action(cx.listener(|this, _: &super::SelectRight, _, cx| {
-                    this.move_cursor(super::Move::Right, false, cx)
-                }))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .w(px(w))
-                .h(px(h))
-                .flex()
-                .flex_col()
-                .bg(p.pane)
-                .text_color(p.text)
-                .border_1()
-                .border_color(p.subtle_border)
-                .rounded(p.corner(10.))
-                .shadow_lg()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h(px(56.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .px(px(16.))
-                        .border_b_1()
-                        .border_color(p.border)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .overflow_hidden()
-                                        .text_ellipsis_middle()
-                                        .whitespace_nowrap()
-                                        .child(SharedString::from(e.display_name.clone())),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(p.text_muted)
-                                        .child(format!(
-                                            "{} · {}",
-                                            e.type_name.as_deref().unwrap_or(if e.is_dir {
-                                                "Folder"
-                                            } else {
-                                                "File"
-                                            }),
-                                            e.meta()
-                                        )),
-                                ),
-                        )
-                        .children(self.xview_button("quick-look-xview", &e, p, cx))
-                        // Tree, table or explanation ⇄ the file's text.
-                        .when(can_toggle, |d| {
-                            let source = self.preview.rich.source;
-                            let label = if source {
-                                "Show preview"
-                            } else {
-                                "Show source"
-                            };
-                            d.child(
-                                header_button("quick-look-source", "Source", label, source, p)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.toggle_source(cx)
-                                    })),
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &QuickLookPlay, window, cx| this.look_space(window, cx)),
+            )
+            .map(|card| {
+                #[cfg(target_os = "linux")]
+                let card = card.on_action(cx.listener(|this, _: &QuickLookPause, _, cx| {
+                    this.toggle_media(cx);
+                }));
+                card
+            })
+            .on_action(cx.listener(|this, _: &QuickLookGrid, _, cx| this.toggle_look_grid(cx)))
+            .on_action(cx.listener(|this, _: &QuickLookFullScreen, window, cx| {
+                let full = !this.preview.looking.full;
+                this.set_look_full(full, window);
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &QuickLookTurnRight, _, cx| this.turn_looked_at(true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &QuickLookTurnLeft, _, cx| this.turn_looked_at(false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Slideshow, window, cx| this.start_slideshow(window, cx)),
+            )
+            .map(|card| {
+                #[cfg(target_os = "macos")]
+                let card = card
+                    .on_action(
+                        cx.listener(|this, _: &super::SelectAll, _, cx| this.select_image_text(cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &super::CopyFiles, _, cx| {
+                        if !this.copy_image_text(false, cx) {
+                            this.clipboard_copy(this.selected_paths(), false, cx);
+                        }
+                    }));
+                card
+            })
+            .on_action(cx.listener(|this, _: &super::SelectNext, _, cx| {
+                this.look_move(super::Move::Down, cx)
+            }))
+            .on_action(cx.listener(|this, _: &super::SelectPrevious, _, cx| {
+                this.look_move(super::Move::Up, cx)
+            }))
+            .on_action(cx.listener(|this, _: &super::SelectLeft, _, cx| {
+                this.look_move(super::Move::Left, cx)
+            }))
+            .on_action(cx.listener(|this, _: &super::SelectRight, _, cx| {
+                this.look_move(super::Move::Right, cx)
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .flex_col()
+            .bg(if playing { gpui::black() } else { p.pane })
+            .text_color(if playing { gpui::white() } else { p.text })
+            .when(!full, |card| {
+                card.border_1()
+                    .border_color(p.subtle_border)
+                    .rounded(p.corner(10.))
+                    .shadow_lg()
+            })
+            .overflow_hidden()
+            .children((!playing).then(|| {
+                div()
+                    .h(px(56.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .overflow_hidden()
+                                    .text_ellipsis_middle()
+                                    .whitespace_nowrap()
+                                    .child(match place.clone().filter(|_| in_grid) {
+                                        Some(count) => SharedString::from(count),
+                                        None => e.display_name.clone().into(),
+                                    }),
                             )
-                        })
-                        .children(copy_text)
-                        // Zoom readout for images: "Fit" or a percentage of the fitted size.
-                        .when(
-                            !e.is_dir && e.mime.as_deref().is_some_and(|m| m.starts_with("image/")),
-                            |d| {
-                                let z = self.preview.zoom.max(1.);
-                                d.child(
-                                    div()
-                                        .id("quick-look-zoom")
-                                        .aria_label("Zoom")
-                                        .text_size(px(12.))
-                                        .text_color(p.text_muted)
-                                        .child(if z <= 1. {
-                                            "Fit".to_string()
-                                        } else {
-                                            format!("{:.0}%", z * 100.)
-                                        }),
-                                )
-                            },
-                        )
-                        .child(
-                            div()
-                                .id("quick-look-close")
-                                .role(Role::Button)
-                                .aria_label("Close Quick Look")
-                                .size(px(28.))
-                                .rounded(p.corner(6.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.hover))
+                            .children((!in_grid).then(|| {
+                                let kind = e.type_name.as_deref();
+                                let kind = kind.unwrap_or(if e.is_dir { "Folder" } else { "File" });
+                                let place = place.iter().map(|place| format!(" · {place}"));
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(p.text_muted)
+                                    .child(format!(
+                                        "{kind} · {}{}",
+                                        e.meta(),
+                                        place.collect::<String>()
+                                    ))
+                            })),
+                    )
+                    .children(
+                        (self.preview.looking.opener().filter(|_| !in_grid)).map(|app| {
+                            let label = format!("Open with {}", app.name);
+                            header_button("quick-look-open", label.clone(), label, false, p)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.close_quick_look(window, cx)
+                                    this.open_looked_at(window, cx)
                                 }))
-                                .child(icon("close", 16., p.text)),
-                        ),
-                )
-                .child(div().flex_1().min_h_0().child(body));
+                        }),
+                    )
+                    .children(
+                        (!in_grid)
+                            .then(|| self.xview_button("quick-look-xview", &e, p, cx))
+                            .flatten(),
+                    )
+                    // Tree, table or explanation ⇄ the file's text.
+                    .when(can_toggle && !in_grid, |d| {
+                        let source = self.preview.rich.source;
+                        let label = if source {
+                            "Show preview"
+                        } else {
+                            "Show source"
+                        };
+                        d.child(
+                            header_button("quick-look-source", "Source", label, source, p)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_source(cx)
+                                })),
+                        )
+                    })
+                    .children(copy_text.filter(|_| !in_grid))
+                    .children((!in_grid && self.can_turn(&e)).then(|| {
+                        header_button("quick-look-turn", "Rotate", "Rotate right", false, p)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.turn_looked_at(true, cx)
+                            }))
+                    }))
+                    // Zoom readout for images: "Fit" or a percentage of the fitted size.
+                    .when(
+                        !in_grid
+                            && !e.is_dir
+                            && e.mime.as_deref().is_some_and(|m| m.starts_with("image/")),
+                        |d| {
+                            let z = self.preview.zoom.max(1.);
+                            d.child(
+                                div()
+                                    .id("quick-look-zoom")
+                                    .aria_label("Zoom")
+                                    .text_size(px(12.))
+                                    .text_color(p.text_muted)
+                                    .child(if z <= 1. {
+                                        "Fit".to_string()
+                                    } else {
+                                        format!("{:.0}%", z * 100.)
+                                    }),
+                            )
+                        },
+                    )
+                    .when(place.is_some(), |d| {
+                        d.child(
+                            header_button("quick-look-grid-button", "Grid", "Grid", in_grid, p)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_look_grid(cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        header_button("quick-look-full", "Full screen", "Full screen", full, p)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                let full = !this.preview.looking.full;
+                                this.set_look_full(full, window);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("quick-look-close")
+                            .role(Role::Button)
+                            .aria_label("Close Quick Look")
+                            .size(px(28.))
+                            .rounded(p.corner(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_quick_look(window, cx)
+                            }))
+                            .child(icon("close", 16., p.text)),
+                    )
+            }))
+            .child(div().flex_1().min_h_0().child(body))
+            .map(|card| {
+                #[cfg(target_os = "linux")]
+                let card = card.children(self.media_bar(p, cx));
+                card
+            });
         let backdrop = div()
             .id("quick-look-backdrop")
             .w(viewport.width)
@@ -1086,18 +1217,21 @@ impl Shell {
             )
             .child(card);
         Some(
-            deferred(anchored().position(point(px(0.), px(0.))).child(backdrop))
-                .with_priority(mkit::core::overlay::layer::POPOVER - 2)
-                .into_any_element(),
+            deferred(
+                crate::image_lru::within(cx)
+                    .child(anchored().position(point(px(0.), px(0.))).child(backdrop)),
+            )
+            .with_priority(mkit::core::overlay::layer::POPOVER - 2)
+            .into_any_element(),
         )
     }
 }
 
 /// A small button beside the name in Quick Look.
-fn header_button(
+pub(super) fn header_button(
     id: &'static str,
-    text: &'static str,
-    label: &'static str,
+    text: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     on: bool,
     p: Palette,
 ) -> gpui::Stateful<gpui::Div> {
@@ -1117,18 +1251,26 @@ fn header_button(
         .border_color(p.border)
         .when(on, |d| d.bg(p.muted))
         .hover(|s| s.bg(p.hover))
-        .child(text)
+        .child(text.into())
+}
+
+/// Quick Look's size: a card over the window, or all of it.
+fn quick_look_card(full: bool, window: &Window) -> (f32, f32) {
+    let viewport = window.viewport_size();
+    let (w, h) = (
+        crate::scale::units(viewport.width),
+        crate::scale::units(viewport.height),
+    );
+    match full {
+        true => (w, h),
+        false => ((w * 0.8).min(960.), (h * 0.82).min(720.)),
+    }
 }
 
 /// The area Quick Look gives a picture (a 3D model), in design units: the card less its header,
 /// padding and footer.
-pub(super) fn quick_look_body(window: &Window) -> (f32, f32) {
-    let viewport = window.viewport_size();
-    let (vw, vh) = (
-        crate::scale::units(viewport.width),
-        crate::scale::units(viewport.height),
-    );
-    let (w, h) = ((vw * 0.8).min(960.), (vh * 0.82).min(720.));
+pub(super) fn quick_look_body(full: bool, window: &Window) -> (f32, f32) {
+    let (w, h) = quick_look_card(full, window);
     ((w - 48.).max(1.), (h - 57. - 48. - 30.).max(1.))
 }
 
@@ -1171,8 +1313,61 @@ fn inline_text(inline: &Inline, p: Palette) -> gpui::StyledText {
     gpui::StyledText::new(inline.text.clone()).with_highlights(marks)
 }
 
-/// Quick Look's rendered Markdown: headings, paragraphs, lists, quotes, code, rules.
-fn render_markdown(blocks: &[Block], p: Palette) -> AnyElement {
+/// The share of a table's width for each column, by its longest text. A short column keeps room
+/// for a word, and a long one wraps.
+fn column_shares(rows: &[Vec<Inline>]) -> Vec<f32> {
+    let columns = rows.first().map_or(0, Vec::len);
+    let longest: Vec<f32> = (0..columns)
+        .map(|c| {
+            let texts = rows.iter().filter_map(|r| r.get(c));
+            let longest = texts.map(|t| t.text.chars().count()).max().unwrap_or(0);
+            longest.clamp(6, 48) as f32
+        })
+        .collect();
+    let all: f32 = longest.iter().sum();
+    longest.iter().map(|n| n / all).collect()
+}
+
+fn render_table(align: &[Alignment], rows: &[Vec<Inline>], p: Palette) -> AnyElement {
+    let shares = column_shares(rows);
+    div()
+        .flex_none()
+        .border_1()
+        .border_color(p.border)
+        .rounded(p.corner(6.))
+        .overflow_hidden()
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .children(rows.iter().enumerate().map(|(i, row)| {
+            div()
+                .flex()
+                .when(i == 0, |d| d.bg(p.muted).font_weight(FontWeight::SEMIBOLD))
+                .when(i > 0, |d| d.border_t_1().border_color(p.border))
+                .children(
+                    row.iter()
+                        .zip(&shares)
+                        .enumerate()
+                        .map(|(c, (cell, share))| {
+                            div()
+                                .w(gpui::relative(*share))
+                                .min_w_0()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .map(|d| match align.get(c) {
+                                    Some(Alignment::Right) => d.text_right(),
+                                    Some(Alignment::Center) => d.text_center(),
+                                    _ => d,
+                                })
+                                .child(inline_text(cell, p))
+                        }),
+                )
+        }))
+        .into_any_element()
+}
+
+/// Quick Look's rendered Markdown: headings, paragraphs, lists, quotes, code, tables, images,
+/// rules. Images are drawn by the thumbnail helper, like any other file's.
+fn render_markdown(blocks: &[Block], p: Palette, cx: &gpui::App) -> AnyElement {
     div()
         .id("quick-look-markdown")
         .size_full()
@@ -1182,7 +1377,7 @@ fn render_markdown(blocks: &[Block], p: Palette) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(10.))
-        .children(blocks.iter().map(|b| {
+        .children(blocks.iter().enumerate().map(|(i, b)| {
             match b {
                 Block::Heading(level, t) => {
                     let size = match level {
@@ -1245,6 +1440,27 @@ fn render_markdown(blocks: &[Block], p: Palette) -> AnyElement {
                             .map(|l| div().whitespace_nowrap().child(l.clone())),
                     )
                     .into_any_element(),
+                Block::Table { align, rows } => render_table(align, rows, p),
+                Block::Image(picture) => {
+                    match crate::thumbnails::get(&picture.entry, IMAGE_SIZE, cx) {
+                        Some(file) => div()
+                            .id(("quick-look-markdown-image", i))
+                            .flex_none()
+                            .flex()
+                            .role(Role::Image)
+                            .aria_label(picture.alt.clone())
+                            .child(img(file).max_w_full().max_h(px(IMAGE_SIZE)))
+                            .into_any_element(),
+                        None => div()
+                            .text_color(p.text_muted)
+                            .child(if picture.alt.is_empty() {
+                                picture.entry.display_name.clone().into()
+                            } else {
+                                picture.alt.clone()
+                            })
+                            .into_any_element(),
+                    }
+                }
                 Block::Rule => div().h(px(1.)).my(px(6.)).bg(p.border).into_any_element(),
             }
         }))
@@ -1304,6 +1520,19 @@ pub(super) fn item_details(
     is_dir: bool,
     media: bool,
 ) -> Vec<(&'static str, String)> {
+    let mut details = own_details(path, is_dir, media);
+    let comment = xx_core::notes::comment(path);
+    if !comment.is_empty() {
+        details.push(("Comment", comment));
+    }
+    match xx_core::notes::rating(path) {
+        0 => {}
+        rating => details.push(("Rating", xx_core::notes::stars(rating))),
+    }
+    details
+}
+
+fn own_details(path: &std::path::Path, is_dir: bool, media: bool) -> Vec<(&'static str, String)> {
     let mut details = Vec::new();
     if !is_dir && let Some((w, h)) = thumbnail_dimensions(path) {
         details.push(("Dimensions", format!("{w} × {h}")));
@@ -1312,8 +1541,7 @@ pub(super) fn item_details(
         details.push(("Contents", xx_core::cloud::ONLINE_ONLY.into()));
         return details;
     }
-    #[cfg(target_os = "macos")]
-    if !is_dir && let Some(rows) = system_details(path) {
+    if !is_dir && let Some(rows) = known_details(path) {
         return rows;
     }
     if media {
@@ -1322,18 +1550,24 @@ pub(super) fn item_details(
     details
 }
 
-/// The same rows from the system, which needs no `ffprobe`. `None`: it doesn't know the file.
-#[cfg(target_os = "macos")]
-fn system_details(path: &std::path::Path) -> Option<Vec<(&'static str, String)>> {
+/// The same rows without `ffprobe`: what a photo or a document says of itself, and on a Mac
+/// what the system knows of a film or a song. `None`: nothing is known this way.
+fn known_details(path: &std::path::Path) -> Option<Vec<(&'static str, String)>> {
     use xx_meta::Format;
     let _local = xx_core::cloud::no_downloads();
     let format = xx_meta::format(&path.file_name()?.to_string_lossy(), None)?;
     let (media, codecs) = match format {
+        #[cfg(not(target_os = "macos"))]
+        Format::Video | Format::Audio => return None,
+        #[cfg(target_os = "macos")]
         Format::Video | Format::Audio => {
             let clip = xx_sys::media::clip(path)?;
             (std::sync::Arc::new(clip.media), clip.codecs)
         }
-        _ => (xx_meta::Cache::global().get(path, format)?, Vec::new()),
+        _ => (
+            xx_meta::Cache::global().get(path, format)?,
+            Vec::<String>::new(),
+        ),
     };
     let text = |text: &Option<Box<str>>| text.as_deref().map(String::from);
     let rows = [
@@ -1396,6 +1630,7 @@ fn media_details(path: &std::path::Path) -> Vec<(&'static str, String)> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    xx_core::paths::no_window(&mut command);
     let Ok(mut child) = xx_core::cloud::pass_on(&mut command).spawn() else {
         return Vec::new();
     };
@@ -1471,6 +1706,35 @@ pub(super) fn parse_ffprobe(json: &str) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_says_when_and_with_what_it_was_taken() {
+        // A TIFF header with two texts: the camera's model and the date.
+        let (model, date) = (b"PhotoBox 3000\0", b"2024:05:06 07:08:09\0");
+        let mut tiff = b"II*\0\x08\0\0\0\x02\0".to_vec();
+        let mut at = 10 + 2 * 12 + 4;
+        for (tag, text) in [(0x0110u16, &model[..]), (0x0132, &date[..])] {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(2u16.to_le_bytes()); // ASCII
+            tiff.extend((text.len() as u32).to_le_bytes());
+            tiff.extend((at as u32).to_le_bytes());
+            at += text.len();
+        }
+        tiff.extend([0; 4]);
+        tiff.extend(model);
+        tiff.extend(date);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.tif");
+        std::fs::write(&path, tiff).unwrap();
+        let rows = item_details(&path, false, false);
+        let row = |label| rows.iter().find(|r| r.0 == label).map(|r| r.1.as_str());
+        assert_eq!(row("Camera"), Some("PhotoBox 3000"), "{rows:?}");
+        assert!(row("Taken").is_some_and(|t| t.contains("2024")), "{rows:?}");
+        // Text says nothing of the kind.
+        let text = dir.path().join("a.txt");
+        std::fs::write(&text, "x").unwrap();
+        assert!(item_details(&text, false, false).is_empty());
+    }
 
     #[test]
     fn ffprobe_rows() {

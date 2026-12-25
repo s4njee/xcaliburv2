@@ -144,10 +144,27 @@ pub fn command(
         .collect()
 }
 
-/// Run a thumbnailer, killing it after `timeout`. It inherits the helper's rlimits.
-pub fn run(argv: &[OsString], timeout: Duration) -> anyhow::Result<()> {
+/// GNOME's picture thumbnailer runs each decoder in a sandbox of its own, stricter than ours,
+/// which it couldn't set up inside ours.
+#[cfg(target_os = "linux")]
+fn confines_itself(program: &std::ffi::OsStr) -> bool {
+    Path::new(program).file_name() == Some("glycin-thumbnailer".as_ref())
+}
+
+/// Run a thumbnailer, killing it after `timeout`. It inherits the helper's rlimits. With `own`,
+/// on Linux, that folder is the only place it can write to, and it has no network.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn run(argv: &[OsString], timeout: Duration, own: Option<&Path>) -> anyhow::Result<()> {
     let (prog, args) = argv.split_first().context("Empty thumbnailer command")?;
-    let mut child = Command::new(prog)
+    let mut command = Command::new(prog);
+    #[cfg(target_os = "linux")]
+    if let Some(own) = own.filter(|_| !confines_itself(prog)) {
+        crate::sandbox::Confined::new(own)
+            .context("Can't confine the thumbnailer")?
+            .apply(&mut command);
+        command.env("TMPDIR", own);
+    }
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -175,6 +192,7 @@ pub fn run(argv: &[OsString], timeout: Duration) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn parses_registry_and_expands_codes() {
         let t = parse(
@@ -215,6 +233,7 @@ mod tests {
         assert!(parse("x", "[Other]\nExec=sh\nMimeType=a/b;\n").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn find_prefers_the_most_specific_type_and_first_dir() {
         let d = tempfile::tempdir().unwrap();
@@ -243,6 +262,7 @@ mod tests {
         assert_eq!(find(&all, &mimes[1..]).unwrap().exec, ["sh", "first"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn thumbnailer_arguments_keep_non_unicode_paths() {
         use std::os::unix::ffi::OsStrExt;
@@ -268,10 +288,15 @@ mod tests {
     #[test]
     fn timeouts_kill_the_child() {
         let started = Instant::now();
-        let err = run(&["sleep".into(), "5".into()], Duration::from_millis(200)).unwrap_err();
+        let err = run(
+            &["sleep".into(), "5".into()],
+            Duration::from_millis(200),
+            None,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(2));
-        run(&["true".into()], Duration::from_secs(2)).unwrap();
-        assert!(run(&["false".into()], Duration::from_secs(2)).is_err());
+        run(&["true".into()], Duration::from_secs(2), None).unwrap();
+        assert!(run(&["false".into()], Duration::from_secs(2), None).is_err());
     }
 }

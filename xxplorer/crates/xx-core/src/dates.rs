@@ -245,6 +245,7 @@ mod region {
 }
 
 /// `D_FMT` and `T_FMT` of `locale`, from glibc's locale data.
+#[cfg(unix)]
 fn langinfo(locale: &str) -> Option<(String, String)> {
     #[cfg(target_os = "macos")]
     unsafe extern "C" {
@@ -270,6 +271,12 @@ fn langinfo(locale: &str) -> Option<(String, String)> {
         libc::freelocale(loc);
         formats.filter(|(d, t)| !d.is_empty() && !t.is_empty())
     }
+}
+
+// Windows uses the design's format for now, with the system time zone.
+#[cfg(windows)]
+fn langinfo(_: &str) -> Option<(String, String)> {
+    None
 }
 
 /// `t` written in `style` with `format`, relative to `now` (whose zone it is shown in).

@@ -135,7 +135,10 @@ fn an_unreadable_source_fails_alone() {
 /// `--no-atomic`: a large new file grows under its own name, and goes if the copy is stopped.
 #[test]
 fn no_atomic_writes_under_the_final_name() {
-    for (args, direct) in [(&["-a", "--bwlimit=500", "--no-auto-compress"][..], false), (&["-a", "--bwlimit=500", "--no-auto-compress", "--no-atomic"], true)] {
+    for (args, direct) in [
+        (&["-a", "--bwlimit=500", "--no-auto-compress"][..], false),
+        (&["-a", "--bwlimit=500", "--no-auto-compress", "--no-atomic"], true),
+    ] {
         let trees = trees();
         let mut child = Command::new(support::xs_rs())
             .args(args)
@@ -154,7 +157,8 @@ fn no_atomic_writes_under_the_final_name() {
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                 .filter(large)
                 .collect();
-            if !seen.is_empty() || started.elapsed() > Duration::from_secs(20) {
+            // `sub/read-only` may go first, which takes 7 seconds, or more on a busy computer.
+            if !seen.is_empty() || started.elapsed() > Duration::from_secs(60) {
                 break seen;
             }
             std::thread::sleep(Duration::from_millis(10));

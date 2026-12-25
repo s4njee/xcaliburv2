@@ -25,12 +25,13 @@ use crate::xattr;
 
 use crate::parallel::WritePool;
 
+use super::event::progress_ack;
 use super::file::{DestDir, Stat, WRITE_FAILED};
 use super::hardlink::{finalize_hardlinks, HardLinks};
-use super::event::progress_ack;
 use super::moving::Moving;
 use super::msg_code;
-use super::outbox::{send_fatal, FrameOut, FrameTx};
+use super::outbox::{send_fatal, stopped_writer, FrameOut, FrameTx};
+use super::twin;
 
 pub(super) mod data;
 mod delete;
@@ -39,8 +40,8 @@ pub(super) mod index;
 mod similar;
 
 use data::{
-    apply_write, cleanup_partial, data_charge, data_job, drain_writes, finish_ready, process_delta_request, settle,
-    write_job, DataState,
+    apply_write, cleanup_partial, data_charge, data_job, drain_writes, finish_ready, process_delta_request, settle, write_job,
+    DataState,
 };
 use dir::{
     apply_final, file_requests, generate, parse_dir, remaining_finals, settle_finals, DirTable, DirectoryBudget, DirectoryCharge,
@@ -53,6 +54,8 @@ enum Contents {
     Records(Arc<ReceivedData>, std::ops::Range<usize>),
     /// In a file on this machine (a LOCAL record), of this size when it was listed.
     Local(PathBuf, u64),
+    /// In a file that this end wrote before (a TWIN record).
+    Twin(twin::InPlace, u64),
 }
 
 /// One small file (a WHOLE record), or a local source, for a worker to write and publish.
@@ -76,7 +79,7 @@ impl WholeJob {
     fn charge(&self) -> usize {
         match &self.contents {
             Contents::Records(_, bytes) => bytes.len() + 4096,
-            Contents::Local(..) => 4096,
+            Contents::Local(..) | Contents::Twin(..) => 4096,
         }
     }
 
@@ -261,6 +264,8 @@ pub(super) struct Receiving<'a> {
     deletions: Mutex<Vec<(delete::Candidate, DirectoryCharge)>>,
     /// `--detect-renames`: what the destination held when the first new file came.
     moved: OnceLock<similar::Index>,
+    /// `--dedup`: the large files that are done, for others to be made from.
+    twins: Option<twin::Placed>,
     /// Deletions counted against --max-delete, and whether it stopped them.
     delete_count: AtomicU64,
     delete_limited: AtomicBool,
@@ -295,6 +300,8 @@ pub(super) struct Receiving<'a> {
     failed: Mutex<Option<i32>>,
     /// `--delete` with merge files: each directory's rules (`Receiving::rules_in`).
     rules: Mutex<HashMap<Vec<u8>, Arc<crate::filter::FilterList>>>,
+    /// The destination itself stands for a folder of the source, so its own merge file counts.
+    root_sent: AtomicBool,
     control: Arc<IoControl>,
     /// Decoding state the reader keeps and DATA records read: xattr values by stream id, and
     /// the sender's id map. (Locked after `data` and `table`.)
@@ -316,7 +323,6 @@ pub(super) struct Receiving<'a> {
     moving: Option<Moving>,
 }
 
-
 /// REMOVE frames: a count, then a listing id and an index for each entry.
 fn send_removals(tx: &FrameTx, entries: &[(u32, u32)]) -> io::Result<()> {
     for chunk in entries.chunks(4096) {
@@ -337,6 +343,7 @@ impl Receiving<'_> {
             if self.features & feature::OUTPUT != 0 {
                 // The field is there whenever it was agreed: null in a dry run.
                 let digests = self.opts.extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
+                let event = crate::charset::event_to_wire(self.opts, event);
                 self.tx.send(frame_type::OUTPUT, event.encode_with(self.features, digests).payload)?;
             }
         } else if let Some(local) = self.local.lock().unwrap().as_deref_mut() {
@@ -445,10 +452,7 @@ impl Receiving<'_> {
         let charge = data_charge(&payload).max(payload.capacity());
         let Some(credit) = self.data_budgets[lane].reserve(charge) else { return };
         let mut lanes = self.lanes.lock().unwrap();
-        while !lanes.closed
-            && lanes.write_bytes != 0
-            && charge > self.sizes.receive_queue.saturating_sub(lanes.write_bytes)
-        {
+        while !lanes.closed && lanes.write_bytes != 0 && charge > self.sizes.receive_queue.saturating_sub(lanes.write_bytes) {
             lanes = self.wait_settled(lanes);
         }
         if !lanes.closed {
@@ -510,7 +514,9 @@ impl Receiving<'_> {
                 // the fatal message that ends the transfer then carries only the code.
                 // A pulling client says it here, rather than have the sender echo it on its stderr.
                 let text = match crate::errors::FileError::of(error) {
-                    Some(file) if crate::errors::forward_record(code, &text, &self.detail(&file.path, file.errno)) => String::new(),
+                    Some(file) if crate::errors::forward_record(code, &text, &self.detail(&file.path, file.errno)) => {
+                        String::new()
+                    }
                     Some(file) if !self.opts.am_server => {
                         crate::progress::eprint_detail(code, &format!("xs: {text}"), &self.detail(&file.path, file.errno));
                         String::new()
@@ -532,6 +538,56 @@ impl Receiving<'_> {
         self.partial_failure.store(true, Ordering::Relaxed);
     }
 
+    /// `--dedup`: whether a file that is still to come can be made from an earlier one. While
+    /// that one is not finished, the answer waits for it (`twin_done`).
+    fn twin_asked(&self, payload: &[u8]) -> io::Result<()> {
+        let Some(twins) = &self.twins else {
+            return bad("protocol error: unnegotiated question for a file");
+        };
+        let mut d = Decoder::new(payload);
+        let mut next = || {
+            u32::try_from(d.var().map_err(decode_err)?)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad question for a file"))
+        };
+        let (file, from) = ((next()?, next()?), (next()?, next()?));
+        if !d.is_empty() {
+            return bad("protocol error: trailing question for a file");
+        }
+        let needed = {
+            let table = self.table.lock().unwrap();
+            let dir = table.dirs.get(file.0 as usize).and_then(Option::as_ref);
+            dir.is_some_and(|dir| {
+                dir.need.contains(&file.1) && dir.entries.get(file.1 as usize).is_some_and(|entry| entry.kind == protocol::T_REG)
+            })
+        };
+        match twins.ask(file, from).filter(|_| needed) {
+            Some(Some(there)) => self.twin_answer(file, there),
+            Some(None) => {
+                let mut data = self.data.lock().unwrap();
+                let data = &mut *data;
+                let mut table = self.table.lock().unwrap();
+                let finished = data::settle_waited(self, &mut table.dirs, &mut data.infiles, &data.pool)?;
+                self.created_files.fetch_add(finished, Ordering::Relaxed);
+                crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
+                Ok(())
+            }
+            None => bad("protocol error: unexpected question for a file"),
+        }
+    }
+
+    fn twin_answer(&self, file: twin::Id, there: bool) -> io::Result<()> {
+        let mut e = Encoder::new();
+        e.var(u64::from(file.0)).var(u64::from(file.1)).byte(u8::from(there));
+        self.tx.send(frame_type::TWIN_REPLY, e.bytes)
+    }
+
+    /// A large file is at `path`, or failed: tell whoever waited for it.
+    fn twin_done(&self, file: twin::Id, path: Option<&Path>) -> io::Result<()> {
+        let Some(twins) = &self.twins else { return Ok(()) };
+        let (waited, there) = twins.done(file, path);
+        waited.into_iter().try_for_each(|file| self.twin_answer(file, there))
+    }
+
     /// `path` may not be written: said, and the rest goes on.
     fn write_refused(&self, path: &std::path::Path, error: io::Error) {
         use crate::errors::FileError;
@@ -545,7 +601,11 @@ impl Receiving<'_> {
     fn detail(&self, path: &std::path::Path, errno: Option<i32>) -> crate::errors::Detail {
         let rel = path.strip_prefix(self.dest).unwrap_or(path);
         let rel = crate::errors::path_bytes(rel);
-        crate::errors::Detail { side: crate::errors::Side::Receiver, path: Some(if rel.is_empty() { b".".to_vec() } else { rel.to_vec() }), errno }
+        crate::errors::Detail {
+            side: crate::errors::Side::Receiver,
+            path: Some(if rel.is_empty() { b".".to_vec() } else { rel.to_vec() }),
+            errno,
+        }
     }
 
     /// A line for the client to print: printed here when this side is the client, sent
@@ -596,8 +656,7 @@ struct Room {
 
 impl Room {
     fn new(opts: &Options, dest: &std::path::Path) -> Option<Room> {
-        let wanted =
-            if opts.am_server { opts.extended & xs_wire::consts::extended::FREE_SPACE != 0 } else { opts.free_space };
+        let wanted = if opts.am_server { opts.extended & xs_wire::consts::extended::FREE_SPACE != 0 } else { opts.free_space };
         let free = crate::device::free_space(dest).filter(|_| wanted)?;
         Some(Room { free, needs: AtomicI64::new(0), said: AtomicBool::new(false) })
     }
@@ -663,6 +722,18 @@ fn data_reader(r: &Receiving, lane: usize, input: DataIn, keepalive: bool) {
     }
 }
 
+/// The transfer ended with `error` once the sender had sent everything: the last write can still
+/// fail, on a full disk say. The sender hears why, as it does of an earlier one, unless it is the
+/// connection that failed.
+fn stopped(r: &Receiving, error: io::Error) -> io::Result<(i32, bool)> {
+    let of_a_file = crate::errors::FileError::of(&error).is_some();
+    if !of_a_file && (stopped_writer(&error) || super::lost_connection(&error)) {
+        return Err(error);
+    }
+    r.fail(&error);
+    Ok((r.failure().unwrap_or(2), false))
+}
+
 /// A receiving worker: half of them prefer listings, the rest files (`scan_workers`).
 fn receive_worker(r: &Receiving, prefers_dirs: bool) {
     loop {
@@ -720,7 +791,11 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
                 (result, charge)
             }
         };
-        // Before the job counts as done, so the end pass never runs beside it.
+        // Both before the job counts as done: the reader takes idle workers without a failure
+        // for a transfer that is complete, and the end pass never runs beside this one.
+        if let Err(error) = result {
+            r.fail(&error);
+        }
         settle_finals(r);
         {
             let mut lanes = r.lanes.lock().unwrap();
@@ -729,9 +804,6 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
             lanes.listed = lanes.listed.saturating_sub(listed);
         }
         r.wake_settled();
-        if let Err(error) = result {
-            r.fail(&error);
-        }
     }
 }
 
@@ -798,12 +870,23 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             }
             changed.temp_dir = Some(full);
         }
+        if !base.exists() && !dest.ends_with(b"/") && !opts.alt_dirs.is_empty() {
+            let parent = base.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            changed.beside = Some(Arc::new(protocol::Beside {
+                renamed: AtomicBool::new(false),
+                alt_dirs: opts.alt_dirs.iter().map(|dir| parent.join(dir)).filter(|dir| dir.is_dir()).collect(),
+            }));
+        }
+        let beside = changed.beside.clone().unwrap_or_default();
         // One that does not exist is left out, with rsync's warning.
         changed.alt_dirs.retain_mut(|dir| {
             *dir = base.join(&*dir);
-            // A destination still to be made cannot be walked through yet: `dst/../prev`
-            // is looked for as `prev`, and found through `dst` once it is made.
-            let found = dir.is_dir() || (!base.exists() && without_parents(dir).is_dir());
+            // A destination still to be made (or in a dry run, not made) cannot be walked
+            // through: `dst/../prev` is `prev`.
+            if !base.exists() {
+                *dir = without_parents(dir);
+            }
+            let found = dir.is_dir() || !beside.alt_dirs.is_empty();
             if !found {
                 let name = crate::cli::ALT_DESTS[usize::from(opts.alt_dest.max(1) - 1)];
                 crate::progress::eprint(&format!("--{name} arg does not exist: {}", dir.display()));
@@ -821,7 +904,8 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     // Before anything is written: this run changes the destination, so whatever was
     // recorded about it no longer holds (registry.rs). A journal run gets the mark to
     // compare, and an indexed one its index.
-    let want_index = !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
+    let want_index =
+        !opts.list_only && !opts.fake_super && ((opts.dest_index && !opts.am_server) || features & feature::DEST_INDEX != 0);
     let begin = crate::registry::begin(&dest_path, opts, want_index);
     if features & feature::JOURNAL != 0 {
         output.send(frame_type::JOURNAL, &begin.mark.clone().unwrap_or_default())?;
@@ -854,6 +938,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         deleted: AtomicU64::new(0),
         deletions: Mutex::new(Vec::new()),
         moved: OnceLock::new(),
+        twins: (opts.extended & xs_wire::consts::extended::DEDUP != 0 && !opts.dry_run).then(twin::Placed::default),
         delete_count: AtomicU64::new(0),
         digests: !opts.dry_run
             && if opts.am_server {
@@ -878,6 +963,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         settle_waiters: AtomicUsize::new(0),
         failed: Mutex::new(None),
         rules: Mutex::default(),
+        root_sent: AtomicBool::new(false),
         control,
         streams: Mutex::new(xattr::Incoming::new()),
         ids: Mutex::new(idmap::Receiver::default()),
@@ -908,10 +994,12 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             let prefers_dirs = worker < (jobs / 2).max(1);
             crate::context::spawn_scoped(scope, move || receive_worker(r, prefers_dirs));
         }
-        let readers: Vec<_> = data_in.into_iter().enumerate().map(|(index, file)| {
-            crate::context::spawn_scoped(scope, move || data_reader(r, index + 1, file, keepalive))
-        }).collect();
-        let received = receive(r, &mut output, input, keepalive, readers);
+        let readers: Vec<_> = data_in
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| crate::context::spawn_scoped(scope, move || data_reader(r, index + 1, file, keepalive)))
+            .collect();
+        let received = receive(r, &mut output, input, keepalive, readers).or_else(|error| stopped(r, error));
         r.close();
         received
     });
@@ -1005,7 +1093,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
                 abandon();
                 // A pulling client says why it stopped; a server has no one to tell.
                 let code = failure.unwrap_or_else(|| {
-                    if opts.am_server { super::CONNECTION_CLOSED } else { super::connection_closed("receiver") }
+                    if opts.am_server {
+                        super::CONNECTION_CLOSED
+                    } else {
+                        super::connection_closed("receiver")
+                    }
                 });
                 return Ok((code, false));
             }
@@ -1059,6 +1151,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
                 let mut table = r.table.lock().unwrap();
                 process_delta_request(&r.tx, &frame.payload, opts, features, &mut table.dirs)
             }
+            frame_type::TWIN_REQUEST => r.twin_asked(&frame.payload),
             frame_type::XATTR_START | frame_type::XATTR_CHUNK | frame_type::XATTR_END => {
                 if features & feature::XATTR_STREAM == 0 {
                     bad("protocol error: unnegotiated xattr value stream")
@@ -1192,7 +1285,10 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut skipped = std::mem::take(&mut *r.skipped.lock().unwrap());
     skipped.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     for (name, _charge) in skipped {
-        r.notice(format!("skipping non-regular file \"{}\"", String::from_utf8_lossy(&crate::output::escape_name(&name, opts.raw_names))));
+        r.notice(format!(
+            "skipping non-regular file \"{}\"",
+            String::from_utf8_lossy(&crate::output::escape_name(&name, opts.raw_names))
+        ));
     }
     if let Some(plain) = opts.plain_disk {
         let mut lost = Vec::new();
@@ -1211,8 +1307,13 @@ fn receive<R: Read, W: Write + Send + 'static>(
     let mut created_files = r.created_files.load(Ordering::Relaxed);
     let mut hardlinks = r.hardlinks.lock().unwrap();
     if hardlinks.enabled {
-        let local = r.local.lock().unwrap().take();
-        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, local, &|path, error| r.write_refused(path, error))?;
+        let mut local = r.local.lock().unwrap().take();
+        let shown = local.as_deref_mut();
+        finalize_hardlinks(&mut hardlinks, output, features, opts, &mut created_files, shown, &|path, error| {
+            r.write_refused(path, error)
+        })?;
+        // For what --delete still has to say.
+        *r.local.lock().unwrap() = local;
         let linked = std::mem::take(&mut hardlinks.linked);
         r.confirm(&linked)?;
     }
@@ -1233,6 +1334,8 @@ fn receive<R: Read, W: Write + Send + 'static>(
     for (final_dir, _charge) in finals {
         apply_final(opts, &final_dir);
     }
+    crate::transfer::file::finish_backup_dirs(opts);
+    crate::transfer::file::finish_flags(opts);
     let mut write_failed = false;
     if let Some(filesystem) = &r.filesystem {
         if let Err(error) = filesystem.check() {
@@ -1268,10 +1371,11 @@ fn receive<R: Read, W: Write + Send + 'static>(
     } else if write_failed {
         // rsync's RERR_FILEIO.
         11
+    } else if partial_failure {
+        // Before the limit, as rsync's.
+        23
     } else if r.delete_limited.load(Ordering::Relaxed) {
         delete::DELETE_LIMIT
-    } else if partial_failure {
-        23
     } else {
         0
     };
@@ -1302,21 +1406,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     }
     if opts.am_server && features & feature::TOTALS != 0 {
         // A client between two hosts (F11) sees neither end's files: these are its --stats.
-        let stats = crate::progress::stats();
-        let mut totals = Encoder::new();
-        for counter in [
-            &stats.files_seen,
-            &stats.dirs_seen,
-            &stats.links_seen,
-            &stats.specials_seen,
-            &stats.bytes_seen,
-            &stats.done_files,
-            &stats.done_bytes,
-            &stats.matched_bytes,
-        ] {
-            totals.var(counter.load(Ordering::Relaxed));
-        }
-        output.send(frame_type::TOTALS, &totals.bytes)?;
+        output.send(frame_type::TOTALS, &crate::progress::encoded_totals())?;
     }
     // Before the other end hears that the run is over, and may start another.
     if let Some(trash) = &opts.trash {

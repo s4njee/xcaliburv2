@@ -38,9 +38,13 @@ pub use password::SealedPassword;
 use password::{Handshake, Key};
 
 use crate::error::Context;
-use crate::job::{Control, Engine, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request};
+use crate::job::{
+    Control, Engine, Extract, JobControl, JobHandle, JobId, JobResult, NO_STDOUT, Request,
+    SpecialPermissions, Status,
+};
 use crate::progress::{self, Event, Observer};
 use crate::questions::{self, Answer, QuestionId, QuestionKind};
+use crate::sandbox::{Created, Left, Plan};
 use crate::{Error, ErrorKind, ErrorReport, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -63,6 +67,8 @@ pub const MAX_FRAME: usize = 16 << 20;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
+// A worker gets one request in its life, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ToWorker {
     /// The first message: the client's protocol version.
     Hello {
@@ -76,6 +82,9 @@ pub enum ToWorker {
         /// See [`questions::Options::timeout`].
         #[serde(default)]
         question_timeout_ms: Option<u64>,
+        /// Extract in a sandbox, where the system has one. See [`Worker::sandbox`].
+        #[serde(default = "yes")]
+        sandbox: bool,
     },
     /// Answer a question the job asked.
     Answer {
@@ -93,6 +102,10 @@ pub enum ToWorker {
     },
     /// Cancel the job.
     Cancel,
+    /// Let the job wait. A worker of an earlier version ignores it.
+    Pause,
+    /// Let a paused job go on.
+    Resume,
 }
 
 /// A message from the worker.
@@ -243,6 +256,7 @@ pub fn serve(
     let ToWorker::Start {
         request,
         question_timeout_ms,
+        sandbox,
     } = expect(&mut input, "start").map_err(refuse)?
     else {
         return Err(refuse(Error::invalid_request(
@@ -251,6 +265,15 @@ pub fn serve(
     };
     let options = questions::Options {
         timeout: question_timeout_ms.map(Duration::from_millis),
+    };
+    // Before the job's threads start, which get the same limits.
+    let confined = match sandbox.then(|| confine(&request)).transpose() {
+        Ok(created) => created.flatten(),
+        Err(error) => {
+            return send(&FromWorker::Result {
+                result: JobResult::failure(&error),
+            });
+        }
     };
     let handle = match Engine::new().start_checked(request, options, None, password_key.is_some()) {
         Ok(handle) => handle,
@@ -293,6 +316,14 @@ pub fn serve(
                         control.cancel();
                         continue;
                     }
+                    Ok(ToWorker::Pause) => {
+                        control.pause();
+                        continue;
+                    }
+                    Ok(ToWorker::Resume) => {
+                        control.resume();
+                        continue;
+                    }
                     // Ignore what does not belong here; a client that
                     // sends nonsense can still cancel.
                     Ok(_) | Err(_) => continue,
@@ -314,9 +345,47 @@ pub fn serve(
             return Err(error);
         }
     }
-    send(&FromWorker::Result {
-        result: handle.wait(),
-    })
+    let result = handle.wait();
+    if let Some(created) = confined
+        && result.status == Status::Succeeded
+    {
+        created.keep();
+    }
+    send(&FromWorker::Result { result })
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Leave this process only what an extraction needs. The folders made for it, if it is one.
+fn confine(request: &Request) -> Result<Option<Created>> {
+    let undo = |extract: &Extract| {
+        if extract.keep_going {
+            Left::Ignore
+        } else {
+            Left::Undo
+        }
+    };
+    let (extract, left) = match request {
+        Request::Extract(extract) => (extract, undo(extract)),
+        Request::Salvage(request) => (&request.extract, Left::Ignore),
+        Request::ExtractSelected(request) => (&request.extract, undo(&request.extract)),
+        _ => return Ok(None),
+    };
+    // The job itself reports what is wrong with an archive or a destination.
+    if request.validate().is_err() || !extract.archive.exists() {
+        return Ok(None);
+    }
+    let Ok((mut plan, created)) = Plan::extraction(&extract.archive, &extract.destination, left)
+    else {
+        return Ok(None);
+    };
+    if let Request::ExtractSelected(request) = request {
+        plan.set_id = request.special_permissions == SpecialPermissions::Ask;
+    }
+    plan.confine()?;
+    Ok(Some(created))
 }
 
 /// Resource limits for a worker process, where the operating system
@@ -338,6 +407,7 @@ pub struct Worker {
     args: Vec<OsString>,
     limits: Limits,
     idle_timeout: Option<Duration>,
+    sandbox: bool,
     next_id: AtomicU64,
 }
 
@@ -352,6 +422,7 @@ impl Worker {
             args: vec!["worker".into()],
             limits: Limits::default(),
             idle_timeout: None,
+            sandbox: true,
             next_id: AtomicU64::new(0),
         }
     }
@@ -374,6 +445,13 @@ impl Worker {
     /// nothing while it works.
     pub fn idle_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.idle_timeout = timeout;
+        self
+    }
+
+    /// Whether an extraction can reach only its archive, its destination and temporary files, where
+    /// the system allows that (Linux 5.19 and later, and macOS). This is on by default.
+    pub fn sandbox(mut self, sandbox: bool) -> Self {
+        self.sandbox = sandbox;
         self
     }
 
@@ -448,6 +526,7 @@ impl Worker {
             password_key: Mutex::new(None),
             closed: AtomicBool::new(false),
             cancelled: Mutex::new(None),
+            pause: Mutex::default(),
         });
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
         let (sender, events) = progress::channel();
@@ -464,6 +543,7 @@ impl Worker {
             question_timeout_ms: options
                 .timeout
                 .map(|timeout| timeout.as_millis().try_into().unwrap_or(u64::MAX)),
+            sandbox: self.sandbox,
         };
         let thread = thread::Builder::new()
             .name(format!("xc-worker-{}", id.0))
@@ -501,9 +581,37 @@ struct Remote {
     closed: AtomicBool,
     /// When the caller cancelled.
     cancelled: Mutex<Option<Instant>>,
+    pause: Mutex<Pause>,
+}
+
+#[derive(Default)]
+struct Pause {
+    /// The worker is to wait, so its silence means nothing.
+    paused: bool,
+    /// The worker has its job, and listens.
+    started: bool,
 }
 
 impl Remote {
+    /// Tell the worker about a change, once it listens. The lock keeps the messages in order.
+    fn pause(&self, change: impl FnOnce(&mut Pause)) {
+        let mut pause = self.pause.lock().unwrap_or_else(|p| p.into_inner());
+        let before = pause.paused && pause.started;
+        change(&mut pause);
+        if pause.started && pause.paused != before {
+            // A worker that already ended needs no message.
+            let _ = self.send(if pause.paused {
+                &ToWorker::Pause
+            } else {
+                &ToWorker::Resume
+            });
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.pause.lock().unwrap_or_else(|p| p.into_inner()).paused
+    }
+
     fn send(&self, message: &impl Serialize) -> Result<()> {
         let mut stdin = self.stdin.lock().unwrap_or_else(|p| p.into_inner());
         let Some(stdin) = stdin.as_mut() else {
@@ -534,6 +642,10 @@ struct RemoteControl(Arc<Remote>);
 impl Control for RemoteControl {
     fn cancel(&self) {
         self.0.cancel();
+    }
+
+    fn pause(&self, paused: bool) {
+        self.0.pause(|pause| pause.paused = paused);
     }
 
     fn answer(&self, id: QuestionId, answer: Answer) -> Result<()> {
@@ -574,6 +686,7 @@ impl Control for RemoteControl {
 
     fn close(&self) {
         self.0.closed.store(true, Ordering::SeqCst);
+        self.pause(false);
         if self.0.question_waiting() {
             self.0.cancel();
         }
@@ -610,6 +723,9 @@ impl Session {
                 .spawn(move || {
                     while !done.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(50));
+                        if remote.is_paused() {
+                            *last_heard.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+                        }
                         let quiet = last_heard
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
@@ -739,6 +855,7 @@ impl Session {
                     if self.remote.send(&start).is_err() {
                         return Ok(None);
                     }
+                    self.remote.pause(|pause| pause.started = true);
                 }
                 FromWorker::Refused { error } => return Err(error.to_error()),
                 message if !greeted => {

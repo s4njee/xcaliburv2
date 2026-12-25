@@ -4,7 +4,7 @@ Plan date: 2026-12-06. Based on the current source (`crates/xc-core`), the
 [backlog](backlog.md), the [integration guide](docs/integration.md) and the
 [API stability policy](docs/api-stability.md). The consumer is **xb**
 (`~/Projects/xb`), a backup program whose own plan is
-[`../xb/plan.md`](../xb/plan.md). xb stores backups as standard `.tar.zst`
+[`apps/xxbackup/plan.md`](../apps/xxbackup/plan.md). xb stores backups as standard `.tar.zst`
 and `.tar.xz` parts with a BLAKE3 manifest, and uses xc for everything that
 touches tar, codecs, walking and restoring.
 
@@ -67,7 +67,7 @@ under a new supported module family, `xc_core::stream`. The rules:
 | Multi-threaded compression | — | Backlog CRT-3, not started |
 | Splitting into parts | `tarball::volume` (hidden) handles GNU/PAX multi-volume for `xct -M` on uncompressed media | Uncompressed tar only; part rollover is driven by media size and prompts, not by a caller |
 | Random access into `.tar.zst` / `.tar.xz` | `browse::ArchiveIndex` and `MemberReader` | A compressed tar is decoded in full to open it; no seek tables or xz index use |
-| Salvage after damage | — | Backlog VER-3, not started |
+| Salvage after damage | `Request::Salvage` and `xc extract --salvage` (VER-3) for tar, seekable zstd, ZIP; 7z and RAR as far as libarchive goes | Whole archives in files only; no damage map for a caller, and xz blocks are not resynchronized |
 | Verify | `Request::Test` job | Whole archive, pass or fail; no per-frame or per-member damage map; no BLAKE3 (VER-4) |
 | Walk with exclusions and full metadata | `entry::source_walk`, `WalkSettings`, `WalkDecision` (hidden) | Hidden; `Entry` carries only path, kind, size, mode, mtime; xattrs, ACLs, owners and times are gathered inside the tar writer instead of in the walked item |
 | Restore members with metadata, confined | `entry::extract::Extractor`, `ExtractPolicy`, `Restore` (hidden) | Hidden; policy is GNU tar flags; takes `Entry` (thin), so restoring from xb's manifest needs the tar header |
@@ -552,7 +552,7 @@ libarchive for a tar-only use.
 
 **Scope:**
 
-- **ADR 0007** records the streaming layer: what is promoted, what stays
+- **ADR 0008** (0007 is about crypto libraries) records the streaming layer: what is promoted, what stays
   hidden, and the "no backup concepts" boundary.
 - **Stability policy.** `stream::*` and `restore` are added to the supported
   table in [api-stability.md](docs/api-stability.md), and
@@ -562,7 +562,7 @@ libarchive for a tar-only use.
   "streaming layer" section covering threading, cancellation, taps and
   part sinks.
 - **Lean build.** CI builds and tests
-  `xc-core --no-default-features --features blake3`: tar, gzip, bzip2, xz
+  `xc-core --no-default-features`: tar, gzip, bzip2, xz
   and zstd only, with no libarchive or RAR helper.
 - **Reference consumer.** An example `examples/mini_backup.rs` does the
   write, index, random-read and salvage cycle end to end, and runs in CI.

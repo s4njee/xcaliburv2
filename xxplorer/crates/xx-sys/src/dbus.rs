@@ -351,6 +351,8 @@ pub fn serve(
 mod tests {
     use super::*;
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn uris_and_paths() {
         let p = to_paths(&[
@@ -400,6 +402,18 @@ mod tests {
     }
 }
 
+/// The program that answers `org.freedesktop.FileManager1` now, by its process name (S38). It
+/// isn't started by asking. Blocking.
+#[cfg(target_os = "linux")]
+pub fn file_manager_owner() -> Option<String> {
+    let conn = crate::session_bus()?;
+    let bus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
+    let name = zbus::names::BusName::try_from(FM1_NAME).ok()?;
+    let pid = bus.get_connection_unix_process_id(name).ok()?;
+    let program = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(program.trim().to_owned()).filter(|program| !program.is_empty())
+}
+
 /// Ask whichever file manager owns `org.freedesktop.FileManager1` to show `paths` selected in
 /// their folders (`ShowItems`), or their Properties (`ShowItemProperties`). Used where xxplorer
 /// isn't the caller's own process: the standalone Disk Usage app (plan-ncdu.md §9.2).
@@ -424,6 +438,15 @@ pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<
         method,
         &(uris, startup_id),
     )?;
+    Ok(())
+}
+
+/// In Explorer.
+#[cfg(windows)]
+pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
+    for path in paths {
+        xx_winapi::shell_item::show(path, properties)?;
+    }
     Ok(())
 }
 
@@ -462,6 +485,51 @@ pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
+}
+
+pub const IMG_NAME: &str = "dev.xxplorer.DiskImager";
+pub const IMG_PATH: &str = "/dev/xxplorer/DiskImager";
+pub const IMG_IFACE: &str = "dev.xxplorer.DiskImager1";
+
+struct DiskImagerService {
+    tx: async_channel::Sender<Option<PathBuf>>,
+    locations: LocationsSnapshot,
+}
+
+#[interface(name = "dev.xxplorer.DiskImager1")]
+impl DiskImagerService {
+    /// Open a window with an image chosen, or none for an empty path. It is a byte array for Unix
+    /// names. Nothing is written without the confirmation there.
+    fn open(&self, image: Vec<u8>) {
+        let image = PathBuf::from(crate::os_string(image));
+        let _ = self.tx.try_send(image.is_absolute().then_some(image));
+    }
+
+    /// One `flash` line per window, as `dev.xxplorer.Xxplorer1.Locations` has.
+    fn locations(&self) -> Vec<String> {
+        self.locations.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+}
+
+/// Disk Imager's single instance, as [`disk_usage_instance`]: `Ok(None)` when another one owns
+/// the name and `image` was handed to it.
+pub fn disk_imager_instance(
+    image: Option<&std::path::Path>,
+    tx: async_channel::Sender<Option<PathBuf>>,
+    locations: LocationsSnapshot,
+) -> anyhow::Result<Option<Connection>> {
+    let conn = Connection::session()?;
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
+    if dbus.name_has_owner(IMG_NAME.try_into()?)? {
+        let image = image.map_or(&[][..], |path| path.as_os_str().as_encoded_bytes());
+        conn.call_method(Some(IMG_NAME), IMG_PATH, Some(IMG_IFACE), "Open", &(image,))?;
+        return Ok(None);
+    }
+    let conn = connection::Builder::session()?
+        .name(IMG_NAME)?
+        .serve_at(IMG_PATH, DiskImagerService { tx, locations })?
+        .build()?;
+    Ok(Some(conn))
 }
 
 pub const DU_NAME: &str = "dev.xxplorer.DiskUsage";
@@ -505,10 +573,8 @@ impl DiskUsageService {
         one_filesystem: bool,
         exclude: Vec<String>,
     ) {
-        use std::os::unix::ffi::OsStringExt;
-
         let _ = self.tx.try_send(DiskUsageScan {
-            path: PathBuf::from(std::ffi::OsString::from_vec(path)),
+            path: PathBuf::from(crate::os_string(path)),
             overrides: DiskUsageOverrides {
                 apparent,
                 one_filesystem: override_filesystem.then_some(one_filesystem),
@@ -541,15 +607,13 @@ pub fn disk_usage_instance(
         {
             conn.call_method(Some(DU_NAME), DU_PATH, Some(DU_IFACE), "Analyze", &(path,))?;
         } else {
-            use std::os::unix::ffi::OsStrExt;
-
             conn.call_method(
                 Some(DU_NAME),
                 DU_PATH,
                 Some(DU_IFACE),
                 "AnalyzeWithOptions",
                 &(
-                    path.as_os_str().as_bytes(),
+                    path.as_os_str().as_encoded_bytes(),
                     overrides.apparent,
                     overrides.one_filesystem.is_some(),
                     overrides.one_filesystem.unwrap_or_default(),

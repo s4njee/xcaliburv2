@@ -272,7 +272,6 @@ pub(crate) struct Aes256Sha256Encoder<W> {
     enc: Aes256CbcEnc,
     buffer: Vec<u8>,
     finished: bool,
-    write_size: u32,
 }
 
 #[cfg(feature = "compress")]
@@ -282,32 +281,37 @@ impl<W> Aes256Sha256Encoder<W> {
             &options.properties(),
             options.password.as_slice(),
         )?;
+        let key = zeroize::Zeroizing::new(Array::from(key));
 
         Ok(Self {
             output,
-            enc: Aes256CbcEnc::new(&Array::from(key), &iv.into()),
+            enc: Aes256CbcEnc::new(&key, &iv.into()),
             buffer: Default::default(),
             finished: false,
-            write_size: 0,
         })
     }
 
-    #[inline(always)]
-    fn write_block(&mut self, block: &mut [u8]) -> std::io::Result<()>
+    /// Encrypt what the buffer holds, a whole number of blocks.
+    fn write_blocks(&mut self) -> std::io::Result<()>
     where
         W: Write,
     {
-        let block2: &mut Array<u8, _> = (&mut *block).try_into().unwrap();
-        self.enc.encrypt_block(block2);
-        self.output.write_all(block)?;
-        self.write_size += block.len() as u32;
+        let (blocks, rest) = Array::<u8, _>::slice_as_chunks_mut(&mut self.buffer);
+        debug_assert!(rest.is_empty());
+        self.enc.encrypt_blocks(blocks);
+        self.output.write_all(&self.buffer)?;
+        self.buffer.clear();
         Ok(())
     }
 }
 
+/// Encrypted at a time.
+#[cfg(feature = "compress")]
+const AES_BUFFER: usize = 64 << 10;
+
 #[cfg(feature = "compress")]
 impl<W: Write> Write for Aes256Sha256Encoder<W> {
-    fn write(&mut self, mut buf: &[u8]) -> std::io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.finished && !buf.is_empty() {
             return Ok(0);
         }
@@ -316,45 +320,20 @@ impl<W: Write> Write for Aes256Sha256Encoder<W> {
             self.flush()?;
             return self.output.write(buf);
         }
-        let len = buf.len();
-        if !self.buffer.is_empty() {
-            assert!(self.buffer.len() < 16);
-            if buf.len() + self.buffer.len() >= 16 {
-                let buffer = &self.buffer[..];
-                let end = 16 - buffer.len();
-
-                let mut block = [0u8; 16];
-                block[0..buffer.len()].copy_from_slice(buffer);
-                block[buffer.len()..16].copy_from_slice(&buf[..end]);
-                self.write_block(&mut block)?;
-                self.buffer.clear();
-                buf = &buf[end..];
-            } else {
-                self.buffer.extend_from_slice(buf);
-                return Ok(len);
-            }
+        let taken = buf.len().min(AES_BUFFER - self.buffer.len());
+        self.buffer.extend_from_slice(&buf[..taken]);
+        if self.buffer.len() == AES_BUFFER {
+            self.write_blocks()?;
         }
-
-        for data in buf.chunks(16) {
-            if data.len() < 16 {
-                self.buffer.extend_from_slice(data);
-                break;
-            }
-            let mut block = [0u8; 16];
-            block.copy_from_slice(data);
-            self.write_block(&mut block)?;
-        }
-
-        Ok(len)
+        Ok(taken)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if !self.buffer.is_empty() && self.finished {
-            assert!(self.buffer.len() < 16);
-            let mut block = [0u8; 16];
-            block[..self.buffer.len()].copy_from_slice(&self.buffer);
-            self.write_block(&mut block)?;
-            self.buffer.clear();
+        // The last block is filled with zeros. What is before it waits, because the end isn't known.
+        if self.finished && !self.buffer.is_empty() {
+            self.buffer
+                .resize(self.buffer.len().next_multiple_of(16), 0);
+            self.write_blocks()?;
         }
         Ok(())
     }

@@ -16,6 +16,7 @@ pub(crate) fn spec(output: &str) -> Spec {
         },
         output: PathBuf::from(output),
         source_sample: None,
+        reuse: None,
         settings: Settings::default(),
         decision: Decision {
             video_index: 0,
@@ -27,6 +28,8 @@ pub(crate) fn spec(output: &str) -> Spec {
             pix_fmt: "yuv420p".into(),
             width: 64,
             height: 48,
+            crop: None,
+            script: None,
             color_args: vec![],
             hdr: None,
             dropped: Vec::new(),
@@ -49,7 +52,7 @@ fn store() -> (tempfile::TempDir, Store) {
 fn an_outage_notifies_once_after_five_minutes_across_restarts() {
     let (dir, mut s) = store();
     s.ensure_host(&HostRow {
-        name: "windows".into(),
+        name: "workstation1".into(),
         slots: 1,
         min_free_mib: 0,
         draining: false,
@@ -57,7 +60,7 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
     })
     .unwrap();
     assert!(
-        s.host_offline("windows", 1_000, 1_000, None)
+        s.host_offline("workstation1", 1_000, 1_000, None)
             .unwrap()
             .is_none()
     );
@@ -65,38 +68,47 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
     let db = dir.path().join("fleet.db");
     let mut s = Store::open(&db).unwrap();
     assert!(
-        s.host_offline("windows", 299_000, 301_000, Some("agent disconnected"))
+        s.host_offline("workstation1", 299_000, 301_000, Some("agent disconnected"))
             .unwrap()
             .is_none()
     );
     assert!(
-        s.host_offline("windows", 299_000, 301_001, None)
+        s.host_offline("workstation1", 299_000, 301_001, None)
             .unwrap()
             .is_none()
     );
     let notice = s
-        .host_offline("windows", 299_000, 301_001, Some("agent disconnected"))
+        .host_offline("workstation1", 299_000, 301_001, Some("agent disconnected"))
         .unwrap()
         .unwrap();
     assert_eq!(notice["since_ms"], 1_000);
     drop(s);
     let mut s = Store::open(&db).unwrap();
     assert!(
-        s.host_offline("windows", 302_000, 700_000, None)
+        s.host_offline("workstation1", 302_000, 700_000, None)
             .unwrap()
             .is_none()
     );
     assert_eq!(s.events(0, 10).unwrap()[0].body, notice);
-    s.host_online("windows").unwrap();
+    assert_eq!(
+        s.host_online("workstation1").unwrap().unwrap()["kind"],
+        "host-online"
+    );
+    assert!(s.host_online("workstation1").unwrap().is_none());
     assert!(
-        s.host_offline("windows", 800_000, 800_000, None)
+        s.host_offline("workstation1", 800_000, 800_000, None)
             .unwrap()
             .is_none()
     );
     assert!(
-        s.host_offline("windows", 800_000, 1_100_001, Some("agent disconnected"))
-            .unwrap()
-            .is_some()
+        s.host_offline(
+            "workstation1",
+            800_000,
+            1_100_001,
+            Some("agent disconnected")
+        )
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -237,11 +249,11 @@ fn a_task_lives_through_lease_run_return_and_verify() {
     let tasks = s.tasks(job).unwrap();
     assert_eq!(tasks.len(), 2);
     let id = tasks[0].id;
-    let epoch = s.lease(id, "freya").unwrap();
+    let epoch = s.lease(id, "main").unwrap();
     assert!(matches!(s.started(id, epoch + 1), Err(Error::Stale { .. })));
     s.started(id, epoch).unwrap();
     let art = Artifact {
-        host: "freya".into(),
+        host: "main".into(),
         path: "/s/00000.mkv".into(),
         size: 10,
         xxh3: "ab".into(),
@@ -252,10 +264,10 @@ fn a_task_lives_through_lease_run_return_and_verify() {
     let task = s.task(id).unwrap();
     assert_eq!(
         (task.state, task.host.as_deref()),
-        (TaskState::Verified, Some("freya"))
+        (TaskState::Verified, Some("main"))
     );
     // A verified task cannot be leased again without being replanned.
-    assert!(s.lease(id, "freya").is_err());
+    assert!(s.lease(id, "main").is_err());
     s.replan(job, &[id], false).unwrap();
     assert_eq!(s.task(id).unwrap().state, TaskState::Planned);
     assert_eq!(s.artifact(id).unwrap(), None);
@@ -296,7 +308,7 @@ fn failures_count_by_class_and_releases_do_not() {
 #[test]
 fn a_stale_capability_report_cannot_exclude_the_next_host() {
     let (_dir, mut store) = store();
-    for name in ["freya", "apollo"] {
+    for name in ["main", "laptop"] {
         store
             .ensure_host(&HostRow {
                 name: name.into(),
@@ -314,11 +326,11 @@ fn a_stale_capability_report_cannot_exclude_the_next_host() {
         .id();
     store.ensure_tasks(job, &[encode(0)]).unwrap();
     let task = store.tasks(job).unwrap()[0].id;
-    let old_epoch = store.lease(task, "freya").unwrap();
+    let old_epoch = store.lease(task, "main").unwrap();
     store
         .reject_capability(task, old_epoch, "missing encoder")
         .unwrap();
-    let epoch = store.lease(task, "apollo").unwrap();
+    let epoch = store.lease(task, "laptop").unwrap();
 
     assert!(matches!(
         store.reject_capability(task, old_epoch, "stale report"),
@@ -326,7 +338,7 @@ fn a_stale_capability_report_cannot_exclude_the_next_host() {
     ));
     assert_eq!(
         store.capability_failures().unwrap()[&task],
-        [("freya".into(), "missing encoder".into())].into()
+        [("main".into(), "missing encoder".into())].into()
     );
     assert_eq!(store.task(task).unwrap().attempts, 0);
     store.started(task, epoch).unwrap();
@@ -365,10 +377,10 @@ fn queue_sizes_come_from_checked_chunks_and_published_files() {
     s.set_job_state(gone, JobState::Withdrawn, None).unwrap();
     s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
     for (task, verify) in s.tasks(job).unwrap().iter().zip([true, false]) {
-        let epoch = s.lease(task.id, "freya").unwrap();
+        let epoch = s.lease(task.id, "main").unwrap();
         s.started(task.id, epoch).unwrap();
         let chunk = Artifact {
-            host: "freya".into(),
+            host: "main".into(),
             path: "/s/chunk.mkv".into(),
             size: 10,
             xxh3: "ab".into(),
@@ -780,4 +792,204 @@ fn a_ledger_from_before_keeps_its_numbers_as_live_changes() {
     })
     .unwrap();
     assert_eq!(s.hosts().unwrap()[0].slots, 6);
+}
+
+#[test]
+fn a_concern_is_told_once_and_once_when_it_is_over() {
+    let (dir, mut s) = store();
+    let told = |s: &mut Store, message| s.concern("disk-1", None, message).unwrap();
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(told(&mut s, Some("full")).unwrap()["kind"], "attention");
+    assert!(told(&mut s, Some("fuller")).is_none());
+    drop(s);
+    let mut s = Store::open(&dir.path().join("fleet.db")).unwrap();
+    assert!(told(&mut s, Some("fuller")).is_none());
+    let over = told(&mut s, None).unwrap();
+    assert_eq!(
+        (&over["kind"], &over["message"]),
+        (&"attention-over".into(), &"over: fuller".into())
+    );
+    assert!(told(&mut s, None).is_none());
+    assert_eq!(s.events(0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn a_report_has_what_was_added_up_and_what_failed() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let job = s.add_job(t, &spec("/o/x.mkv"), "i", "v").unwrap().id();
+    s.ensure_tasks(job, &[encode(0)]).unwrap();
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(job, 5, 100), copied(job, 7, 200), copied(999, 1, 1)])
+        .unwrap();
+    assert_eq!(s.usage(job).unwrap(), [copied(job, 12, 300)]);
+    assert!(s.usage(999).unwrap().is_empty());
+
+    let task = s.tasks(job).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    s.failed(task, epoch, FailureClass::Transient, "went away")
+        .unwrap();
+    let failures = s.failures(job).unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].host.as_deref(), Some("north"));
+    assert_eq!(failures[0].message, "went away");
+
+    for value in ["8.0", "8.0", "8.1"] {
+        s.host_uses("north", "FFmpeg", value).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let changes = s.host_changes().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].before.as_deref(), Some("8.0"));
+}
+
+#[test]
+fn speeds_come_from_like_chunks_and_enough_copies() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let first = s.add_job(t, &spec("/o/1.mkv"), "1", "v").unwrap().id();
+    let second = s.add_job(t, &spec("/o/2.mkv"), "2", "v").unwrap().id();
+    let mut small = spec("/o/3.mkv");
+    small.decision.height += 100;
+    let third = s.add_job(t, &small, "3", "v").unwrap().id();
+    s.ensure_tasks(first, &[encode(0)]).unwrap();
+    let task = s.tasks(first).unwrap()[0].id;
+    let epoch = s.lease(task, "north").unwrap();
+    s.started(task, epoch).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.returned(task, epoch, None).unwrap();
+    s.verified(task, epoch).unwrap();
+    let speed = s.chunk_speed("north", first).unwrap().unwrap();
+    assert!(speed > 0.0 && speed <= 2500.0, "{speed}");
+    assert_eq!(s.chunk_speed("north", second).unwrap(), Some(speed));
+    assert_eq!(s.chunk_speed("north", third).unwrap(), None);
+    assert_eq!(s.chunk_speed("south", first).unwrap(), None);
+
+    let copied = |job, ms, amount| Usage {
+        job,
+        host: "north".into(),
+        what: Used::In,
+        ms,
+        amount,
+    };
+    s.add_usage(&[copied(first, 1, 1000)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), None);
+    s.add_usage(&[copied(second, 2000, 100 << 20)]).unwrap();
+    assert_eq!(s.copy_rate("north").unwrap(), Some((50 << 20) as f64));
+}
+
+#[test]
+fn an_episode_much_larger_than_the_others_is_found() {
+    let (_dir, mut s) = store();
+    let t = s.add_title("T", "q", None).unwrap();
+    let add = |s: &mut Store, n: usize, sizes: [u64; 2]| {
+        let output = format!("/o/{n}.mkv");
+        let job = s.add_job(t, &spec(&output), &output, &output).unwrap().id();
+        s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
+        for (task, size) in s.tasks(job).unwrap().iter().zip(sizes) {
+            let epoch = s.lease(task.id, "main").unwrap();
+            s.started(task.id, epoch).unwrap();
+            let chunk = Artifact {
+                host: "main".into(),
+                path: "/s/chunk.mkv".into(),
+                size,
+                xxh3: "ab".into(),
+            };
+            s.return_verified(task.id, epoch, Some(&chunk)).unwrap();
+        }
+        job
+    };
+    let first = add(&mut s, 1, [100, 100]);
+    let big = add(&mut s, 2, [110, 500]);
+    assert_eq!(s.oversize(big).unwrap(), None, "one other says little");
+    add(&mut s, 3, [90, 120]);
+    let over = s.oversize(big).unwrap().unwrap();
+    assert!((2.8..3.1).contains(&over.times), "{over:?}");
+    assert_eq!(over.chunks.len(), 1);
+    assert_eq!(over.chunks[0].0, 1);
+    assert_eq!(s.oversize(first).unwrap(), None);
+}
+
+#[test]
+fn a_moved_ledger_fits_its_new_machine_and_the_old_one_is_closed() {
+    let (dir, mut s) = store();
+    let backups = Backups::new(&dir.path().join("fleet.db"), None);
+    for name in ["old", "new", "west"] {
+        s.ensure_host(&HostRow {
+            name: name.into(),
+            slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let title = s.add_title("T", "q", None).unwrap();
+    let mine = spec("/o/x.mkv");
+    let (identity, key) = (mine.identity("s"), mine.video_key("s"));
+    let job = s.add_job(title, &mine, &identity, &key).unwrap().id();
+    s.ensure_tasks(job, &[encode(0), encode(1), encode(2)])
+        .unwrap();
+    s.choose_mux_host(job, "old", "old").unwrap();
+    let ids: Vec<_> = s.tasks(job).unwrap().iter().map(|task| task.id).collect();
+    for &id in &ids[..2] {
+        let epoch = s.lease(id, "west").unwrap();
+        s.started(id, epoch).unwrap();
+        let artifact = Artifact {
+            host: "old".into(),
+            path: format!("/old/{id}.mkv").into(),
+            size: 1,
+            xxh3: "ab".into(),
+        };
+        s.return_verified(id, epoch, Some(&artifact)).unwrap();
+    }
+    let running = s.lease(ids[2], "west").unwrap();
+    s.started(ids[2], running).unwrap();
+
+    // Only the first result came along.
+    let mut there = mine.source_id;
+    there.dev += 1;
+    let again = s
+        .arrive(&Arrival {
+            token: "t",
+            from: "old",
+            here: "new",
+            sources: &std::collections::BTreeMap::from([(job, there)]),
+            results: &std::collections::BTreeMap::from([(ids[0], "/new/0.mkv".into())]),
+            salt: "s",
+        })
+        .unwrap();
+    assert_eq!(again, 1);
+    let row = s.job(job).unwrap();
+    assert_eq!(row.spec.source_id, there);
+    assert_eq!(row.identity, row.spec.identity("s"));
+    assert_ne!(row.identity, identity);
+    assert_eq!(s.mux_host(job).unwrap().as_deref(), Some("new"));
+    let artifact = s.artifact(ids[0]).unwrap().unwrap();
+    assert_eq!(
+        (artifact.host.as_str(), artifact.path),
+        ("new", "/new/0.mkv".into())
+    );
+    let states = s.tasks(job).unwrap();
+    let states: Vec<_> = states.iter().map(|task| task.state).collect();
+    // The chunk that runs elsewhere keeps its lease.
+    assert_eq!(
+        states,
+        [TaskState::Verified, TaskState::Planned, TaskState::Running]
+    );
+    assert_eq!(s.task(ids[2]).unwrap().epoch, running);
+    assert!(!s.moved().unwrap().unwrap().away);
+
+    s.leave("west", "u", "[]").unwrap();
+    drop(s);
+    let path = dir.path().join("fleet.db");
+    let error = Store::open(&path).err().unwrap().to_string();
+    assert!(error.contains("moved to west"), "{error}");
+    Store::open_moved(backups, &path).unwrap().stay().unwrap();
+    Store::open(&path).unwrap();
 }

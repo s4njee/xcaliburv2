@@ -1,28 +1,37 @@
 //! The line-oriented archive manifest specified in `xc/docs/manifest.md`.
 
+mod compare;
 mod dupes;
 mod export;
 mod extraction;
 mod outboard;
 mod scan;
+mod sealed;
 mod tap;
 mod tree;
 mod verify;
-pub use dupes::{DuplicateGroup, Duplicates, Source, duplicates, read_members};
+pub use compare::{Changed, Comparison, Difference, Renamed, compare};
+pub use dupes::{DuplicateGroup, Duplicates, Source, duplicates, read_members, stored_members};
 pub use export::{ExportFormat, export_archive, export_manifest, write_checksum_line};
 #[doc(hidden)]
 pub use extraction::{ExtractionDigest, reject_manifest_for_raw_stream};
 pub(crate) use extraction::{ExtractionVerifier, VerifiedContent};
 pub use outboard::{OUTBOARD_EXTENSION, copy_verified};
 pub use scan::{
-    generate, generate_with_algorithms, generate_with_options, write_native_members,
-    write_staged_members,
+    generate, generate_inside, generate_with_algorithms, generate_with_options,
+    write_native_members, write_staged_members,
 };
+pub use sealed::{
+    DigestKey, SEALED_ALGORITHMS, SEALED_FORMAT, SealedRecords, describe_sealed, sealed_header,
+    write_with_manifest,
+};
+pub(crate) use sealed::{Sealed, rekeyed};
 pub use tap::ArchiveWriter;
 pub(crate) use tap::{Hashers, MemberHashing};
 pub use tree::{TreeProblem, TreeProblemCode, TreeVerification, verify_tree};
 pub use verify::{ArchiveCheck, FrameDamage, MemberChecks, MemberProblem, Verification, verify};
 
+use crate::archive::Format;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -53,6 +62,9 @@ const PATH_PREFIX: &str = "base64:";
 pub enum Algorithm {
     /// BLAKE3 with its standard 256-bit output.
     Blake3,
+    /// BLAKE3 with a [`DigestKey`], for the records inside an age file.
+    #[serde(rename = "blake3-keyed")]
+    Blake3Keyed,
     /// SHA-256.
     Sha256,
     /// SHA3-256.
@@ -73,6 +85,8 @@ pub const PARALLEL_MEMBER_THRESHOLD: u64 = 64 << 20;
 pub struct MemberOptions<'a> {
     pub algorithms: &'a [Algorithm],
     pub outboard: bool,
+    /// The key of [`Algorithm::Blake3Keyed`].
+    pub key: Option<&'a DigestKey>,
 }
 
 impl MemberOptions<'_> {
@@ -80,6 +94,7 @@ impl MemberOptions<'_> {
         if self.algorithms.is_empty() || !self.algorithms.windows(2).all(|p| p[0] < p[1]) {
             return Err(Error::invalid_request("invalid manifest algorithm set"));
         }
+        check_key(self.algorithms, self.key)?;
         if self.outboard && !self.algorithms.contains(&Algorithm::Blake3) {
             return Err(Error::invalid_request(
                 "--outboard requires the blake3 manifest hash",
@@ -87,6 +102,16 @@ impl MemberOptions<'_> {
         }
         Ok(())
     }
+}
+
+/// Refuse digests that can't be computed.
+fn check_key(algorithms: &[Algorithm], key: Option<&DigestKey>) -> Result<()> {
+    if algorithms.contains(&Algorithm::Blake3Keyed) && key.is_none() {
+        return Err(Error::invalid_request(
+            "this manifest came out of an encrypted archive, and only the key of that archive gives its digests; check the archive itself, or make a manifest with --plain-hashes",
+        ));
+    }
+    Ok(())
 }
 
 impl Algorithm {
@@ -132,7 +157,36 @@ impl Header {
         MemberOptions {
             algorithms: &self.algorithms,
             outboard: self.extensions.get(OUTBOARD_EXTENSION) == Some(&Value::Bool(true)),
+            key: None,
         }
+    }
+
+    /// The header of a manifest of a new archive, which records how it was written.
+    #[doc(hidden)]
+    pub fn describing(
+        format: Format,
+        level: Option<u32>,
+        epoch: Option<filetime::FileTime>,
+        archive: Archive,
+        outboard: bool,
+    ) -> Self {
+        let mut settings = BTreeMap::new();
+        if let Some(level) = level {
+            settings.insert("level".into(), level.into());
+        }
+        if let Some(epoch) = epoch {
+            settings.insert("source_date_epoch".into(), epoch.unix_seconds().into());
+        }
+        let mut header = Self {
+            algorithms: archive.digests.keys().copied().collect(),
+            archive,
+            format: format.suffixes()[0][1..].into(),
+            settings,
+            version: VERSION,
+            extensions: Default::default(),
+        };
+        header.record_outboard_policy(outboard);
+        header
     }
 
     pub fn record_outboard_policy(&mut self, outboard: bool) {
@@ -287,6 +341,8 @@ impl Header {
         if self.format.is_empty()
             || self.algorithms.is_empty()
             || !self.algorithms.windows(2).all(|pair| pair[0] < pair[1])
+            // One hash of the contents next to the other would undo it.
+            || self.algorithms.contains(&Algorithm::Blake3Keyed) && self.algorithms.len() != 1
         {
             return Err(Error::corrupt("invalid manifest format or algorithm order"));
         }
@@ -417,14 +473,18 @@ pub fn embedded_tar_zstd(file: &mut File) -> Result<Option<EmbeddedReader<'_>>> 
     };
     file.seek(SeekFrom::Start(range.start))?;
     let reader = Reader::new(BufReader::new(file.take(range.end - range.start)))?;
-    if reader.header().format != "tar.zst"
-        || reader.header().archive.bytes != range.start - MANIFEST_PREFIX_LEN as u64
-    {
+    check_embedded(reader.header(), range.start)?;
+    Ok(Some(reader))
+}
+
+/// Check that a manifest whose records start at `start` describes the archive before it.
+fn check_embedded(header: &Header, start: u64) -> Result<()> {
+    if header.format != "tar.zst" || header.archive.bytes != start - MANIFEST_PREFIX_LEN as u64 {
         return Err(Error::corrupt(
             "embedded manifest describes a different archive prefix",
         ));
     }
-    Ok(Some(reader))
+    Ok(())
 }
 
 /// Encode and write a versioned manifest header.

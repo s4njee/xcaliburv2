@@ -32,6 +32,7 @@ xdis-sched = { path = "../xdis-sched" }
 xdis-store = { path = "../xdis-store" }
 xdis-wire = { path = "../xdis-wire" }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
+xs-download.workspace = true
 xq = { path = "../../../xq" }
 
 [dev-dependencies]

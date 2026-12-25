@@ -91,6 +91,8 @@ pub(super) enum SidebarItem {
     Section(Section),
     /// A saved search (M7).
     Search(xx_core::searches::SavedSearch),
+    /// A library (V18).
+    Library(xx_core::libraries::Library),
     /// A tag (M7).
     Tag(String),
     /// iCloud Drive or another provider's folder (MAC-C4).
@@ -98,10 +100,10 @@ pub(super) enum SidebarItem {
     CloudSection,
     /// One of the "Search for" group (V13), or its heading.
     SearchFor(Option<xx_core::searches::SavedSearch>),
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     AirDrop,
     /// A computer nearby, found through Bonjour (MAC-N2, MAC-N6).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Nearby(xx_sys::nearby::Computer),
     /// A folder in the Folders tree (F7).
     Folder(PathBuf),
@@ -279,7 +281,7 @@ impl Shell {
         Some(row)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn airdrop_row(&self, _: Palette, _: &mut Context<Self>) -> Option<Stateful<Div>> {
         None
     }
@@ -292,9 +294,8 @@ impl Shell {
         let Some(nearby) = cx.try_global::<super::network::Nearby>() else {
             return Vec::new();
         };
-        nearby
-            .0
-            .iter()
+        (nearby.0.iter())
+            .filter(|computer| computer.shares())
             .map(|computer| {
                 let icon = match computer.kind {
                     Kind::Laptop => "laptop",
@@ -317,7 +318,7 @@ impl Shell {
                         #[cfg(target_os = "macos")]
                         None => this.share_screen_of(clicked.name.clone(), cx),
                         // Linux lists only machines with an address.
-                        #[cfg(target_os = "linux")]
+                        #[cfg(not(target_os = "macos"))]
                         None => {}
                     }),
                 )
@@ -494,6 +495,33 @@ impl Shell {
                 sidebar_row(id, icon, label, active, false, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_recent(kind, cx))),
             );
+        }
+        // Libraries (V18): several folders shown as one.
+        let libraries = crate::libraries::list(cx);
+        if !libraries.is_empty() {
+            nav = nav.child(section_label("Libraries", true, p));
+            for (i, library) in libraries.into_iter().enumerate() {
+                let active = !self.covered() && self.library_name() == Some(&library.name);
+                let (name, item) = (library.name.clone(), SidebarItem::Library(library));
+                nav = nav.child(
+                    sidebar_row(
+                        ("library", i),
+                        "folder-tree",
+                        name.clone(),
+                        active,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_library(&name, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_sidebar_menu(item.clone(), e.position, window, cx);
+                        }),
+                    ),
+                );
+            }
         }
         // The kinds of file people look for most, anywhere in Home (V13).
         if prefs.search_for {
@@ -818,9 +846,16 @@ impl Shell {
         let spring_path = path.clone();
         let drop_path = path.clone().filter(|_| place.target != PlaceTarget::Trash);
         let menu_place = place.clone();
-        let row = sidebar_row(
-            ("place", i),
+        let picture = crate::folder_looks::glyph(
+            path.as_deref(),
             place_icon(&place.icon),
+            crate::theme::sidebar_icons().0,
+            crate::widgets::sidebar_icon_color(active, path.is_none(), p),
+            cx,
+        );
+        let row = sidebar_row_with(
+            ("place", i),
+            picture,
             crate::places::label(place),
             active,
             path.is_none(),
@@ -1071,7 +1106,7 @@ impl Shell {
                 }
                 if place.target == PlaceTarget::Trash {
                     top.push(
-                        MenuItem::new("sb-empty-trash", "Empty Trash")
+                        MenuItem::new("sb-empty-trash", crate::words::EMPTY_TRASH)
                             .icon("icons/trash.svg")
                             .destructive(true),
                     );
@@ -1125,7 +1160,9 @@ impl Shell {
                         crate::words::PROPERTIES,
                     ));
                 }
-                if volume.block.is_some()
+                // Windows does neither of the next two here yet (WIN-H05, WIN-H06).
+                let changes = cfg!(not(windows)) && volume.block.is_some();
+                if changes
                     && !volume.locked
                     && volume.pool.is_none()
                     && xx_sys::format::Filesystem::for_relabel(&volume.fs_type).is_some()
@@ -1135,15 +1172,19 @@ impl Shell {
                 // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
                 // MAC-D5); the dialog says why when one can't be formatted after all.
                 if self.attached
-                    && volume.block.is_some()
+                    && changes
                     && (volume.removable || volume.can_eject)
-                    && !volume.image
+                    && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
                 {
                     bottom.push(MenuItem::new("sb-format", "Format…").icon("icons/drive.svg"));
                 }
                 if self.attached && super::flash::takes_images(volume) {
                     bottom.push(
                         MenuItem::new("sb-flash", "Flash Image…").icon("icons/usb-stick.svg"),
+                    );
+                    bottom.push(
+                        MenuItem::new("sb-save-image", "Create Image…")
+                            .icon("icons/disk-image.svg"),
                     );
                 }
                 // The Mac gives a hidden drive's name to the next one that is plugged in.
@@ -1188,6 +1229,29 @@ impl Shell {
             SidebarItem::Search(_) => {
                 top.push(MenuItem::new("sb-run-search", "Run").icon("icons/search.svg"));
                 bottom.push(MenuItem::new("sb-remove-search", "Remove").icon("icons/close.svg"));
+                None
+            }
+            SidebarItem::Library(library) => {
+                top.push(MenuItem::new("sb-show-library", "Open").icon("icons/folder-tree.svg"));
+                let folders = |id: &str, checked: bool| {
+                    (library.folders.iter().enumerate())
+                        .map(|(i, folder)| {
+                            MenuItem::new(format!("{id}:{i}"), super::computer::tilde(folder))
+                                .checked(checked && *folder == library.save_to)
+                        })
+                        .collect()
+                };
+                top.push(
+                    MenuItem::new("sb-library-save", "New items go to")
+                        .submenu(folders("sb-library-save", true)),
+                );
+                top.push(
+                    MenuItem::new("sb-library-out", "Take out a folder")
+                        .submenu(folders("sb-library-out", false)),
+                );
+                bottom.push(
+                    MenuItem::new("sb-remove-library", "Remove library").icon("icons/close.svg"),
+                );
                 None
             }
             SidebarItem::SearchFor(search) => {
@@ -1262,6 +1326,30 @@ impl Shell {
         match (id, item) {
             ("sb-show-tag", SidebarItem::Tag(tag)) => self.show_tag(&tag, cx),
             ("sb-forget-tag", SidebarItem::Tag(tag)) => crate::tags::forget(&tag, cx),
+            ("sb-show-library", SidebarItem::Library(library)) => {
+                self.show_library(&library.name, cx)
+            }
+            ("sb-remove-library", SidebarItem::Library(library)) => {
+                if (self.change_libraries(cx, |all| all.remove(&library.name))).is_some() {
+                    let text = format!("Removed “{}”. Its folders are still there", library.name);
+                    self.status_notice(text, cx);
+                }
+            }
+            (id, SidebarItem::Library(library)) => {
+                let folder = |id: &str| {
+                    let ix = id.rsplit_once(':')?.1.parse::<usize>().ok()?;
+                    library.folders.get(ix)
+                };
+                if let Some(folder) = folder(id) {
+                    self.change_libraries(cx, |all| {
+                        if id.starts_with("sb-library-save") {
+                            all.save_to(&library.name, folder)
+                        } else {
+                            all.take_out(&library.name, folder)
+                        }
+                    });
+                }
+            }
             ("sb-run-search", SidebarItem::Search(search)) => self.run_saved_search(&search, cx),
             ("sb-run-search", SidebarItem::SearchFor(Some(search))) => {
                 self.run_saved_search(&search, cx)
@@ -1400,6 +1488,7 @@ impl Shell {
                 self.prompt_rename_drive(&volume, window, cx)
             }
             ("sb-flash", SidebarItem::Volume(volume)) => self.flash_volume(&volume, None, cx),
+            ("sb-save-image", SidebarItem::Volume(volume)) => self.save_drive(&volume, window, cx),
             ("sb-format", SidebarItem::Volume(volume)) => {
                 self.prompt_format(volume.block, window, cx)
             }
@@ -1479,6 +1568,7 @@ impl Shell {
         if self.location != folder {
             self.navigate(folder, cx);
         }
+        self.library = None;
         // The field shows the query, so Escape (clear) ends it as for a typed search.
         self.search
             .update(cx, |field, cx| field.set_query(search.query.clone(), cx));

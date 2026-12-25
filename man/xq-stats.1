@@ -1,0 +1,56 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XQ-STATS 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xq\-stats \- What jobs cost: runs, wall and CPU time, peak memory, bytes read and written
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxq stats\fR [\fB\-\-by\fR] [\fB\-\-queue\-host\fR] [\fB\-\-since\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH DESCRIPTION
+What jobs cost: runs, wall and CPU time, peak memory, bytes read and written
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-by\fR \fI<WHAT>\fR [default: group]
+Sum by this
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+group
+.IP \(bu 2
+command
+.IP \(bu 2
+day
+.RE
+.TP
+\fB\-\-queue\-host\fR \fI<PEER>\fR
+Address the queue on a paired xsh peer
+.TP
+\fB\-\-since\fR \fI<WHEN>\fR
+Only what ended since: 2d, 6h, yesterday 18:00
+.TP
+\fB\-\-json\fR
+Print it as JSON
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print less: errors only
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Print more
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+Colour: auto, always or never
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH "SEE ALSO"
+.BR xq (1)

@@ -3,42 +3,61 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use xc_core::archive::Format as ArchiveFormat;
 use xc_core::cancel::CancelToken;
+use xc_core::capabilities::Preset;
 use xc_core::codec::Filter;
 use xc_core::job::{self, Request};
 use xc_core::questions::OnConflict;
+use xc_core::resources::Frames;
+use xc_core::sandbox::Left;
 
 mod age_args;
 mod backup;
 mod browser;
+mod budget;
 mod cat;
+mod catalog;
+mod complete;
 mod config;
 mod config_view;
+mod desktop;
 mod diagnostics;
+mod diff;
+mod doctor;
 mod dupes;
 mod edit;
 mod events;
 mod exit;
+mod expect;
 mod extract;
+mod find;
 mod help;
 mod info;
 mod keys;
+mod leave_out;
 mod limits_args;
 mod listing;
 mod logs;
 mod manifest_args;
 mod pager;
 mod passwd;
+mod plain;
 mod progress;
 mod prompt;
+mod rekey;
 mod release;
 mod remote;
+mod report;
 mod rewrite;
+mod select;
 mod shards;
 mod signing;
 mod stdout;
 mod streams;
 mod strength;
+mod sum;
+mod sync;
 mod tar_habit;
+mod template;
 mod theme;
 mod trust;
 mod verify;
@@ -52,6 +71,10 @@ use progress::{Job, Kind, Mode};
 #[command(
     name = "xc",
     version,
+    long_version = concat!(
+        env!("CARGO_PKG_VERSION"),
+        "\nEncryption is a preview: nobody outside the project has reviewed it yet."
+    ),
     about = "Archive files with live compression progress",
     disable_help_subcommand = true,
     after_help = help::SEE_ALSO,
@@ -76,10 +99,98 @@ struct Cli {
     /// Ignore the configuration file. XC_* variables still apply.
     #[arg(long, global = true)]
     no_config: bool,
+    /// Write the error that ends a command as text or as a line of JSON.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "FORMAT",
+        default_value = "text",
+        hide_default_value = true
+    )]
+    error_format: ErrorFormat,
     #[command(flatten)]
     progress: ProgressOptions,
     #[command(subcommand)]
     command: Action,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ErrorFormat {
+    Text,
+    Json,
+}
+
+/// A level by what it is for, whatever the format.
+#[derive(Args, Clone, Copy, Default)]
+struct PresetArgs {
+    /// Compress quickly, for a larger result.
+    #[arg(long, group = "preset", conflicts_with = "level")]
+    fast: bool,
+    /// Compress well in reasonable time.
+    #[arg(long, group = "preset", conflicts_with = "level")]
+    balanced: bool,
+    /// Compress as small as is practical, which can take long. See xc help presets.
+    #[arg(long, group = "preset", conflicts_with = "level")]
+    smallest: bool,
+}
+
+impl PresetArgs {
+    fn chosen(self) -> Option<(Preset, &'static str)> {
+        [
+            (self.fast, Preset::Fast, "--fast"),
+            (self.balanced, Preset::Balanced, "--balanced"),
+            (self.smallest, Preset::Smallest, "--smallest"),
+        ]
+        .into_iter()
+        .find_map(|(given, preset, flag)| given.then_some((preset, flag)))
+    }
+}
+
+/// How a `.tar.zst` is divided (SEEK-1).
+#[derive(Args, Clone, Copy, Default)]
+struct FrameArgs {
+    /// Cut a .tar.zst into parts of SIZE that are compressed by themselves (default: 16M to 64M, by level).
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = parse_frame_size,
+        long_help = "Cut a .tar.zst into parts of SIZE, from 64K to 1G, that are compressed by themselves \
+                     (default: 16M to 64M, by level).\nSmaller ones make it faster to read a single file, and \
+                     the archive larger. --memory-limit can make them smaller than SIZE."
+    )]
+    frame_size: Option<u32>,
+    /// Make a .tar.zst smaller by finding repetitions up to 128 MiB apart. It is one stream then, as with --no-seekable.
+    #[arg(
+        long,
+        conflicts_with_all = ["frame_size", "no_seekable", "budget"],
+        long_help = "Make a .tar.zst smaller by finding repetitions up to 128 MiB apart, such as copies \
+                     of the same files.\nIt is one stream then: reading a single file decodes all before \
+                     it. zstd and tar read it without an option, and need 128 MiB of memory."
+    )]
+    long: bool,
+    /// Write a .tar.zst as one stream, which reads a single file only by decoding all before it.
+    #[arg(long, conflicts_with = "frame_size")]
+    no_seekable: bool,
+}
+
+impl FrameArgs {
+    fn chosen(self) -> Frames {
+        match self.frame_size {
+            Some(size) => Frames::Size(size as usize),
+            None if self.long => Frames::Long,
+            None if self.no_seekable => Frames::Whole,
+            None => Frames::ByLevel,
+        }
+    }
+}
+
+fn parse_frame_size(text: &str) -> std::result::Result<u32, String> {
+    match xc_core::resources::parse_size(text) {
+        Some(bytes @ 0x1_0000..=0x4000_0000) => Ok(bytes as u32),
+        Some(_) => Err("use 64K to 1G".into()),
+        None => Err("use a size such as 4M".into()),
+    }
 }
 
 /// Threads and memory for compression and parallel manifest hashing (CFG-3).
@@ -106,6 +217,16 @@ struct ProgressOptions {
     /// Control progress on stderr (default: auto).
     #[arg(long, value_enum, value_name = "MODE")]
     progress: Option<Mode>,
+}
+
+/// A new passphrase for a command that also takes the old one.
+#[derive(Args, Default)]
+struct NewPassphrase {
+    /// Encrypt to the new passphrase in FILE. --password-file has the one that opens the archive.
+    #[arg(long, value_name = "FILE")]
+    new_password_file: Option<PathBuf>,
+    #[command(flatten)]
+    weak: strength::Weak,
 }
 
 #[derive(Args)]
@@ -197,7 +318,7 @@ enum Action {
         /// Archive to write. Use - for stdout.
         archive: PathBuf,
         /// Files or directories to add to the archive.
-        #[arg(required_unless_present_any = ["git", "stored_as"])]
+        #[arg(required_unless_present_any = ["git", "stored_as", "files_from"])]
         paths: Vec<PathBuf>,
         /// Choose a format instead of inferring it from the archive suffix.
         #[arg(
@@ -210,13 +331,19 @@ enum Action {
         /// Override the format's default compression level. See xc help levels.
         #[arg(long, long_help = help::archive_level_help())]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         /// Replace an existing archive after creation succeeds.
         #[arg(long)]
         overwrite: bool,
         #[command(flatten)]
+        frames: FrameArgs,
+        #[command(flatten)]
         backup: backup::Options,
         #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -240,6 +367,10 @@ enum Action {
         /// Require the manifest signatures using a trusted key name, public key file, or key prefix.
         #[arg(long, value_name = "KEY")]
         key: Option<PathBuf>,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -265,6 +396,22 @@ enum Action {
         #[command(subcommand)]
         command: keys::Command,
     },
+    /// Change who can open an archive that is encrypted with age.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::REKEY_EXAMPLES)]
+    Rekey {
+        #[command(flatten)]
+        options: rekey::Options,
+        #[command(flatten)]
+        to: age_args::To,
+        #[command(flatten)]
+        new: NewPassphrase,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
     /// Generate an archive and member manifest on stdout.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::MANIFEST_EXAMPLES)]
     Manifest {
@@ -277,8 +424,16 @@ enum Action {
         /// manifest when it has one (a .manifest file, a sidecar or the embedded copy).
         #[arg(long, conflicts_with_all = ["export", "algorithms", "outboard"])]
         dupes: bool,
+        /// For an archive inside age, list what is in it, which takes its key. By default the
+        /// manifest describes only the encrypted file.
+        #[arg(long)]
+        inside: bool,
         #[command(flatten)]
         hashes: manifest_args::HashOptions,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
@@ -297,11 +452,23 @@ enum Action {
         /// Override the output codec's default level.
         #[arg(long)]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         /// Replace an existing output after verification.
         #[arg(long)]
         overwrite: bool,
         #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        seal: age_args::Seal,
+        #[command(flatten)]
+        new: NewPassphrase,
+        #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -319,11 +486,15 @@ enum Action {
         /// Override the output codec's default level.
         #[arg(long)]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         /// Replace an existing output after verification.
         #[arg(long)]
         overwrite: bool,
         #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -339,7 +510,15 @@ enum Action {
         #[arg(long)]
         level: Option<u32>,
         #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        preset: PresetArgs,
+        #[command(flatten)]
         limits: Limits,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -400,7 +579,90 @@ enum Action {
         #[command(flatten)]
         options: logs::GrepOptions,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
+    },
+    /// Write checksums of the files in an archive, as sha256sum and its like do.
+    ///
+    /// `sha256sum -c`, `sha512sum -c` and `b3sum -c` can check extracted files against them. The
+    /// archive is read once, whatever is selected.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::SUM_EXAMPLES)]
+    Sum {
+        /// Archive to read. This command needs a named file.
+        archive: PathBuf,
+        /// Only these members, each with everything below it.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        /// The checksum to compute.
+        #[arg(long, value_enum, value_name = "ALGORITHM", default_value = "sha256")]
+        hash: sum::Sum,
+        #[command(flatten)]
+        select: select::Patterns,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Show what changed between two archives, or between an archive and a folder.
+    ///
+    /// The formats can differ. What only one of them records, such as owners, is not
+    /// compared. The exit status is 0 without differences and 1 with some.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DIFF_EXAMPLES)]
+    Diff {
+        /// The older archive, or its .manifest file.
+        old: PathBuf,
+        /// The newer archive or its .manifest file, or the folder that OLD was extracted into or
+        /// made from. In a folder only what has a name from the top level of OLD is compared.
+        new: PathBuf,
+        #[command(flatten)]
+        options: diff::Options,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
+        progress: ProgressOptions,
+    },
+    /// Find which archives hold a file, by its contents or its name.
+    ///
+    /// Only manifests are read, never the archives' contents: ARCHIVE.manifest, or the one inside a
+    /// tar.zst. The exit status is 1 when nothing was found.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::FIND_EXAMPLES)]
+    Find {
+        #[command(flatten)]
+        wanted: find::Wanted,
+        /// Folders to look in, with everything below them, and archives or .manifest files.
+        #[arg(default_value = ".")]
+        places: Vec<PathBuf>,
+        #[command(flatten)]
+        options: find::Options,
+    },
+    /// Show the archives in a folder: their size, age, contents and who signed them.
+    ///
+    /// What is in an archive comes from its manifest. One without a manifest is listed, with - for
+    /// what is not known. No archive is read, so `xc verify` is what tells whether one is intact.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::CATALOG_EXAMPLES)]
+    Catalog {
+        /// Folders to look in, with everything below them, and archives or .manifest files.
+        #[arg(default_value = ".")]
+        places: Vec<PathBuf>,
+        /// Write one JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Extract and compress from the menus of Finder, Dolphin and GNOME Files.
+    ///
+    /// The menus never replace a file. They ask for passwords in a dialog, and show how it goes in
+    /// notifications. On Linux these need notify-send, and zenity or kdialog.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DESKTOP_EXAMPLES)]
+    Desktop {
+        #[command(subcommand)]
+        action: desktop::Action,
     },
     /// List entries in an archive, detecting the format from its contents.
     ///
@@ -409,11 +671,14 @@ enum Action {
     #[command(visible_aliases = ["l", "ls"], disable_help_flag = true, after_help = help::SEE_ALSO, after_long_help = help::LIST_EXAMPLES)]
     List {
         /// Archive to list. Use - to read a tar stream from stdin.
-        #[arg(required = true, value_name = "ARCHIVE")]
-        archives: Vec<PathBuf>,
-        /// Write a JSON array containing one index per archive.
-        #[arg(long, conflicts_with_all = ["long", "human_readable", "bytes", "tree", "sort", "reverse"])]
-        json: bool,
+        archive: PathBuf,
+        /// List only these members, with everything below them. With --json or --jsonl, more archives.
+        #[arg(value_name = "MEMBER")]
+        members: Vec<PathBuf>,
+        #[command(flatten)]
+        select: select::Patterns,
+        #[command(flatten)]
+        json: listing::Json,
         #[command(flatten)]
         view: listing::Options,
         /// Do not page long terminal output.
@@ -437,6 +702,9 @@ enum Action {
         /// Print archive details as JSON instead of a human-readable report.
         #[arg(long)]
         json: bool,
+        /// List the first entries too, as many as fit on the screen. This is what xc FILE does.
+        #[arg(long, conflicts_with = "json")]
+        first_entries: bool,
         /// Do not page long terminal output.
         #[arg(long)]
         no_pager: bool,
@@ -444,6 +712,8 @@ enum Action {
         password: passwd::Input,
         #[command(flatten)]
         age: age_args::Open,
+        #[command(flatten)]
+        names: select::Names,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -479,6 +749,8 @@ enum Action {
         #[command(flatten)]
         age: age_args::Open,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Read an archive member as text in a terminal pager.
@@ -496,6 +768,8 @@ enum Action {
         #[command(flatten)]
         age: age_args::Open,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Browse, preview and mark archive members in a terminal.
@@ -507,16 +781,24 @@ enum Action {
         #[arg(short = 'C', long, value_name = "DIR", default_value = ".")]
         directory: PathBuf,
         #[command(flatten)]
+        names: select::Names,
+        #[command(flatten)]
         progress: ProgressOptions,
     },
     /// Extract an archive or unpack one compressed file.
     ///
     /// A lone top-level folder is kept as is. Other archives get a new folder
     /// named after the archive. A raw compressed file unpacks next to itself.
+    ///
+    /// Entries that would land outside the destination are refused, and named with the reason:
+    /// https://github.com/s4njee/xcaliburv2/blob/main/xc/docs/security.md
     #[command(visible_alias = "x", after_help = help::SEE_ALSO, after_long_help = help::EXTRACT_EXAMPLES)]
     Extract {
-        /// Archive to extract. Use - to read a tar stream from stdin.
+        /// Archive to extract, or its HTTPS address. Use - to read a tar stream from stdin.
         archive: PathBuf,
+        /// Show what would be written, replaced, skipped or refused, without writing anything.
+        #[arg(long, conflicts_with = "skip_identical")]
+        dry_run: bool,
         /// Use this destination instead of choosing one automatically.
         #[arg(short = 'C', long, value_name = "DIR")]
         directory: Option<PathBuf>,
@@ -528,12 +810,36 @@ enum Action {
         /// Leave byte-for-byte identical files untouched, regardless of policy.
         #[arg(long)]
         skip_identical: bool,
+        /// Afterwards, remove what the archive doesn't have from the folders it holds.
+        ///
+        /// When the archive holds more than one folder at its top, or --strip-components is given,
+        /// this includes the folder given with -C itself. With member names, globs or --exclude,
+        /// only what they select is removed. Look at it with --dry-run first.
+        #[arg(long, conflicts_with_all = ["keep_partial", "salvage", "re_root", "rename", "backup"])]
+        sync: bool,
+        /// After an error or Ctrl-C, keep what was extracted instead of undoing it.
+        #[arg(long, conflicts_with = "dry_run")]
+        keep_partial: bool,
+        /// Extract what can be read of a damaged archive, and name what is lost.
+        #[arg(long, conflicts_with_all = ["dry_run", "re_root", "size_hint"])]
+        salvage: bool,
+        #[command(flatten)]
+        expect: expect::Options,
         /// Skip digest checks against a detached or embedded manifest.
         #[arg(long)]
         no_verify: bool,
+        /// Do not limit what xc can reach while it extracts. See docs/security.md.
+        #[arg(long)]
+        no_sandbox: bool,
         /// Keep AppleDouble and Finder metadata when unpacking ZIPs.
         #[arg(long)]
         keep_mac_metadata: bool,
+        /// Don't restore the extended attributes that a tar holds.
+        #[arg(long)]
+        no_xattrs: bool,
+        /// Restore the access control lists that a tar holds. Linux only.
+        #[arg(long)]
+        acls: bool,
         /// Expected number of archive bytes when reading a pipe.
         #[arg(long, value_name = "BYTES")]
         size_hint: Option<u64>,
@@ -546,9 +852,8 @@ enum Action {
         /// Extract only these archive members or directory subtrees.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
-        /// Match a glob against archive paths. May be repeated.
-        #[arg(long = "glob", value_name = "PATTERN")]
-        member_globs: Vec<String>,
+        #[command(flatten)]
+        select: select::Patterns,
         /// Drop the parent of each selected member or subtree.
         #[arg(long)]
         re_root: bool,
@@ -558,6 +863,8 @@ enum Action {
         password: passwd::Input,
         #[command(flatten)]
         age: age_args::Open,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -577,6 +884,8 @@ enum Action {
         /// Override the codec's default compression level. See xc help levels.
         #[arg(long, long_help = help::stream_level_help())]
         level: Option<u32>,
+        #[command(flatten)]
+        preset: PresetArgs,
         #[command(flatten)]
         limits: Limits,
         #[command(flatten)]
@@ -604,13 +913,14 @@ enum Action {
         /// Verify only these archive members or directory subtrees.
         #[arg(value_name = "MEMBER")]
         members: Vec<PathBuf>,
-        /// Match a glob against archive paths. May be repeated.
-        #[arg(long, value_name = "PATTERN")]
-        glob: Vec<String>,
+        #[command(flatten)]
+        select: select::Patterns,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
         age: age_args::Open,
+        #[command(flatten)]
+        report: report::Options,
         #[command(flatten)]
         progress: ProgressOptions,
     },
@@ -638,6 +948,17 @@ enum Action {
         #[arg(long)]
         example: bool,
     },
+    /// Show what this xc can do on this computer, and what is missing.
+    ///
+    /// Lists every optional part with the reason if it is off, what xc knows
+    /// about the terminal, and where it keeps files. For a bug report use
+    /// --json, which names no file or folder.
+    #[command(after_help = help::SEE_ALSO, after_long_help = help::DOCTOR_EXAMPLES)]
+    Doctor {
+        /// Print it as JSON, without paths.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show help for a command or a topic such as formats, levels, or presets.
     #[command(after_help = help::SEE_ALSO, after_long_help = help::HELP_EXAMPLES)]
     Help {
@@ -649,6 +970,74 @@ enum Action {
 
 impl Action {
     /// The thread and memory flags, for commands that take them.
+    fn preset(&self) -> PresetArgs {
+        match self {
+            Self::Create { preset, .. }
+            | Self::Convert { preset, .. }
+            | Self::Recompress { preset, .. }
+            | Self::Append { preset, .. }
+            | Self::Compress { preset, .. } => *preset,
+            _ => PresetArgs::default(),
+        }
+    }
+
+    /// The encoding of names that was asked for.
+    fn name_encoding(&self) -> Option<xc_core::browse::Encoding> {
+        match self {
+            Self::List { select, .. }
+            | Self::Extract { select, .. }
+            | Self::Sum { select, .. }
+            | Self::Test { select, .. } => select.names.encoding(),
+            Self::Grep { names, .. }
+            | Self::Diff { names, .. }
+            | Self::Info { names, .. }
+            | Self::Cat { names, .. }
+            | Self::View { names, .. }
+            | Self::Browse { names, .. } => names.encoding(),
+            _ => None,
+        }
+    }
+
+    /// The report that was asked for: its form, the command, and what it is about.
+    fn report(&self) -> (report::Options, &'static str, &Path, Option<&Path>) {
+        match self {
+            Self::Create {
+                report, archive, ..
+            } => (*report, "create", archive, None),
+            Self::Test {
+                report, archive, ..
+            } => (*report, "test", archive, None),
+            Self::Extract {
+                report, archive, ..
+            } => (*report, "extract", archive, None),
+            Self::Convert {
+                report,
+                input,
+                output,
+                ..
+            } => (*report, "convert", input, Some(output)),
+            Self::Recompress {
+                report,
+                input,
+                output,
+                ..
+            } => (*report, "recompress", input, output.as_deref()),
+            Self::Append {
+                report, archive, ..
+            } => (*report, "append", archive, None),
+            Self::Add {
+                options, archive, ..
+            } => (options.report, "add", archive, None),
+            Self::Rm {
+                options, archive, ..
+            } => (options.report, "rm", archive, None),
+            Self::Mv {
+                options, archive, ..
+            } => (options.report, "mv", archive, None),
+            _ => (report::Options::default(), "", Path::new(""), None),
+        }
+    }
+
     fn limits(&self) -> Limits {
         match self {
             Self::Create { limits, .. }
@@ -679,6 +1068,8 @@ enum Format {
     TarXz,
     #[value(name = "tar.zst", alias = "tzst")]
     TarZst,
+    #[value(name = "tar.lz4", alias = "tlz4")]
+    TarLz4,
     Zip,
     #[value(name = "7z")]
     SevenZip,
@@ -697,6 +1088,7 @@ enum RawFormat {
     Xz,
     #[value(name = "zst", alias = "zstd")]
     Zstd,
+    Lz4,
 }
 
 impl From<RawFormat> for Filter {
@@ -707,6 +1099,7 @@ impl From<RawFormat> for Filter {
             RawFormat::Bzip3 => Self::Bzip3,
             RawFormat::Xz => Self::Xz,
             RawFormat::Zstd => Self::Zstd,
+            RawFormat::Lz4 => Self::Lz4,
         }
     }
 }
@@ -720,6 +1113,7 @@ impl From<Format> for ArchiveFormat {
             Format::TarBz3 => Self::Tar(Filter::Bzip3),
             Format::TarXz => Self::Tar(Filter::Xz),
             Format::TarZst => Self::Tar(Filter::Zstd),
+            Format::TarLz4 => Self::Tar(Filter::Lz4),
             Format::Zip => Self::Zip,
             Format::SevenZip => Self::SevenZip,
             Format::Rar => Self::Rar,
@@ -727,11 +1121,28 @@ impl From<Format> for ArchiveFormat {
     }
 }
 
+/// The parsers of signature files and public keys, for `xc/fuzz`.
+#[doc(hidden)]
+pub fn fuzz_signature(bytes: &[u8]) {
+    signing::fuzz(bytes);
+}
+
 /// `xc`: the whole program, as the `xc` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(status) = complete::run(&args) {
+        std::process::exit(status);
+    }
+    extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
+    let _plugins = keys::plugin::allow();
     tar_habit::check();
-    let cli = Cli::parse();
+    let cli = plain::command_line(std::env::args_os().collect())
+        .and_then(Cli::try_parse_from)
+        .unwrap_or_else(|error| end_usage(&error));
+    if matches!(cli.error_format, ErrorFormat::Json) {
+        report::use_json_errors();
+    }
     let loaded = config::Settings::load(cli.no_config);
     theme::configure(
         cli.color
@@ -751,12 +1162,10 @@ pub fn main() {
         }
     };
     if cli.quiet && cli.verbose != 0 {
-        Cli::command()
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--quiet cannot be used with --verbose",
-            )
-            .exit();
+        end_usage(&Cli::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--quiet cannot be used with --verbose",
+        ));
     }
     progress::configure(cli.quiet, cli.verbose);
     if !cli.quiet {
@@ -768,35 +1177,43 @@ pub fn main() {
     xc_core::resources::set(xc_core::resources::Resources {
         threads: settings.threads(),
         memory_limit: settings.memory_limit(),
+        frames: match &cli.command {
+            Action::Create { frames, .. } => frames.chosen(),
+            _ => Frames::ByLevel,
+        },
     });
     config::install(settings);
     if cli.progress.progress.is_some()
         && matches!(
             cli.command,
-            Action::Worker | Action::Help { .. } | Action::Config { .. }
+            Action::Worker | Action::Help { .. } | Action::Config { .. } | Action::Doctor { .. }
         )
     {
-        Cli::command()
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--progress only applies to commands that process files",
-            )
-            .exit();
+        end_usage(&Cli::command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--progress only applies to commands that process files",
+        ));
     }
     if wants_events(&cli) {
         events::start(subcommand().as_deref());
     }
+    let (options, command, archive, output) = cli.command.report();
+    report::start(options, command, archive, output);
     let job = CancelToken::new();
     let result = stdout::install_interrupt_handler(&job)
         .map_err(diagnostics::Diagnostic::from)
         .and_then(|()| {
             xc_core::cancel::scope(&job, || {
                 let file = cli.warnings_file.clone();
-                warnings::run(file.as_deref(), cli.strict, || run(cli))
+                let names = cli.command.name_encoding();
+                warnings::run(file.as_deref(), cli.strict, || {
+                    xc_core::browse::with_name_encoding(names, || run(cli))
+                })
             })
         });
     if let Err(error) = result {
         x_term::live::restore_cursor();
+        report::error(&error);
         if error.error.is_cancelled() || job.is_cancelled() {
             if events::on() {
                 let (code, message, _) = error.parts();
@@ -806,7 +1223,10 @@ pub fn main() {
             }
             exit(exit::INTERRUPTED);
         }
-        if error.error.is::<logs::NoMatches>() {
+        if error.error.is::<logs::NoMatches>()
+            || error.error.is::<diff::Different>()
+            || error.error.is::<find::NotFound>()
+        {
             exit(exit::FAILURE);
         }
         if stdout::is_stdout_closed(&error.error) {
@@ -827,9 +1247,25 @@ pub fn main() {
 }
 
 /// End the process with `code`, after the `done` event when events are on.
-fn exit(code: i32) -> ! {
+fn exit(mut code: i32) -> ! {
+    match report::finish(code) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe && code == 0 => {
+            eprintln!("xc: writing the report to standard output: {error}");
+            code = exit::status(&error.into());
+        }
+        _ => {}
+    }
     events::done(code);
     std::process::exit(code);
+}
+
+/// Say what is wrong with the command line, or print the help or version it asks for, and end.
+fn end_usage(error: &clap::Error) -> ! {
+    if error.use_stderr() && report::asked_for_json_errors() {
+        diagnostics::usage_error(error);
+        std::process::exit(error.exit_code());
+    }
+    error.exit()
 }
 
 /// Whether this run writes the suite's events: `--progress=json` on the command line, or, with
@@ -838,7 +1274,7 @@ fn exit(code: i32) -> ! {
 fn wants_events(cli: &Cli) -> bool {
     if matches!(
         cli.command,
-        Action::Worker | Action::Help { .. } | Action::Config { .. }
+        Action::Worker | Action::Help { .. } | Action::Config { .. } | Action::Doctor { .. }
     ) {
         return false;
     }
@@ -851,7 +1287,7 @@ fn wants_events(cli: &Cli) -> bool {
 /// The subcommand's name, for the `start` event.
 fn subcommand() -> Option<String> {
     Cli::command()
-        .try_get_matches_from(std::env::args_os())
+        .try_get_matches_from(plain::command_line(std::env::args_os().collect()).ok()?)
         .ok()
         .and_then(|matches| matches.subcommand_name().map(str::to_owned))
 }
@@ -871,6 +1307,9 @@ fn record_flags(cli: &Cli, settings: &mut config::Settings) {
         .and_then(|m| name(&|| m.to_possible_value()))
     {
         settings.set_flag("progress", "--progress", text);
+    }
+    if let Some((preset, flag)) = cli.command.preset().chosen() {
+        settings.set_preset(preset, flag);
     }
     if let Some(threads) = cli.command.limits().threads {
         settings.set_flag("threads", "--threads", threads.to_string());
@@ -895,7 +1334,13 @@ fn target(path: &Path) -> String {
 
 fn input_name(path: &Path) -> String {
     if path == Path::new("-") {
-        "standard input".to_owned()
+        expect::download()
+            .map_or("standard input", |(_, url)| url)
+            .to_owned()
+    } else if let Some(url) = path.to_str().filter(|_| remote::is_url(path)) {
+        remote::shown(url)
+    } else if let Some((_, url)) = expect::download().filter(|(local, _)| local == path) {
+        url.clone()
     } else {
         path.display().to_string()
     }
@@ -922,6 +1367,7 @@ fn run(cli: Cli) -> Result<()> {
             path,
             example,
         } => return config_view::run(json, path, example).map_err(Into::into),
+        Action::Doctor { json } => return doctor::run(json).map_err(Into::into),
         Action::Worker => {
             return xc_core::worker::serve(
                 std::io::BufReader::new(std::io::stdin()),
@@ -958,6 +1404,8 @@ fn run(cli: Cli) -> Result<()> {
             content_only,
             json,
             key,
+            password,
+            open,
             progress,
         } => {
             let mode = progress.mode(root);
@@ -965,7 +1413,14 @@ fn run(cli: Cli) -> Result<()> {
                 Some(tree) => {
                     verify::run_tree(&archive, &tree, content_only, json, key.as_deref(), mode)
                 }
-                None => verify::run(&archive, members, json, key.as_deref(), mode),
+                None => verify::run(
+                    &archive,
+                    members,
+                    json,
+                    key.as_deref(),
+                    (&open, &password),
+                    mode,
+                ),
             };
         }
         Action::Sign {
@@ -984,10 +1439,30 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             export,
             dupes,
+            inside,
             hashes,
+            password,
+            open,
             progress,
             ..
         } => {
+            let sealed = age_args::header(&archive)?.is_some();
+            let inside = inside || dupes || export.is_some();
+            if hashes.plain_hashes && !(sealed && inside) || hashes.outboard && sealed {
+                return Err(diagnostics::Diagnostic::with_hint(
+                    xc_core::Error::invalid_request(if hashes.outboard {
+                        "--outboard is not for an archive inside age"
+                    } else {
+                        "--plain-hashes is for what is inside an age archive"
+                    }),
+                    "Use --inside to list the members of an archive inside age.",
+                ));
+            }
+            let _keys = if sealed && inside {
+                open.install(&password, &archive, true)?
+            } else {
+                None
+            };
             let display = progress::terminal(
                 progress.mode(root),
                 Job {
@@ -1018,6 +1493,7 @@ fn run(cli: Cli) -> Result<()> {
                         .with_context(|| format!("opening manifest {}", archive.display()))?;
                     xc_core::manifest::export_manifest(
                         io::BufReader::new(file),
+                        archive.file_stem(),
                         &mut output,
                         export.into(),
                     )?;
@@ -1031,7 +1507,12 @@ fn run(cli: Cli) -> Result<()> {
                     .map_err(|error| diagnostics::archive_error(&archive, error))?;
                 }
             } else {
-                xc_core::manifest::generate_with_options(
+                let generate = if inside {
+                    xc_core::manifest::generate_inside
+                } else {
+                    xc_core::manifest::generate_with_options
+                };
+                generate(
                     &archive,
                     &mut output,
                     display.progress(),
@@ -1092,14 +1573,67 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             paths,
             level,
+            password,
+            open,
             progress,
             ..
-        } => return logs::append(archive, &paths, level, progress.mode(root)),
+        } => {
+            let keys = (&open, &password);
+            return logs::append(archive, &paths, level, keys, progress.mode(root));
+        }
+        Action::Find {
+            wanted,
+            places,
+            options,
+        } => return find::run(&wanted, &places, &options),
+        Action::Desktop { action } => {
+            let code = desktop::run(action)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
+        Action::Catalog { places, json } => return catalog::run(&places, json),
+        Action::Sum {
+            archive,
+            members,
+            hash,
+            select,
+            password,
+            open,
+            progress,
+        } => {
+            let _keys = open.install(&password, &archive, true)?;
+            let selection = select.resolve(members)?;
+            return password.access(&archive, true, || {
+                sum::run(&archive, hash, selection.as_ref(), progress.mode(root))
+            });
+        }
+        Action::Diff {
+            old,
+            new,
+            options,
+            password,
+            open,
+            progress,
+            ..
+        } => {
+            let _old_keys = open.install(&password, &old, true)?;
+            let _new_keys = if new.is_dir() {
+                None
+            } else {
+                open.install(&password, &new, true)?
+            };
+            return password.access(&old, true, || {
+                diff::run(&old, &new, &options, progress.mode(root))
+            });
+        }
         Action::Grep {
             pattern,
             archives,
             options,
             progress,
+            ..
         } => {
             let mode = progress.mode(root);
             let display = progress::terminal(
@@ -1145,18 +1679,55 @@ fn run(cli: Cli) -> Result<()> {
             format,
             level,
             overwrite,
+            password,
+            open,
+            seal,
+            new,
             progress,
             ..
         } => {
-            return rewrite::run(
-                input,
-                Some(output),
-                format.map(ArchiveFormat::from),
-                level,
-                overwrite,
-                false,
-                progress.mode(root),
-            );
+            let mut format = format.map(ArchiveFormat::from);
+            let sealing = if let Some(inner) = age_args::inner_name(&output) {
+                let inside = format
+                    .or_else(|| ArchiveFormat::from_path(&inner))
+                    .unwrap_or(ArchiveFormat::Tar(Filter::Zstd));
+                seal.check_format(inside)?;
+                format = Some(inside);
+                let passphrase = passwd::Input::from_file(new.new_password_file);
+                let sources = std::slice::from_ref(&input);
+                Some(seal.sealing(&passphrase, new.weak.weak_ok, &output, sources)?)
+            } else {
+                seal.check_unused("Name the output NAME.tar.zst.age.")?;
+                if new.new_password_file.is_some() || new.weak.weak_ok {
+                    return Err(xc_core::Error::invalid_request(
+                        "--new-password-file and --weak-ok are for an output inside age",
+                    )
+                    .into());
+                }
+                None
+            };
+            let _keys = open.install(&password, &input, true)?;
+            return password.access(&input.clone(), true, || {
+                rewrite::run(
+                    input,
+                    Some(output),
+                    format,
+                    level,
+                    overwrite,
+                    rewrite::How::Convert(sealing.as_ref()),
+                    progress.mode(root),
+                )
+            });
+        }
+        Action::Rekey {
+            options,
+            to,
+            new,
+            password,
+            open,
+            progress,
+        } => {
+            return rekey::run(&options, &to, new, &password, &open, progress.mode(root));
         }
         Action::Recompress {
             input,
@@ -1173,17 +1744,19 @@ fn run(cli: Cli) -> Result<()> {
                 format.map(ArchiveFormat::from),
                 level,
                 overwrite,
-                true,
+                rewrite::How::Recompress,
                 progress.mode(root),
             );
         }
         Action::Info {
             archive,
             json,
+            first_entries,
             no_pager,
             password,
             age,
             progress,
+            ..
         } => {
             let sealed = age_args::header(&archive)?;
             if let Some(header) = sealed
@@ -1204,8 +1777,15 @@ fn run(cli: Cli) -> Result<()> {
                     kind: Kind::Inspection,
                 },
             );
-            let count = info::run(&archive, json, &display, no_pager)
-                .map_err(|error| diagnostics::archive_error(&archive, error))?;
+            let form = match (json, first_entries) {
+                (true, _) => info::Form::Json,
+                (_, true) => info::Form::FirstEntries,
+                _ => info::Form::Report,
+            };
+            let count = password.access_names(&archive, || {
+                info::run(&archive, form, &display, no_pager)
+                    .map_err(|error| diagnostics::archive_error(&archive, error))
+            })?;
             display.finish(Some(count));
             return Ok(());
         }
@@ -1220,6 +1800,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let mode = if shares_terminal() {
                 progress::only_summary(progress.mode(root))
@@ -1257,6 +1838,7 @@ fn run(cli: Cli) -> Result<()> {
             password,
             age,
             progress,
+            ..
         } => {
             let mode = if io::stdout().is_terminal() {
                 progress::only_summary(progress.mode(root))
@@ -1291,11 +1873,14 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             directory,
             progress,
+            ..
         } => {
             return browser::run(&archive, directory, progress.mode(root));
         }
         Action::List {
-            mut archives,
+            archive,
+            members,
+            select,
             json,
             view,
             no_pager,
@@ -1304,10 +1889,12 @@ fn run(cli: Cli) -> Result<()> {
             progress,
             ..
         } => {
-            let first = archives.first().cloned().unwrap_or_default();
+            let first = archive.clone();
             let _keys = age.install(&password, &first, true)?;
             return password.access_names(&first, || {
-                if json {
+                if json.given() {
+                    let archives: Vec<_> = std::iter::once(archive).chain(members).collect();
+                    let selection = select.resolve(Vec::new())?;
                     let mode = progress.mode(root);
                     let job = Job {
                         doing: "Listing",
@@ -1324,17 +1911,27 @@ fn run(cli: Cli) -> Result<()> {
                         },
                         job,
                     );
-                    let count = listing::write_json(&archives, display.progress())?;
+                    let count = listing::write_json(
+                        json,
+                        &archives,
+                        selection.as_ref(),
+                        display.progress(),
+                    )?;
                     display.finish(Some(count));
                     return Ok(());
                 }
-                if archives.len() != 1 {
-                    return Err(xc_core::Error::invalid_request(
-                        "use xc list --json to list several archives",
-                    )
-                    .into());
-                }
-                let archive = archives.pop().expect("one archive");
+                let other = members.iter().any(|path| path.is_file());
+                let selection = select.resolve(members)?;
+                // `xc list a.tar b.tar` reads like a listing of two archives.
+                let explain = |error: xc_core::Error| {
+                    if other && error.is::<xc_core::error::NoSuchMember>() {
+                        return diagnostics::Diagnostic::with_hint(
+                            error.in_archive(&first),
+                            "To list several archives, use xc list --json.",
+                        );
+                    }
+                    diagnostics::archive_error(&first, error)
+                };
                 let job = Job {
                     doing: "Listing",
                     done: "Listed",
@@ -1351,31 +1948,25 @@ fn run(cli: Cli) -> Result<()> {
                 if remote::is_url(&archive) {
                     let index = remote::index(&archive, display.progress())
                         .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                    let shown = listing::Shown::new(&index, selection.as_ref()).map_err(explain)?;
                     let view = listing::View::new(view);
-                    pager::automatic(no_pager, |out| {
-                        if let Some(view) = &view {
-                            return view.write(&index, out);
-                        }
-                        for member in index.entries() {
-                            xc_core::check_interrupt()?;
-                            let dir = member.kind == xc_core::browse::EntryKind::Directory;
-                            let path = if index.format() == ArchiveFormat::Zip {
-                                PathBuf::from(member.name)
-                            } else {
-                                use std::os::unix::ffi::OsStringExt;
-                                std::ffi::OsString::from_vec(member.raw_name).into()
-                            };
-                            xc_core::entry::write_name(out, &path, dir)?;
-                        }
-                        Ok(())
+                    pager::automatic(no_pager, |out| match &view {
+                        Some(view) => view.write(&shown, out),
+                        None => shown.write_names(out),
                     })?;
-                    display.finish(Some(index.len() as u64));
+                    display.finish(Some(shown.len()));
                     return Ok(());
                 }
-                if let Some(view) = listing::View::new(view) {
-                    let count = view
-                        .run(&archive, &display, no_pager)
-                        .map_err(|error| diagnostics::archive_error(&archive, error))?;
+                let view = listing::View::new(view);
+                if view.is_some() || selection.is_some() {
+                    let count = listing::run(
+                        view.as_ref(),
+                        selection.as_ref(),
+                        &archive,
+                        &display,
+                        no_pager,
+                    )
+                    .map_err(explain)?;
                     display.finish(Some(count));
                     return Ok(());
                 }
@@ -1411,10 +2002,11 @@ fn run(cli: Cli) -> Result<()> {
         Action::Test {
             archive,
             members,
-            glob,
+            select,
             password,
             age,
             progress,
+            ..
         } => {
             let job = Job {
                 doing: "Testing",
@@ -1424,36 +2016,43 @@ fn run(cli: Cli) -> Result<()> {
                 kind: Kind::Archive,
             };
             let keys = age.install(&password, &archive, true)?;
-            let request = if members.is_empty() && glob.is_empty() {
-                Request::Test(job::Test { archive })
-            } else {
-                let selection = members
-                    .into_iter()
-                    .map(job::MemberSelector::Tree)
-                    .chain(glob.into_iter().map(job::MemberSelector::Glob))
-                    .collect();
-                Request::TestSelected(job::TestSelected { archive, selection })
+            let request = match select.resolve(members)? {
+                None => Request::Test(job::Test { archive }),
+                Some(selection) => Request::TestSelected(job::TestSelected {
+                    archive,
+                    selection: selection.selectors,
+                    matching: selection.matching,
+                }),
             };
             (request, progress.mode(root), job, (password, keys))
         }
         Action::Extract {
             archive,
+            dry_run,
             directory,
             here,
             conflict,
             skip_identical,
+            sync,
+            keep_partial,
+            salvage,
+            expect,
             no_verify,
+            no_sandbox,
             keep_mac_metadata,
+            no_xattrs,
+            acls,
             size_hint,
             no_input,
             strip_components,
             members,
-            member_globs,
+            select,
             re_root,
             bomb_limits,
             password,
             age,
             progress,
+            ..
         } => {
             let directory = if here {
                 Some(PathBuf::from("."))
@@ -1461,50 +2060,164 @@ fn run(cli: Cli) -> Result<()> {
                 directory
             };
             let automatic = directory.is_none();
+            let mut archive = archive;
+            let selection = select.resolve(members)?;
+            let mode = progress.mode(root);
+            let conflicts = conflict.policy();
+            if sync {
+                sync::check(&archive, conflicts)?;
+            }
+            // An answer could keep a file under a name that the archive doesn't have.
+            let no_input = no_input || sync;
+            let (check, mut index) = expect.begin(
+                &mut archive,
+                &expect::Plan {
+                    held_back: !keep_partial && !salvage && !dry_run,
+                    destination: directory.as_deref(),
+                    needs_index: (selection.is_some() || re_root) && !salvage && !dry_run,
+                },
+                mode,
+            )?;
             let input = archive.clone();
             let _keys = age.install(&password, &input, !no_input)?;
-            return password.access(&input, !no_input, || {
+            let mut created = None;
+            let result = password.access(&input, !no_input, || {
+                if !no_sandbox {
+                    created = extract::confine(
+                        &archive,
+                        directory.as_deref(),
+                        (
+                            dry_run,
+                            if keep_partial || salvage {
+                                Left::Ignore
+                            } else {
+                                Left::Undo
+                            },
+                        ),
+                        (index.is_some(), check.as_deref()),
+                    )?;
+                }
                 let options = job::ExtractOptions {
                     skip_identical,
-                    size_hint,
-                    verify_manifest: !no_verify,
+                    size_hint: size_hint.or(check.as_ref().and_then(|check| check.len)),
+                    verify_manifest: !no_verify
+                        && !check.as_ref().is_some_and(|check| check.covers_stream()),
+                    undo: (!keep_partial && !salvage).then(Default::default),
+                    before_publish: check.as_ref().map(expect::Check::hook),
+                    attributes: Some(xc_core::tarball::Attributes::everyday(!no_xattrs, acls)),
                     ..Default::default()
                 };
                 let request = job::Extract {
                     archive,
                     destination: directory.unwrap_or_else(|| PathBuf::from(".")),
-                    conflicts: conflict.policy(),
+                    conflicts,
                     strip_components,
-                    members,
+                    members: Vec::new(),
                     keep_going: false,
                     limits: bomb_limits.limits(),
                 };
-                if !request.members.is_empty() || !member_globs.is_empty() || re_root {
-                    return extract::run_selection(
-                        job::ExtractSelected {
-                            extract: request,
-                            selection: member_globs
-                                .into_iter()
-                                .map(job::MemberSelector::Glob)
-                                .collect(),
-                            re_root,
-                        },
+                if salvage {
+                    let (selection, matching) = selection
+                        .map(|selection| (selection.selectors, selection.matching))
+                        .unwrap_or_default();
+                    let request = job::ExtractSelected {
+                        extract: request,
+                        selection,
+                        re_root,
+                        flatten: false,
+                        special_permissions: Default::default(),
+                        matching,
+                    };
+                    return extract::salvage(
+                        request,
                         automatic,
-                        progress.mode(root),
+                        mode,
                         no_input,
                         keep_mac_metadata,
                         options,
                     );
                 }
-                extract::run(
-                    request,
+                if selection.is_some() || re_root {
+                    let (selection, matching) = selection
+                        .map(|selection| (selection.selectors, selection.matching))
+                        .unwrap_or_default();
+                    let request = job::ExtractSelected {
+                        extract: request,
+                        selection,
+                        re_root,
+                        flatten: false,
+                        special_permissions: Default::default(),
+                        matching,
+                    };
+                    if dry_run {
+                        let request = Request::ExtractSelected(request);
+                        return extract::dry_run(
+                            request,
+                            automatic,
+                            no_input,
+                            keep_mac_metadata,
+                            sync,
+                        );
+                    }
+                    let plan = sync::Plan::new(
+                        sync,
+                        &Request::ExtractSelected(request.clone()),
+                        automatic,
+                        keep_mac_metadata,
+                    )?;
+                    return extract::run_selection(
+                        request.clone(),
+                        index.take(),
+                        automatic,
+                        mode,
+                        no_input,
+                        keep_mac_metadata,
+                        options,
+                    )
+                    .map_err(|error| {
+                        let request = Request::ExtractSelected(request);
+                        extract::explain_refusals(error, request, automatic, keep_mac_metadata)
+                    })
+                    .and_then(|()| plan.map_or(Ok(()), sync::Plan::remove));
+                }
+                if dry_run {
+                    let request = Request::Extract(request);
+                    return extract::dry_run(request, automatic, no_input, keep_mac_metadata, sync);
+                }
+                let plan = sync::Plan::new(
+                    sync,
+                    &Request::Extract(request.clone()),
                     automatic,
-                    progress.mode(root),
+                    keep_mac_metadata,
+                )?;
+                extract::run(
+                    request.clone(),
+                    automatic,
+                    mode,
                     no_input,
                     keep_mac_metadata,
                     options,
                 )
+                .map_err(|error| {
+                    let request = Request::Extract(request);
+                    extract::explain_refusals(error, request, automatic, keep_mac_metadata)
+                })
+                .and_then(|()| plan.map_or(Ok(()), sync::Plan::remove))
             });
+            if let Some(created) = created
+                && (result.is_ok() || keep_partial || salvage)
+            {
+                created.keep();
+            }
+            return match (result, check) {
+                (Ok(()), Some(check)) => check.conclude(&input),
+                (Err(error), Some(check)) => {
+                    let error = check.explain(&input, error);
+                    check.keep_after_failure();
+                    Err(error)
+                }
+                (result, None) => result,
+            };
         }
         Action::Compress {
             files,
@@ -1536,6 +2249,12 @@ fn run(cli: Cli) -> Result<()> {
         _ => unreachable!("all other commands return from their arm"),
     };
     let (password, _keys) = password;
+    // BRW-5: `xc info` says that the whole archive passed.
+    let testing = match &request {
+        Request::Test(_) => xc_core::browse::IndexCache::default_location()
+            .and_then(|dir| xc_core::browse::IndexCache::new(dir).testing(archive)),
+        _ => None,
+    };
     let outcome = password.access(archive, true, || {
         let mut damage = job::Damage::default();
         stdout::with_stdout(|stdout| {
@@ -1545,11 +2264,16 @@ fn run(cli: Cli) -> Result<()> {
         })
         .map_err(|error| {
             display.clear_live_rows();
+            report::damaged(&damage);
             diagnostics::test_error(&request, archive, error, &damage)
         })
     })?;
+    if let Some(testing) = testing {
+        testing.passed();
+    }
     match outcome {
         job::Outcome::Tested { entries } => {
+            report::counted(entries);
             let archive = input_name(archive);
             let noun = if entries == 1 { "entry" } else { "entries" };
             display.finish_named(&format!("Tested {archive} ({entries} {noun})"));
@@ -1845,7 +2569,8 @@ mod docs {
     #[test]
     fn man_pages_and_completions_follow_the_cli() {
         use clap::CommandFactory;
-        x_docs::check(super::Cli::command(), include_str!("../../../man/xc.roff"));
+        let sections = include_str!("../../../man/xc.roff");
+        x_docs::check_with(super::Cli::command(), sections, super::complete::amend);
     }
 }
 

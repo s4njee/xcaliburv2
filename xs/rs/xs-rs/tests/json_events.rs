@@ -222,9 +222,11 @@ fn a_write_failure_is_named_by_the_receiving_side() {
     // Writes past 4 MiB fail with EFBIG on the receiving end: the server through its
     // --rsync-path on a push, this client on a pull.
     const LIMIT: &str = "ulimit -f 4096; trap '' XFSZ; exec \"$@\"";
-    for push in [true, false] {
-        let lab = Lab::new(if push { "write-push" } else { "write-pull" });
-        fs::write(lab.path("src/big"), noise(8 << 20)).unwrap();
+    // The second size fails in its last write, mostly after the sender has sent everything.
+    let sizes = [8 << 20, (4 << 20) + 50_000, (4 << 20) + 50_000, (4 << 20) + 50_000];
+    for (push, size) in [true, false].into_iter().flat_map(|push| sizes.map(|size| (push, size))) {
+        let lab = Lab::new(&format!("write-{}", if push { "push" } else { "pull" }));
+        fs::write(lab.path("src/big"), noise(size)).unwrap();
         let child = if push {
             let limited = lab.path("limited");
             fs::write(&limited, format!("#!/bin/sh\n{}\n", LIMIT.replace("\"$@\"", &format!("'{}' \"$@\"", xs_rs().display()))))
@@ -253,7 +255,8 @@ fn a_failed_deletion_is_named_by_the_receiving_side() {
         fs::write(lab.path("src/a"), b"a").unwrap();
         fs::create_dir(lab.path("dst/gone")).unwrap();
         fs::write(lab.path("dst/gone/f"), b"f").unwrap();
-        fs::set_permissions(lab.path("dst/gone"), fs::Permissions::from_mode(0o555)).unwrap();
+        // It may be listed and not entered; one that is only read-only would be opened up.
+        fs::set_permissions(lab.path("dst/gone"), fs::Permissions::from_mode(0o600)).unwrap();
         let (code, lines) = lab.run(push, &["--delete"]);
         assert_eq!(code, 23, "{lines:#?}");
         let gone = event_for(&lines, "error", "gone/f");
@@ -285,7 +288,8 @@ fn a_lost_connection_still_ends_with_done() {
         // killing that pid cuts the connection as a killed ssh does.
         let rsh = lab.path("rsh");
         let pid_file = lab.path("rsh.pid");
-        fs::write(&rsh, format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", pid_file.display(), fakessh().display())).unwrap();
+        fs::write(&rsh, format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", pid_file.display(), fakessh().display()))
+            .unwrap();
         fs::set_permissions(&rsh, fs::Permissions::from_mode(0o755)).unwrap();
         let child = lab.start(push, &["--bwlimit=2000"], Some(&rsh), None, None);
         lab.wait_for_progress(push);

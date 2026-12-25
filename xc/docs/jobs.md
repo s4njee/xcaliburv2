@@ -21,21 +21,33 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `Create { archive, sources, format, level, overwrite }` | Creates an archive; `format` defaults to the one the name implies. | `Created { format }` |
 | `CreateMapped` | Creates an archive from disk paths with their own member names, exclusions, traversal rules, and encoding options. | `Created { format }` |
 | `Test { archive }` | Reads every member and checks every checksum, writing nothing. | `Tested { entries }` |
-| `TestSelected { archive, selection }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
+| `TestSelected { archive, selection, matching }` | Checks exact names, subtrees, globs, or entry IDs without extracting them. | `Tested { entries }` |
 | `Convert { archive, output, format, level, overwrite }` | Rewrites an archive in another format. | `Converted { format, entries }` |
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
-| `Edit { archive, add, remove }` | Not implemented yet (CRT-4): refused with `UnsupportedFormat`. | — |
+| `Edit { archive, add, add_as, remove, rename }` | Removes members, gives some new names and adds files, in this order. Tar, ZIP and 7z. | `Edited { format, entries }` |
 
 Options a request leaves out take their defaults: `false`, `0` or none. An
 input path of `-` is standard input. An output path of `-`, and
 `print_names`, write to standard output, which only `job::run` callers
 provide: the engine never writes to the process's own standard output.
 
-`Convert` currently extracts into a temporary directory and creates the new
-archive from it, so the result gains entries for parent directories the
-original only implied, and keeps what extraction restores (CRT-5 will stream
-between formats).
+`Convert` reads the old archive member by member into the new one, without unpacking it to disk; only
+RAR output needs a temporary folder. `JobResult::limitations` has a `NotCopied { loss, entries }` for
+each thing that the old archive had and the new one doesn't, such as `owner_names`. Special files are in
+`skipped`.
+
+`Edit` writes the archive again beside the old one and then puts it in its place, so a cancelled or
+failed edit leaves the archive as it was. A member keeps its place, contents, times, mode, owner numbers
+and attributes, and a ZIP keeps its comment, which `comment` changes. What the writer can't carry over,
+such as user names and members' comments, is in `limitations`. An edit is refused for an archive that has
+a manifest or a password of its own, holds special files, or is in several volumes. For an archive with a
+manifest, use `xc add`, `rm` and `mv`.
+
+An archive inside age is changed inside it, and whoever could open it can open the new one. A manifest
+inside, padding and ASCII armour stay. A job opens age files with the keys of the thread that starts it
+(`envelope::with_identities`), or with the password of `Engine::start_with_password` as the passphrase.
+Without a key it fails with `PasswordRequired`. A 7z inside age can't be changed.
 
 ## Validation
 
@@ -154,15 +166,32 @@ behavior against the selected writer. XZ accepts a dictionary size,
 experimental bzip3 accepts a block size, and seekable tar.zst accepts a
 compression-thread cap.
 
+`CreateEncoding::reproducible` makes a tar or ZIP that is identical for the same names, contents and
+permissions, as `xc create --reproducible` does. `rar` names the RARLAB program for a RAR archive, and
+`Convert` has the same field. `comment` gives a ZIP a comment. To show the user the version of a program they chose, use
+`Build::compiled().with_rar(path)`.
+
 `OverwritePolicy::Ask` gives the job a `ReplaceArchive` confirmation. If the
 destination changes while the question waits or before publication, a fresh
 confirmation is needed. Use `Engine::start` and answer through the normal
 job handle. The completed archive is published atomically.
 
+## Extracting without folders, and setuid files
+
+`ExtractSelected::flatten` puts every selected file right into the destination and leaves the folders
+out. Files with the same name are then in conflict, and the request's policy settles that. A symbolic
+link keeps its target, which it may no longer reach.
+
+The setuid and setgid bits of files are cleared. With `SpecialPermissions::Ask` the job asks for each
+file that has one, and keeps them only after a yes. The files still belong to whoever extracts them.
+
 ## Testing archive integrity
 
 `Test` reads each member's payload and verifies the checksums available in
 the format. `TestSelected` checks the members matched by its selectors.
+`matching`, here and in `ExtractSelected`, holds exclusions and whether to ignore case or accept a
+selector that matches nothing. `ArchiveIndex::select` gives the same selection as entry IDs.
+
 Compressed tar and solid containers may decode shared data to reach a
 selected member. A member failure appears in the job's failed entries with
 its path. A checksum failure in a shared codec stream can refer to the
@@ -208,6 +237,18 @@ member before publication and rolls back an unfinished member. Preflight
 reports the peak staged payload in either mode. Stage space and output space
 refer to the same bytes when a member is published by rename.
 
+When the destination is empty, everything is staged and only the top entries are moved, at the end.
+From then on a killed job is finished by the next one, not undone. What appeared in the destination
+in the meantime is kept: folders are merged, and an existing file is a `Conflict` that undoes the
+job, unless the policy is to replace. With `PerFile`, members always appear one by one.
+
+Plain `Extract` and `ExtractSelected` jobs are undone after a failure or a cancel in the same way,
+unless `keep_going` is set. Their staging folder is inside the destination, or beside the first
+folder that the job has to make. Several of them can work in one destination at a time: each undoes
+only what it wrote, and the next one cleans up after one that was killed. Where the destination
+cannot hold a journal, because it is FAT or exFAT, has no locks, or only folders below it are
+writable, the job runs without one and keeps what it wrote before a failure.
+
 The request's `limits` apply to a planned extraction too. A plan does not
 check them. Passing one while extracting rolls the job back.
 
@@ -231,9 +272,9 @@ sending `Event::Question(Question { id, kind })` and waits for
 
 | Question | Carries | Answers |
 |---|---|---|
-| `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
+| `Conflict` | The destination-relative `path`; `existing` and `incoming` (kind, size, modified time); `keep_both_name`, the name "keep both" would use. | `Answer::Conflict { resolution, scope }` with `replace`, `backup` (rename what exists), `skip`, `keep_both`, `rename { name }`, `replace_if_newer` or `cancel`; scope `item`, `directory` or `job`. |
 | `Password` | The archive, the member (none when headers are encrypted), the attempt number. | `Answer::Password { password }` or `Answer::Skip`. |
-| `Confirmation` | The action, such as keeping a setuid bit, its path and an English message. | `Answer::Confirm { yes }`. Nothing asks yet. |
+| `Confirmation` | The action: replacing an archive, going past a limit, or keeping a setuid or setgid bit; its path and an English message. | `Answer::Confirm { yes }`. |
 
 Protected ZIP and 7z extraction can ask for a password. An incorrect
 password produces another question with the next attempt number while the
@@ -295,13 +336,17 @@ list, "show in folder" or "retry failed":
 | `skipped` | Entries left out by choice, with the reason. |
 | `failed` | Entries that failed while the job went on, each with an `ErrorReport`. |
 | `warnings` | Every warning the job reported. |
-| `limitations` | Metadata the output format could not keep, such as `{"limitation": "not_stored", "attribute": "owner", "format": "zip"}`. |
+| `limitations` | Metadata the output format could not keep, such as `{"limitation": "not_stored", "attribute": "owner", "format": "zip"}`, or that an extraction left out for safety, such as `{"limitation": "not_restored", "attribute": "special_permissions", "entries": 2}`. An owner counts when it is not you; attributes are only seen in tar archives. `{"limitation": "not_checked"}` comes with a `Salvage` of an archive without checksums: damage inside some members can have gone unseen. |
 
 A partial result cannot pass for success: its status is `partial`,
 `succeeded()` is false, and `into_outcome()` is an error of the first failed
 entry's kind, "N entries could not be processed; the first, …".
 
-Only `Extract` with `keep_going` can end partial today: a member that cannot
+`Salvage` extracts what is left of a damaged archive and ends partial when anything is lost
+([what each format gives back](errors.md#damaged-archives)). Each lost member is in `failed`. A part
+of the archive that held unknown members is there too, under the archive's own path.
+
+Apart from that, only `Extract` with `keep_going` can end partial today: a member that cannot
 be written (an existing file, a permission problem, an unsafe path) is
 recorded and the job goes on. Damage to the archive, cancellation and a full
 disk still end the job. `result.retry(&request)` builds the request that

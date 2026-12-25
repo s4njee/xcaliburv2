@@ -1,5 +1,6 @@
 //! System integration (plan §6.1): the session-bus service that makes xxplorer single-instance
-//! and the system file manager, plus xdg-activation tokens for apps we launch (§6.2).
+//! and the system file manager, plus xdg-activation tokens for apps we launch (§6.2). Most
+//! modules are for one system and find nothing on the others.
 
 #[cfg(target_os = "linux")]
 pub mod activation;
@@ -30,19 +31,31 @@ pub mod activation {
         }
     }
 }
+/// Windows needs no token to bring a program's window forward.
+#[cfg(windows)]
+pub mod activation {
+    pub fn request_token(_: &str) -> Option<String> {
+        None
+    }
+}
 pub mod activity;
 pub mod apfs;
 #[cfg(target_os = "macos")]
 pub mod app_info;
 pub mod appearance;
 pub mod ark_dnd;
+#[cfg(unix)]
 pub mod cli_tools;
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 #[cfg(target_os = "macos")]
 #[path = "clipboard_macos.rs"]
 pub mod clipboard;
+#[cfg(windows)]
+#[path = "clipboard_windows.rs"]
+pub mod clipboard;
 pub mod cloud;
+#[cfg(unix)]
 pub mod copied;
 pub mod dbus;
 pub mod diskutil;
@@ -68,6 +81,8 @@ pub mod link_dnd;
 pub mod login_servers;
 #[cfg(target_os = "macos")]
 pub mod media;
+#[cfg(target_os = "macos")]
+pub mod menu_bar_item;
 pub mod mounts;
 pub mod nearby;
 pub mod network;
@@ -77,8 +92,11 @@ pub mod notifications;
 pub mod open_service;
 #[cfg(target_os = "macos")]
 pub mod openers;
+pub mod owner;
 #[cfg(target_os = "macos")]
 pub mod pictures;
+#[cfg(target_os = "linux")]
+pub mod plasma_activities;
 #[cfg(target_os = "linux")]
 pub mod print;
 #[cfg(target_os = "macos")]
@@ -96,6 +114,8 @@ pub mod share_sheet;
 pub mod site_headers;
 #[cfg(target_os = "macos")]
 pub mod spotlight;
+#[cfg(unix)]
+pub mod sync_clients;
 pub mod tags;
 #[cfg(all(target_os = "macos", feature = "test-socket"))]
 pub mod test_input;
@@ -104,6 +124,14 @@ pub mod udisks;
 #[cfg(target_os = "macos")]
 pub mod user_notifications;
 pub mod wake;
+#[cfg(windows)]
+pub use xx_winapi::drag_out;
+#[cfg(windows)]
+pub mod windows_app;
+#[cfg(windows)]
+pub mod windows_cli;
+#[cfg(windows)]
+pub mod windows_terminal;
 pub mod zfs;
 
 /// The session bus for outgoing calls (job views, notifications), connected on first use and
@@ -115,6 +143,15 @@ pub fn session_bus() -> Option<zbus::blocking::Connection> {
             std::sync::LazyLock::new(|| zbus::blocking::Connection::session().ok());
         BUS.clone()
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     None
+}
+
+/// A name from what a program wrote or the system said: its bytes as they are, or on Windows,
+/// where names aren't bytes, as text.
+pub(crate) fn os_string(bytes: Vec<u8>) -> std::ffi::OsString {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(bytes);
+    #[cfg(windows)]
+    String::from_utf8_lossy(&bytes).into_owned().into()
 }

@@ -8,7 +8,7 @@ xd \- fd \-x, with the commands spread over xdis\*(Aqs workers
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxd\fR [\fB\-x\fR|\fB\-\-exec\fR] [\fB\-X\fR|\fB\-\-exec\-batch\fR] [\fB\-j\fR|\fB\-\-threads\fR] [\fB\-\-xd\-hosts\fR] [\fB\-\-xd\-local\-only\fR] [\fB\-\-xd\-fresh\fR] [\fB\-\-xd\-env\fR] [\fB\-\-xd\-apply\-deletes\fR] [\fB\-\-xd\-dry\-run\fR] [\fB\-\-progress\fR] [\fB\-\-xd\-help\fR] [\fIFD ARGUMENTS\fR] 
+\fBxd\fR [\fB\-x\fR|\fB\-\-exec\fR] [\fB\-X\fR|\fB\-\-exec\-batch\fR] [\fB\-j\fR|\fB\-\-threads\fR] [\fB\-\-xd\-files\fR] [\fB\-\-xd\-hosts\fR] [\fB\-\-xd\-local\-only\fR] [\fB\-\-xd\-fresh\fR] [\fB\-\-xd\-env\fR] [\fB\-\-xd\-apply\-deletes\fR] [\fB\-\-xd\-dry\-run\fR] [\fB\-\-progress\fR] [\fB\-\-xd\-help\fR] [\fIFD ARGUMENTS\fR] 
 .SH DESCRIPTION
 .B xd
 is
@@ -37,6 +37,9 @@ run COMMAND once with every file: fd runs it, here
 \fB\-j\fR, \fB\-\-threads\fR \fI<N>\fR
 commands at once, over all workers [default: all workers\*(Aq slots]
 .TP
+\fB\-\-xd\-files\fR \fI<FILE>\fR
+run for the paths in FILE (\- is stdin), each ended by a NUL; no fd
+.TP
 \fB\-\-xd\-hosts\fR \fI<A=N,B=M>\fR
 use these workers, with this many commands each
 .TP
@@ -64,7 +67,7 @@ show this help
 [\fIFD ARGUMENTS\fR]
 
 .SH "EXIT STATUS"
-0 when every command succeeded, 1 when one failed, 2 for a usage error, 130 when interrupted.
+0 when every command succeeded, 1 when one failed, 2 for a usage error, 20 when interrupted.
 .SH "SEE ALSO"
 .BR fd (1),
 .BR xdis (1);

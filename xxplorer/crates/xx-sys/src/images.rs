@@ -14,11 +14,23 @@ use std::path::{Path, PathBuf};
 /// What macOS opens as a disk image, by extension (lower case). `.img` too, as Finder does.
 pub const EXTENSIONS: [&str; 6] = ["dmg", "iso", "cdr", "img", "sparseimage", "sparsebundle"];
 
+/// What Linux attaches (V9), by extension: raw images, with a filesystem or partitions.
+pub const RAW_EXTENSIONS: [&str; 2] = ["iso", "img"];
+
+/// Whether `path` is named like an image [`attach`] can open on Linux.
+pub fn is_raw_image(path: &Path) -> bool {
+    has_extension(path, &RAW_EXTENSIONS)
+}
+
 /// Whether `path` is named like a disk image.
 pub fn is_image(path: &Path) -> bool {
+    has_extension(path, &EXTENSIONS)
+}
+
+fn has_extension(path: &Path, among: &[&str]) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+        .is_some_and(|ext| among.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 /// Why an image didn't attach.
@@ -108,6 +120,25 @@ pub fn attach(image: &Path) -> Result<Vec<PathBuf>, AttachError> {
     match hdiutil_attach(image, None) {
         Err(AttachError::Failed(_)) if encrypted(image) => Err(AttachError::NeedsPassword),
         result => result,
+    }
+}
+
+/// Attach `image` read-only through udisks2 and mount what is on it (V9). An encrypted volume
+/// on it is listed under Devices, where it is unlocked.
+#[cfg(windows)]
+pub fn attach(_: &Path) -> Result<Vec<PathBuf>, AttachError> {
+    Err(AttachError::Failed(
+        "Disk images can't be opened on Windows yet".into(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn attach(image: &Path) -> Result<Vec<PathBuf>, AttachError> {
+    let attached = crate::drives::with(None, |udisks| udisks.attach_image(image))
+        .map_err(|e| AttachError::Failed(e.message))?;
+    match attached.folders {
+        none if none.is_empty() => Err(AttachError::NeedsPassword),
+        folders => Ok(folders),
     }
 }
 
@@ -419,6 +450,8 @@ mod tests {
         }
     }
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn new_images_are_written_aside_then_named() {
         let request = Create {

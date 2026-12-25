@@ -2,8 +2,7 @@
 //! the snapshots together again.
 //!
 //! A busy machine has thousands of processes and most of them do nothing. A process's name,
-//! owner, command and path are sent once, its readings when they change, and its history never:
-//! the reader keeps that itself.
+//! owner, command and path are sent once and its readings when they change.
 
 use std::{
     collections::HashMap,
@@ -12,10 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    history::Series,
-    model::{Process, ProcessId, Snapshot, safe_text},
-};
+use crate::model::{Process, ProcessId, Snapshot, safe_text};
 
 /// Raised when a reader could not make sense of an older or newer writer.
 const VERSION: u32 = 1;
@@ -180,8 +176,6 @@ struct Known {
     process: Process,
     /// When its age was sent.
     at: u64,
-    cpu: Series,
-    memory: Series,
 }
 
 #[derive(Default)]
@@ -211,8 +205,6 @@ impl Decoder {
             let known = self.known.entry(info.id).or_insert_with(|| Known {
                 process: Process::default(),
                 at: frame.at,
-                cpu: Series::default(),
-                memory: Series::default(),
             });
             known.at = frame.at;
             // Names and commands come from another machine, and end up on this terminal.
@@ -240,20 +232,16 @@ impl Decoder {
                 process.gpu_memory = row.gpu_memory;
             }
         }
-        let now = Duration::from_millis(frame.at);
         let mut snapshot = frame.snapshot;
         clean(&mut snapshot);
         snapshot.captured = Some(SystemTime::now());
+        snapshot.at = Duration::from_millis(frame.at);
         snapshot.processes = self
             .known
-            .values_mut()
+            .values()
             .map(|known| {
                 let process = &known.process;
-                known.cpu.push(now, process.cpu.map(|v| v.round() as u64));
-                known.memory.push(now, process.rss_mib);
                 Process {
-                    history: known.cpu.bins(now),
-                    memory_history: known.memory.bins(now),
                     elapsed: process
                         .elapsed
                         .map(|seconds| seconds + frame.at.saturating_sub(known.at) / 1000),
@@ -278,6 +266,12 @@ fn other_version(v: u32) -> String {
 fn clean(snapshot: &mut Snapshot) {
     let text = |value: &mut String| *value = safe_text(value);
     text(&mut snapshot.status);
+    for (stage, _) in &mut snapshot.stages {
+        text(stage);
+    }
+    if let Some(status) = &mut snapshot.mount_status {
+        text(status);
+    }
     text(&mut snapshot.system.hostname);
     text(&mut snapshot.system.sensor_status);
     if let Some((_, state)) = &mut snapshot.system.battery {
@@ -285,6 +279,33 @@ fn clean(snapshot: &mut Snapshot) {
     }
     if let Some(pressure) = &mut snapshot.memory_stats.pressure {
         text(pressure);
+    }
+    for drive in &mut snapshot.drives {
+        for value in [
+            &mut drive.id,
+            &mut drive.name,
+            &mut drive.model,
+            &mut drive.bus,
+        ]
+        .into_iter()
+        .chain(&mut drive.pool)
+        .chain(&mut drive.holds)
+        {
+            text(value);
+        }
+    }
+    if let Some(users) = &mut snapshot.drive_users {
+        text(&mut users.target);
+        users.notes.iter_mut().for_each(text);
+        for file in &mut users.files {
+            text(&mut file.path);
+        }
+        for group in &mut users.groups {
+            text(&mut group.name);
+            for user in &mut group.processes {
+                text(&mut user.name);
+            }
+        }
     }
     for mount in &mut snapshot.mounts {
         text(&mut mount.name);
@@ -332,11 +353,6 @@ mod tests {
         now.processes.sort_by_key(|p| p.id.pid);
         let mut then = before.clone();
         then.processes.sort_by_key(|p| p.id.pid);
-        for process in now.processes.iter_mut().chain(&mut then.processes) {
-            // The reader's own.
-            process.history.clear();
-            process.memory_history.clear();
-        }
         assert_eq!(
             format!("{:?}", now.processes),
             format!("{:?}", then.processes)
@@ -344,11 +360,12 @@ mod tests {
         (now.processes, then.processes) = Default::default();
         (now.captured, then.captured) = Default::default();
         then.fixture = false;
+        now.at = then.at;
         assert_eq!(format!("{now:?}"), format!("{then:?}"));
     }
 
     #[test]
-    fn only_what_changed_is_sent_and_ages_and_histories_go_on() {
+    fn only_what_changed_is_sent_and_ages_go_on() {
         let mut encoder = Encoder::new(None);
         let mut decoder = Decoder::default();
         let second = Duration::from_secs;
@@ -374,7 +391,7 @@ mod tests {
             (busy.cpu, busy.elapsed, busy.name.as_str()),
             (Some(12.3), Some(3602), "cargo")
         );
-        assert_eq!(busy.history[57..], [Some(178), None, Some(12)]);
+        assert_eq!(update.snapshot.at, second(2));
     }
 
     #[test]
@@ -383,10 +400,15 @@ mod tests {
         bad.system.hostname = "\x1b]0;owned\x07box".into();
         bad.interfaces[0].label = "e\x1b[2Jn0".into();
         bad.processes[0].command = Some("\x1b[31mred\nline".into());
+        bad.drives[0].holds = vec!["\x1b[2J/".into()];
+        bad.drive_users.as_mut().unwrap().groups[0].processes[0].name = "\x1b[2Jcp".into();
         let pid = bad.processes[0].id.pid;
         let line = Encoder::new(None).encode(bad).unwrap();
         let update = Decoder::default().decode(&line).unwrap();
         assert_eq!(update.snapshot.system.hostname, "box");
+        assert_eq!(update.snapshot.drives[0].holds, ["/"]);
+        let users = update.snapshot.drive_users.as_ref().unwrap();
+        assert_eq!(users.groups[0].processes[0].name, "cp");
         assert_eq!(update.snapshot.interfaces[0].label, "en0");
         assert_eq!(find(&update, pid).command.as_deref(), Some("red line"));
     }

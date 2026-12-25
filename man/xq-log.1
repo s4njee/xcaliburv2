@@ -8,7 +8,7 @@ xq\-log \- Print a job\*(Aqs output
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq log\fR [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-lines\fR] [\fB\-\-progress\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
+\fBxq log\fR [\fB\-f\fR|\fB\-\-follow\fR] [\fB\-\-queue\-host\fR] [\fB\-n\fR|\fB\-\-lines\fR] [\fB\-\-progress\fR] [\fB\-t\fR|\fB\-\-timestamps\fR] [\fB\-\-stderr\fR] [\fB\-\-since\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIJOB\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -28,6 +28,15 @@ Only the last N lines
 .TP
 \fB\-\-progress\fR \fI<WHEN>\fR
 `json`: the suite\*(Aqs events on stderr (docs/events.md)
+.TP
+\fB\-t\fR, \fB\-\-timestamps\fR
+Put the time before each line
+.TP
+\fB\-\-stderr\fR
+Only what a service wrote to stderr
+.TP
+\fB\-\-since\fR \fI<WHEN>\fR
+Only what was written since: 10m, 6h, yesterday 18:00
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print less: errors only

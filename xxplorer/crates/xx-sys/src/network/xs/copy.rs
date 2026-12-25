@@ -1,7 +1,7 @@
 //! Copies onto and off xs mounts run as xs transfers: the `xs` program, over the browse
-//! session's ssh connection, rather than the job engine reading through FUSE (an xs mount is
-//! read-only, and a transfer is several times faster than one FUSE read at a time). So do
-//! copies onto and off SFTP mounts of servers that have xs; what xs can't do there, SFTP does.
+//! session's ssh connection, rather than the job engine working through FUSE (a transfer is
+//! several times faster than one FUSE read at a time). So do copies onto and off SFTP mounts of
+//! servers that have xs. What xs can't do, the job engine does through the mount.
 //!
 //! `xs -a --ignore-existing` never replaces anything: a name already at the destination is
 //! refused before the copy starts ([`plan`]), and one that turns up meanwhile is left alone.
@@ -26,6 +26,9 @@ pub enum Direction {
     Pull,
 }
 
+/// Why an xs folder takes nothing but plain copies.
+pub const TOO_OLD: &str = "The xs on that computer is too old to change files. Update it there.";
+
 /// One copy as an xs transfer.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -33,25 +36,32 @@ pub struct Plan {
     pub remote: Remote,
     /// The items' names, as they will be at the destination.
     pub names: Vec<OsString>,
-    /// The copy as asked for, for SFTP to do instead.
+    /// The copy as asked for, for the job engine to do instead.
     pub paths: Vec<PathBuf>,
     pub folder: PathBuf,
     sources: Vec<OsString>,
     destination: OsString,
 }
 
+/// Why the job engine can't bring `sources` into `destination`, taking them away if it `moves`
+/// them, when that would change an xs folder that takes no changes.
+pub fn refused(sources: &[PathBuf], destination: &Path, moves: bool) -> Option<&'static str> {
+    let fixed = |path: &Path| remote_of(path).is_some_and(|remote| remote.read_only);
+    (fixed(destination) || (moves && sources.iter().any(|path| fixed(path)))).then_some(TOO_OLD)
+}
+
 /// How a copy of `sources` into `destination` runs: `None` when the job engine copies it (no
-/// xs mount is involved, or an SFTP mount can do what xs can't), an xs transfer, or why it
-/// can't be done yet.
+/// xs mount is involved, or the mounts can do what xs can't), an xs transfer, or why it can't
+/// be done.
 pub fn plan(sources: &[PathBuf], destination: &Path) -> Option<Result<Plan, String>> {
     let into = remote_of(destination);
     let from: Vec<Option<Remote>> = sources.iter().map(|s| remote_of(s)).collect();
     if into.is_none() && from.iter().all(Option::is_none) {
         return None;
     }
-    let only_xs = (into.iter().chain(from.iter().flatten())).any(|remote| remote.browses);
+    let read_only = into.as_ref().is_some_and(|remote| remote.read_only);
     let planned = plan_with(sources, destination, into, from);
-    (only_xs || planned.is_ok()).then_some(planned)
+    (read_only || planned.is_ok()).then_some(planned)
 }
 
 fn plan_with(
@@ -74,7 +84,7 @@ fn plan_with(
         .find(|name| destination.join(name).symlink_metadata().is_ok())
     {
         return Err(format!(
-            "“{}” is already in {}; copies to and from xs folders don't replace items yet",
+            "“{}” is already in {}; copies to this xs folder don't replace items",
             name.to_string_lossy(),
             destination.display()
         ));
@@ -97,10 +107,7 @@ fn plan_with(
     match into {
         Some(remote) => {
             if from.iter().any(Option::is_some) {
-                return Err(
-                    "Copying between xs folders isn't supported yet: copy to this machine first"
-                        .into(),
-                );
+                return Err(format!("{TOO_OLD} Copy to this machine first."));
             }
             Ok(Plan {
                 direction: Direction::Push,
@@ -139,15 +146,15 @@ fn plan_with(
 }
 
 impl Plan {
-    /// SFTP shows the folder, so the job engine could do this copy too.
-    pub fn sftp_can(&self) -> bool {
-        !self.remote.browses
+    /// The job engine could do this copy too.
+    pub fn engine_can(&self) -> bool {
+        self.direction == Direction::Pull || !self.remote.read_only
     }
 
-    /// After a failure: whether SFTP can do the copy instead, because it can reach the folder
-    /// and nothing has arrived. Later copies onto and off this folder use SFTP at once.
-    pub fn leave_to_sftp(&self) -> bool {
-        if !self.sftp_can() {
+    /// After a failure: whether the job engine can do the copy instead, because it can reach
+    /// the folder and nothing has arrived. Later copies onto and off this folder use it at once.
+    pub fn leave_to_engine(&self) -> bool {
+        if !self.engine_can() {
             return false;
         }
         super::forget(&self.remote.mount);
@@ -373,7 +380,7 @@ mod tests {
                 rsh: "ssh -F /run/x.conf".into(),
                 host: "me@mac.local".into(),
             },
-            browses: true,
+            read_only: true,
         }
     }
 
@@ -464,7 +471,7 @@ mod tests {
                 vec![Some(r.clone())]
             )
             .unwrap_err()
-            .contains("between xs folders")
+            .contains("too old to change files")
         );
         assert!(
             plan_with(

@@ -68,7 +68,7 @@ fn collect(format: Format, tree: &Path, destination: &Path) -> Vec<Event> {
 }
 
 #[test]
-fn conversion_keeps_staging_separate_from_output_counters() {
+fn conversion_counts_every_member_once() {
     let scratch = tempfile::tempdir().unwrap();
     let (tree, total) = tree(scratch.path());
     let archive = scratch.path().join("source.tar");
@@ -86,6 +86,7 @@ fn conversion_keeps_staging_separate_from_output_counters() {
     }));
     job::run(
         &Request::Convert(Convert {
+            rar: None,
             archive,
             output: scratch.path().join("converted.tar.gz"),
             format: None,
@@ -98,13 +99,14 @@ fn conversion_keeps_staging_separate_from_output_counters() {
     .unwrap();
 
     let events = events.lock().unwrap();
-    assert_eq!(events[0], Event::Phase(Phase::StagingConversion));
-    check_stream("conversion output", &events[1..], total, true);
+    assert_eq!(events[0], Event::Phase(Phase::Scanning));
+    // The folders and links of the archive count too, unlike those on a disk.
+    check_stream("conversion output", &events[1..], (total, 7), true);
 }
 
 /// Every property a consumer may rely on, checked on one stream. `complete`
 /// is false for a coalesced stream, which may skip entry events.
-fn check_stream(name: &str, events: &[Event], total: u64, complete: bool) {
+fn check_stream(name: &str, events: &[Event], (total, entries): (u64, u64), complete: bool) {
     assert_eq!(
         events.first(),
         Some(&Event::Totals {
@@ -122,7 +124,7 @@ fn check_stream(name: &str, events: &[Event], total: u64, complete: bool) {
         panic!("{name}: the stream must end with Finished: {events:?}");
     };
     assert_eq!(summary.input, total, "{name}: every input byte is counted");
-    assert_eq!(summary.entries, 4, "{name}");
+    assert_eq!(summary.entries, entries, "{name}");
     assert_eq!(
         events
             .iter()
@@ -188,7 +190,7 @@ fn every_format_reports_a_truthful_event_stream() {
     for (format, suffix) in formats() {
         let destination = scratch.path().join(format!("out.{suffix}"));
         let events = collect(format, &tree, &destination);
-        check_stream(suffix, &events, total, true);
+        check_stream(suffix, &events, (total, 4), true);
         let Some(Event::Finished(summary)) = events.last() else {
             unreachable!()
         };
@@ -228,21 +230,22 @@ fn a_stalled_consumer_gets_a_coalesced_but_consistent_stream() {
         );
         // Nothing was read while the job ran.
         let events: Vec<Event> = receiver.collect();
-        check_stream(suffix, &events, total, false);
+        check_stream(suffix, &events, (total, 4), false);
     }
 }
 
 /// Wraps an observer and measures the time the job spends handing it events.
 struct Timed<O> {
     inner: O,
-    spent: Mutex<Duration>,
+    spent: Mutex<Vec<Duration>>,
 }
 
 impl<O: Observer> Observer for Timed<O> {
     fn event(&self, event: Event) {
         let start = Instant::now();
         self.inner.event(event);
-        *self.spent.lock().unwrap() += start.elapsed();
+        let elapsed = start.elapsed();
+        self.spent.lock().unwrap().push(elapsed);
     }
 }
 
@@ -257,7 +260,7 @@ fn a_slow_consumer_never_blocks_the_job() {
     let (sender, receiver) = progress::channel();
     let observer = Arc::new(Timed {
         inner: sender,
-        spent: Mutex::new(Duration::ZERO),
+        spent: Mutex::new(Vec::new()),
     });
     // A consumer that takes far longer per event than the job does.
     let consumer = thread::spawn(move || {
@@ -276,23 +279,26 @@ fn a_slow_consumer_never_blocks_the_job() {
         &Progress::new(observer.clone()),
     );
     let job = started.elapsed();
-    let spent = *observer.spent.lock().unwrap();
+    let mut spent = std::mem::take(&mut *observer.spent.lock().unwrap());
     drop(observer);
     let (received, dropped) = consumer.join().unwrap();
     assert!(dropped > 0, "the consumer should have lagged");
     assert!(received > 0);
-    // Waiting for this consumer would cost 2 ms for each event it took.
-    // The hand-off costs a fixed fraction of a microsecond per event, so
-    // its share of the job depends on how fast the job is: about 0.2% on a
-    // workstation and 1.3% on a fast CI runner. Check what does not vary.
-    let sent = received + dropped;
-    let per_event = spent / u32::try_from(sent).unwrap();
+    // The hand-off costs a fixed fraction of a microsecond per event. Look at the typical event,
+    // because a busy machine can stop the job in the middle of any of them.
+    spent.sort_unstable();
+    let typical = spent[spent.len() / 2];
     assert!(
-        per_event < Duration::from_micros(5),
-        "handing out {sent} events took {spent:?} ({per_event:?} each) in a {job:?} job"
+        typical < Duration::from_micros(5),
+        "handing out an event took {typical:?} in a {job:?} job"
     );
+    // Waiting for this consumer would cost up to 2 ms for each event it took.
+    let slow = spent
+        .iter()
+        .filter(|&&time| time > Duration::from_millis(1))
+        .count() as u64;
     assert!(
-        spent < Duration::from_millis(2) * u32::try_from(received).unwrap() / 100,
-        "the job waited for its consumer: {spent:?} for {received} events received"
+        slow < received / 10,
+        "the job waited for its consumer: {slow} slow events for {received} received"
     );
 }

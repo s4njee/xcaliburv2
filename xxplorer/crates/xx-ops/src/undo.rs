@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -13,8 +13,17 @@ use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 
 use crate::archive::{ArchiveJob, is_archive_journal};
+pub(crate) use crate::report::{LastOperation, OperationKind};
 use crate::tree::{Bytes, Dir, Kind, PinnedDir, Stamp, component};
 use crate::{Job, Trash, mutations};
+
+mod access;
+mod edit;
+
+use access::AccessInverse;
+pub use access::AclReport;
+pub use edit::EditBatch;
+use edit::EditInverse;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct EntryRef {
@@ -230,6 +239,10 @@ pub(crate) enum Inverse {
         identity: Stamp,
     },
     Conversion(Box<ConversionInverse>),
+    /// A file changed in place (V10).
+    Edited(Box<EditInverse>),
+    /// Access lists that were changed (V20).
+    Access(Box<AccessInverse>),
     /// Redo brought this back from the Trash (V15): what was in it then, below it, so Undo can
     /// tell it is still as it was.
     Restored {
@@ -365,16 +378,18 @@ impl Batch {
 
     fn last_operation(&self) -> Option<LastOperation> {
         let mut left = self.items.iter().filter(|item| !item.done);
-        let (kind, entry) = match &left.next()?.inverse {
-            Inverse::Created(entry) => (OperationKind::Create, entry),
-            Inverse::Trashed { original, .. } => (OperationKind::Trash, original),
-            Inverse::Conversion(inverse) => (OperationKind::Convert, &inverse.original),
-            Inverse::Restored { entry, kind, .. } => (*kind, entry),
+        let (kind, name) = match &left.next()?.inverse {
+            Inverse::Created(entry) => (OperationKind::Create, &entry.name),
+            Inverse::Trashed { original, .. } => (OperationKind::Trash, &original.name),
+            Inverse::Conversion(inverse) => (OperationKind::Convert, &inverse.original.name),
+            Inverse::Edited(inverse) => (OperationKind::Edit, &inverse.original.name),
+            Inverse::Restored { entry, kind, .. } => (*kind, &entry.name),
+            Inverse::Access(inverse) => (OperationKind::Permissions, &inverse.root),
         };
         Some(LastOperation {
             kind: self.kind.unwrap_or(kind),
             count: 1 + left.count(),
-            name: entry.name.0.clone().into_os_string(),
+            name: name.0.file_name().unwrap_or(name.0.as_os_str()).to_owned(),
         })
     }
 
@@ -383,7 +398,8 @@ impl Batch {
             let original = match &item.inverse {
                 Inverse::Trashed { original, .. } => Some(original),
                 Inverse::Conversion(inverse) => Some(&inverse.original),
-                Inverse::Created(_) | Inverse::Restored { .. } => None,
+                Inverse::Edited(inverse) => Some(&inverse.original),
+                Inverse::Created(_) | Inverse::Restored { .. } | Inverse::Access(_) => None,
             };
             if let (Some(original), Some(restored)) = (original, item.restored) {
                 aliases.insert(original.stamp, restored);
@@ -470,38 +486,30 @@ impl Batch {
                     }
                     restored
                 }
+                Inverse::Edited(inverse) => {
+                    redo.refuse("changed details are not redone; change them again instead");
+                    let restored = inverse.undo(path, index, aliases)?;
+                    if let Some(stamp) = restored {
+                        aliases.insert(inverse.original.stamp, stamp);
+                    }
+                    restored
+                }
+                Inverse::Access(inverse) => {
+                    redo.refuse("changed permissions are not redone; change them again instead");
+                    inverse.undo()?;
+                    None
+                }
             };
             self.items[index].restored = restored;
             self.items[index].done = true;
             self.persist(path)?;
+            if matches!(self.items[index].inverse, Inverse::Edited(_)) {
+                EditInverse::forget(path, index);
+            }
             completed += 1;
         }
         Ok(completed)
     }
-}
-
-/// What kind of operation Undo would take back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OperationKind {
-    Copy,
-    Move,
-    Link,
-    Rename,
-    /// A new folder, file, link or alias.
-    Create,
-    Trash,
-    Convert,
-    Compress,
-    Extract,
-}
-
-/// The operation Undo would take back now, for naming it ("Undo Move of “Notes”").
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LastOperation {
-    pub kind: OperationKind,
-    pub count: usize,
-    /// One of its items, by the name it had before.
-    pub name: OsString,
 }
 
 #[derive(Clone, Debug)]
@@ -512,21 +520,34 @@ pub struct UndoHistory {
 /// Keeps one conversion's destructive actions in a single crash-recoverable Undo
 /// batch. A separate unchanged lock inode protects the journal while it is rewritten.
 pub struct ConversionUndo {
+    held: Held,
+    trash: Trash,
+}
+
+/// A batch still being added to. Undo passes it over while its lock is held.
+struct Held {
     _lock: crate::lock::JournalLock,
     _lock_file: File,
     path: PathBuf,
     batch: Batch,
-    trash: Trash,
+}
+
+impl Held {
+    fn commit(&mut self) -> anyhow::Result<()> {
+        self.batch.completed_at = SystemTime::now();
+        self.batch.persist(&self.path)
+    }
 }
 
 impl ConversionUndo {
     /// The batch is undoable after the worker drops its lock.
     pub fn journal(&self) -> Option<&Path> {
-        self.batch
+        self.held
+            .batch
             .items
             .iter()
             .any(|item| !item.done)
-            .then_some(self.path.as_path())
+            .then_some(self.held.path.as_path())
     }
 
     pub fn replace(
@@ -595,7 +616,7 @@ impl ConversionUndo {
             // If nothing took the destination and the replacement could not publish,
             // return the old item immediately when safe. Otherwise Undo can still
             // recover it without touching a new arrival.
-            let Inverse::Conversion(inverse) = &self.batch.items[index].inverse else {
+            let Inverse::Conversion(inverse) = &self.held.batch.items[index].inverse else {
                 unreachable!()
             };
             if destination.stamp(name).is_ok_and(|stamp| stamp.is_none())
@@ -607,8 +628,8 @@ impl ConversionUndo {
                 )
                 && let Ok(restored) = self.trash.restore_prepared(&entry, &original.parent)
             {
-                self.batch.items[index].done = true;
-                self.batch.items[index].restored = Some(restored);
+                self.held.batch.items[index].done = true;
+                self.held.batch.items[index].restored = Some(restored);
                 self.commit()?;
                 return Err(error).context("Publication failed; the previous file was restored");
             }
@@ -631,15 +652,14 @@ impl ConversionUndo {
     }
 
     fn inverse_mut(&mut self, index: usize) -> &mut ConversionInverse {
-        let Inverse::Conversion(inverse) = &mut self.batch.items[index].inverse else {
+        let Inverse::Conversion(inverse) = &mut self.held.batch.items[index].inverse else {
             unreachable!("conversion batch")
         };
         inverse
     }
 
     fn commit(&mut self) -> anyhow::Result<()> {
-        self.batch.completed_at = SystemTime::now();
-        self.batch.persist(&self.path)
+        self.held.commit()
     }
 
     fn move_to_trash(
@@ -648,7 +668,7 @@ impl ConversionUndo {
         staged: Option<Stamp>,
     ) -> anyhow::Result<usize> {
         let name = component(&original.name.0)?;
-        let index = self.batch.items.len();
+        let index = self.held.batch.items.len();
         let trash = self.trash.clone();
         let result = trash.put_with_intent(&original.parent, name, original.stamp, &mut |stored| {
             let entry = UndoItem {
@@ -665,10 +685,10 @@ impl ConversionUndo {
                 done: false,
                 restored: None,
             };
-            if self.batch.items.len() == index {
-                self.batch.items.push(entry);
+            if self.held.batch.items.len() == index {
+                self.held.batch.items.push(entry);
             } else {
-                self.batch.items[index] = entry;
+                self.held.batch.items[index] = entry;
             }
             self.commit()?;
             #[cfg(test)]
@@ -690,8 +710,8 @@ impl ConversionUndo {
 
 impl Drop for ConversionUndo {
     fn drop(&mut self) {
-        if self.batch.items.is_empty() {
-            let _ = fs::remove_file(self.path.with_extension("lock"));
+        if self.held.batch.items.is_empty() {
+            let _ = fs::remove_file(self.held.path.with_extension("lock"));
         }
     }
 }
@@ -712,17 +732,28 @@ impl UndoHistory {
     }
 
     pub fn begin_conversion(&self, trash: Trash) -> anyhow::Result<ConversionUndo> {
+        Ok(ConversionUndo {
+            held: self.hold()?,
+            trash,
+        })
+    }
+
+    /// Files changed in place from here on are one Undo step (V10).
+    pub fn begin_edit(&self) -> anyhow::Result<EditBatch> {
+        Ok(EditBatch::new(self.hold()?))
+    }
+
+    fn hold(&self) -> anyhow::Result<Held> {
         let lock = tempfile::Builder::new()
             .prefix(".convert-")
             .suffix(".lock")
             .tempfile_in(self.directory()?)?;
         let held = crate::lock::JournalLock::acquire(lock.as_file())?;
         let (lock, path) = lock.keep()?;
-        Ok(ConversionUndo {
+        Ok(Held {
             _lock: held,
             _lock_file: lock,
             path: path.with_extension("convert-undo"),
-            trash,
             batch: Batch {
                 for_items: false,
                 kind: None,
@@ -962,6 +993,17 @@ impl UndoHistory {
     }
 
     pub fn trash(&self, trash: &Trash, paths: &[PathBuf]) -> (usize, Vec<anyhow::Error>) {
+        self.trash_until(trash, paths, &mut |_| true)
+    }
+
+    /// [`trash`](Self::trash), asking `go_on` before each item, with how many are done with.
+    /// Those moved before it says no are still one undo step.
+    pub(crate) fn trash_until(
+        &self,
+        trash: &Trash,
+        paths: &[PathBuf],
+        go_on: &mut dyn FnMut(usize) -> bool,
+    ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
         // Disk by disk: a Mac waits a few seconds each time the Trash changes.
@@ -972,7 +1014,10 @@ impl UndoHistory {
             paths.sort_by_cached_key(|path| fs::symlink_metadata(path).map(|meta| meta.dev()).ok());
             paths
         };
-        for path in paths {
+        for (done, path) in paths.iter().enumerate() {
+            if !go_on(done) {
+                break;
+            }
             let result = (|| {
                 let source = PinnedDir::resolve(path.parent().context("Missing parent folder")?)?;
                 let name = path

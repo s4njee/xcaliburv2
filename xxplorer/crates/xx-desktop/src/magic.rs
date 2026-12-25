@@ -242,15 +242,19 @@ pub fn looks_like_text(data: &[u8]) -> bool {
 /// Read up to `n` leading bytes. Opens non-blocking so a file that turned into a FIFO since it
 /// was stat'ed can't hang the caller. An online-only file is refused, not downloaded.
 pub fn read_head(path: &Path, n: usize) -> std::io::Result<Vec<u8>> {
-    use rustix::fs::{Mode, OFlags};
     let _local = xx_core::cloud::no_downloads();
     xx_core::cloud::local(path)?;
-    let fd = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
-        Mode::empty(),
-    )?;
-    let file = std::fs::File::from(fd);
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags};
+        std::fs::File::from(rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }

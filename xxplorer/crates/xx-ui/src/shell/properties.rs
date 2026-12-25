@@ -1,6 +1,6 @@
 //! Properties dialog (plan §5 "Metadata", §9 M6; tabs and parallel totals 2026-12-03, plan
 //! §11): a General tab with the size, dates and default application, a Permissions tab with
-//! ownership, a Checksums tab for files, and a Drive tab for a volume's mount point (drive
+//! ownership, a Checksums tab for files, a Details tab for songs and photos, and a Drive tab for a volume's mount point (drive
 //! health, scrub and TRIM; research.md "Drive tools"). Several selected items get one
 //! combined total.
 //! Every filesystem read and write runs off the UI thread.
@@ -29,10 +29,19 @@ use xx_core::info::{Checksums, DirSize};
 use xx_core::{Entry, format_size};
 use xx_ops::EntryAttributes;
 
+#[cfg(target_os = "linux")]
+mod access;
+mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
+mod look;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod notes;
+#[cfg(windows)]
+mod windows;
 
 use super::Shell;
+use crate::operations::admin::{self, Again};
 use crate::theme::{Palette, palette};
 
 actions!(xxplorer, [ShowProperties]);
@@ -49,6 +58,7 @@ enum SizeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     General,
+    Details,
     Permissions,
     Checksums,
     Drive,
@@ -58,6 +68,7 @@ impl Tab {
     fn token(self) -> &'static str {
         match self {
             Tab::General => "general",
+            Tab::Details => "details",
             Tab::Permissions => "permissions",
             Tab::Checksums => "checksums",
             Tab::Drive => "drive",
@@ -67,6 +78,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::General => "General",
+            Tab::Details => "Details",
             Tab::Permissions => "Permissions",
             Tab::Checksums => "Checksums",
             Tab::Drive => "Drive",
@@ -102,6 +114,8 @@ struct Info {
     created: Option<SystemTime>,
     accessed: Option<SystemTime>,
     link_target: Option<PathBuf>,
+    /// For a folder that can be given an icon or a colour (V8).
+    look: Option<look::LookState>,
     cloud: Option<xx_core::cloud::CloudStatus>,
     sharing: Option<xx_sys::cloud::Sharing>,
     versions: Vec<xx_core::versions::Version>,
@@ -137,12 +151,16 @@ pub(crate) struct PropertiesView {
     owner_id: Entity<TextField>,
     group_id: Entity<TextField>,
     saving: bool,
+    /// The change that was just refused, to try as administrator (PLAN-ADMIN).
+    again: Option<Again>,
     cancel: Arc<AtomicBool>,
     notice: Option<String>,
     /// Whether the item is a regular file (it gets Checksums), once loaded.
     is_file: Option<bool>,
     /// Drive tools when the item is a volume's mount point.
     drive: Option<xx_sys::drive_tools::Tools>,
+    /// For songs and photos (V10).
+    details: Option<details::DetailsTab>,
     /// A scrub or trim being started (its pkexec prompt may be up).
     drive_busy: bool,
     /// The last drive action's outcome, and whether it failed.
@@ -152,6 +170,14 @@ pub(crate) struct PropertiesView {
     /// What only a Mac has, once read.
     #[cfg(target_os = "macos")]
     get_info: Option<get_info::GetInfo>,
+    #[cfg(target_os = "linux")]
+    notes: Entity<notes::NotesPanel>,
+    /// Once read.
+    #[cfg(target_os = "linux")]
+    access: Option<access::AccessTab>,
+    /// Once read.
+    #[cfg(windows)]
+    flags: Option<windows::Flags>,
     _subs: Vec<Subscription>,
 }
 
@@ -167,12 +193,32 @@ const PERM_BITS: [(&str, u32); 9] = [
     ("Execute", 0o001),
 ];
 
+/// Windows has no such number: nobody's.
+#[cfg(windows)]
+fn current_uid() -> u32 {
+    u32::MAX
+}
+
+#[cfg(unix)]
 fn current_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
+/// Windows has access lists instead, which only its own Properties change.
+#[cfg(windows)]
+fn can_edit(_: &Info) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn can_edit(info: &Info) -> bool {
     !info.entry.is_symlink && (current_uid() == 0 || info.attributes.uid == current_uid())
+}
+
+/// Whether a change may be tried: by the owner, or by anyone where a refusal can be tried again
+/// as administrator (PLAN-ADMIN).
+fn can_try(info: &Info) -> bool {
+    can_edit(info) || (!info.entry.is_symlink && admin::available())
 }
 
 impl PropertiesView {
@@ -204,6 +250,8 @@ impl PropertiesView {
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
         subscribers.push(cx.observe(&recursive, |_, _, cx| cx.notify()));
+        #[cfg(target_os = "linux")]
+        let notes = cx.new(|cx| notes::NotesPanel::new(paths.clone(), cx));
         let mut view = Self {
             path,
             paths,
@@ -224,19 +272,29 @@ impl PropertiesView {
             owner_id,
             group_id,
             saving: false,
+            again: None,
             cancel: Arc::new(AtomicBool::new(false)),
             notice: None,
             is_file: None,
             drive: None,
+            details: None,
             drive_busy: false,
             drive_note: None,
             preferred: None,
             #[cfg(target_os = "macos")]
             get_info: None,
+            #[cfg(target_os = "linux")]
+            notes,
+            #[cfg(target_os = "linux")]
+            access: None,
+            #[cfg(windows)]
+            flags: None,
             _subs: subscribers,
         };
         #[cfg(target_os = "macos")]
         view.load_get_info(cx);
+        #[cfg(target_os = "linux")]
+        view.load_access(cx);
         if view.paths.len() > 1 {
             view.load_selection(cx);
         } else {
@@ -351,6 +409,7 @@ impl PropertiesView {
             this.update(cx, |this, cx| {
                 this.selection = Some(selection);
                 this.count(this.paths.clone(), cx);
+                this.load_details(cx);
                 cx.notify();
             })
             .ok();
@@ -361,7 +420,13 @@ impl PropertiesView {
     /// The tabs this item has: Checksums only for regular files, Drive only for a volume's
     /// mount point. Keeps the current tab when it still exists.
     fn make_tabs(&mut self, cx: &mut Context<Self>) {
-        let mut tabs = vec![Tab::General, Tab::Permissions];
+        let mut tabs = vec![Tab::General];
+        if self.details.is_some() {
+            tabs.push(Tab::Details);
+        }
+        if self.paths.len() == 1 && cfg!(unix) {
+            tabs.push(Tab::Permissions);
+        }
         if self.is_file == Some(true) {
             tabs.push(Tab::Checksums);
         }
@@ -436,6 +501,7 @@ impl PropertiesView {
                 created: meta.created().ok(),
                 accessed: meta.accessed().ok(),
                 link_target,
+                look: look::state(&path, &entry),
                 cloud: xx_sys::cloud::status(&path),
                 sharing: xx_sys::cloud::sharing(&path),
                 versions: if entry.is_symlink {
@@ -468,7 +534,7 @@ impl PropertiesView {
 
     fn loaded(&mut self, info: Info, cx: &mut Context<Self>) {
         let mode = info.entry.mode;
-        let own = can_edit(&info);
+        let own = can_try(&info);
         self.mode = mode;
         self.update_owner_fields(info.attributes, cx);
         self.perms = PERM_BITS
@@ -483,6 +549,9 @@ impl PropertiesView {
         }
         self.is_file = Some(info.entry.is_regular_file() && !info.entry.is_symlink);
         self.make_tabs(cx);
+        if self.is_file == Some(true) {
+            self.load_details(cx);
+        }
         if info.entry.is_dir && !info.entry.is_symlink {
             self.count(vec![info.entry.path.clone()], cx);
         } else {
@@ -493,6 +562,8 @@ impl PropertiesView {
             }));
             self.app_choices(&info.entry, cx);
         }
+        #[cfg(windows)]
+        self.load_flags(info.attributes, cx);
         self.info = Some(info);
         #[cfg(target_os = "macos")]
         self.sync_levels(cx);
@@ -592,11 +663,17 @@ impl PropertiesView {
             ]
         }
         #[cfg(target_os = "linux")]
-        vec![
+        return vec![
             Self::action_button(2, "Set as default", Self::set_default, cx)
                 .variant(Variant::Outline)
                 .disabled(self.saving || !differs),
-        ]
+        ];
+        // Windows lets nobody but its own Settings choose the default.
+        #[cfg(windows)]
+        {
+            let _ = (differs, cx);
+            Vec::new()
+        }
     }
 
     /// Finder too opens this file, or every file of its type, with the chosen app (MAC-S2).
@@ -706,6 +783,22 @@ impl PropertiesView {
     fn apply_mode(&mut self, cx: &mut Context<Self>) {
         let mode = self.new_mode(cx);
         let recursive = self.recursive.read(cx).is_checked();
+        let again = Again::Permissions {
+            path: self.path.clone(),
+            mask: (self.mode ^ mode) & 0o777,
+            mode: mode & 0o777,
+            inside: recursive,
+        };
+        if self.not_mine() {
+            // Someone else's: the system says no, and the notice offers the administrator.
+            self.save_attributes(
+                move |attributes, path| Ok((attributes.chmod(path, mode)?, None)),
+                "Permissions changed",
+                Some(again),
+                cx,
+            );
+            return;
+        }
         if recursive && let Some(attributes) = self.editable_folder() {
             // Folder contents: a journaled job on the operations panel (per-item retry,
             // resumes after a restart).
@@ -723,8 +816,35 @@ impl PropertiesView {
                 }
             },
             "Permissions changed",
+            None,
             cx,
         );
+    }
+
+    fn not_mine(&self) -> bool {
+        self.info.as_ref().is_some_and(|info| !can_edit(info))
+    }
+
+    fn show_attributes(&mut self, attributes: EntryAttributes, cx: &mut Context<Self>) {
+        self.mode = attributes.mode;
+        if let Some(info) = self.info.as_mut() {
+            info.attributes = attributes;
+            info.entry.mode = attributes.mode;
+            info.owner = xx_core::info::user_name(attributes.uid)
+                .unwrap_or_else(|| attributes.uid.to_string());
+            info.group = xx_core::info::group_name(attributes.gid)
+                .unwrap_or_else(|| attributes.gid.to_string());
+        }
+        for (field, (_, bit)) in self.perms.iter().zip(PERM_BITS) {
+            field.update(cx, |field, cx| {
+                field.set_checked(attributes.mode & bit != 0, cx)
+            });
+        }
+        self.update_owner_fields(attributes, cx);
+        #[cfg(target_os = "macos")]
+        self.sync_levels(cx);
+        #[cfg(target_os = "linux")]
+        self.load_access(cx);
     }
 
     fn update_owner_fields(&self, attributes: EntryAttributes, cx: &mut Context<Self>) {
@@ -747,7 +867,7 @@ impl PropertiesView {
                 .ok()
                 .filter(|&value| value != u32::MAX)
         };
-        let uid = if current_uid() == 0 {
+        let uid = if self.names_owner() {
             id(&self.owner_id)?
         } else {
             attributes.uid
@@ -759,12 +879,33 @@ impl PropertiesView {
         ))
     }
 
+    /// Whether the owner can be changed too, not only the group.
+    fn names_owner(&self) -> bool {
+        current_uid() == 0 || admin::available()
+    }
+
     fn apply_ownership(&mut self, cx: &mut Context<Self>) {
         let recursive = self.recursive.read(cx).is_checked();
         if let Some((uid, gid)) = self
             .ownership(cx)
             .filter(|&(uid, gid)| uid.is_some() || gid.is_some())
         {
+            // Only the administrator gives something away. One try says so, or does it.
+            if self.not_mine() || (uid.is_some() && current_uid() != 0) {
+                let again = Again::Owner {
+                    path: self.path.clone(),
+                    uid,
+                    gid,
+                    inside: recursive,
+                };
+                self.save_attributes(
+                    move |attributes, path| Ok((attributes.chown(path, uid, gid)?, None)),
+                    "Ownership changed",
+                    Some(again),
+                    cx,
+                );
+                return;
+            }
             if recursive && let Some(attributes) = self.editable_folder() {
                 let edit = xx_ops::AttributeChange::Ownership { uid, gid };
                 self.queue_recursive(attributes, edit, cx);
@@ -780,6 +921,7 @@ impl PropertiesView {
                     }
                 },
                 "Ownership changed",
+                None,
                 cx,
             );
         }
@@ -818,26 +960,24 @@ impl PropertiesView {
         + Send
         + 'static,
         success: &'static str,
+        again: Option<Again>,
         cx: &mut Context<Self>,
     ) {
         let Some(info) = self
             .info
             .as_ref()
-            .filter(|info| !self.saving && can_edit(info))
+            .filter(|info| !self.saving && can_try(info))
         else {
             return;
         };
         self.saving = true;
         self.notice = None;
+        self.again = None;
         cx.notify();
         let original = info.attributes;
         let path = self.path.clone();
         let task = cx.background_spawn(async move {
             let (attributes, report) = operation(original, &path)?;
-            let owner = xx_core::info::user_name(attributes.uid)
-                .unwrap_or_else(|| attributes.uid.to_string());
-            let group = xx_core::info::group_name(attributes.gid)
-                .unwrap_or_else(|| attributes.gid.to_string());
             let notice = match &report {
                 Some(report) if let Some(error) = &report.first_error => {
                     format!(
@@ -848,32 +988,51 @@ impl PropertiesView {
                 Some(report) => format!("{success} · {} items updated", report.updated),
                 None => success.to_owned(),
             };
-            Ok::<_, std::io::Error>((attributes, owner, group, notice))
+            Ok::<_, std::io::Error>((attributes, notice))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
-                    Ok((attributes, owner, group, notice)) => {
-                        this.mode = attributes.mode;
-                        if let Some(info) = this.info.as_mut() {
-                            info.attributes = attributes;
-                            info.entry.mode = attributes.mode;
-                            info.owner = owner;
-                            info.group = group;
-                        }
-                        for (field, (_, bit)) in this.perms.iter().zip(PERM_BITS) {
-                            field.update(cx, |field, cx| {
-                                field.set_checked(attributes.mode & bit != 0, cx)
-                            });
-                        }
-                        this.update_owner_fields(attributes, cx);
-                        #[cfg(target_os = "macos")]
-                        this.sync_levels(cx);
+                    Ok((attributes, notice)) => {
+                        this.show_attributes(attributes, cx);
                         this.notice = Some(notice);
                     }
-                    Err(e) => this.notice = Some(format!("Couldn't update attributes · {e}")),
+                    Err(e) => {
+                        this.again = again
+                            .filter(|_| xx_core::access::is_permission_error(&e))
+                            .filter(|_| admin::available());
+                        this.notice = Some(format!("Couldn't update attributes · {e}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The refused change again, as administrator (PLAN-ADMIN). What it did is read back.
+    fn try_as_admin(&mut self, cx: &mut Context<Self>) {
+        let Some(again) = self.again.take() else {
+            return;
+        };
+        self.notice = None;
+        self.saving = true;
+        cx.notify();
+        let result = admin::enqueue_admin(again, cx);
+        let path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            // Closed without a word: not done, or not all of it. The card says so.
+            let _ = result.recv().await;
+            let read = cx
+                .background_spawn(async move { std::fs::symlink_metadata(path) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                if let Ok(meta) = read {
+                    this.show_attributes(EntryAttributes::from(&meta), cx);
                 }
                 cx.notify();
             })
@@ -1249,7 +1408,9 @@ impl PropertiesView {
         for (label, text) in info.sharing.iter().flat_map(|sharing| sharing.rows()) {
             body = body.child(row(label, text, false, p));
         }
-        body = body.children(self.get_info_panel(p, cx));
+        body = body
+            .children(self.look_panel(info, p, cx))
+            .children(self.get_info_panel(p, cx));
         if let Some(select) = &self.apps {
             let differs = self.chosen_app.is_some() && self.chosen_app != self.default_app;
             body = body.child(section("Open with", p)).child(
@@ -1327,8 +1488,8 @@ impl PropertiesView {
             #[cfg(target_os = "macos")]
             return xx_ops::UndoHistory::new(crate::operations::job_directory())
                 .restore_version(&file, &contents, &when);
-            // Linux keeps no versions, so nothing gets here.
-            #[cfg(target_os = "linux")]
+            // Only a Mac keeps versions, so nothing gets here.
+            #[cfg(not(target_os = "macos"))]
             anyhow::bail!("{file:?} {contents:?} {when}")
         });
         cx.spawn(async move |this, cx| {
@@ -1351,7 +1512,7 @@ impl PropertiesView {
 
     fn permissions(&self, info: &Info, p: Palette, cx: &Context<Self>) -> gpui::Div {
         let e = &info.entry;
-        let own = can_edit(info);
+        let own = can_try(info);
         let changed = !self.perms.is_empty() && self.new_mode(cx) != self.mode;
         let mut body = div()
             .flex()
@@ -1375,7 +1536,10 @@ impl PropertiesView {
             None => (None, true),
         };
         body = body.children(levels);
-        for (i, who) in ["Owner", "Group", "Others"]
+        let own_group = self.masked_group(e.is_dir);
+        let group = if own_group.is_some() { "Mask" } else { "Group" };
+        body = body.children(own_group.map(|rights| row("Group may", rights, false, p)));
+        for (i, who) in ["Owner", group, "Others"]
             .iter()
             .enumerate()
             .filter(|_| each)
@@ -1429,7 +1593,7 @@ impl PropertiesView {
                         .flex()
                         .items_end()
                         .gap(px(8.))
-                        .when(current_uid() == 0, |d| {
+                        .when(self.names_owner(), |d| {
                             d.child(id_field("Owner ID", self.owner_id.clone(), p))
                         })
                         .child(id_field("Group ID", self.group_id.clone(), p))
@@ -1514,23 +1678,48 @@ impl PropertiesView {
             .children(self.get_info_panel(p, cx))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn more_dates(&self, _: Palette) -> Option<gpui::Div> {
         None
     }
 
     #[cfg(target_os = "linux")]
-    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::Div> {
-        None
+    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::AnyElement> {
+        Some(self.notes.clone().into_any_element())
     }
 
     /// Owner, group and everyone as one choice each, and whether to show every permission.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn level_rows(&self, _: Palette, _: &Context<Self>) -> Option<(gpui::Div, bool)> {
         None
     }
 
-    #[cfg(target_os = "linux")]
+    /// An access list is part of what makes an item "changed since this was opened", and of
+    /// its mode.
+    #[cfg(unix)]
+    fn refresh_attributes(&mut self, cx: &mut Context<Self>) {
+        if let (Some(info), Ok(meta)) = (self.info.as_mut(), std::fs::symlink_metadata(&self.path))
+        {
+            info.attributes = EntryAttributes::from(&meta);
+            info.entry.mode = info.attributes.mode;
+            // What was ticked and not applied yet stays if the mode did.
+            if self.mode != info.attributes.mode {
+                self.mode = info.attributes.mode;
+                for (field, (_, bit)) in self.perms.iter().zip(PERM_BITS) {
+                    field.update(cx, |field, cx| field.set_checked(self.mode & bit != 0, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// What the mode's group bits don't say (V20). Only Linux has this.
+    #[cfg(not(target_os = "linux"))]
+    fn masked_group(&self, _: bool) -> Option<String> {
+        None
+    }
+
+    #[cfg(windows)]
     fn access_list(&self, _: &Info, _: Palette, _: &Context<Self>) -> gpui::Div {
         div()
     }
@@ -1848,10 +2037,15 @@ impl Render for PropertiesView {
         };
         let body = if let Some(selection) = &self.selection {
             body.child(title(format!("{} items", self.paths.len())))
-                .child(self.summary(selection, p, cx))
+                .when_some(self.tabs.clone(), |d, tabs| d.child(tabs))
+                .child(match self.tab {
+                    Tab::Details => self.details_panel(p, cx),
+                    _ => self.summary(selection, p, cx),
+                })
         } else if let Some(info) = &self.info {
             let panel = match self.tab {
                 Tab::General => self.general(info, p, cx),
+                Tab::Details => self.details_panel(p, cx),
                 Tab::Permissions => self.permissions(info, p, cx),
                 Tab::Checksums => self.checksums(info, p, cx),
                 Tab::Drive => self.drive_panel(p, cx),
@@ -1876,6 +2070,14 @@ impl Render for PropertiesView {
                     .text_color(p.text_muted)
                     .child(n),
             )
+            .when(self.again.is_some(), |d| {
+                d.child(div().flex().child(Self::action_button(
+                    90,
+                    "Try as Administrator",
+                    Self::try_as_admin,
+                    cx,
+                )))
+            })
         }))
     }
 }
@@ -2091,7 +2293,7 @@ mod tests {
         );
     }
 
-    fn open<'a>(
+    pub(super) fn open<'a>(
         cx: &'a mut gpui::TestAppContext,
         dir: &Path,
     ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
@@ -2109,7 +2311,7 @@ mod tests {
         (shell, visual)
     }
 
-    fn view_of(
+    pub(super) fn view_of(
         shell: &Entity<Shell>,
         visual: &mut gpui::VisualTestContext,
     ) -> Entity<PropertiesView> {
@@ -2149,7 +2351,12 @@ mod tests {
                 cx.emit(TabChanged(Some("permissions".into())));
             });
         });
-        visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Permissions));
+        let shown = if cfg!(windows) {
+            Tab::General
+        } else {
+            Tab::Permissions
+        };
+        visual.update(|_, cx| assert_eq!(view.read(cx).tab, shown));
         // The total is remembered for the next time.
         let remembered = recent_totals()
             .lock()
@@ -2171,6 +2378,85 @@ mod tests {
         });
         visual.update(|_, cx| assert_eq!(view.read(cx).tab, Tab::Checksums));
         assert_eq!(done_size(&view, visual).bytes, 50);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_folder_gets_a_colour_and_loses_it(cx: &mut gpui::TestAppContext) {
+        use xx_desktop::folder_look::{COLOURS, FolderLook};
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(d.path().join("c.txt"), "x").unwrap();
+        let (shell, visual) = open(cx, d.path());
+        let show = |path: &Path, visual: &mut gpui::VisualTestContext| {
+            let path = path.to_path_buf();
+            visual
+                .update(|window, cx| shell.update(cx, |s, cx| s.show_properties(path, window, cx)));
+            visual.run_until_parked();
+            view_of(&shell, visual)
+        };
+        let view = show(&sub, visual);
+        let look = |visual: &mut gpui::VisualTestContext| {
+            view.read_with(visual, |v, _| {
+                v.info.as_ref().unwrap().look.clone().unwrap()
+            })
+        };
+        assert!(!look(visual).own);
+        let red = FolderLook::Colour(COLOURS[0]);
+        view.update(visual, |v, cx| v.set_look(Some(red.clone()), cx));
+        visual.run_until_parked();
+        let notice = view.read_with(visual, |v, _| v.notice.clone());
+        assert!(look(visual).own, "{notice:?}");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(xx_desktop::folder_look::read(&sub), Some(red));
+        #[cfg(target_os = "macos")]
+        assert!(xx_sys::icons::has_own(&sub));
+        view.update(visual, |v, cx| v.set_look(None, cx));
+        visual.run_until_parked();
+        assert!(!look(visual).own);
+        assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 0);
+        // Not for a file.
+        let view = show(&d.path().join("c.txt"), visual);
+        view.read_with(visual, |v, _| {
+            assert!(v.info.as_ref().unwrap().look.is_none())
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_refused_new_folder_offers_the_administrator(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        if current_uid() == 0 {
+            return; // Nothing is refused.
+        }
+        let d = tempfile::tempdir().unwrap();
+        let locked = d.path().canonicalize().unwrap().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (shell, visual) = open(cx, &locked);
+        let make = |folder: &Path, visual: &mut gpui::VisualTestContext| {
+            let folder = folder.to_owned();
+            shell.update(visual, |s, cx| {
+                s.create_entry(folder, "new".into(), None, true, cx)
+            });
+            visual.run_until_parked();
+            shell.read_with(visual, |s, _| (s.notice.clone(), s.notice_admin.clone()))
+        };
+        let (notice, again) = make(&locked, visual);
+        assert!(notice.unwrap().starts_with("Could not create item"));
+        assert_eq!(
+            again,
+            Some(Again::NewFolder {
+                folder: locked.clone(),
+                name: "new".into()
+            })
+        );
+        assert!(visual.debug_bounds("notice-admin").is_some());
+        // Another failure isn't one the administrator would be spared.
+        let (notice, again) = make(&locked.join("gone"), visual);
+        assert!(notice.is_some() && again.is_none(), "{notice:?}");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[gpui::test]

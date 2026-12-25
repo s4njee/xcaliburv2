@@ -1,0 +1,290 @@
+//! The app on a real Windows desktop: it opens a window, and a later start hands over what it
+//! was asked to open (WIN-S01). It has a pipe of its own and shows folders made for the test.
+#![cfg(windows)]
+
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+use std::{fs, thread};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible,
+    SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
+};
+use windows_sys::core::BOOL;
+use xx_sys::windows_app::{Instance, Service};
+use xx_winapi::taskbar;
+
+struct App(Child);
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn until<T>(what: &str, limit: u64, mut look: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            println!("{what}: {} ms", start.elapsed().as_millis());
+            return found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(limit), "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A picture of the screen, into the folder `XXPLORER_TEST_SHOTS` names.
+fn picture(name: &str) {
+    let Some(folder) = std::env::var_os("XXPLORER_TEST_SHOTS") else {
+        return;
+    };
+    fs::create_dir_all(&folder).unwrap();
+    thread::sleep(Duration::from_secs(2));
+    let script = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+        $b = [Windows.Forms.SystemInformation]::VirtualScreen; \
+        $i = New-Object Drawing.Bitmap $b.Width, $b.Height; \
+        [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); \
+        $i.Save($env:SHOT)";
+    let taken = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .env("SHOT", Path::new(&folder).join(format!("{name}.png")))
+        .status();
+    println!("picture {name}: {taken:?}");
+}
+
+#[test]
+#[ignore = "opens windows"]
+fn a_second_start_shows_its_folder_in_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (first, next) = (root.join("first"), root.join("next one"));
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&next).unwrap();
+    for name in ["a.txt", "b #2.txt"] {
+        fs::write(next.join(name), "text").unwrap();
+    }
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let pipe = Instance::for_test(Service::Browser, key).unwrap();
+    let start = || {
+        let mut app = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        app.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+            .stdout(Stdio::null());
+        app
+    };
+    let mut app = App(start().arg(&first).spawn().unwrap());
+    let shown = |line: String| {
+        pipe.locations()
+            .ok()
+            .is_some_and(|lines| lines.contains(&line))
+            .then_some(())
+    };
+    let folder = format!("{}\t0", first.display());
+    until("The first window", 40, || {
+        assert!(app.0.try_wait().unwrap().is_none(), "it ended");
+        shown(folder.clone())
+    });
+
+    let file = next.join("b #2.txt");
+    let mut second = App(start().arg("--select").arg(&file).spawn().unwrap());
+    let ended = until("The second start", 15, || second.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    let chosen = format!("{}\t2\t{}", next.display(), file.display());
+    until("Its folder in the first", 15, || shown(chosen.clone()));
+    picture("folder");
+    let home = xx_core::paths::home();
+    assert!(start().arg(&home).status().unwrap().success());
+    until("The home folder", 15, || {
+        let lines = pipe.locations().ok()?;
+        lines[0]
+            .starts_with(&format!("{}\t", home.display()))
+            .then_some(())
+    });
+    picture("home");
+    assert!(
+        start()
+            .arg("--select")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    until("The folder again", 15, || shown(chosen.clone()));
+
+    let uri = url::Url::from_file_path(&file).unwrap();
+    let new = start()
+        .args(["--new-window", "--select", uri.as_str()])
+        .status();
+    assert!(new.unwrap().success());
+    until("A second window", 15, || {
+        let lines = pipe.locations().ok()?;
+        (lines == [chosen.clone(), chosen.clone()]).then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+
+    // A device is not a folder: refused, and nothing is handed over.
+    let refused = start().arg(r"\\.\PhysicalDrive0").status().unwrap();
+    assert_eq!(refused.code(), Some(2));
+    assert_eq!(pipe.locations().unwrap().len(), 2);
+}
+
+/// The process's visible windows and their titles, the front one first.
+fn windows_of(process: u32) -> Vec<(HWND, String)> {
+    unsafe extern "system" fn add(window: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the list below, which outlives EnumWindows.
+        unsafe { (*(found as *mut Vec<HWND>)).push(window) };
+        1
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: `add` gets the list while it is alive, and the buffers are as long as said.
+    unsafe {
+        EnumWindows(Some(add), &raw mut all as LPARAM);
+        (all.into_iter())
+            .filter_map(|window| {
+                let mut owner = 0;
+                GetWindowThreadProcessId(window, &mut owner);
+                let mut title = [0; 200];
+                let length = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+                (owner == process && IsWindowVisible(window) != 0 && length > 0)
+                    .then(|| (window, String::from_utf16_lossy(&title[..length as usize])))
+            })
+            .collect()
+    }
+}
+
+fn button(flags: u32) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one input of the size given.
+    assert_eq!(
+        unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) },
+        1
+    );
+}
+
+/// Dragged out of one window, dropped on another: through Windows, as to any program.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn a_file_is_dragged_to_another_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (from, to) = (root.join("from"), root.join("to"));
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&to).unwrap();
+    fs::write(from.join("d\u{e9}j\u{e0} vu.txt"), "text").unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let start = || {
+        let mut app = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        app.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+            .stdout(Stdio::null());
+        app
+    };
+    let app = App(start().arg(&from).spawn().unwrap());
+    let process = app.0.id();
+    let window = |name: &str| {
+        (windows_of(process).into_iter())
+            .find(|(_, title)| title.starts_with(name))
+            .map(|(window, _)| window)
+    };
+    let source = until("The first window", 40, || window("from"));
+    assert!(
+        start()
+            .arg("--new-window")
+            .arg(&to)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let target = until("The second window", 15, || window("to"));
+    // SAFETY: plain calls with this app's windows.
+    unsafe {
+        SetWindowPos(target, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+        SetWindowPos(source, HWND_TOPMOST, 0, 0, 680, 600, 0);
+        SetForegroundWindow(source);
+    }
+    thread::sleep(Duration::from_secs(3));
+    picture("before the drag");
+    let point = |x, y| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    point(260, 133);
+    button(MOUSEEVENTF_LEFTDOWN);
+    for step in 0..=32 {
+        point(260 + step * 20, 133 + step * 10);
+    }
+    picture("during the drag");
+    point(902, 454);
+    button(MOUSEEVENTF_LEFTUP);
+    let name = "d\u{e9}j\u{e0} vu.txt";
+    let start = Instant::now();
+    while fs::read(to.join(name)).is_err() && start.elapsed() < Duration::from_secs(15) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    taskbar::show_on(process, taskbar::Progress::Part(0.6)).unwrap();
+    picture("after the drag");
+    assert_eq!(fs::read(to.join(name)).unwrap(), b"text");
+    assert_eq!(fs::read(from.join(name)).unwrap(), b"text");
+}
+
+#[test]
+fn the_programs_have_their_icon_and_details() {
+    for (program, id, title) in [
+        (env!("CARGO_BIN_EXE_xxplorer"), "Xxplorer", "xxplorer"),
+        (
+            env!("CARGO_BIN_EXE_xxdu"),
+            "DiskUsage",
+            "xxplorer Disk Usage",
+        ),
+    ] {
+        let bytes = fs::read(program).unwrap();
+        for size in [16, 256] {
+            let icon = format!(
+                "{}/../../assets/icons/hicolor/{size}x{size}/apps/dev.xxplorer.{id}.png",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let icon = fs::read(icon).unwrap();
+            let mut starts = places(&bytes, &icon[..64]);
+            assert!(
+                starts.any(|at| bytes[at..].starts_with(&icon)),
+                "{program} has no icon of {size}"
+            );
+        }
+        let script = "$v = (Get-Item $env:PROGRAM).VersionInfo; \
+            \"$($v.FileDescription)|$($v.ProductName)|$($v.ProductVersion)\"";
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .env("PROGRAM", program)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("{title}|xxplorer|{}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+fn places<'a>(bytes: &'a [u8], start: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    let first = start[0];
+    (0..bytes.len()).filter(move |&at| bytes[at] == first && bytes[at..].starts_with(start))
+}

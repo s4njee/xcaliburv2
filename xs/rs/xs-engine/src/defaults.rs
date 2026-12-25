@@ -50,7 +50,9 @@ pub fn read() -> io::Result<Option<(PathBuf, Vec<u8>)>> {
     match std::fs::read(&path) {
         Ok(content) => Ok(Some((path, content))),
         Err(error) if !named && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
-        Err(error) => Err(io::Error::new(error.kind(), format!("reading {}: {}", path.display(), crate::errors::describe(&error)))),
+        Err(error) => {
+            Err(io::Error::new(error.kind(), format!("reading {}: {}", path.display(), crate::errors::describe(&error))))
+        }
     }
 }
 
@@ -86,7 +88,21 @@ fn applies(args: &[OsString]) -> bool {
     let device = |arg: &OsString| arg.as_bytes().starts_with(b"/dev/");
     !args.is_empty()
         && !cli::as_rsync()
-        && !["backup", "diff", "get", "help", "mv", "place", "trash", "undo", crate::backup::KEEPER, crate::trash::KEEPER].iter().any(|command| args[0] == *command)
+        && ![
+            "backup",
+            "diff",
+            "get",
+            "help",
+            "import",
+            "mv",
+            "place",
+            "trash",
+            "undo",
+            crate::backup::KEEPER,
+            crate::trash::KEEPER,
+        ]
+        .iter()
+        .any(|command| args[0] == *command)
         && !args.iter().take_while(|arg| *arg != "--").any(stop)
         && !crate::download::has_url(args)
         && !args.iter().any(device)
@@ -215,9 +231,21 @@ mod tests {
         for copy in ["-a s/ d/", "mirror s/ d/", "-n s d --plan=f", "-a -- --server d"] {
             assert!(applies(&words(copy)), "{copy}");
         }
-        for other in
-            ["", "--server", "backup s d", "mv s d", "trash list d", "undo d", "--backup-keeper x", "--install host", "--version", "--apply=f", "--no-defaults s d", "http://h/f", "/dev/sdb d"]
-        {
+        for other in [
+            "",
+            "--server",
+            "backup s d",
+            "mv s d",
+            "trash list d",
+            "undo d",
+            "--backup-keeper x",
+            "--install host",
+            "--version",
+            "--apply=f",
+            "--no-defaults s d",
+            "http://h/f",
+            "/dev/sdb d",
+        ] {
             assert!(!applies(&words(other)), "{other}");
         }
     }

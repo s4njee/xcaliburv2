@@ -33,7 +33,8 @@ fn fakessh() -> PathBuf {
 
 fn temp_root(tag: &str) -> PathBuf {
     let mut path = std::env::temp_dir();
-    let unique = format!("xs-xattr-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+    let unique =
+        format!("xs-xattr-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
     path.push(unique);
     fs::create_dir_all(&path).unwrap();
     path
@@ -89,7 +90,9 @@ fn snapshot(root: &Path) -> BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>> {
     result
 }
 
-fn without_internal(mut snapshot: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>>) -> BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>> {
+fn without_internal(
+    mut snapshot: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>>,
+) -> BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Vec<u8>>> {
     for values in snapshot.values_mut() {
         values.retain(|name, _| !name.starts_with(b"user.rsync.%"));
     }
@@ -168,7 +171,9 @@ fn a_second_xattr_pass_includes_rsync_internal_names_both_ways() {
     let source = root.join("source");
     fs::create_dir_all(&source).unwrap();
     make_tree(&source);
-    for (pair, (program, remote)) in [(xs_rs(), cpp.as_path()), (cpp.to_str().unwrap(), Path::new(xs_rs()))].into_iter().enumerate() {
+    for (pair, (program, remote)) in
+        [(xs_rs(), cpp.as_path()), (cpp.to_str().unwrap(), Path::new(xs_rs()))].into_iter().enumerate()
+    {
         for pull in [false, true] {
             let dest = root.join(format!("dest-{pair}-{pull}"));
             fs::create_dir_all(&dest).unwrap();
@@ -189,7 +194,9 @@ fn an_xattr_filter_selects_names_on_both_sides() {
     fs::create_dir_all(&source).unwrap();
     make_tree(&source);
     set_attr(&source, b"user.keep", b"source root keep");
-    for (pair, (program, remote)) in [(xs_rs(), cpp.as_path()), (cpp.to_str().unwrap(), Path::new(xs_rs()))].into_iter().enumerate() {
+    for (pair, (program, remote)) in
+        [(xs_rs(), cpp.as_path()), (cpp.to_str().unwrap(), Path::new(xs_rs()))].into_iter().enumerate()
+    {
         for pull in [false, true] {
             let dest = root.join(format!("dest-{pair}-{pull}"));
             fs::create_dir_all(&dest).unwrap();

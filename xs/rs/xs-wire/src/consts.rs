@@ -89,6 +89,12 @@ pub mod frame_type {
     /// xs only (`feature::EXTENDED`), right after DELTA_SEED: the client's word of
     /// `extended` bits, a var.
     pub const EXTENDED_CONFIG: u8 = 74;
+    /// xs only (`extended::DEDUP`), from the sender: a file it would have made from an earlier
+    /// one, then that one, each a listing id and an index.
+    pub const TWIN_REQUEST: u8 = 75;
+    /// xs only (`extended::DEDUP`): the receiver's answer, once the earlier file is done: the
+    /// file asked about, and a byte, 1 when the earlier one is in place.
+    pub const TWIN_REPLY: u8 = 76;
 }
 
 /// Directory frame flags (`DF_*`).
@@ -117,6 +123,8 @@ pub mod record {
     pub const COPY: u8 = 64;
     /// xs only, with `extended::LOCAL_COPY`: a source on the receiver's own machine, by path.
     pub const LOCAL: u8 = 128;
+    /// xs only, with `extended::DEDUP`: the contents of the file that a TWIN_REPLY agreed to.
+    pub const TWIN: u8 = 3;
 }
 
 /// `F_MSG` kinds: plain output, an error, or a fatal error after which the sender exits.
@@ -312,6 +320,24 @@ pub mod extended {
     /// `--detect-renames` (UX-U9): a push's receiver compares a new file with one of the same
     /// size and time anywhere in the destination.
     pub const RENAMES: u64 = 1 << 20;
+    /// `-A` between two Macs: the ACL records are a Mac's (`acls_darwin.rs`), not POSIX ones.
+    pub const MAC_ACLS: u64 = 1 << 21;
+    /// `--ignore-missing-args`: a sending far end leaves out a source that is not there.
+    pub const IGNORE_MISSING: u64 = 1 << 22;
+    /// `--delete-missing-args`: it is listed as an entry of no kind, whose name the receiver
+    /// deletes.
+    pub const DELETE_MISSING: u64 = 1 << 23;
+    /// `--no-implied-dirs`: a directory that a path only passes through has 2 for its `rdev`,
+    /// and keeps its own attributes at the receiver.
+    pub const NO_IMPLIED_DIRS: u64 = 1 << 24;
+    /// `--iconv`: names travel in UTF-8, and the far end's charset follows the word.
+    pub const ICONV: u64 = 1 << 25;
+    /// `--nice`: the server lowers its own priority.
+    pub const BACKGROUND: u64 = 1 << 26;
+    /// A `--bwlimit` that follows the time of day; the client's time and the rates follow the word.
+    pub const RATE_SCHEDULE: u64 = 1 << 27;
+    /// `--dedup`: of large files that are the same, one is sent and the receiver copies it.
+    pub const DEDUP: u64 = 1 << 28;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

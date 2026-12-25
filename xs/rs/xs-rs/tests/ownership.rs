@@ -145,14 +145,22 @@ fn a_group_that_cannot_be_set_is_reported() {
     let groups = Command::new("id").arg("-G").output().unwrap();
     let root = temp_root("refused");
     let current = fs::metadata(&root).unwrap().gid();
-    let other = String::from_utf8(groups.stdout).unwrap().split_whitespace().map(|id| id.parse::<u32>().unwrap()).find(|&id| id != current);
+    let other = String::from_utf8(groups.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(|id| id.parse::<u32>().unwrap())
+        .find(|&id| id != current);
     let Some(other) = other else { return };
     let (source, dest) = (root.join("source"), root.join("dest"));
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("file"), b"text\n").unwrap();
     let copy = |group: u32| {
         let mut command = Command::new(xs_rs());
-        command.env("XSYNC_CONFIG", "").args(["-a", &format!("--chown=:{group}")]).arg(format!("{}/", source.display())).arg(&dest);
+        command
+            .env("XSYNC_CONFIG", "")
+            .args(["-a", &format!("--chown=:{group}")])
+            .arg(format!("{}/", source.display()))
+            .arg(&dest);
         run(command)
     };
     assert_eq!(copy(current).status.code(), Some(0));
@@ -186,14 +194,8 @@ fn start_server(features: u64, role: Role, helper: &[&str]) -> Server {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
-    let hello = ClientHello {
-        version: 4,
-        role,
-        features,
-        options: Options::default(),
-        rules: vec![],
-        paths: vec!["uncreated".into()],
-    };
+    let hello =
+        ClientHello { version: 4, role, features, options: Options::default(), rules: vec![], paths: vec!["uncreated".into()] };
     write_frame(&mut input, frame_type::HELLO, &hello.encode()).unwrap();
     Server { child, input, output }
 }
@@ -286,11 +288,8 @@ fn idmap_records_survive_an_unrelated_name_and_are_bounded() {
     let io = Config::Io { bwlimit: 0, timeout: 0 }.encode();
     write_frame(&mut server.input, io.kind, &io.payload).unwrap();
     assert_eq!(next(&mut server).kind, frame_type::DEST);
-    let map = xs_wire::idmap::encode(&[xs_wire::idmap::Entry {
-        kind: xs_wire::idmap::USER,
-        id: 1,
-        name: b"no-such-user-xs".to_vec(),
-    }]);
+    let map =
+        xs_wire::idmap::encode(&[xs_wire::idmap::Entry { kind: xs_wire::idmap::USER, id: 1, name: b"no-such-user-xs".to_vec() }]);
     write_frame(&mut server.input, map.kind, &map.payload).unwrap();
     write_frame(&mut server.input, frame_type::KEEPALIVE, &[]).unwrap();
     write_frame(&mut server.input, frame_type::LIST_END, &[]).unwrap();

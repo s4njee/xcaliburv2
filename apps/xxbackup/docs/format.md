@@ -178,10 +178,11 @@ and metadata as in §7. Confirm every file with §6. Missing data is a failed
 restore even if other files were recovered.
 
 For **standalone** snapshots only, decode the parts in snapshot order and
-extract them directly into an empty root with `tar -xpf`, adding
-`--xattrs --acls --selinux` where supported. Remove the generated
-`.xxb/part.json` and its empty directory between parts. Reapply directory
-metadata last if needed. Verify the resulting tree. A missing index sidecar
+extract them directly into an empty root, private to you, with `tar -xpf`,
+adding `--xattrs --acls --selinux` where supported. Remove the generated
+`.xxb/part.json` and its empty directory between parts. Directories come
+after everything in them, so their metadata is right at the end. Until then
+tar makes them with your umask. Verify the resulting tree. A missing index sidecar
 does not prevent reading the embedded index. A missing manifest or kit is
 damage. If both are lost, extracting individual members is salvage only.
 
@@ -206,7 +207,7 @@ snapshots/S/manifest.jsonl.zst[.age]     complete tree
 snapshots/S/parts.b3                     public storage checksums
 snapshots/S/files.b3[.age]               restored file checksums
 snapshots/S/restore-kit.tar[.age]        portable extraction recipe
-snapshots/S.N.checkpoint[.age]           optional complete progress record
+snapshots/S.N.checkpoint.zst[.age]       optional complete progress record
 locks/L.json                             append-only lease event
 pending-deletes/D.json[.age]             immutable deletion candidates
 ```
@@ -241,7 +242,7 @@ pending-deletes/D.json[.age]             immutable deletion candidates
 
 ### Configuration
 
-Example `config.json` for §10 (schema `config`). All fields are required.
+Example `config.json` for §10 (schema `config`). All fields shown are required.
 
 ```json
 {
@@ -265,6 +266,11 @@ split in logical file order, with only the last chunk allowed below min.
 The manifest defines the actual boundaries. Readers never rechunk to recover.
 Only data parts and sidecars follow the compression setting. Even in an
 uncompressed repository the manifest is always zstd.
+
+The optional field `"object_lock":{"mode":"governance","days":30}` (or
+`compliance`) says that writers store every object with this S3 Object Lock,
+except in `locks/` and `pending-deletes/` and checkpoints. A writer that
+cannot do so MUST NOT write. Readers need nothing for it.
 
 ## 3. Layers, keys and trust
 
@@ -413,7 +419,9 @@ content for duplicate IDs. Concatenation MUST yield the recorded size and
 digest. A hard link repeats its primary's location (including chunks) or
 points to a tar hard-link member with its primary in the same part.
 Standalone exports store all data fresh, whole and at its final path, without
-chunking or cross-snapshot reuse. Shared snapshots can reuse historical data
+chunking or cross-snapshot reuse. They put every hard link into the part of
+its primary as a tar hard-link member, whatever the manifest points to, and
+directories after everything in them, the deepest first. Shared snapshots can reuse historical data
 under different names. A zero-entry snapshot has just the manifest header,
 empty lists and zero stats.
 
@@ -500,8 +508,10 @@ Do not rely on the last command of a pipe to detect a decoder failure.
   values. Settings are immutable. Changed settings require a new repository.
 * Use exclusive creation with complete, durable object visibility (local
   temporary file, fsync, atomic no-replace publication and directory fsync,
-  or conditional object creation). Reuse existing parts only after verifying
-  their stored bytes and matching index. Never overwrite an existing sidecar.
+  or conditional object creation). Before a snapshot reuses an existing part,
+  compare the part's stored size and the BLAKE3 of its stored index with the
+  known record. Reading all its bytes is the job of a check, not of every
+  backup. Never overwrite an existing sidecar.
   For every snapshot publish parts, then indexes, then manifest, both lists
   and kit. Prepare the final commit bytes, publish any signature first and
   **create the commit last**. A crash before publication leaves no snapshot.
@@ -511,8 +521,9 @@ Do not rely on the last command of a pipe to detect a decoder failure.
 * All records below require `format:1`, matching `repo_id` and UTC `time`.
   A checkpoint (schema `checkpoint`) also contains `snapshot_id` S, positive
   `sequence` N, uploaded `parts` as in §5 and sorted completed manifest
-  `entries` without a header. Each is self-contained. Highest valid sequence
-  wins for resume. Protect all referenced objects until commit or confirmed
+  `entries` without a header. All content of the entries is in these parts,
+  whose indexes are published first. The JSON is Zstandard-compressed. Each is
+  self-contained. Highest valid sequence wins for resume. Protect all referenced objects until commit or confirmed
   abandonment plus grace. A checkpoint cannot commit a snapshot.
 * A lease record (schema `lock`) also contains `lock_id` L, `lease_id`,
   nonempty `host`, positive `pid`, `mode` (`shared` or `exclusive`) and
@@ -530,11 +541,20 @@ Do not rely on the last command of a pipe to detect a decoder failure.
   nonempty `objects`, each with a unique exact repository-relative `path` and
   unkeyed `b3` of the stored bytes. No globs, directory deletion, config or
   root documents. A ledger records candidates, never authority to delete.
+  A ledger that names a commit retires that snapshot, which needs shared
+  access only. Listings leave a retired snapshot out. It stays complete, and
+  its objects stay protected, until the commit is deleted. The ledger stays
+  for as long as anything is left in the directory of that snapshot.
+* A snapshot whose parts are packed again gets a successor: a new commit with
+  the same time, metadata and tree. The random half of its ID starts with the
+  first 8 hex digits of BLAKE3 `derive_key("xxbackup v1 successor", old ID)`.
+  If both are there, prune was interrupted and the next one retires the old.
 * After grace, reacquire exclusive access, confirm the retention decision,
   validate exact names and hashes and recompute reachability across retained
   commits, checkpoints and leases. Remove eligible retired commits before
   their dependencies. Protect required identities and anything still live,
   locked, changed or uncertain. A missing candidate is already gone.
+  The name of a stored part is its hash, so its bytes need no reading.
   Respect object-lock holds and retry deferred objects later. Each retry
   rechecks safety. Only prune can collect expired records and completed
   ledgers. Never edit a ledger to record progress.

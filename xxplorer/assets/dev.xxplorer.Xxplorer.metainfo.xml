@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.xxplorer.Xxplorer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>xxplorer</name>
+  <summary>Browse and organise files</summary>
+  <description>
+    <p>
+      xxplorer is a file manager with tabs, split panes, and list, icon, column and gallery views.
+    </p>
+    <ul>
+      <li>Copies and moves run as jobs that can be paused, cancelled and undone</li>
+      <li>Quick Look for pictures, film, code, documents and archives</li>
+      <li>Network folders over SMB, NFS and SFTP</li>
+      <li>Archives that open like folders</li>
+      <li>A map of what takes up space on a disk</li>
+      <li>Conversion of pictures and film, and downloads that carry on after a break</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dev.xxplorer.Xxplorer.desktop</launchable>
+  <icon type="stock">dev.xxplorer.Xxplorer</icon>
+  <url type="homepage">https://github.com/s4njee/xcaliburv2</url>
+  <developer id="dev.xxplorer">
+    <name>xxplorer</name>
+  </developer>
+  <categories>
+    <category>System</category>
+    <category>FileTools</category>
+    <category>FileManager</category>
+  </categories>
+  <provides>
+    <binary>xxplorer</binary>
+    <binary>xxdu</binary>
+    <binary>xximg</binary>
+    <mediatype>inode/directory</mediatype>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+</component>

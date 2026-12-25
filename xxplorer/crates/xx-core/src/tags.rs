@@ -1,19 +1,24 @@
 //! File tags (plan §6.9): the `user.xdg.tags` extended attribute, a comma-separated list, exactly
 //! as Dolphin and Baloo store it, so tags round-trip between the apps. On a Mac tags are Finder's
 //! ([`finder`], MAC-S1), and the attribute is only read to bring older tags over.
+//! Windows keeps only the index so far; where the tags themselves go is WIN-DEC4.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
+#[cfg(unix)]
 use rustix::fs::XattrFlags;
+#[cfg(unix)]
 use rustix::io::Errno;
 
 #[cfg(target_os = "macos")]
 pub mod finder;
 
+#[cfg(unix)]
 pub const XATTR: &str = "user.xdg.tags";
 
 /// A tag on a file. Only Finder keeps a colour with it, 1 to 7; 0 is none.
@@ -30,7 +35,7 @@ impl Tag {
             name: name.to_owned(),
             #[cfg(target_os = "macos")]
             colour: finder::standard(name),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             colour: 0,
         }
     }
@@ -55,6 +60,12 @@ pub fn of(path: &Path) -> Vec<Tag> {
     return finder::read(path);
     #[cfg(target_os = "linux")]
     return read_xdg(path).iter().map(|name| Tag::new(name)).collect();
+    // Where Windows would keep them isn't decided (WIN-DEC4).
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Vec::new()
+    }
 }
 
 /// Replace a file's tags; no tags removes the attribute.
@@ -65,6 +76,14 @@ pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
     {
         let names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
         write_xdg(path, &names)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (path, tags);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "tags aren't available on Windows yet",
+        ))
     }
 }
 
@@ -87,6 +106,7 @@ pub fn write(path: &Path, names: &[String]) -> io::Result<()> {
 
 /// Turn the tags xxplorer kept on a Mac before it knew Finder's into those. A tag that both
 /// have stays once. Returns whether there were any.
+#[cfg(unix)]
 pub fn adopt(path: &Path) -> io::Result<bool> {
     let old = read_xdg(path);
     if old.is_empty() {
@@ -102,6 +122,10 @@ pub fn adopt(path: &Path) -> io::Result<bool> {
     write_xdg(path, &[])?;
     Ok(true)
 }
+
+#[cfg(windows)]
+#[path = "tags_windows.rs"]
+mod windows;
 
 /// Parse the attribute's value: comma-separated, whitespace around each tag trimmed, empty
 /// entries and repeats (ignoring case) dropped, order kept.
@@ -127,6 +151,7 @@ pub fn format(tags: &[String]) -> String {
 }
 
 /// The tags in [`XATTR`]; none if it isn't there or the filesystem keeps none.
+#[cfg(unix)]
 pub fn read_xdg(path: &Path) -> Vec<String> {
     let mut buf = vec![0u8; 256];
     loop {
@@ -139,6 +164,7 @@ pub fn read_xdg(path: &Path) -> Vec<String> {
 }
 
 /// Replace the tags in [`XATTR`]; no tags removes it.
+#[cfg(unix)]
 pub fn write_xdg(path: &Path, tags: &[String]) -> io::Result<()> {
     let value = format(tags);
     if value.is_empty() {
@@ -155,8 +181,7 @@ pub fn write_xdg(path: &Path, tags: &[String]) -> io::Result<()> {
 }
 
 /// The tags xxplorer knows (plan §6.9): each tag's colour slot and the files xxplorer tagged,
-/// or found tagged. It is a reverse index for the sidebar, not the source of truth; the
-/// attribute is. Kept in `$XDG_DATA_HOME/xxplorer/tags.toml`.
+/// or found tagged. It is a reverse index for the sidebar, not the source of truth.
 #[derive(Clone, Debug, Default)]
 pub struct TagStore {
     file: PathBuf,
@@ -186,6 +211,7 @@ impl KnownTag {
 }
 
 impl TagStore {
+    #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {
         let doc = std::fs::read_to_string(&file)
             .ok()
@@ -265,6 +291,7 @@ impl TagStore {
         }
     }
 
+    #[cfg(unix)]
     pub fn save(&self) -> io::Result<()> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -280,12 +307,15 @@ impl TagStore {
 pub fn default_store() -> PathBuf {
     crate::paths::data_home().join(if cfg!(target_os = "macos") {
         "xxplorer/finder-tags.toml"
+    } else if cfg!(windows) {
+        r"xxplorer\tags.windows-v1.toml"
     } else {
         "xxplorer/tags.toml"
     })
 }
 
 /// The files that tags from before [`finder`] were given to, as far as they still have them.
+#[cfg(unix)]
 pub fn older() -> Vec<PathBuf> {
     let store = TagStore::load(crate::paths::data_home().join("xxplorer/tags.toml"));
     let mut paths: Vec<PathBuf> = store.tags.into_iter().flat_map(|tag| tag.paths).collect();
@@ -295,6 +325,7 @@ pub fn older() -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(unix)]
 fn parse_store(doc: &DocumentMut) -> Vec<KnownTag> {
     let Some(tables) = doc.get("tag").and_then(Item::as_array_of_tables) else {
         return Vec::new();
@@ -334,6 +365,7 @@ fn parse_store(doc: &DocumentMut) -> Vec<KnownTag> {
         .collect()
 }
 
+#[cfg(unix)]
 fn render_store(tags: &[KnownTag]) -> String {
     let mut doc = DocumentMut::new();
     let mut tables = ArrayOfTables::new();
@@ -355,7 +387,7 @@ fn render_store(tags: &[KnownTag]) -> String {
     doc.to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

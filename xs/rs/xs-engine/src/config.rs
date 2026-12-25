@@ -6,9 +6,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use xs_wire::consts::extended;
 use xs_wire::config::{decode_files_end, files_data, files_end, Config};
-use xs_wire::io_control::IoControl;
+use xs_wire::consts::extended;
+use xs_wire::io_control::{IoControl, Schedule};
 use xs_wire::Frame;
 
 use crate::protocol::{self, feature, frame_type, Options};
@@ -97,19 +97,23 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
 ) -> ConfigResult<()> {
     if features & feature::DELTA_SEED != 0 {
         let frame = config_frame(reader, false)?;
-        let Config::DeltaSeed(seed) = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?
+        let Config::DeltaSeed(seed) =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?
         else {
             return Err((2, "protocol error: expected delta checksum seed".into()));
         };
         options.delta_seed = seed.get();
     }
+    let mut schedule = None;
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended { word, memory, age, block, maps, run }) = Config::decode(frame.kind, &frame.payload, features) else {
+        let Ok(Config::Extended { word, memory, age, block, maps, run, charset, rates }) =
+            Config::decode(frame.kind, &frame.payload, features)
+        else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
+        options.foreign_acls = (word ^ crate::EXTENDED_SUPPORTED) & extended::MAC_ACLS != 0;
         options.memory = memory.unwrap_or(0);
         options.age = age;
         options.fuzzy = options.extended & extended::FUZZY != 0;
@@ -123,6 +127,20 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if let Some((users, groups)) = maps {
             (options.ownership.user_map, options.ownership.group_map) = (users, groups);
         }
+        options.missing_args = match options.extended & (extended::IGNORE_MISSING | extended::DELETE_MISSING) {
+            0 => 0,
+            extended::IGNORE_MISSING => 1,
+            _ => 2,
+        };
+        options.iconv = charset;
+        options.nice = options.extended & extended::BACKGROUND != 0;
+        if let Some((second, text)) = rates {
+            let rates = std::str::from_utf8(&text).ok().and_then(|text| Schedule::parse(text).ok());
+            let rates = rates.ok_or((2, "protocol error: malformed bandwidth schedule".to_string()))?;
+            options.rates = Some(rates.clone());
+            schedule = Some((rates, second as u32));
+        }
+        options.no_implied_dirs = options.extended & extended::NO_IMPLIED_DIRS != 0;
         options.block_size = block.map_or(0, |block| u32::try_from(block).unwrap_or(u32::MAX));
         if let Some(run) = run {
             let run = std::str::from_utf8(&run).ok().and_then(crate::trash::run::Request::parse);
@@ -136,8 +154,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::IO_CONFIG {
             return Err((2, "protocol error: malformed I/O configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let Config::Io { bwlimit, timeout } = config else {
             return Err((2, "protocol error: malformed I/O configuration".into()));
         };
@@ -145,13 +163,16 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         options.timeout = timeout as u32;
         control.configure(bwlimit, timeout as u32, true);
     }
+    if let Some((rates, second)) = schedule {
+        control.follow(rates, second);
+    }
     if features & feature::COMPRESS_POLICY != 0 {
         let frame = config_frame(reader, control.keepalive_enabled())?;
         if frame.kind != frame_type::COMPRESS_CONFIG {
             return Err((2, "protocol error: malformed compression configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         match config {
             Config::Compress { explicit_level, skip_compress } => {
                 if !options.compress {
@@ -169,8 +190,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::XATTR_CONFIG {
             return Err((2, "protocol error: malformed xattr configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let Config::Xattr(mode) = config else {
             return Err((2, "protocol error: malformed xattr configuration".into()));
         };
@@ -181,8 +202,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::ACL_CONFIG {
             return Err((2, "protocol error: malformed ACL configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         if config != Config::Acl {
             return Err((2, "protocol error: malformed ACL configuration".into()));
         }
@@ -193,8 +214,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::CHOWN_CONFIG {
             return Err((2, "protocol error: malformed ownership configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let Config::Chown { user, group } = config else {
             return Err((2, "protocol error: malformed ownership configuration".into()));
         };
@@ -217,8 +238,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::SPARSE != 0 {
         let frame = config_frame(reader, control.keepalive_enabled())?;
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         if frame.kind != frame_type::SPARSE_CONFIG || config != Config::Sparse {
             return Err((2, "protocol error: malformed sparse configuration".into()));
         }
@@ -227,8 +248,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
     }
     if features & feature::LINK_DEST != 0 {
         let frame = config_frame(reader, control.keepalive_enabled())?;
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let (frame_type::LINKDEST_CONFIG, Config::LinkDest { dirs }) = (frame.kind, config) else {
             return Err((2, "protocol error: malformed link-dest configuration".into()));
         };
@@ -245,8 +266,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::RELATIVE_CONFIG {
             return Err((2, "protocol error: malformed relative configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         if config != Config::Relative {
             return Err((2, "protocol error: malformed relative configuration".into()));
         }
@@ -257,8 +278,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::FILES_CONFIG {
             return Err((2, "protocol error: malformed files-from configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let Config::Files { mode, from0, path } = config else {
             return Err((2, "protocol error: malformed files-from configuration".into()));
         };
@@ -274,13 +295,20 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         }
         let record_from0 = if mode == 2 { options.from0 } else { from0 };
         let ack = Frame::new(frame_type::FILES_CONFIG, vec![u8::from(record_from0)]);
-        xs_wire::write_frame(writer, ack.kind, &ack.payload)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        xs_wire::write_frame(writer, ack.kind, &ack.payload).map_err(|error| (2, format!("protocol error: {error}")))?;
         writer.flush().map_err(|error| (2, format!("protocol error: {error}")))?;
         if mode == 1 {
             options.file_names = receive_files(reader, record_from0, role == b'S')?;
         } else {
-            let path = if path.is_empty() { if role == b'S' { b".".to_vec() } else { Vec::new() } } else { path };
+            let path = if path.is_empty() {
+                if role == b'S' {
+                    b".".to_vec()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                path
+            };
             send_files(
                 writer,
                 &PathBuf::from(OsString::from_vec(path)),
@@ -294,8 +322,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::FILTER_CONFIG {
             return Err((2, "protocol error: malformed filter configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let Config::Filter { cvs, rules } = config else {
             return Err((2, "protocol error: malformed filter configuration".into()));
         };
@@ -303,10 +331,7 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
             return Err((2, "protocol error: malformed filter configuration".into()));
         }
         for rule in &rules {
-            options
-                .filters
-                .add_filter(rule)
-                .map_err(|error| (2, format!("protocol error: bad configured filter: {error}")))?;
+            options.filters.add_filter(rule).map_err(|error| (2, format!("protocol error: bad configured filter: {error}")))?;
         }
         // The client's -C (`add_cvs_option`): a C++ client leaves its rules out of the list.
         if cvs == Some(true) && role == b'S' {
@@ -339,8 +364,8 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if frame.kind != frame_type::OUTPUT_CONFIG {
             return Err((2, "protocol error: malformed output configuration".into()));
         }
-        let config = Config::decode(frame.kind, &frame.payload, features)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        let config =
+            Config::decode(frame.kind, &frame.payload, features).map_err(|error| (2, format!("protocol error: {error}")))?;
         let Config::Output { attrs, unchanged, mkpath, delete_before } = config else {
             return Err((2, "protocol error: malformed output configuration".into()));
         };
@@ -419,12 +444,7 @@ pub(crate) fn receive_files<R: Read>(reader: &mut R, from0: bool, names: bool) -
     }
 }
 
-fn send_files<W: Write>(
-    writer: &mut W,
-    path: &PathBuf,
-    from0: bool,
-    names: Option<&mut Vec<Vec<u8>>>,
-) -> ConfigResult<()> {
+fn send_files<W: Write>(writer: &mut W, path: &PathBuf, from0: bool, names: Option<&mut Vec<Vec<u8>>>) -> ConfigResult<()> {
     let content = if path.as_os_str().is_empty() {
         Vec::new()
     } else {
@@ -438,13 +458,11 @@ fn send_files<W: Write>(
     while written < content.len() {
         let end = (written + 65536).min(content.len());
         let frame = files_data(&content[written..end]).map_err(|error| (2, format!("protocol error: {error}")))?;
-        xs_wire::write_frame(writer, frame.kind, &frame.payload)
-            .map_err(|error| (2, format!("protocol error: {error}")))?;
+        xs_wire::write_frame(writer, frame.kind, &frame.payload).map_err(|error| (2, format!("protocol error: {error}")))?;
         written = end;
     }
     let end = files_end(content.len() as u64);
-    xs_wire::write_frame(writer, end.kind, &end.payload)
-        .map_err(|error| (2, format!("protocol error: {error}")))?;
+    xs_wire::write_frame(writer, end.kind, &end.payload).map_err(|error| (2, format!("protocol error: {error}")))?;
     writer.flush().map_err(|error| (2, format!("protocol error: {error}")))?;
     Ok(())
 }

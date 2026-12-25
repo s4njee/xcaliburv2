@@ -30,7 +30,8 @@ nothing else there, and nothing to a terminal.
    [event](events.md), including questions.
 5. While the job runs, the client may send
    `{"type": "answer", "question": 1, "answer": {...}}` and
-   `{"type": "cancel"}`. An answer the job does not take comes back as
+   `{"type": "cancel"}`, `{"type": "pause"}` and `{"type": "resume"}`. A worker of an earlier
+   version ignores the last two. An answer the job does not take comes back as
    `{"type": "answer_refused", "question": 1, "error": {...}}`; the Rust
    client checks answers itself first, as an in-process job does.
 6. The worker sends `{"type": "result", "result": {...}}`, the
@@ -85,6 +86,10 @@ questions only after key agreement.
 later). The worker runs in its own process group, so a terminal's interrupt
 does not reach it; the client decides when to cancel. The worker's standard
 error is discarded.
+
+A worker that extracts can reach only the archive, the destination and temporary files, as
+[the sandbox](security.md#the-sandbox) of `xc extract` does. `Worker::sandbox(false)` turns that off. It
+is `sandbox` in the `start` message, and on when it is left out. Other jobs have no sandbox.
 
 `crates/xc-cli/tests/worker.rs` runs every operation in process and through
 the worker and compares the results, and checks questions, cancellation, a

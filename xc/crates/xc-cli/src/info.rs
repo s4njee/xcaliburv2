@@ -5,12 +5,12 @@ use crate::theme::{Role, Theme};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::IsTerminal;
-use std::os::unix::ffi::OsStrExt;
+use std::io::{IsTerminal, Write};
 use std::path::{Component, Path};
 use xc_core::Result;
 use xc_core::archive::Format;
-use xc_core::browse::{ArchiveIndex, ArchiveInfo, EntryKind, OpenOptions};
+use xc_core::browse::{ArchiveIndex, ArchiveInfo, EntryKind, IndexCache, OpenOptions};
+use xc_core::questions::Timestamp;
 
 const HIGH_EXPANSION: f64 = 100.0;
 
@@ -135,10 +135,10 @@ pub fn sealed(archive: &Path, header: &xc_core::envelope::Header, json: bool) ->
         }
         serde_json::to_writer_pretty(
             &mut out,
-            &Sealed {
+            &crate::report::versioned(Sealed {
                 path: archive,
                 envelope,
-            },
+            }),
         )
         .map_err(std::io::Error::from)?;
         writeln!(out)?;
@@ -177,11 +177,7 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
     };
     for entry in index.entries() {
         xc_core::check_interrupt()?;
-        let name = if index.format() == Format::Zip {
-            Path::new(&entry.name)
-        } else {
-            Path::new(OsStr::from_bytes(&entry.raw_name))
-        };
+        let name = &*index.path_on_disk(&entry);
         totals.deepest = totals.deepest.max(name.components().count());
         let absolute = name.is_absolute();
         let parent = name.components().any(|part| part == Component::ParentDir);
@@ -270,17 +266,35 @@ fn analyse(index: &ArchiveIndex) -> Result<Report> {
     })
 }
 
-pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bool) -> Result<u64> {
-    let options = OpenOptions::new().progress(display.progress().clone());
-    let mut info = analyse(&ArchiveIndex::open_with(archive, &options)?)?;
+/// What `xc info` writes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    Report,
+    /// The short report, and the first screen of the listing.
+    FirstEntries,
+    Json,
+}
+
+pub fn run(archive: &Path, form: Form, display: &progress::Display, no_pager: bool) -> Result<u64> {
+    let mut options = OpenOptions::new().progress(display.progress().clone());
+    if let Some(dir) = IndexCache::default_location() {
+        options = options.cache(IndexCache::new(dir));
+    }
+    let index = ArchiveIndex::open_with(archive, &options)?;
+    if form == Form::FirstEntries {
+        display.clear_live_rows();
+        return first_entries(&index);
+    }
+    let mut info = analyse(&index)?;
     info.envelope = Envelope::read(archive)?;
     let tty = std::io::stdout().is_terminal();
     if tty {
         display.clear_live_rows();
     }
     crate::pager::automatic(no_pager, |mut out| {
-        if json {
-            serde_json::to_writer_pretty(&mut out, &info).map_err(std::io::Error::from)?;
+        if form == Form::Json {
+            serde_json::to_writer_pretty(&mut out, &crate::report::versioned(&info))
+                .map_err(std::io::Error::from)?;
             writeln!(out)?;
         } else {
             let theme = crate::theme::detect(tty);
@@ -289,6 +303,34 @@ pub fn run(archive: &Path, json: bool, display: &progress::Display, no_pager: bo
         Ok(())
     })?;
     Ok(info.archive.entries)
+}
+
+/// What `xc FILE` shows: the facts about the archive, and as many names as fit below them.
+fn first_entries(index: &ArchiveIndex) -> Result<u64> {
+    let mut out = crate::stdout::stdout();
+    let tty = std::io::stdout().is_terminal();
+    let facts = render(&index.info());
+    out.write_all(paint(&facts, &crate::theme::detect(tty)).as_bytes())?;
+    writeln!(out)?;
+    let rows = crossterm::terminal::size()
+        .ok()
+        .filter(|_| tty)
+        .map_or(24, |(_, rows)| usize::from(rows));
+    // Below them come the last line, the summary and the prompt.
+    let room = rows.saturating_sub(facts.lines().count() + 5).max(5) as u64;
+    let count = index.len() as u64;
+    // One more name takes no more room than saying that there is one.
+    let shown = if count <= room + 1 { count } else { room };
+    for entry in index.entries().take(shown as usize) {
+        let folder = entry.kind == EntryKind::Directory && !entry.name.ends_with('/');
+        let name = crate::listing::safe(&entry.name);
+        writeln!(out, "{name}{}", if folder { "/" } else { "" })?;
+    }
+    if count > shown {
+        writeln!(out, "… and {} more. xc list shows them all.", count - shown)?;
+    }
+    out.flush()?;
+    Ok(count)
 }
 
 /// `report` with its labels muted.
@@ -387,7 +429,9 @@ pub fn render(info: &ArchiveInfo) -> String {
         ),
     };
     lines.push(("Encrypted", encrypted));
-    if info.multi_volume {
+    if info.volumes > 1 {
+        lines.push(("Volumes", info.volumes.to_string()));
+    } else if info.multi_volume {
         lines.push(("Volumes", "one volume of several".to_owned()));
     }
     if info.prefix > 0 {
@@ -405,6 +449,15 @@ pub fn render(info: &ArchiveInfo) -> String {
             },
             creator.clone(),
         ));
+    }
+    if let Some(date) = info.tested.and_then(|seconds| {
+        let time = Timestamp {
+            seconds,
+            nanoseconds: 0,
+        };
+        crate::listing::date(time, false)
+    }) {
+        lines.push(("Tested", format!("{date} UTC, no errors")));
     }
     if let Some(comment) = &info.comment {
         // Keep the report one line per fact: indent a comment's later lines.

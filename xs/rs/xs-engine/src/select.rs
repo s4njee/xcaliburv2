@@ -14,8 +14,19 @@ const SETS: [(&str, &str, &[&str]); 3] = [
         "junk",
         "what operating systems leave in folders",
         &[
-            ".DS_Store", "._*", ".AppleDouble/", ".DocumentRevisions-V100/", ".fseventsd/", ".Spotlight-V100/",
-            ".TemporaryItems/", ".Trashes/", ".Trash-*/", "Thumbs.db", "ehthumbs.db", "desktop.ini", "$RECYCLE.BIN/",
+            ".DS_Store",
+            "._*",
+            ".AppleDouble/",
+            ".DocumentRevisions-V100/",
+            ".fseventsd/",
+            ".Spotlight-V100/",
+            ".TemporaryItems/",
+            ".Trashes/",
+            ".Trash-*/",
+            "Thumbs.db",
+            "ehthumbs.db",
+            "desktop.ini",
+            "$RECYCLE.BIN/",
             "System Volume Information/",
         ],
     ),
@@ -23,16 +34,38 @@ const SETS: [(&str, &str, &[&str]); 3] = [
         "caches",
         "what programs can make again as they run",
         &[
-            ".cache/", "Library/Caches/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/", ".sass-cache/",
-            ".parcel-cache/", ".thumbnails/", "Cache_Data/", "Code Cache/", "GPUCache/", "cache2/",
+            ".cache/",
+            "Library/Caches/",
+            "__pycache__/",
+            ".mypy_cache/",
+            ".pytest_cache/",
+            ".ruff_cache/",
+            ".sass-cache/",
+            ".parcel-cache/",
+            ".thumbnails/",
+            "Cache_Data/",
+            "Code Cache/",
+            "GPUCache/",
+            "cache2/",
         ],
     ),
     (
         "build",
         "what building a project makes",
         &[
-            "build/", "dist/", "target/", "node_modules/", "DerivedData/", ".build/", ".gradle/", ".next/", ".nuxt/", ".tox/",
-            "*.class", "*.o", "*.pyc",
+            "build/",
+            "dist/",
+            "target/",
+            "node_modules/",
+            "DerivedData/",
+            ".build/",
+            ".gradle/",
+            ".next/",
+            ".nuxt/",
+            ".tox/",
+            "*.class",
+            "*.o",
+            "*.pyc",
         ],
     ),
 ];
@@ -60,8 +93,10 @@ pub fn skip(filters: &mut FilterList, names: &str) -> Result<(), String> {
             }
             _ => {}
         }
-        let (_, _, patterns) =
-            SETS.iter().find(|(set, ..)| *set == name).ok_or_else(|| format!("--skip={name}: no such set; --skip=list shows them"))?;
+        let (_, _, patterns) = SETS
+            .iter()
+            .find(|(set, ..)| *set == name)
+            .ok_or_else(|| format!("--skip={name}: no such set; --skip=list shows them"))?;
         for pattern in *patterns {
             filters.add_old_style(pattern.as_bytes(), false)?;
         }
@@ -165,7 +200,10 @@ pub fn only_rules(filters: &mut FilterList, paths: &[String], sources: &[OsStrin
 pub fn check_only(cli: &Cli) -> Result<(), String> {
     let Some((_, sources)) = cli.paths.split_last() else { return Ok(()) };
     let sources = if cli.options.list_only { &cli.paths[..] } else { sources };
-    if cli.only.is_empty() || cli.watch_child || sources.iter().any(|path| cli::parse_remote(path).remote || cli::object_url(path)) {
+    if cli.only.is_empty()
+        || cli.watch_child
+        || sources.iter().any(|path| cli::parse_remote(path).remote || cli::object_url(path))
+    {
         return Ok(());
     }
     for path in &cli.only {
@@ -226,8 +264,16 @@ mod tests {
     #[test]
     fn only_takes_what_it_names_and_the_way_there() {
         for (path, is_dir, wanted) in [
-            ("a", true, true), ("a/x/y", false, true), ("c", true, true), ("c/d", true, true), ("c/d/e", false, true),
-            ("c/other", false, false), ("b", true, false), ("ab", false, false), ("x/a", false, false), ("file", false, true),
+            ("a", true, true),
+            ("a/x/y", false, true),
+            ("c", true, true),
+            ("c/d", true, true),
+            ("c/d/e", false, true),
+            ("c/other", false, false),
+            ("b", true, false),
+            ("ab", false, false),
+            ("x/a", false, false),
+            ("file", false, true),
         ] {
             assert_eq!(picked(&["a", "./c//d/", "file"], &["src/"], path, is_dir), wanted, "{path}");
             assert_eq!(picked(&["a", "c/d", "file"], &["/some/src"], &format!("src/{path}"), is_dir), wanted, "src/{path}");
@@ -249,7 +295,19 @@ mod tests {
         let day = moment("older-than", "2025-12-01", now).unwrap();
         assert_eq!(crate::ffi::local_time(day), "2025/12/01 00:00:00");
         assert_eq!(moment("older-than", "2025-12-01T13:05", now), Ok(day + 13 * 3600 + 300));
-        for wrong in ["", "7", "7m", "d", "-7d", "2025-13-01", "2025-02-30", "2025-1-1", "2025-12", "2025-12-01T25:00", "99999999999999999999d"] {
+        for wrong in [
+            "",
+            "7",
+            "7m",
+            "d",
+            "-7d",
+            "2025-13-01",
+            "2025-02-30",
+            "2025-1-1",
+            "2025-12",
+            "2025-12-01T25:00",
+            "99999999999999999999d",
+        ] {
             let error = moment("older-than", wrong, now).unwrap_err();
             assert!(error.starts_with("--older-than needs an age"), "{wrong}: {error}");
         }

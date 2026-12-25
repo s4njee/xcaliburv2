@@ -12,7 +12,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::io::{self, BufReader, Write};
+use std::io::BufReader;
+#[cfg(unix)]
+use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,6 +24,9 @@ use std::time::UNIX_EPOCH;
 
 use jiff::tz::TimeZone;
 use xx_core::cloud;
+
+#[cfg(windows)]
+mod cache_windows;
 
 /// One photo or video.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +58,27 @@ const EXIF: &[&str] = &[
 ];
 
 fn extension(path: &Path) -> Option<String> {
-    Some(path.extension()?.to_str()?.to_ascii_lowercase())
+    #[cfg(unix)]
+    {
+        Some(path.extension()?.to_str()?.to_ascii_lowercase())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        // Classify a verbatim legacy name even if it ends in a dot or space.
+        // Only inspect the suffix. Keep every unit of the actual path unchanged.
+        let name: Vec<_> = path.file_name()?.encode_wide().collect();
+        let end = name.iter().rposition(|unit| !matches!(unit, 32 | 46))? + 1;
+        let dot = name[..end].iter().rposition(|&unit| unit == 46)?;
+        if dot == 0 {
+            return None;
+        }
+        Some(
+            String::from_utf16(&name[dot + 1..end])
+                .ok()?
+                .to_ascii_lowercase(),
+        )
+    }
 }
 
 /// `Some(false)` for a photo, `Some(true)` for a video, by extension.
@@ -179,8 +205,10 @@ pub struct Cache {
     map: HashMap<PathBuf, Cached>,
 }
 
+#[cfg(unix)]
 const MAGIC: &[u8] = b"xxgallery1\n";
 
+#[cfg(unix)]
 impl Cache {
     /// Read `file`; a missing or damaged one is an empty cache.
     pub fn load(file: &Path) -> Self {
@@ -247,7 +275,9 @@ impl Cache {
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         std::fs::rename(&tmp, file)
     }
+}
 
+impl Cache {
     /// The cached items under `roots` (shown at once, before a scan confirms them), newest
     /// first.
     pub fn items(&self, roots: &[PathBuf]) -> Vec<Item> {
@@ -286,6 +316,7 @@ pub fn sort(items: &mut [Item]) {
 }
 
 /// The default cache file: `$XDG_CACHE_HOME/xxplorer/gallery.idx`.
+#[cfg(unix)]
 pub fn default_cache() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -491,5 +522,5 @@ pub fn months(items: &[Item], shown: &[usize], tz: &TimeZone) -> Vec<Month> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

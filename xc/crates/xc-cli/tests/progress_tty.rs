@@ -34,6 +34,14 @@ fn pty_size(columns: u16, rows: u16) -> (File, File) {
         )
     };
     assert_eq!(result, 0, "openpty: {}", io::Error::last_os_error());
+    // Programs that other tests start at the same time must not inherit them.
+    for fd in [master, slave] {
+        // SAFETY: openpty just opened both, and F_SETFD only changes this flag.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
     // SAFETY: openpty succeeded and each descriptor is now owned by exactly one File.
     let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
     (master, slave)
@@ -316,7 +324,8 @@ fn xct_interactive_volume_script_keeps_file_list_stdin_separate_from_tty_replies
     fs::write(root.join("large"), [72; 4600]).unwrap();
     fs::write(root.join("skip"), b"declined").unwrap();
     fs::write(root.join("files"), b"large\nskip\n").unwrap();
-    let chooser = "printf 'part%s\n' \"$TAR_VOLUME\" >&\"$TAR_FD\"";
+    // dash cannot redirect to a descriptor above 9 with >&, and parallel tests can use up the lower ones.
+    let chooser = "printf 'part%s\n' \"$TAR_VOLUME\" >\"/dev/fd/$TAR_FD\"";
     let (mut master, slave) = pty(80);
     let mut command = Command::new(XCT);
     command
@@ -927,11 +936,9 @@ fn wide_and_narrow_terminals_show_two_live_rows_and_keep_stdout_valid() {
     let dir = tempfile::tempdir().unwrap();
     let inputs = ["one-漢字-and-a-long-filename", "two-another-long-filename"];
     const SIZE: u64 = 3 * 1024 * 1024;
+    // Written out: a tar leaves out holes.
     for name in inputs {
-        File::create(dir.path().join(name))
-            .unwrap()
-            .set_len(SIZE)
-            .unwrap();
+        fs::write(dir.path().join(name), vec![0; SIZE as usize]).unwrap();
     }
     for width in [36, 104] {
         let (archive, rendered) = capture(dir.path(), width, "auto", true);
@@ -1010,10 +1017,7 @@ fn interrupted_create_preserves_its_archive_and_returns_130() {
     let root = dir.path();
     fs::write(root.join("first"), b"first entry").unwrap();
     fs::write(root.join("backup.tar"), b"committed archive").unwrap();
-    File::create(root.join("large"))
-        .unwrap()
-        .set_len(512 << 20)
-        .unwrap();
+    fs::write(root.join("large"), vec![0; 512 << 20]).unwrap();
     let (mut master, slave) = pty(100);
     let mut process = Command::new(XC);
     let mut child = process
@@ -1051,7 +1055,15 @@ fn interrupted_create_preserves_its_archive_and_returns_130() {
 }
 
 #[test]
-fn interrupted_extract_counts_restored_entries_even_on_stalled_input() {
+fn interrupted_extract_says_what_it_leaves_even_on_stalled_input() {
+    interrupt_extract(&[], "Interrupted. restored is as it was before.");
+    interrupt_extract(
+        &["--keep-partial"],
+        "Interrupted after restoring 1 entry in restored.",
+    );
+}
+
+fn interrupt_extract(options: &[&str], outcome: &str) {
     let root = tempfile::tempdir().unwrap();
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -1067,6 +1079,7 @@ fn interrupted_extract_counts_restored_entries_even_on_stalled_input() {
         .current_dir(root.path())
         .env("LC_ALL", "C.UTF-8")
         .args(["extract", "-", "-C", "restored", "-v", "--progress=plain"])
+        .args(options)
         .stdin(Stdio::piped())
         .stderr(slave)
         .spawn()
@@ -1095,13 +1108,11 @@ fn interrupted_extract_counts_restored_entries_even_on_stalled_input() {
     drop(stdin);
     let text = read_terminal(master, Vec::new());
     assert_eq!(status.code(), Some(130), "{text}");
-    assert!(
-        text.contains("Interrupted after restoring 1 entry in restored."),
-        "{text}"
-    );
+    assert!(text.contains(outcome), "{text}");
+    let restored = fs::read(root.path().join("restored/first")).ok();
     assert_eq!(
-        fs::read(root.path().join("restored/first")).unwrap(),
-        b"first"
+        restored.as_deref(),
+        (!options.is_empty()).then_some(&b"first"[..])
     );
 }
 

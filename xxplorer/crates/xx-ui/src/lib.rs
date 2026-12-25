@@ -1,27 +1,35 @@
 //! xxplorer's GPUI views. Only this crate and the binary depend on GPUI/mkit (plan §4.1).
 
 mod about;
+mod app_window;
 pub mod assets;
 mod convert;
 pub use about::{COMMIT, VERSION};
 pub use blackbird::csd;
 #[cfg(target_os = "macos")]
 mod cli_tools;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod default_app;
 pub mod diskusage;
 mod doctor;
 mod downloads;
 mod drafts;
 pub mod extract;
+mod folder_looks;
 pub mod gallery;
 pub mod hidden;
 pub mod image_lru;
-mod imager;
+pub mod imager;
 pub mod keymap;
 mod keymap_editor;
+mod libraries;
 pub mod mac_frame;
 pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
+#[cfg(target_os = "macos")]
+mod menu_bar_item;
 mod menu_choices;
 pub mod menubar;
 pub mod motion;
@@ -47,11 +55,13 @@ pub mod shell;
 pub mod sidebar_mode;
 mod spring;
 pub mod tags;
+mod terminal_panel;
 #[cfg(all(target_os = "macos", feature = "test-socket"))]
 pub mod test_socket;
 pub mod text_keys;
 pub mod theme;
 pub mod thumbnails;
+mod trash_limits;
 pub mod visits;
 pub mod volumes;
 pub mod welcome;
@@ -222,6 +232,22 @@ pub fn init_session(cx: &mut App) {
 
 /// Process-wide setup: fonts, key bindings, theme, desktop data. Call once inside
 /// `Application::run`.
+/// Whether another process may own what only one can: the download list, the saved session and
+/// the conversion queue.
+static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn beside_xxplorer() -> bool {
+    BESIDE.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("XXPLORER_MULTI_INSTANCE").is_some()
+}
+
+/// [`init`] for the apps that ship with xxplorer (`xxdu`, `xximg`), which leave to it what only
+/// one process can own, whichever started first.
+pub fn init_companion(cx: &mut App) {
+    BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+    init(cx);
+}
+
 pub fn init(cx: &mut App) {
     assets::load_fonts(cx);
     // The built-in bindings with keymap.toml's preset and changes (plan §4.5).
@@ -231,6 +257,7 @@ pub fn init(cx: &mut App) {
     settings::init(cx);
     hidden::init(cx);
     plasma::init(cx);
+    folder_looks::init(cx);
     #[cfg(target_os = "macos")]
     {
         mac_icons::init(cx);
@@ -279,11 +306,14 @@ pub fn init(cx: &mut App) {
         apps: Arc::new(AppIndex::load()),
     });
     searches::init(cx);
+    libraries::init(cx);
     pinned::init(cx);
     tags::init(cx);
     visits::init(cx);
     cx.set_global(Views(ViewStore::load(
-        xx_desktop::xdg::state_home().join("xxplorer/views"),
+        xx_desktop::xdg::state_home()
+            .join("xxplorer")
+            .join(ViewStore::FILE),
     )));
     settings::apply_new_folder_view(cx);
     let home = xx_desktop::xdg::home();
@@ -301,6 +331,7 @@ pub fn init(cx: &mut App) {
     notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);
+    trash_limits::apply(cx);
     plugged::init(cx);
     volumes::init(cx);
     imager::init(cx);
@@ -310,8 +341,11 @@ pub fn init(cx: &mut App) {
     preview_width::init(cx);
     send_to::init(cx);
     #[cfg(target_os = "macos")]
-    mac_services::init(cx);
-    recents::quick(cx);
+    {
+        mac_services::init(cx);
+        menu_bar_item::init(cx);
+    }
+    let _ = recents::quick(cx);
     shell::service_menus::init(cx);
     let style = std::env::var("XXPLORER_ICONS")
         .ok()
@@ -546,10 +580,13 @@ fn connect_request(address: String, cx: &mut App) {
     });
 }
 
+/// The system draws the title bar and its buttons. On Windows that stays so until the owner has
+/// chosen between it and our header (WIN-DEC2).
+pub(crate) const SYSTEM_TITLE_BAR: bool = cfg!(any(target_os = "macos", windows));
+
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
+        window_bounds: Some(WindowBounds::Windowed(centered(
             // The compositor's logical pixels; the minimum below grows with the UI scale.
             size(gpui::px(1280.), gpui::px(800.)),
             cx,
@@ -564,7 +601,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
                 .then(|| mac_frame::lights(theme::panels())),
         }),
         // KWin otherwise draws its own title bar above our header bar (plan §2.2).
-        window_decorations: Some(if cfg!(target_os = "macos") {
+        window_decorations: Some(if SYSTEM_TITLE_BAR {
             WindowDecorations::Server
         } else {
             WindowDecorations::Client
@@ -591,6 +628,26 @@ pub fn open_window_selecting(
         });
     }
     Ok(handle)
+}
+
+/// A window of this size in the middle of the screen, or as much of it as the screen has.
+pub(crate) fn centered(opens: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {
+    let bounds = Bounds::centered(None, opens, cx);
+    match cx.primary_display() {
+        Some(display) => fit(bounds, room(&*display)),
+        None => bounds,
+    }
+}
+
+/// Where a window's contents can be on `display`. A window on Windows has its title bar and edges
+/// around them, which GPUI counts half above and half below.
+fn room(display: &dyn gpui::PlatformDisplay) -> Bounds<gpui::Pixels> {
+    let space = display.visible_bounds();
+    if !cfg!(windows) {
+        return space;
+    }
+    let edge = point(gpui::px(8.), gpui::px(20.));
+    Bounds::from_corners(space.origin + edge, space.bottom_right() - edge)
 }
 
 /// `window` moved and shrunk as little as it takes to be all on a display's `space`.
@@ -630,11 +687,7 @@ fn new_window_bounds(cx: &App) -> Option<WindowBounds> {
     if crate::settings::general(cx).new_window_size != NewWindowSize::Last {
         return None;
     }
-    let bounds = Bounds::centered(None, last, cx);
-    Some(WindowBounds::Windowed(match cx.primary_display() {
-        Some(display) => fit(bounds, display.visible_bounds()),
-        None => bounds,
-    }))
+    Some(WindowBounds::Windowed(centered(last, cx)))
 }
 
 /// A window at `geometry` with the workspace `build` makes.
@@ -666,6 +719,12 @@ pub(crate) fn open_window_with(
             let display = display.or_else(|| cx.primary_display());
             options.display_id = display.as_ref().map(|display| display.id());
             display.map_or(bounds, |display| fit(bounds, display.visible_bounds()))
+        } else if cfg!(windows) {
+            // A screen may have been unplugged, or be smaller now.
+            (cx.displays().into_iter())
+                .find(|display| display.bounds().intersects(&bounds))
+                .or_else(|| cx.primary_display())
+                .map_or(bounds, |display| fit(bounds, room(&*display)))
         } else {
             bounds
         };
@@ -692,7 +751,7 @@ pub(crate) fn open_window_with(
     Ok(handle)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod cloud_tests;
 
 #[cfg(test)]

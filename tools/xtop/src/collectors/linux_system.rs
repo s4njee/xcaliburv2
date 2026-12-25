@@ -14,10 +14,6 @@ pub(super) fn sample() -> PlatformStats {
         frequency: frequency(),
         temperature: temperature(),
         battery: battery(),
-        disks: fs::read_to_string("/proc/diskstats")
-            .ok()
-            .map(|s| disks(&s))
-            .unwrap_or_default(),
         ..Default::default()
     };
     stats.memory.pressure = fs::read_to_string("/proc/pressure/memory")
@@ -187,30 +183,6 @@ fn battery() -> Option<(u64, String)> {
         )
     })
 }
-fn disks(text: &str) -> Vec<(String, String, u64, u64)> {
-    text.lines()
-        .filter_map(|l| {
-            let v: Vec<_> = l.split_whitespace().collect();
-            if v.len() < 14 {
-                return None;
-            }
-            let name = v[2];
-            // Count only physical whole devices, never partitions or stacked dm/md
-            // devices; otherwise one I/O can be counted at several layers.
-            if !Path::new("/sys/block").join(name).join("device").exists() {
-                return None;
-            }
-            let key = format!("{}:{}:{name}", v[0], v[1]);
-            Some((
-                key,
-                name.to_owned(),
-                v[5].parse::<u64>().ok()?.checked_mul(512)?,
-                v[9].parse::<u64>().ok()?.checked_mul(512)?,
-            ))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

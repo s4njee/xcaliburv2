@@ -1,7 +1,7 @@
 //! Resource counters and histories shared by native platform adapters.
 use crate::{
     history::{CounterRate, Series, autoscale},
-    model::{IoStats, MemoryStats, Mount, Snapshot},
+    model::{IoStats, MemoryStats, Snapshot},
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -12,6 +12,8 @@ pub(super) struct PlatformStats {
     pub has_iowait: bool,
     pub memory: MemoryStats,
     pub frequency: Option<u64>,
+    /// The clock is what the maker says, not what was measured.
+    pub nominal: bool,
     pub temperature: Option<f64>,
     pub sensor_status: String,
     pub battery: Option<(u64, String)>,
@@ -78,8 +80,9 @@ pub(super) struct Resources {
     previous: Option<Vec<[u64; 5]>>,
     cores: Vec<Series>,
     disks: HashMap<String, IoState>,
-    mounts: sysinfo::Disks,
-    refreshed: Option<Duration>,
+    mounts: super::mounts::Mounts,
+    #[cfg(target_os = "linux")]
+    drives: super::linux_drives::Drives,
     hostname: String,
 }
 impl Default for Resources {
@@ -88,8 +91,9 @@ impl Default for Resources {
             previous: None,
             cores: Vec::new(),
             disks: HashMap::new(),
-            mounts: sysinfo::Disks::new(),
-            refreshed: None,
+            mounts: super::mounts::Mounts::start(),
+            #[cfg(target_os = "linux")]
+            drives: super::linux_drives::Drives::default(),
             hostname: sysinfo::System::host_name()
                 .map(|s| crate::model::safe_text(&s))
                 .unwrap_or_default(),
@@ -97,6 +101,13 @@ impl Default for Resources {
     }
 }
 impl Resources {
+    pub fn look_into(&mut self, order: Option<crate::drives::Order>) {
+        #[cfg(target_os = "linux")]
+        self.drives.look_into(order);
+        #[cfg(not(target_os = "linux"))]
+        let _ = order;
+    }
+
     pub fn apply(
         &mut self,
         snapshot: &mut Snapshot,
@@ -105,13 +116,20 @@ impl Resources {
         warmed: bool,
     ) {
         #[cfg(target_os = "linux")]
-        let raw = super::linux_system::sample();
+        let mut raw = super::linux_system::sample();
+        #[cfg(target_os = "linux")]
+        {
+            (raw.disks, snapshot.drives) = self.drives.sample(now, interval * 3);
+            snapshot.drive_users =
+                self.drives
+                    .users(now, &snapshot.processes, crate::actions::current_uid());
+        }
         #[cfg(target_os = "macos")]
         let raw = super::macos_system::sample();
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let raw = PlatformStats::default();
         snapshot.system.frequency_mhz = raw.frequency;
-        snapshot.system.frequency_nominal = cfg!(target_os = "macos");
+        snapshot.system.frequency_nominal = raw.nominal;
         snapshot.system.temperature_c = raw.temperature;
         snapshot.system.sensor_status = raw.sensor_status;
         snapshot.system.battery = raw.battery;
@@ -173,27 +191,26 @@ impl Resources {
             })
             .collect();
         snapshot.disks.sort_by(|a, b| a.label.cmp(&b.label));
-        // Mount discovery and filesystem capacity queries need not run at UI frequency.
-        if self
-            .refreshed
-            .is_none_or(|at| now.saturating_sub(at) >= Duration::from_secs(10))
+        // Elsewhere the system says only how much each drive reads and writes.
+        #[cfg(not(target_os = "linux"))]
         {
-            self.mounts
-                .refresh_specifics(true, sysinfo::DiskRefreshKind::nothing().with_storage());
-            self.refreshed = Some(now);
+            snapshot.drives = snapshot.disks.iter().map(bytes_only).collect();
         }
-        snapshot.mounts = self
-            .mounts
-            .list()
-            .iter()
-            .filter(|d| d.total_space() > 0)
-            .map(|d| Mount {
-                name: crate::model::safe_text(&d.mount_point().to_string_lossy()),
-                device: crate::model::safe_text(&d.name().to_string_lossy()),
-                total: d.total_space(),
-                free: d.available_space(),
-            })
-            .collect();
+        (snapshot.mounts, snapshot.mount_status) = self.mounts.latest();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bytes_only(disk: &IoStats) -> crate::drives::Drive {
+    crate::drives::Drive {
+        id: disk.label.clone(),
+        name: disk.label.clone(),
+        read: disk.read,
+        write: disk.write,
+        history: (disk.read_history.iter().zip(&disk.write_history))
+            .map(|(read, write)| Some((*read)?.saturating_add((*write)?) / 1024))
+            .collect(),
+        ..Default::default()
     }
 }
 

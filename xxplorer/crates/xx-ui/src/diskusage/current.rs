@@ -2,13 +2,14 @@
 //! folder is watched: a watch on every folder of a scan would be hundreds of thousands. A change
 //! doesn't alter the map; it offers a rescan of the folder.
 
+#[cfg(unix)]
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext, Context, Task};
+use xx_du::ScanOptions;
 use xx_watch::DirWatcher;
 
 use super::actions::glob_escape;
@@ -106,15 +107,11 @@ impl DiskUsageView {
                         placed.wait(Duration::from_secs(2));
                     }
                     let id = tree.find(&zoom)?;
-                    let listed = match options.skip_hidden && options.hidden.reads_hidden_file() {
-                        true => hidden_names(&zoom),
-                        false => HashSet::new(),
-                    };
+                    let hidden = hidden_items(&zoom, &options);
                     Some(xx_du::verify::contents_changed(&tree, id, |name| {
                         // "Skip in this session's scans" takes an item out of the tree.
-                        let path = zoom.join(OsStr::from_bytes(name));
-                        (options.skip_hidden
-                            && (options.hidden).is_hidden(&String::from_utf8_lossy(name), &listed))
+                        let path = zoom.join(name);
+                        (options.skip_hidden && hidden(name))
                             || session.contains(&glob_escape(&path))
                     }))
                 })
@@ -134,7 +131,29 @@ impl DiskUsageView {
     }
 }
 
+/// Whether an item of `folder` is one the scan passes over as hidden.
+#[cfg(unix)]
+fn hidden_items(folder: &Path, options: &ScanOptions) -> impl Fn(&OsStr) -> bool {
+    let rules = options.hidden.clone();
+    let listed = match options.skip_hidden && rules.reads_hidden_file() {
+        true => hidden_names(folder),
+        false => HashSet::new(),
+    };
+    move |name| rules.is_hidden(&name.to_string_lossy(), &listed)
+}
+
+#[cfg(windows)]
+fn hidden_items(folder: &Path, _: &ScanOptions) -> impl Fn(&OsStr) -> bool {
+    let folder = folder.to_owned();
+    move |name| {
+        let path = folder.join(name);
+        (std::fs::symlink_metadata(&path))
+            .is_ok_and(|meta| xx_core::fs::platform_hidden(&path, &meta))
+    }
+}
+
 /// The names in `folder`'s `.hidden` file, as the scan reads them.
+#[cfg(unix)]
 fn hidden_names(folder: &Path) -> HashSet<String> {
     let bytes = std::fs::read(folder.join(".hidden")).unwrap_or_default();
     (String::from_utf8_lossy(&bytes).lines())
@@ -210,10 +229,142 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.current.changed));
     }
 
+    /// §5.6: zooming in and out grows and shrinks, and what a scan adds fades in.
+    #[gpui::test]
+    fn the_map_moves_from_one_view_to_the_next(cx: &mut TestAppContext) {
+        use super::super::{Change, model};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::write(root.join("sub/deep/a.mkv"), vec![1; 50_000]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
+        let (view, cx) = view(&root, cx);
+        cx.run_until_parked();
+        let tile = |v: &super::super::DiskUsageView, name: &str| {
+            let s = v.snapshot.as_ref().unwrap();
+            s.tiles[s.tile_for(&root.join(name)).unwrap()].rect
+        };
+        view.update(cx, |v, cx| {
+            v.end_anim();
+            let sub = tile(v, "sub");
+            v.zoom_in(root.join("sub"), cx);
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::In(sub));
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.zoom_out(cx);
+            assert_eq!(v.zoomed_out_of.as_deref(), Some(&*root.join("sub")));
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let sub = tile(v, "sub");
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::Out(sub));
+            assert_eq!(v.zoomed_out_of, None);
+            v.end_anim();
+            // The same view again, while a scan runs and after it.
+            let again = |v: &super::super::DiskUsageView, tree| {
+                model::build(tree, &v.request.lock().unwrap().clone())
+            };
+            let tree = v.tree.clone().unwrap();
+            let snap = again(v, &tree);
+            v.set_snapshot(snap, cx);
+            assert!(v.anim.is_none());
+            v.tree = None;
+            let snap = again(v, &tree);
+            v.set_snapshot(snap, cx);
+            assert_eq!(v.anim.as_ref().unwrap().change, Change::Fade);
+            let retired = v.retired.len();
+            v.end_anim();
+            assert_eq!(v.retired.len(), retired + 1, "the old image goes once");
+        });
+    }
+
+    #[gpui::test]
+    fn the_map_and_the_legend_have_keys(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.mkv"), vec![1; 50_000]).unwrap();
+        std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
+        let (view, cx) = view(&root, cx);
+        cx.update(|_, cx| cx.bind_keys(super::super::key_bindings()));
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                v.selected
+                    .clone()
+                    .map(|p| p.file_name().unwrap().to_owned())
+            })
+        };
+        view.update_in(cx, |v, window, cx| window.focus(&v.map_focus, cx));
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected(cx).unwrap(), "a.mkv", "the first one");
+        cx.simulate_keystrokes("right down");
+        assert_eq!(selected(cx).unwrap(), "b.txt");
+        // The list's keys work here too.
+        cx.simulate_keystrokes("n n");
+        let sort = view.read_with(cx, |v, _| v.request.lock().unwrap().sort);
+        assert!(sort.descending && sort.by == super::super::model::SortBy::Name);
+
+        view.update_in(cx, |v, window, cx| window.focus(&v.legend_focus, cx));
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let lit = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let r = v.request.lock().unwrap();
+                (r.highlight, r.filter, r.legend_open)
+            })
+        };
+        let class = lit(cx).0.expect("lit as under the pointer");
+        cx.simulate_keystrokes("enter right");
+        assert_eq!(lit(cx), (Some(class), Some(class), Some(class)));
+        view.update_in(cx, |v, window, cx| window.focus(&v.map_focus, cx));
+        cx.run_until_parked();
+        assert_eq!(lit(cx).0, None, "the keyboard left");
+        assert_eq!(lit(cx).1, Some(class));
+    }
+
+    /// A Mac's own folder for temporary files is one it won't clean.
+    fn scratch() -> std::io::Result<tempfile::TempDir> {
+        if cfg!(windows) {
+            tempfile::tempdir()
+        } else {
+            tempfile::tempdir_in("/tmp")
+        }
+    }
+
+    #[gpui::test]
+    fn a_delete_from_the_map_is_a_job(cx: &mut TestAppContext) {
+        let dir = scratch().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a"), b"1234").unwrap();
+        let (view, cx) = view(&root, cx);
+        let jobs = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| crate::operations::init_in(jobs.path().to_owned(), cx));
+        let cards = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let operations = crate::operations::view(cx).unwrap();
+                operations.read(cx).cards()
+            })
+        };
+        let delete = |path: PathBuf, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |v, cx| v.delete(vec![path], false, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| v.notice.clone().unwrap())
+        };
+        let said = delete(root.join("sub"), cx);
+        assert!(said.starts_with("Deleted 1 item"), "{said}");
+        assert!(!root.join("sub").exists());
+        let gone = view.read_with(cx, |v, _| {
+            v.tree.as_ref().unwrap().find(&root.join("sub")).is_none()
+        });
+        assert!(gone);
+        assert!(cards(cx).is_empty(), "the map said it");
+    }
+
     #[gpui::test]
     fn trash_from_the_map_asks_when_the_setting_is_on(cx: &mut TestAppContext) {
-        // A Mac's own folder for temporary files is one it won't clean.
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = scratch().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let file = root.join("a");
         std::fs::write(&file, b"1234").unwrap();

@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -232,6 +233,28 @@ pub fn first_invalid(patterns: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// A folder as the file has it: its bytes, or on Windows the tagged form that keeps any name.
+#[cfg(unix)]
+fn text_of(folder: &Path) -> Option<Vec<u8>> {
+    Some(folder.as_os_str().as_bytes().to_vec())
+}
+
+#[cfg(unix)]
+fn folder_in(text: &[u8]) -> Option<PathBuf> {
+    (text.first() == Some(&b'/')).then(|| PathBuf::from(OsStr::from_bytes(text)))
+}
+
+#[cfg(windows)]
+fn text_of(folder: &Path) -> Option<Vec<u8>> {
+    let text = crate::windows_state::encode_path(folder).ok()?;
+    Some(text.into_bytes())
+}
+
+#[cfg(windows)]
+fn folder_in(text: &[u8]) -> Option<PathBuf> {
+    crate::windows_state::decode_path(std::str::from_utf8(text).ok()?).ok()
+}
+
 /// Ctrl+H's remembered choices: per folder, and the one for all folders.
 #[derive(Debug, Default)]
 pub struct HiddenStore {
@@ -266,10 +289,8 @@ impl HiddenStore {
             let path = crate::view::unescape(&line[tab + 1..]);
             if path == b"@global" {
                 store.global = Some(on);
-            } else if path.first() == Some(&b'/') {
-                store
-                    .folders
-                    .insert(PathBuf::from(OsStr::from_bytes(&path)), on);
+            } else if let Some(path) = folder_in(&path) {
+                store.folders.insert(path, on);
             }
         }
         store
@@ -283,9 +304,10 @@ impl HiddenStore {
             out.extend_from_slice(b"\t@global\n");
         }
         for (path, &on) in &self.folders {
+            let Some(text) = text_of(path) else { continue };
             out.extend_from_slice(word(on));
             out.push(b'\t');
-            crate::view::escape(path.as_os_str().as_bytes(), &mut out);
+            crate::view::escape(&text, &mut out);
             out.push(b'\n');
         }
         out
@@ -466,8 +488,13 @@ mod tests {
         );
 
         // Round trip, with a path that needs escaping and a non-UTF-8 byte.
+        #[cfg(unix)]
         store.set(Path::new("/tmp/a\tb"), true, &prefs);
+        #[cfg(unix)]
         let odd = PathBuf::from(OsStr::from_bytes(b"/tmp/\xff"));
+        #[cfg(windows)]
+        let odd = PathBuf::from(r"C:\tmp")
+            .join(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800]));
         store.set(&odd, true, &prefs);
         let back = HiddenStore::parse(&store.serialize());
         assert_eq!(back.global, Some(true));
@@ -486,8 +513,8 @@ mod tests {
         let file = d.path().join("state/hidden");
         let prefs = HiddenPrefs::default();
         let mut store = HiddenStore::load(file.clone());
-        store.set(Path::new("/srv"), true, &prefs);
+        store.set(d.path(), true, &prefs);
         store.save().unwrap();
-        assert!(HiddenStore::load(file).shown(Path::new("/srv"), &prefs));
+        assert!(HiddenStore::load(file).shown(d.path(), &prefs));
     }
 }

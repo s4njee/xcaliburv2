@@ -112,25 +112,41 @@ fn said(path: &Path, result: io::Result<()>) {
 
 /// Keep the owner and mode of an open file that is to be `path`. Returns the mode to give it.
 pub fn keep_file(file: &File, path: &Path, uid: Option<u32>, gid: Option<u32>, mode: u32) -> u32 {
-    said(path, file.metadata().and_then(|real| {
-        let now = xattr::get_open(file, NAME).ok().and_then(|text| Kept::parse(&text));
-        let was = now.unwrap_or(Kept::real(&real));
-        let wanted = Kept { mode: real.mode() & TYPE | mode & 0o7777, rdev: 0, uid: uid.unwrap_or(was.uid), gid: gid.unwrap_or(was.gid) };
-        change(&real, now, wanted, |value| xattr::set_open(file, NAME, value))
-    }));
+    said(
+        path,
+        file.metadata().and_then(|real| {
+            let now = xattr::get_open(file, NAME).ok().and_then(|text| Kept::parse(&text));
+            let was = now.unwrap_or(Kept::real(&real));
+            let wanted = Kept {
+                mode: real.mode() & TYPE | mode & 0o7777,
+                rdev: 0,
+                uid: uid.unwrap_or(was.uid),
+                gid: gid.unwrap_or(was.gid),
+            };
+            change(&real, now, wanted, |value| xattr::set_open(file, NAME, value))
+        }),
+    );
     real_mode(mode, false)
 }
 
 /// The same for a folder, or a file that stands for something else. Its type stays.
 pub fn keep(path: &Path, uid: Option<u32>, gid: Option<u32>, mode: u32) -> u32 {
     let mut folder = false;
-    said(path, fs::symlink_metadata(path).and_then(|real| {
-        folder = real.is_dir();
-        let now = xattr::get(path, NAME).ok().and_then(|text| Kept::parse(&text));
-        let was = now.unwrap_or(Kept::real(&real));
-        let wanted = Kept { mode: was.mode & TYPE | mode & 0o7777, rdev: was.rdev, uid: uid.unwrap_or(was.uid), gid: gid.unwrap_or(was.gid) };
-        change(&real, now, wanted, |value| set_path(path, value))
-    }));
+    said(
+        path,
+        fs::symlink_metadata(path).and_then(|real| {
+            folder = real.is_dir();
+            let now = xattr::get(path, NAME).ok().and_then(|text| Kept::parse(&text));
+            let was = now.unwrap_or(Kept::real(&real));
+            let wanted = Kept {
+                mode: was.mode & TYPE | mode & 0o7777,
+                rdev: was.rdev,
+                uid: uid.unwrap_or(was.uid),
+                gid: gid.unwrap_or(was.gid),
+            };
+            change(&real, now, wanted, |value| set_path(path, value))
+        }),
+    );
     real_mode(mode, folder)
 }
 
@@ -152,7 +168,8 @@ pub fn make_node(path: &Path, entry: &EntryMeta, (uid, gid): (Option<u32>, Optio
     let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     let real = file.metadata()?;
     let rdev = if matches!(entry.kind, T_CHR | T_BLK) { entry.rdev } else { 0 };
-    let kept = Kept { mode: kind | entry.attrs.mode & 0o7777, rdev, uid: uid.unwrap_or(real.uid()), gid: gid.unwrap_or(real.gid()) };
+    let kept =
+        Kept { mode: kind | entry.attrs.mode & 0o7777, rdev, uid: uid.unwrap_or(real.uid()), gid: gid.unwrap_or(real.gid()) };
     let result = xattr::set_open(&file, NAME, Some(kept.text().as_bytes()))
         .and_then(|()| file.set_permissions(PermissionsExt::from_mode(real_mode(entry.attrs.mode, false))));
     if result.is_err() {
@@ -171,7 +188,9 @@ mod tests {
         let kept = Kept::parse(b"60660 8,17 0:6").unwrap();
         assert_eq!(kept, Kept { mode: 0o60660, rdev: 8 << 32 | 17, uid: 0, gid: 6 });
         assert_eq!(kept.text(), "60660 8,17 0:6");
-        for bad in ["", "100644", "100644 0,0", "100644 0 1:2", "120777 0,0 1:2", "100644 0,0 1:2 3", "x 0,0 1:2", "700100644 0,0 1:2"] {
+        for bad in
+            ["", "100644", "100644 0,0", "100644 0 1:2", "120777 0,0 1:2", "100644 0,0 1:2 3", "x 0,0 1:2", "700100644 0,0 1:2"]
+        {
             assert_eq!(Kept::parse(bad.as_bytes()), None, "{bad}");
         }
     }

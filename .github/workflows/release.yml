@@ -1,0 +1,325 @@
+name: Release
+
+# Builds xs, xtop and xxplorer for Linux and macOS. A pushed tag such as v0.1.0 also puts the files on
+# the release page; a tag with a hyphen (v0.1.0-rc.1) becomes a pre-release. Pull requests that
+# change the packaging, and manual runs, only build and test the files and keep them as artifacts.
+#
+# The files are not signed with the owner's release keys (xs K20); xs-rs-release.yml makes the
+# candidates for that.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/scripts/check-release-versions.sh'
+      - 'tools/xtop/scripts/package.sh'
+      - 'tools/xtop/scripts/try-package.py'
+      - 'xs/rs/scripts/**'
+      - 'xxplorer/scripts/bundle-macos.sh'
+      - 'xxplorer/scripts/fetch-libarchive.sh'
+      - 'xxplorer/scripts/install-local.sh'
+      - 'xxplorer/scripts/package-linux.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A newer push replaces a pull request's run, but a release is never stopped halfway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The release profile keeps line tables; a download doesn't need them.
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  # Stops a release before the builds when a program's version doesn't match the tag.
+  versions:
+    name: Versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare the versions with the tag
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: .github/scripts/check-release-versions.sh "$TAG"
+
+  xs:
+    name: xs (${{ matrix.name }})
+    needs: versions
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+            targets: x86_64-unknown-linux-musl
+            zig: x86_64
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+            zig: aarch64
+            zig_sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+          - name: macos-universal
+            runner: macos-15
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    env:
+      XS_RS_ALLOW_NO_KEYS: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install && rustup target add ${{ matrix.targets }} && rustc --version
+      # The same pinned Zig and cargo-zigbuild as xs-rs-release.yml, for a static musl binary.
+      - name: Zig
+        if: runner.os == 'Linux'
+        env:
+          PACKAGE: zig-${{ matrix.zig }}-linux-0.17.1
+          SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/0.17.1/$PACKAGE.tar.xz"
+          echo "$SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$PACKAGE" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild --version '=0.24.0'
+      - name: Build
+        run: |
+          mkdir -p "$RUNNER_TEMP/slices" "$RUNNER_TEMP/out"
+          for target in ${{ matrix.targets }}; do
+            bash xs/rs/scripts/build-release.sh "$target" "$RUNNER_TEMP/slices/$target"
+          done
+          package="$RUNNER_TEMP/xs-${{ matrix.name }}"
+          mkdir -p "$package"
+          if [ "$RUNNER_OS" = macOS ]; then
+            xcrun lipo -create "$RUNNER_TEMP"/slices/*-apple-darwin -output "$package/xs"
+            xcrun lipo "$package/xs" -verify_arch x86_64 arm64
+            codesign --force --sign - "$package/xs"
+          else
+            install -m755 "$RUNNER_TEMP/slices/${{ matrix.targets }}" "$package/xs"
+            if readelf -l "$package/xs" | grep -F INTERP; then
+              echo "The Linux xs must be static" >&2
+              exit 1
+            fi
+          fi
+          mkdir -p "$package/completions"
+          cp man/xs.1 LICENSE-APACHE LICENSE-MIT "$package/"
+          cp completions/bash/xs "$package/completions/xs.bash"
+          cp completions/fish/xs.fish completions/zsh/_xs "$package/completions/"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out/xs-${{ matrix.name }}.tar.gz" "xs-${{ matrix.name }}"
+      - name: Try the packed xs
+        run: |
+          mkdir "$RUNNER_TEMP/try" "$RUNNER_TEMP/source"
+          tar -C "$RUNNER_TEMP/try" -xzf "$RUNNER_TEMP/out/xs-${{ matrix.name }}.tar.gz"
+          xs="$RUNNER_TEMP/try/xs-${{ matrix.name }}/xs"
+          "$xs" --version
+          echo 'xs release' > "$RUNNER_TEMP/source/file"
+          "$xs" --no-fallback -a "$RUNNER_TEMP/source/" "$RUNNER_TEMP/copy/"
+          cmp "$RUNNER_TEMP/source/file" "$RUNNER_TEMP/copy/file"
+          # The Intel half, under Rosetta where the runner has it.
+          if [ "$RUNNER_OS" = macOS ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 "$xs" --version
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xs-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  xtop:
+    name: xtop (${{ matrix.name }})
+    needs: versions
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+            zig: x86_64
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+            zig: aarch64
+            zig_sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+          - name: macos-universal
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+          rustc --version
+      # The same Zig and cargo-zigbuild as xs, here to link against an old glibc.
+      - name: Zig
+        if: runner.os == 'Linux'
+        env:
+          PACKAGE: zig-${{ matrix.zig }}-linux-0.17.1
+          SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/0.17.1/$PACKAGE.tar.xz"
+          echo "$SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$PACKAGE" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild --version '=0.24.0'
+      - name: Build and pack
+        run: tools/xtop/scripts/package.sh "${{ matrix.name }}" "$RUNNER_TEMP/out"
+      - name: Install it and start it
+        run: |
+          python3 tools/xtop/scripts/try-package.py "$RUNNER_TEMP/out/xtop-${{ matrix.name }}.tar.gz"
+          if [ "$RUNNER_OS" = Linux ]; then
+            # The oldest system it promises to run on: Debian 10 has glibc 2.28.
+            mkdir "$RUNNER_TEMP/old"
+            tar -C "$RUNNER_TEMP/old" -xzf "$RUNNER_TEMP/out/xtop-${{ matrix.name }}.tar.gz"
+            docker run --rm -v "$RUNNER_TEMP/old:/old:ro" debian:10-slim "/old/xtop-${{ matrix.name }}/xtop" --diagnose
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xtop-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  xxplorer-linux:
+    name: xxplorer (linux-${{ matrix.arch }})
+    needs: versions
+    # The programs need this release's glibc (2.39) or newer.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libsqlite3-dev \
+            libarchive-dev libglib2.0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - name: Rust
+        run: rustup toolchain install && rustc --version
+      - name: Build and pack
+        run: xxplorer/scripts/package-linux.sh "$RUNNER_TEMP/out"
+      - name: Install it and start the programs
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          tar -C "$RUNNER_TEMP/try" -xzf "$RUNNER_TEMP/out/xxplorer-linux-${{ matrix.arch }}.tar.gz"
+          export HOME="$RUNNER_TEMP/home"
+          unset XDG_BIN_HOME XDG_DATA_HOME XDG_CONFIG_HOME
+          mkdir "$HOME"
+          "$RUNNER_TEMP/try/xxplorer-linux-${{ matrix.arch }}/scripts/install-local.sh"
+          "$HOME/.local/bin/xxplorer" --version
+          for program in xxplorer xxplorer-thumbnailer xxdu xximg; do
+            ldd "$HOME/.local/bin/$program"
+            if ldd "$HOME/.local/bin/$program" | grep 'not found'; then exit 1; fi
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxplorer-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  xxplorer-macos:
+    name: xxplorer (macos-universal)
+    needs: versions
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      # Ad-hoc signature. A development certificate would put its owner's email in the download.
+      XX_SIGN_IDENTITY: '-'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin && rustc --version
+      - name: Build the app
+        run: |
+          xxplorer/scripts/bundle-macos.sh --universal "$RUNNER_TEMP/app"
+          mkdir "$RUNNER_TEMP/out"
+          ditto -c -k --keepParent "$RUNNER_TEMP/app/XXplorer.app" "$RUNNER_TEMP/out/xxplorer-macos-universal.zip"
+      - name: Try the packed app
+        run: |
+          ditto -x -k "$RUNNER_TEMP/out/xxplorer-macos-universal.zip" "$RUNNER_TEMP/try"
+          app="$RUNNER_TEMP/try/XXplorer.app"
+          codesign --verify --deep --strict "$app"
+          for program in "$app"/Contents/MacOS/*; do
+            xcrun lipo "$program" -verify_arch x86_64 arm64
+            codesign -dvv "$program" 2>&1 | grep -x 'Signature=adhoc'
+          done
+          "$app/Contents/MacOS/xxplorer" --version
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 "$app/Contents/MacOS/xxplorer" --version
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxplorer-macos-universal
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  publish:
+    name: Release page
+    if: github.event_name == 'push'
+    needs: [xs, xtop, xxplorer-linux, xxplorer-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd files
+          # A release never goes out with a platform missing.
+          for file in xs-linux-x86_64.tar.gz xs-linux-aarch64.tar.gz xs-macos-universal.tar.gz \
+              xtop-linux-x86_64.tar.gz xtop-linux-aarch64.tar.gz xtop-macos-universal.tar.gz \
+              xxplorer-linux-x86_64.tar.gz xxplorer-linux-aarch64.tar.gz xxplorer-macos-universal.zip; do
+            test -s "$file"
+          done
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          | | Linux (Intel/AMD) | Linux (ARM) | macOS (Apple silicon and Intel) |
+          |---|---|---|---|
+          | **xs** | `xs-linux-x86_64.tar.gz` | `xs-linux-aarch64.tar.gz` | `xs-macos-universal.tar.gz` |
+          | **xtop** | `xtop-linux-x86_64.tar.gz` | `xtop-linux-aarch64.tar.gz` | `xtop-macos-universal.tar.gz` |
+          | **xxplorer** | `xxplorer-linux-x86_64.tar.gz` | `xxplorer-linux-aarch64.tar.gz` | `xxplorer-macos-universal.zip` |
+
+          - **xs on Linux** is one static program that runs on any distribution.
+          - **xtop on Linux** needs glibc 2.28 or newer (Debian 10, RHEL 8, Ubuntu 18.10).
+          - **xxplorer on Linux** needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40) and the system's libarchive and SQLite. Unpack it and run `scripts/install-local.sh`.
+          - **macOS:** the files aren't notarized by Apple, so macOS blocks them after a browser download. Clear that with `xattr -dr com.apple.quarantine XXplorer.app` (or `xs`, `xtop`).
+          - `SHA256SUMS` has the checksum of every file.
+          NOTES
+          args=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes)
+          case "$TAG" in *-*) args+=(--prerelease) ;; esac
+          gh release create "$TAG" "${args[@]}" -- *

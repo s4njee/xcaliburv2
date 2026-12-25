@@ -7,15 +7,23 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
-xx-core.workspace = true
 xx-desktop.workspace = true
+xx-core.workspace = true
 anyhow.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 png.workspace = true
 md-5.workspace = true
 resvg = { workspace = true, features = ["text"] }
-rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+xx-winapi.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xx-sys.workspace = true

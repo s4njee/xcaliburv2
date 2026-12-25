@@ -105,6 +105,8 @@ fn options(features: u64, bits: u16) -> Options {
         hard_links: has(feature::HLINK),
         xattrs: u8::from(has(feature::XATTRS)),
         acls: has(acls::NATIVE_ACL),
+        // The sort of ACL this system has.
+        extended: crate::EXTENDED_SUPPORTED & (xs_wire::consts::extended::MAC_ACLS | xs_wire::consts::extended::DEDUP),
         sparse: has(feature::SPARSE),
         prune_empty: has(feature::PRUNE_EMPTY),
         atimes: u8::from(has(feature::ATIMES)),
@@ -213,7 +215,8 @@ pub fn configuration(input: &[u8]) {
         options.compress = true;
         options.del = true;
         let features = setup.features & !feature::FILES_FROM;
-        let _ = crate::config::read_configuration(&mut &rest[..], &mut io::sink(), &mut options, features, role, &IoControl::new());
+        let _ =
+            crate::config::read_configuration(&mut &rest[..], &mut io::sink(), &mut options, features, role, &IoControl::new());
     }
     for from0 in [false, true] {
         let _ = crate::config::receive_files(&mut &rest[..], from0, true);
@@ -264,13 +267,13 @@ pub fn payload(input: &[u8]) {
             for kind in [T_REG, T_DIR] {
                 if let Ok(set) = acls::get_acls(&mut d.clone(), kind, &opts) {
                     let mut e = Encoder::new();
-                    acls::put_acls(&mut e, &set, true);
+                    acls::put_acls(&mut e, &set, &opts);
                     assert_eq!(acls::get_acls(&mut Decoder::new(&e.bytes), kind, &opts).unwrap(), set);
                 }
             }
         }
         3 => {
-            if let Some(item) = crate::listing::decode(bytes, features) {
+            if let Some(item) = crate::listing::decode(bytes, &Options::default(), features) {
                 assert!(crate::listing::path_valid(&item.path) && (T_REG..=T_BLK).contains(&item.kind));
             }
         }
@@ -548,7 +551,16 @@ pub fn record(features: u64, bits: u16) -> (i32, Vec<u8>, Vec<u8>) {
             let _run = spoken();
             let dest = root.path().join("dest");
             let mut input = BufReader::new(Tee { inner: server.try_clone().unwrap(), copy: from_sender.clone() });
-            run_receiver(&mut input, server, &opts, features, dest.as_os_str().as_bytes(), Arc::new(IoControl::new()), None, Vec::new())
+            run_receiver(
+                &mut input,
+                server,
+                &opts,
+                features,
+                dest.as_os_str().as_bytes(),
+                Arc::new(IoControl::new()),
+                None,
+                Vec::new(),
+            )
         });
         let _run = spoken();
         let source: OsString = root.path().join("source/").into();

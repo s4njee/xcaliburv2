@@ -199,7 +199,7 @@ pub fn pick(cores: &[Core], choice: Choice, fast: Option<&[usize]>) -> Result<Ve
 pub fn fast_cpus(allowed: &[usize]) -> Option<Vec<usize>> {
     let intel = fs::read_to_string("/sys/devices/cpu_core/cpus")
         .ok()
-        .and_then(|text| parse_list(&text).ok());
+        .and_then(|text| parse_list(&text));
     if let Some(fast) = intel
         && allowed.iter().any(|cpu| !fast.contains(cpu))
     {
@@ -255,18 +255,25 @@ pub fn limit_to_cores(n: usize) -> anyhow::Result<Vec<usize>> {
 pub fn online() -> anyhow::Result<Vec<usize>> {
     let text =
         fs::read_to_string("/sys/devices/system/cpu/online").context("read the online CPUs")?;
-    parse_list(&text)
+    parse_list(&text).with_context(|| format!("read the online CPUs from {text:?}"))
 }
 
-/// The CPUs of a list such as `0-3,8`.
-fn parse_list(text: &str) -> anyhow::Result<Vec<usize>> {
+/// The CPUs a list such as `0-3,8` names, sorted and once each; `None` when it is not one.
+pub fn parse_list(text: &str) -> Option<Vec<usize>> {
+    /// More than any machine has: a typing error must not fill the memory.
+    const MOST: usize = 8192;
     let mut cpus = Vec::new();
     for part in text.trim().split(',').filter(|p| !p.is_empty()) {
         let (a, b) = part.split_once('-').unwrap_or((part, part));
-        let (a, b): (usize, usize) = (a.parse()?, b.parse()?);
+        let (a, b): (usize, usize) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        if a > b || b >= MOST {
+            return None;
+        }
         cpus.extend(a..=b);
     }
-    Ok(cpus)
+    cpus.sort_unstable();
+    cpus.dedup();
+    Some(cpus)
 }
 
 /// `n` of the machine's physical cores (all of them online, whatever this process's affinity is
@@ -565,5 +572,9 @@ mod tests {
     fn lists_read_like_proc() {
         assert_eq!(list(&[0, 1, 2, 5, 7, 8]), "0-2,5,7-8");
         assert_eq!(list(&[]), "");
+        assert_eq!(parse_list("0-2,5,7-8,5\n"), Some(vec![0, 1, 2, 5, 7, 8]));
+        assert_eq!(parse_list("3-1"), None);
+        assert_eq!(parse_list("0-99999999999"), None);
+        assert_eq!(parse_list("a"), None);
     }
 }

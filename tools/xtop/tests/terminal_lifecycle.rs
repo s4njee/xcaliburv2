@@ -24,7 +24,16 @@ struct Pty {
 impl Pty {
     // macOS declares openpty's winsize pointer mutable; Linux declares it const.
     #[allow(clippy::unnecessary_mut_passed)]
-    fn spawn(mut command: Command, width: u16, height: u16) -> Self {
+    fn spawn(command: Command, width: u16, height: u16) -> Self {
+        Self::open(command, width, height, false)
+    }
+
+    /// With `controlling`, the PTY is the terminal of the child's session, as a login's is.
+    #[allow(clippy::unnecessary_mut_passed)]
+    fn open(mut command: Command, width: u16, height: u16, controlling: bool) -> Self {
+        // A child of another test must not keep this PTY open.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let mut master = -1;
         let mut slave = -1;
         let mut size = libc::winsize {
@@ -50,6 +59,10 @@ impl Pty {
         // SAFETY: each descriptor returned above is uniquely owned by its File.
         let master = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
+        for end in [&master, &slave] {
+            // SAFETY: fcntl operates on an open descriptor.
+            unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
         let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: tcgetattr writes initialized termios on success.
         assert_eq!(
@@ -77,6 +90,9 @@ impl Pty {
         unsafe {
             command.pre_exec(move || {
                 if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if controlling && libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -203,6 +219,8 @@ impl Pty {
 impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        // macOS lets a session end only once its terminal's output is read or its master closed.
+        self.master = File::open("/dev/null").unwrap();
         let _ = self.child.wait();
     }
 }
@@ -537,6 +555,20 @@ fn live_sampler_keeps_keyboard_responsive_and_restores_terminal() {
 }
 
 #[test]
+fn without_a_terminal_it_says_what_an_installed_program_needs() {
+    let output = Command::new(env!("CARGO_BIN_EXE_xtop"))
+        .args(["--fixture", "--no-preferences"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(said.contains("a terminal is needed"), "{said}");
+    assert!(!said.contains("cargo"), "{said}");
+}
+
+#[test]
 fn normal_quit_restores_terminal_after_resize() {
     let mut pty = Pty::spawn(
         {
@@ -572,6 +604,164 @@ fn normal_quit_restores_terminal_after_resize() {
     pty.wait_screen("MEM 18.4/32 GiB");
     pty.master.write_all(b"q").unwrap();
     assert!(pty.finish().success());
+}
+
+/// A shell with job control, in which someone starts xtop.
+fn in_a_shell(options: &str) -> Pty {
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .arg("-i")
+        .env_remove("ENV")
+        .env("PS1", "ready> ")
+        .env("XTOP", env!("CARGO_BIN_EXE_xtop"));
+    let mut pty = Pty::open(shell, 100, 30, true);
+    pty.wait_prompt();
+    pty.type_line(&format!("\"$XTOP\" {options}"));
+    pty
+}
+
+impl Pty {
+    fn wait_prompt(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self
+            .screen
+            .screen()
+            .contents()
+            .trim_end()
+            .ends_with("ready>")
+        {
+            let screen = self.screen.screen().contents();
+            assert!(Instant::now() < deadline, "no prompt: {screen}");
+            thread::sleep(Duration::from_millis(10));
+            self.drain();
+        }
+    }
+
+    fn type_line(&mut self, line: &str) {
+        self.master.write_all(line.as_bytes()).unwrap();
+        self.master.write_all(b"\n").unwrap();
+    }
+
+    /// The shell is back, and the terminal is as programs expect it.
+    #[track_caller]
+    fn check_shell(&mut self) {
+        self.wait_prompt();
+        // The words are put together by the shell, so that what was typed does not count.
+        self.type_line(
+            "case $(stty -a) in *-icanon*|*-isig*) echo is-$((1+0));; *) echo is-$((1+1));; esac",
+        );
+        self.wait_screen("is-2");
+        self.wait_prompt();
+        self.type_line("clear");
+        self.wait_prompt();
+        assert!(!self.screen.screen().hide_cursor());
+    }
+
+    fn job(&self) -> libc::pid_t {
+        // SAFETY: only asks which process group is in the foreground.
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        assert!(group > 0 && group != self.child.id() as libc::pid_t);
+        group
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        let size = libc::winsize {
+            ws_col: width,
+            ws_row: height,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        self.screen.screen_mut().set_size(height, width);
+        // SAFETY: ioctl reads a winsize.
+        let done = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+        assert_eq!(done, 0);
+    }
+}
+
+#[test]
+fn ctrl_z_gives_the_shell_its_terminal_and_fg_brings_xtop_back() {
+    let mut pty = in_a_shell("--fixture");
+    pty.wait_screen("fixture processes  |  static");
+    pty.master.write_all(&[26]).unwrap();
+    pty.check_shell();
+    // The window can change while xtop is not looking.
+    pty.resize(120, 40);
+    pty.type_line("fg");
+    pty.wait_screen("fixture processes  |  static sample");
+    // Keys work at once.
+    let asked = Instant::now();
+    pty.master.write_all(b"/safari").unwrap();
+    pty.wait_screen("2 matches");
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    pty.master.write_all(b"\x1b").unwrap();
+    pty.wait_screen("filter: safari");
+    pty.master.write_all(b"q").unwrap();
+    pty.check_shell();
+}
+
+#[test]
+fn stop_signals_from_outside_leave_a_working_terminal() {
+    let mut pty = in_a_shell("--interval 0.5");
+    pty.wait_screen("| live |");
+    // SAFETY: the job this test's shell started.
+    unsafe { libc::kill(-pty.job(), libc::SIGTSTP) };
+    pty.check_shell();
+    // Longer than the three samples after which rates start afresh.
+    thread::sleep(Duration::from_secs(2));
+    pty.type_line("fg");
+    pty.wait_screen("| live |");
+    pty.master.write_all(b"q").unwrap();
+    pty.check_shell();
+}
+
+#[test]
+fn a_stop_that_was_not_seen_coming_is_repaired_on_the_way_back() {
+    let mut pty = in_a_shell("--fixture");
+    pty.wait_screen("fixture processes  |  static");
+    // SAFETY: the job this test's shell started.
+    unsafe { libc::kill(-pty.job(), libc::SIGSTOP) };
+    thread::sleep(Duration::from_millis(500));
+    pty.drain();
+    pty.output.clear();
+    pty.type_line("fg");
+    pty.wait_for(b"\x1b[?1049h");
+    pty.master.write_all(b"/safari").unwrap();
+    pty.wait_screen("2 matches");
+    pty.master.write_all(&[3]).unwrap();
+    pty.check_shell();
+}
+
+#[test]
+fn xtop_ends_quietly_when_its_terminal_goes_away() {
+    for options in [
+        &["--fixture"][..],
+        &["--interval", "5"],
+        &["--hosts", "all"],
+    ] {
+        for controlling in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_xtop"));
+            let none = tempfile::tempdir().unwrap();
+            command
+                .args(options)
+                .env("XCAL_HOSTS", none.path().join("none"));
+            let mut pty = Pty::open(command, 100, 30, controlling);
+            pty.wait_for(b"xtop");
+            thread::sleep(Duration::from_millis(200));
+            pty.drain();
+            // Both ends this test holds, as when a terminal's window closes.
+            pty.master = File::open("/dev/null").unwrap();
+            pty.slave = File::open("/dev/null").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let status = loop {
+                if let Some(status) = pty.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "{options:?} is still running");
+                thread::sleep(Duration::from_millis(10));
+            };
+            assert!(status.success(), "{options:?} {controlling}: {status}");
+        }
+    }
 }
 
 #[test]

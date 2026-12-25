@@ -79,14 +79,23 @@ struct Outcome {
 }
 
 pub(crate) fn code(change: &str) -> &str {
-    change.get(..11).unwrap_or(change)
+    change.get(..width(change)).unwrap_or(change)
+}
+
+/// How wide the code is: `--fileflags` adds a column. After the code there is one space.
+fn width(change: &str) -> usize {
+    match change.as_bytes().get(11..13) {
+        Some([b' ', after]) if *after != b' ' => 11,
+        Some(_) => 12,
+        None => 11,
+    }
 }
 
 /// The name in a change, still escaped.
 pub(crate) fn name(change: &str) -> &str {
     let named = change.rsplit_once("//").map_or(change, |(before, _)| before);
     // After the code, which may hold spaces: size, time, mode and owner.
-    named.get(12..).unwrap_or_default().splitn(5, ' ').nth(4).unwrap_or_default()
+    named.get(width(change) + 1..).unwrap_or_default().splitn(5, ' ').nth(4).unwrap_or_default()
 }
 
 pub(crate) fn deletes(change: &str) -> bool {
@@ -169,7 +178,8 @@ pub fn command(args: &[OsString], cli: &Cli, more: &[OsString]) -> Vec<OsString>
     let extra = if cli.mirror { cli::MIRROR_PRESET.len() - 1 } else { 0 };
     let end = cli.rest_at.map_or(args.len(), |at| at - extra);
     let is_path = |at: usize| cli.path_at.contains(&(at + extra));
-    let mut all: Vec<OsString> = args[..end].iter().enumerate().filter(|(at, _)| !is_path(*at)).map(|(_, arg)| arg.clone()).collect();
+    let mut all: Vec<OsString> =
+        args[..end].iter().enumerate().filter(|(at, _)| !is_path(*at)).map(|(_, arg)| arg.clone()).collect();
     all.extend_from_slice(more);
     all.push("--".into());
     all.extend_from_slice(&cli.paths);
@@ -320,13 +330,25 @@ pub fn usable(args: &[OsString], option: &str) -> Result<Cli, Failure> {
     let device = |path: &OsString| path.as_bytes().starts_with(b"/dev/");
     let elsewhere = |path: &OsString| cli::object_url(path) || cli::daemon_address(path);
     let refused = [
-        (cli.server || cli.install.is_some() || cli.upgrade || cli.help || cli.version || options.list_only || cli.paths.len() < 2, "needs a copy: SRC... DEST"),
+        (
+            cli.server
+                || cli.install.is_some()
+                || cli.upgrade
+                || cli.help
+                || cli.version
+                || options.list_only
+                || cli.paths.len() < 2,
+            "needs a copy: SRC... DEST",
+        ),
         (crate::download::has_url(&cli.paths) || cli.paths.iter().any(elsewhere), "works between folders here and over ssh"),
         (options.write_devices || cli.paths.iter().any(device), "does not work with devices"),
         (cli.watch, "does not work with --watch"),
         (cli.verbose < 0, "does not work with -q"),
         (cli.progress_mode == crate::progress::Mode::Json, "does not work with --progress=json"),
-        (cli.filter_stdin.is_some() || cli.files_from.as_ref().is_some_and(|file| file == "-"), "cannot read a list from stdin again: save it in a file"),
+        (
+            cli.filter_stdin.is_some() || cli.files_from.as_ref().is_some_and(|file| file == "-"),
+            "cannot read a list from stdin again: save it in a file",
+        ),
     ];
     match refused.iter().find(|(refused, _)| *refused) {
         Some((_, why)) => Err(usage(format!("{option} {why}"))),
@@ -433,7 +455,8 @@ fn make(file: &Path, args: Vec<OsString>) -> Result<i32, Failure> {
     let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let copied = if cli.options.del { cli.paths.len() } else { cli.paths.len() - 1 };
     let inside = |path: &OsString| {
-        !cli::parse_remote(path).remote && matches!((dir.canonicalize(), Path::new(path).canonicalize()), (Ok(dir), Ok(path)) if dir.starts_with(&path))
+        !cli::parse_remote(path).remote
+            && matches!((dir.canonicalize(), Path::new(path).canonicalize()), (Ok(dir), Ok(path)) if dir.starts_with(&path))
     };
     if cli.paths[..copied].iter().any(inside) {
         return Err(usage(format!("{} would be part of the copy; put the plan in another folder", file.display())));
@@ -448,7 +471,11 @@ fn make(file: &Path, args: Vec<OsString>) -> Result<i32, Failure> {
             break;
         }
     }
-    crate::progress::eprint(&format!("xs: {}. Nothing is changed yet; do it with: xs --apply={}", summary(&outcome), file.display()));
+    crate::progress::eprint(&format!(
+        "xs: {}. Nothing is changed yet; do it with: xs --apply={}",
+        summary(&outcome),
+        file.display()
+    ));
     Ok(0)
 }
 
@@ -543,8 +570,14 @@ mod tests {
     fn the_command_keeps_its_options_and_paths() {
         let more = words(&["-n"]);
         let args = words(&["-a", "s/", "--exclude", "x", "d", "-v"]);
-        assert_eq!(command(&args, &usable(&args, "--plan").unwrap(), &more), words(&["-a", "--exclude", "x", "-v", "-n", "--", "s/", "d"]));
+        assert_eq!(
+            command(&args, &usable(&args, "--plan").unwrap(), &more),
+            words(&["-a", "--exclude", "x", "-v", "-n", "--", "s/", "d"])
+        );
         let args = words(&["mirror", "--max-delete=90%", "s/", "--", "d"]);
-        assert_eq!(command(&args, &usable(&args, "--plan").unwrap(), &more), words(&["mirror", "--max-delete=90%", "-n", "--", "s/", "d"]));
+        assert_eq!(
+            command(&args, &usable(&args, "--plan").unwrap(), &more),
+            words(&["mirror", "--max-delete=90%", "-n", "--", "s/", "d"])
+        );
     }
 }

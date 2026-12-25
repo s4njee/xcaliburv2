@@ -37,3 +37,11 @@ cannot edit an archive in place.
   maintained Rust crate reads RAR5 or covers FMT-2's formats.
 - **libarchive for writing too.** Keeps one backend, but blocks encryption
   and in-place editing.
+
+## 2026-12-24: 7z is written without libarchive
+
+libarchive compressed 7z on one thread and can't encrypt it. `xc-core/src/seven_zip.rs` writes both
+kinds now: liblzma compresses blocks on several threads, as for `.tar.xz`, and the vendored
+`sevenz-rust2` does AES and the container. 256 MiB took about 25 s instead of 96 s on 10 busy processors,
+and came out 4% larger, because blocks don't refer to each other. Names keep their exact bytes, and
+have to be UTF-8. libarchive still reads 7z without a password.

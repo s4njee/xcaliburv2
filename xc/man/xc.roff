@@ -362,8 +362,10 @@ Supported ranges are 0\(en9 for gzip, xz, ZIP, and 7z (default 6),
 and 0\(en5 for RAR (default 3).
 Plain tar has no level.
 ZIP level zero stores entries without compression.
-For experimental bzip3 the level is the block size in MiB (1\(en32,
-default 16). Reading bzip3 streams with blocks larger than 32 MiB is unsupported.
+For experimental bzip3 the level is the block size in MiB (1\(en511,
+default 16). A thread needs about seven blocks of memory, also to read them, so the
+largest ones need a higher
+.BR \-\-memory\-limit .
 .TP
 .BR \-o ", " \-\-output =\fIOUTPUT\fP
 Write raw compression or decompression of a single input to
@@ -584,8 +586,9 @@ build and its installed helpers.
 Show valid compression levels, defaults, and measured size and time trade-offs.
 .TP
 .B xc help presets
-Show measured tar settings and example commands for fast, balanced, and
-smallest outputs. These names are recommendations, not flags.
+Show the levels that
+.BR \-\-fast ", " \-\-balanced " and " \-\-smallest
+choose for each format, with measured size and time.
 .SH FORMAT LIMITS
 .B xc
 uses libarchive for ZIP and 7z and for reading RAR.
@@ -722,13 +725,50 @@ The signer is unknown.
 .B 9
 The signer is outside its configured archive-name scope.
 .TP
+.B 10
+The signature given with \-\-sig is missing or not good.
+.TP
 .B 130
 Interrupted.
 .PP
 .B xc grep
-also returns 1, without a message, when nothing matched.
+and
+.B xc find
+also return 1, without a message, when nothing matched, and
+.B xc diff
+when the two are not the same.
 A second interrupt exits immediately.
 Bytes already delivered on stdout cannot be recalled after an error.
+.SH WITHOUT A COMMAND
+.TP
+.BI xc " FILE"
+Show the facts about an archive and the beginning of its listing, like
+.BR "xc info \-\-first\-entries" .
+.TP
+.BI "xc \-x" " FILE"
+Extract it, like
+.BR "xc extract" ,
+whose options can follow.
+.TP
+.BI "xc \-c" " PATH"
+Make
+.IR PATH .tar.zst
+from a folder, beside it, or
+.IR PATH .zst
+from a file. Options of
+.B xc create
+or
+.B xc compress
+can follow.
+.PP
+The flag can also come after the path. A file that is not an archive is refused, and nothing is written
+unless
+.B \-x
+or
+.B \-c
+says so. The name of a command always means the command; write
+.I ./list
+for a file of that name.
 .SH EXAMPLES
 .EX
 xc create backup.tar.zst project/

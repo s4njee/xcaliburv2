@@ -1,5 +1,5 @@
 //! Explicit subtitle mapping. Original paths never enter a filtergraph.
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,17 +85,18 @@ pub enum SubtitleSource {
 }
 
 mod path_bytes {
+    use crate::platform::{path_from_bytes, path_to_bytes};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::ffi::OsString;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
 
     pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-        path.as_os_str().as_bytes().serialize(serializer)
+        path_to_bytes(path)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
-        Vec::<u8>::deserialize(deserializer).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+        path_from_bytes(Vec::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -381,13 +382,8 @@ enum SubtitleFile {
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .with_context(|| format!("Could not open subtitle {}", path.display()))?;
-    let file = File::from(fd);
+    let file = crate::platform::open_now(path)
+        .with_context(|| format!("Could not open subtitle {}", path.display()))?;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= max,
@@ -533,9 +529,10 @@ fn format_ass(centiseconds: u64) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::os::unix::ffi::OsStringExt;
 
     #[test]

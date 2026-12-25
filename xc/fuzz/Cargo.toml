@@ -13,6 +13,7 @@ libarchive = ["xc-core/libarchive"]
 
 [dependencies]
 libfuzzer-sys = "0.4"
+xc-cli = { path = "../crates/xc-cli", default-features = false }
 xc-core = { path = "../crates/xc-core", default-features = false }
 
 [[bin]]
@@ -39,6 +40,27 @@ bench = false
 [[bin]]
 name = "cache"
 path = "fuzz_targets/cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signature"
+path = "fuzz_targets/signature.rs"
 test = false
 doc = false
 bench = false

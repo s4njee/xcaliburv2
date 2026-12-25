@@ -15,10 +15,14 @@ _xxbackup() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -36,327 +40,16 @@ _xxbackup() {
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:xxbackup-command-$line[1]:"
         case $line[1] in
-            (init)
+            (mount)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(key)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(backup)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(snapshots)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(ls)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(find)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(diff)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(restore)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(dump)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(mount)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(stats)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(forget)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(prune)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(check)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(repair)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(copy)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(replicate)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(rewrite)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(unlock)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(serve)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(import-tar)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(export)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -368,25 +61,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (drill)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(daemon)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -398,10 +80,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (plan)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -411,28 +97,1121 @@ _arguments "${_arguments_options[@]}" : \
 '*::OPERAND -- Reserved command arguments:_default' \
 && ret=0
 ;;
-(role)
+(init)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--encryption=[How the repository is encrypted]:HOW:((age\:"Encrypt with age and open with a password"
+off\:"Anyone who can read the repository can read the backups"))' \
+'--compression=[How parts are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
+zstd\:"Always compress"
+off\:""))' \
+'--recovery-kit=[Write a page to print, with the key and what to do with it, to the new FILE (HTML)]:FILE:_files' \
+'--object-lock=[Make S3 refuse to delete what a restore needs. The bucket must have Object Lock]:MODE:((governance\:"People with a special permission can still delete"
+compliance\:"Nobody can delete, not even the owner of the account"))' \
+'--retain=[For how many days after an upload, or after the last \`prune\` for what is still in use (30d)]:DAYS:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(backup)
+_arguments "${_arguments_options[@]}" : \
+'*--files-from=[Also back up the paths in FILE, one per line (- for standard input)]:FILE:_files' \
+'*--files-from-raw=[The same with a NUL byte after each path]:FILE:_files' \
+'--stdin-filename=[The name of that file in the snapshot]:NAME:_files' \
+'--sign=[Sign the snapshot with the key in FILE, which \`key signing\` makes \[environment\: XXB_SIGNING_KEY\]]:FILE:_files' \
+'*-e+[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
+'*--exclude=[Leave out what matches PATTERN (gitignore syntax, or re\:REGEX)]:PATTERN:_default' \
+'*--iexclude=[The same without regard to case]:PATTERN:_default' \
+'*--exclude-file=[Read patterns from FILE, one per line]:FILE:_files' \
+'*--exclude-if-present=[Leave out what is in directories with a file NAME that starts with HEADER]:NAME[:HEADER]:_default' \
+'--exclude-larger-than=[Leave out files larger than SIZE (500M, 2G)]:SIZE:_default' \
+'*--exclude-preset=[Leave out well-known names\: caches, trash or node_modules]:NAME:_default' \
+'(--stdin --stdin-from-command)--fs-snapshot=[Read the files from a snapshot of their file system, so that all are from one moment\: btrfs, zfs, lvm, or auto for what there is (Linux)]:KIND:_default' \
+'--run-before=[Run a shell command first. If it fails there is no backup]:COMMAND:_cmdstring' \
+'--run-after=[Run a shell command at the end, also after a failure. XXB_STATUS has the result]:COMMAND:_cmdstring' \
+'--run-on-error=[Run a shell command if the backup fails. XXB_ERROR has the reason]:COMMAND:_cmdstring' \
+'--hook-timeout=[How long each of these commands may take]:TIME:_default' \
+'--host=[The host in the snapshot, if not this computer'\''s name]:NAME:_default' \
+'*--tag=[Add tags]:TAG:_default' \
+'--description=[Add a description]:TEXT:_default' \
+'--parent=[The snapshot that this one follows, if not the newest of its group]:SNAPSHOT:_default' \
+'--group-by=[What snapshots share to follow each other\: host, paths, tags]:FIELDS:_default' \
+'--time=[The time in the snapshot, if not now]:TIME:_default' \
+'--files-cache=[How to see that a file did not change\: ctime,size,inode, mtime,size,inode, size, or off to read all]:MODE:_default' \
+'--threads=[Threads that read files \[default\: one per processor\]]:N:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'(--files-from --files-from-raw --stdin-from-command)--stdin[Back up standard input as one file]' \
+'(--files-from --files-from-raw)--stdin-from-command[Run the command after -- and back up its output. If it fails there is no snapshot]' \
+'--exclude-caches[Leave out what is in directories with a valid CACHEDIR.TAG]' \
+'-x[Do not enter other file systems]' \
+'--one-file-system[Do not enter other file systems]' \
+'--numeric-ids[Store the numbers of owners and not their names]' \
+'--read-special[Store the content of named pipes and block devices]' \
+'--standalone[Store every file whole and new, so that tar alone unpacks each part. Takes the full space]' \
+'-n[Show what a backup would do and store nothing]' \
+'--dry-run[Show what a backup would do and store nothing]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
 '*--verbose[Show job phases (-vv also shows individual entries)]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
+'*::paths -- Files and directories to back up, or a command with --stdin-from-command:_files' \
+&& ret=0
+;;
+(snapshots)
+_arguments "${_arguments_options[@]}" : \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--latest=[Only the N newest of each group]:N:_default' \
+'--group-by=[Show groups that share host, paths or tags]:FIELDS:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-c[Show one short line per snapshot]' \
+'--compact[Show one short line per snapshot]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::snapshots -- Only these snapshots\: IDs, how they start, or latest:_default' \
+&& ret=0
+;;
+(ls)
+_arguments "${_arguments_options[@]}" : \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-R[Also list what is in the directories below]' \
+'--recursive[Also list what is in the directories below]' \
+'-l[Show mode, owner, size and time]' \
+'--long[Show mode, owner, size and time]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':snapshot -- A snapshot ID, how it starts, or latest:_default' \
+'::place -- What to list:_files' \
+&& ret=0
+;;
+(find)
+_arguments "${_arguments_options[@]}" : \
+'--hash=[Find files with this BLAKE3 digest]:B3:_default' \
+'--type=[Find only this type]:TYPE:(file dir symlink)' \
+'--min-size=[Find files of SIZE (500M, 2G) or more]:SIZE:_default' \
+'--max-size=[Find files of SIZE or less]:SIZE:_default' \
+'--newer=[Find what was changed at TIME or later]:TIME:_default' \
+'--older=[Find what was changed at TIME or earlier]:TIME:_default' \
+'*--snapshot=[Search only this snapshot]:SNAPSHOT:_default' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-i[Match patterns without regard to case]' \
+'--ignore-case[Match patterns without regard to case]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::patterns -- Names or paths to find (gitignore syntax, or re\:REGEX):_default' \
+&& ret=0
+;;
+(diff)
+_arguments "${_arguments_options[@]}" : \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--metadata[Also list what has only another time, owner, mode or attribute]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':old -- The older snapshot\: an ID, how it starts, or latest:_default' \
+':new -- The newer snapshot:_default' \
+'::place -- Compare only what is here:_files' \
+&& ret=0
+;;
+(dump)
+_arguments "${_arguments_options[@]}" : \
+'--archive=[Write an archive, as for a directory \[default for directories\: tar\]]:FORMAT:((tar\:""
+tar.zst\:""
+zip\:"Needs room for the files in the directory for temporary files"
+7z\:"The same"))' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':snapshot -- A snapshot ID, how it starts, or latest:_default' \
+':place -- The file or directory in the snapshot:_files' \
+&& ret=0
+;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+'-t+[Restore below DIR, which is made if needed]:DIR:_files -/' \
+'--target=[Restore below DIR, which is made if needed]:DIR:_files -/' \
+'*-i+[Restore only what matches PATTERN]:PATTERN:_default' \
+'*--include=[Restore only what matches PATTERN]:PATTERN:_default' \
+'*-e+[Leave out what matches PATTERN]:PATTERN:_default' \
+'*--exclude=[Leave out what matches PATTERN]:PATTERN:_default' \
+'--overwrite=[What to do with files that are there]:WHEN:((never\:"Files that are there stay"
+if-changed\:"Replace files whose size or time differs, also to complete a restore"
+if-newer\:"Replace files that are older than in the snapshot"
+always\:""))' \
+'--threads=[Threads that write files \[default\: one per processor\]]:N:_default' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--delete[Remove what the snapshot does not have from the restored directories]' \
+'--verify[Read each restored file again and compare its digest]' \
+'--numeric-ids[As root, use the numbers of owners and not their names]' \
+'-n[Show what a restore would do and write nothing]' \
+'--dry-run[Show what a restore would do and write nothing]' \
+'--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':snapshot -- A snapshot ID or latest, with the path in it to restore:_default' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'--encryption=[How a new repository is encrypted]:HOW:((age\:"Encrypt with age and open with a password"
+off\:"Anyone who can read the repository can read the backups"))' \
+'--compression=[How the parts of a new repository are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
+zstd\:"Always compress"
+off\:""))' \
+'--dest-password-file=[Read the password of DEST from FILE]:FILE:_files' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--standalone[Store every file whole, so that tar alone unpacks each part. This is always so]' \
+'--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':snapshot -- A snapshot ID, how it starts, or latest:_default' \
+':destination -- The repository that gets the snapshot. It is created if it is not there:_files -/' \
+&& ret=0
+;;
+(rewrite)
+_arguments "${_arguments_options[@]}" : \
+'*-e+[Take out what matches the pattern, as with backup]:PATTERN:_default' \
+'*--exclude=[Take out what matches the pattern, as with backup]:PATTERN:_default' \
+'*--iexclude=[The same without regard to case]:PATTERN:_default' \
+'*--exclude-file=[Take out what the patterns in FILE match]:FILE:_files' \
+'--exclude-larger-than=[Take out files larger than SIZE]:SIZE:_default' \
+'--sign=[Rewrite the snapshots that the key in FILE has signed, and not the others]:FILE:_files' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show how much would go from each snapshot]' \
+'--dry-run[Show how much would go from each snapshot]' \
+'--forget[Forget the snapshots that were replaced. Without this they stay]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::snapshots -- Snapshot IDs, how they start, or latest. Without any, all that the other options select:_default' \
+&& ret=0
+;;
+(copy)
+_arguments "${_arguments_options[@]}" : \
+'--encryption=[How a new repository is encrypted]:HOW:((age\:"Encrypt with age and open with a password"
+off\:"Anyone who can read the repository can read the backups"))' \
+'--compression=[How the parts of a new repository are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
+zstd\:"Always compress"
+off\:""))' \
+'--dest-password-file=[Read the password of DEST from FILE]:FILE:_files' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':destination -- The repository that gets the snapshots. It is created if it is not there:_files -/' \
+'*::snapshots -- Snapshot IDs, how they start, or latest. Without any, all that the other options select:_default' \
+&& ret=0
+;;
+(replicate)
+_arguments "${_arguments_options[@]}" : \
+'(-n --dry-run)--every=[Go on until interrupted, and look for new snapshots after each TIME (30s, 10m, 1h)]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show what would be copied]' \
+'--dry-run[Show what would be copied]' \
+'--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':destination -- The place of the copy. It is created if it is not there:_files -/' \
+&& ret=0
+;;
+(import-tar)
+_arguments "${_arguments_options[@]}" : \
+'--sign=[Sign the snapshot with the key in FILE, which \`key signing\` makes \[environment\: XXB_SIGNING_KEY\]]:FILE:_files' \
+'--host=[The host in the snapshot, if not this computer'\''s name]:NAME:_default' \
+'*--tag=[Add tags]:TAG:_default' \
+'--description=[Add a description]:TEXT:_default' \
+'--time=[The time in the snapshot, if not now]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- A tar that is not compressed, or - for standard input:_files' \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+'(--read-data)--read-data-subset=[Read only some parts\: share N of M (1/7), or a random percentage (5%)]:N/M|P%:_default' \
+'(--storage)--signatures=[Also require that a public key in FILE has signed each snapshot]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--read-data[Also read and verify the content of all parts]' \
+'--storage[Only compare the stored parts with their public checksums. Needs no password]' \
+'--no-lock[Do not lock the repository, for one that cannot be written to]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(forget)
+_arguments "${_arguments_options[@]}" : \
+'-l+[Keep the N newest snapshots (or unlimited)]:N:_default' \
+'--keep-last=[Keep the N newest snapshots (or unlimited)]:N:_default' \
+'-H+[Keep the newest snapshot of each of the last N hours that have one]:N:_default' \
+'--keep-hourly=[Keep the newest snapshot of each of the last N hours that have one]:N:_default' \
+'-d+[The same for days]:N:_default' \
+'--keep-daily=[The same for days]:N:_default' \
+'-w+[The same for weeks, which start on Monday]:N:_default' \
+'--keep-weekly=[The same for weeks, which start on Monday]:N:_default' \
+'-m+[The same for months]:N:_default' \
+'--keep-monthly=[The same for months]:N:_default' \
+'-y+[The same for years]:N:_default' \
+'--keep-yearly=[The same for years]:N:_default' \
+'--keep-within=[Keep all snapshots of the last TIME (2y5m7d3h) before the newest]:TIME:_default' \
+'--keep-within-hourly=[Keep the newest snapshot of each hour in that TIME]:TIME:_default' \
+'--keep-within-daily=[The same for days]:TIME:_default' \
+'--keep-within-weekly=[The same for weeks]:TIME:_default' \
+'--keep-within-monthly=[The same for months]:TIME:_default' \
+'--keep-within-yearly=[The same for years]:TIME:_default' \
+'*--keep-tag=[Keep snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'--group-by=[Apply the rules to each group that shares host, paths or tags ("" for one group)]:FIELDS:_default' \
+'--max-unused=[Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs]:P%:_default' \
+'--grace=[Delete data this long after a prune found it to be of no use. 0s deletes at once]:TIME:_default' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'()--unsafe-allow-remove-all[Forget all snapshots that --host, --tag, --path or the times select]' \
+'-n[Show what would be forgotten and why the others stay]' \
+'--dry-run[Show what would be forgotten and why the others stay]' \
+'(-n --dry-run)--prune[Run prune afterwards]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::snapshots -- Forget these snapshots\: IDs, or how they start:_default' \
+&& ret=0
+;;
+(prune)
+_arguments "${_arguments_options[@]}" : \
+'--max-unused=[Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs]:P%:_default' \
+'--grace=[Delete data this long after a prune found it to be of no use. 0s deletes at once]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show what would be done]' \
+'--dry-run[Show what would be done]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(repair)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xxbackup__subcmd__repair_commands" \
+"*::: :->repair" \
+&& ret=0
+
+    case $state in
+    (repair)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xxbackup-repair-command-$line[1]:"
+        case $line[1] in
+            (index)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show what would be done]' \
+'--dry-run[Show what would be done]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(snapshots)
+_arguments "${_arguments_options[@]}" : \
+'--sign=[Repair the snapshots that the key in FILE has signed, and not the others]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show what would be done, and which files are lost]' \
+'--dry-run[Show what would be done, and which files are lost]' \
+'--read-data[Read all parts in full, to also find data that has changed]' \
+'--forget[Forget the damaged snapshots. Without this they stay]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(key)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xxbackup__subcmd__key_commands" \
+"*::: :->key" \
+&& ret=0
+
+    case $state in
+    (key)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xxbackup-key-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'*--recipient=[Let the owner of this public key in, instead of adding a password]:AGE1...:_default' \
+'(--recipient)--new-password-file=[Read the new password from the one line of FILE]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- The ID, or how it starts:_default' \
+&& ret=0
+;;
+(passwd)
+_arguments "${_arguments_options[@]}" : \
+'--new-password-file=[Read the new password from the one line of FILE]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- The new file:_files' \
+&& ret=0
+;;
+(signing)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- The secret key. If it exists, only its public key is shown:_files' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(serve)
+_arguments "${_arguments_options[@]}" : \
+'*--restrict-to-path=[Serve only repositories in DIR. Can be given several times]:DIR:_files -/' \
+'--quota=[Refuse new data when the repository has SIZE (500G, 2T)]:SIZE:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--append-only[Delete nothing, and let no snapshot be forgotten]' \
+'(--append-only --quota)--read-only[Change nothing. Clients need --no-lock]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(role)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xxbackup__subcmd__role_commands" \
+"*::: :->role" \
+&& ret=0
+
+    case $state in
+    (role)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xxbackup-role-command-$line[1]:"
+        case $line[1] in
+            (print)
+_arguments "${_arguments_options[@]}" : \
+'--ssh-key=[The public key of the client, for ssh\://]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--object-lock[Allow what a repository with --object-lock needs]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':role:((backup\:"Add snapshots and read them, but delete, replace and forget nothing"
+maintenance\:"Also forget and prune. For a computer that you trust"
+auditor\:"List, check and restore, with --no-lock"))' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(stats)
+_arguments "${_arguments_options[@]}" : \
+'--by=[Also show a line for each of these]:WHAT:((host\:""
+snapshot\:"Also shows how the repository grew"))' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'*::snapshots -- Only these snapshots\: IDs, how they start, or latest:_default' \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--system[Speak to the daemon of the whole computer, not to that of this user]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_xxbackup__subcmd__daemon_commands" \
+"*::: :->daemon" \
+&& ret=0
+
+    case $state in
+    (daemon)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:xxbackup-daemon-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(repositories)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':name:_default' \
+&& ret=0
+;;
+(backup)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--follow[Show what the backup does until it ends]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':repository -- The name of a repository that the daemon knows:_default' \
+'*::paths:_files' \
+&& ret=0
+;;
+(plans)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--follow[Show what the backups do until they end]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':plan:_default' \
+&& ret=0
+;;
+(notify)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':channel:_default' \
+&& ret=0
+;;
+(jobs)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+'--limit=[No more than this]:N:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::plan -- Only those of this plan:_default' \
+&& ret=0
+;;
+(watch)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::job:_default' \
+&& ret=0
+;;
+(cancel)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':job:_default' \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(unlock)
+_arguments "${_arguments_options[@]}" : \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--remove-all[Remove every lock. Safe only when nothing else uses the repository]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (fake-job)
 _arguments "${_arguments_options[@]}" : \
 '--outcome=[Simulated job outcome]:STATUS:(success partial failed cancelled)' \
-'--repo=[Local repository path or configured name]:REPO:_files' \
-'--password-file=[Read the password from FILE (reserved, currently unused)]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout (reserved, currently unused)]:COMMAND:_default' \
-'--json[Stream one JSON object per job event to stdout]' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
 '--quiet[Suppress human-readable progress and summaries]' \
 '*-v[Show job phases (-vv also shows individual entries)]' \
@@ -450,32 +1229,32 @@ esac
 (( $+functions[_xxbackup_commands] )) ||
 _xxbackup_commands() {
     local commands; commands=(
-'init:Create a repository (not yet implemented)' \
-'key:List, add, remove, export or rotate keys and change passwords (not yet implemented)' \
-'backup:Back up files, standard input or command output (not yet implemented)' \
-'snapshots:List and filter snapshots (not yet implemented)' \
-'ls:List paths in a snapshot (not yet implemented)' \
-'find:Search snapshots by name or hash (not yet implemented)' \
-'diff:Compare two snapshots (not yet implemented)' \
-'restore:Restore a snapshot or selected paths (not yet implemented)' \
-'dump:Stream a file or directory from a snapshot (not yet implemented)' \
 'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
-'stats:Show repository size and deduplication statistics (not yet implemented)' \
-'forget:Select snapshots for removal under a retention policy (not yet implemented)' \
-'prune:Remove unreferenced data and repack parts (not yet implemented)' \
-'check:Verify repository structure and stored data (not yet implemented)' \
-'repair:Rebuild an index or repair damaged snapshots (not yet implemented)' \
-'copy:Copy snapshots between repositories (not yet implemented)' \
-'replicate:Continuously replicate a repository (not yet implemented)' \
-'rewrite:Create a revised snapshot with selected paths removed (not yet implemented)' \
-'unlock:Remove stale repository locks (not yet implemented)' \
-'serve:Serve a repository to remote clients (not yet implemented)' \
-'import-tar:Import a tar stream as a snapshot (not yet implemented)' \
-'export:Export a standalone snapshot to disk or tape (not yet implemented)' \
 'drill:Run a verification restore (not yet implemented)' \
-'daemon:Control the backup daemon (not yet implemented)' \
 'plan:Validate, import, export or compare backup plans (not yet implemented)' \
-'role:Print a repository access policy (not yet implemented)' \
+'init:Create a repository' \
+'backup:Back up files and directories' \
+'snapshots:List and filter snapshots' \
+'ls:List files in a snapshot' \
+'find:Search snapshots for files by name, digest, size or time' \
+'diff:Compare two snapshots' \
+'dump:Write a file or directory from a snapshot to standard output' \
+'restore:Restore a snapshot or selected paths' \
+'export:How to open the repository that gets a copy' \
+'rewrite:Take files out of snapshots, such as a password that was saved by accident' \
+'copy:How to open the repository that gets a copy' \
+'replicate:Keep a second copy of the whole repository up to date' \
+'import-tar:Make a snapshot of what is in a tar' \
+'check:Verify repository structure and stored data' \
+'forget:A snapshot stays if any of these wants it' \
+'prune:Free the space of data that no snapshot needs' \
+'repair:Bring a damaged repository back to use' \
+'key:Manage keys' \
+'serve:Started by ssh for a client, so there is nobody to read or type here' \
+'role:Print access policies that let a computer do only its part' \
+'stats:Show what snapshots take, save and add' \
+'daemon:Run backups in the background with xxbackupd' \
+'unlock:Remove stale repository locks' \
 'fake-job:Simulate a backup to test progress and exit codes without accessing files' \
     )
     _describe -t commands 'xxbackup commands' commands "$@"
@@ -497,8 +1276,81 @@ _xxbackup__subcmd__copy_commands() {
 }
 (( $+functions[_xxbackup__subcmd__daemon_commands] )) ||
 _xxbackup__subcmd__daemon_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'status:Show whether the daemon runs and what it does' \
+'repositories:List the repositories that the daemon knows' \
+'add:Save the repository of --repo and its password options under NAME' \
+'remove:Forget a repository. Nothing in it changes' \
+'backup:Start a backup that goes on without this command' \
+'plans:List the plans, when they run next and when their backups last succeeded' \
+'run:Run a plan now, whatever its schedule and conditions' \
+'notify:Send a test message to a channel of notify.toml' \
+'jobs:List the jobs that wait or run and the last that ended' \
+'history:List jobs that ended, the newest first' \
+'watch:Show what jobs do. With JOB until that one ends' \
+'cancel:Stop a job. A backup goes on from there the next time' \
+    )
     _describe -t commands 'xxbackup daemon commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__add_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon add commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__backup_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__backup_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon backup commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__cancel_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__cancel_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon cancel commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__history_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__history_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon history commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__jobs_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__jobs_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon jobs commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__notify_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__notify_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon notify commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__plans_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__plans_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon plans commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__remove_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon remove commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__repositories_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__repositories_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon repositories commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__run_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon run commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__status_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon status commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__daemon__subcmd__watch_commands] )) ||
+_xxbackup__subcmd__daemon__subcmd__watch_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup daemon watch commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__diff_commands] )) ||
 _xxbackup__subcmd__diff_commands() {
@@ -547,8 +1399,45 @@ _xxbackup__subcmd__init_commands() {
 }
 (( $+functions[_xxbackup__subcmd__key_commands] )) ||
 _xxbackup__subcmd__key_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'list:List the keys that open the repository' \
+'add:Add a password, or people who can open the repository with their own age key' \
+'remove:Remove a key. Who used it before may have kept what it opens' \
+'passwd:Replace the password' \
+'export:Write a recovery kit\: a page to print, with the key and what to do with it (HTML)' \
+'signing:Create the key with which this computer signs snapshots, and show its public key' \
+    )
     _describe -t commands 'xxbackup key commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__add_commands] )) ||
+_xxbackup__subcmd__key__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key add commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__export_commands] )) ||
+_xxbackup__subcmd__key__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key export commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__list_commands] )) ||
+_xxbackup__subcmd__key__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key list commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__passwd_commands] )) ||
+_xxbackup__subcmd__key__subcmd__passwd_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key passwd commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__remove_commands] )) ||
+_xxbackup__subcmd__key__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key remove commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__signing_commands] )) ||
+_xxbackup__subcmd__key__subcmd__signing_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key signing commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__ls_commands] )) ||
 _xxbackup__subcmd__ls_commands() {
@@ -572,8 +1461,21 @@ _xxbackup__subcmd__prune_commands() {
 }
 (( $+functions[_xxbackup__subcmd__repair_commands] )) ||
 _xxbackup__subcmd__repair_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'index:Make lost indexes of parts again' \
+'snapshots:Replace damaged snapshots by some that have all that can be saved, and list the files that cannot' \
+    )
     _describe -t commands 'xxbackup repair commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__repair__subcmd__index_commands] )) ||
+_xxbackup__subcmd__repair__subcmd__index_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup repair index commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__repair__subcmd__snapshots_commands] )) ||
+_xxbackup__subcmd__repair__subcmd__snapshots_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup repair snapshots commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__replicate_commands] )) ||
 _xxbackup__subcmd__replicate_commands() {
@@ -592,8 +1494,15 @@ _xxbackup__subcmd__rewrite_commands() {
 }
 (( $+functions[_xxbackup__subcmd__role_commands] )) ||
 _xxbackup__subcmd__role_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'print:Print what gives a computer one role in the repository\: an IAM policy for s3\://, or a line for authorized_keys on the server for ssh\://' \
+    )
     _describe -t commands 'xxbackup role commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__role__subcmd__print_commands] )) ||
+_xxbackup__subcmd__role__subcmd__print_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup role print commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__serve_commands] )) ||
 _xxbackup__subcmd__serve_commands() {

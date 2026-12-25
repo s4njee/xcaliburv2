@@ -106,6 +106,25 @@ pub(super) struct Folders {
     follow: u64,
 }
 
+/// The tree's roots on Windows, after Home (WIN-Q07).
+#[cfg(windows)]
+fn drives(cx: &gpui::App) -> Vec<xx_core::folder_tree::Root> {
+    let volumes = cx.try_global::<crate::volumes::Volumes>();
+    (volumes.iter())
+        .flat_map(|volumes| &volumes.list)
+        .filter_map(|volume| {
+            Some(xx_core::folder_tree::Root {
+                path: volume.mount_point.clone()?,
+                label: volume.label.clone(),
+                icon: match volume.kind {
+                    xx_sys::mounts::VolumeKind::Network => "server",
+                    _ => "drive",
+                },
+            })
+        })
+        .collect()
+}
+
 impl Shell {
     /// The Folders tree in the sidebar's place.
     pub(super) fn render_folder_tree(
@@ -303,10 +322,12 @@ impl Shell {
             .when(!active && !p.panels, |d| d.hover(|s| s.bg(p.hover)))
             .when(row.hidden, |d| d.opacity(HIDDEN_OPACITY))
             .child(chevron)
-            .child(div().pl(px(2.)).child(icon(
+            .child(div().pl(px(2.)).child(crate::folder_looks::glyph(
+                (ic == "folder").then_some(row.path.as_path()),
                 ic,
                 16.,
                 if active { p.text } else { p.text_muted },
+                cx,
             )))
             .child(
                 div()
@@ -353,6 +374,10 @@ impl Shell {
             .folders
             .tree
             .get_or_insert_with(|| FolderTree::new(xx_desktop::xdg::home()));
+        #[cfg(windows)]
+        if tree.set_drives(drives(cx)) {
+            self.folders.revealed = None;
+        }
         if self.folders.revealed.as_ref() == Some(&self.location) {
             return;
         }

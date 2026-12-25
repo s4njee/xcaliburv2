@@ -127,6 +127,15 @@ impl Queue<'_> {
         events::totals(vec![
             ("files_published", published.into()),
             ("files_failed", failed.into()),
+            (
+                "ended",
+                if self.cancel.is_cancelled() {
+                    "aborted"
+                } else {
+                    "finished"
+                }
+                .into(),
+            ),
         ]);
         Ok(if self.cancel.is_cancelled() {
             exit::INTERRUPTED

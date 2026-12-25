@@ -211,11 +211,12 @@ fn an_identity_comes_from_a_descriptor() {
     fails(root, &["test", "a.tar.age"], "--identity");
     let file = fs::File::open(&moved).unwrap();
     let fd = file.as_raw_fd();
-    let mut test = command(root, &["test", "a.tar.age", "--identity-fd", "9"]);
-    // SAFETY: dup2 is async-signal-safe.
+    let mut test = command(root, &["test", "a.tar.age", "--identity-fd", "200"]);
+    // Far above what the other tests of this process have open. The copy outlives the exec.
+    // SAFETY: fcntl is async-signal-safe.
     unsafe {
         test.pre_exec(move || {
-            if libc::dup2(fd, 9) < 0 {
+            if libc::fcntl(fd, libc::F_DUPFD, 200) != 200 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -592,4 +593,35 @@ fn secrets_never_show() {
         }
     }
     assert!(outputs.len() > 90);
+}
+
+#[test]
+fn an_encrypted_archive_is_not_changed_into_a_plain_one() {
+    let dir = scratch();
+    let root = dir.path();
+    ok(root, &["key", "new", "me"]);
+    ok(root, &["create", "a.tar.zst.age", "src", "-r", "me"]);
+    ok(root, &["list", "a.tar.zst.age"]);
+    let before = fs::read(root.join("a.tar.zst.age")).unwrap();
+    ok(root, &["mv", "a.tar.zst.age", "src", "other"]);
+    let after = fs::read(root.join("a.tar.zst.age")).unwrap();
+    assert_ne!(after, before);
+    assert!(after.starts_with(b"age-encryption.org/v1"));
+    if cfg!(feature = "libarchive") {
+        ok(
+            root,
+            &[
+                "create",
+                "a.zip",
+                "src",
+                "--encrypt=aes",
+                "--password-file=strong",
+            ],
+        );
+        fails(
+            root,
+            &["rm", "a.zip", "src/note.txt"],
+            "would not be encrypted",
+        );
+    }
 }

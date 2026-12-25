@@ -4,6 +4,22 @@ A compact terminal resource monitor for macOS and Linux, written in Rust with ra
 
 **M1–M3 and most Tier 2 core features are implemented.** The app opens with live CPU, available GPU, process, memory/swap, physical disk and network data on both platforms. Process workflows include pause, All/My scopes, a collapsible tree, identity-pinned detail, settings, and confirmed Quit/Force Quit for owned processes. Use `--fixture` for deterministic sample data and action previews.
 
+## Install
+
+Each [release](https://github.com/s4njee/xcaliburv2/releases) has an `xtop` file for Linux (Intel/AMD and ARM) and for macOS (Apple silicon and Intel in one). Linux needs glibc 2.28 or newer (Debian 10, RHEL 8, Ubuntu 18.10); the macOS program is built for macOS 11 or newer. There is nothing else to install, and xtop runs as an ordinary user.
+
+```sh
+tar -xzf xtop-linux-x86_64.tar.gz
+install -Dm755 xtop-linux-x86_64/xtop ~/.local/bin/xtop    # on macOS: mkdir -p ~/.local/bin, then install -m755
+xtop --version
+```
+
+macOS blocks a program that a browser downloaded, because these files aren't notarized: clear that with `xattr -d com.apple.quarantine ~/.local/bin/xtop`. The archive also holds the man page `xtop.1` and completions for bash, fish and zsh.
+
+To upgrade, install the new file over the old one. Your settings are in `~/.config/xcalibur/xtop.yaml` (or the older `~/.config/xtop/config.yaml`) and stay as they are. For `--host`, upgrade the other machine too.
+
+If a reading is missing, `xtop --diagnose` says what xtop can read on this machine, why it can't read the rest, and what a sample costs. It names no processes, users or addresses, so its output can go in a bug report.
+
 ## Run
 
 With the workspace's Rust toolchain installed, run from this directory in an interactive terminal:
@@ -59,6 +75,7 @@ A machine paired with xsh that has no xtop still gets a panel, without processes
 
 | Key | Action |
 | --- | --- |
+| `Ctrl+Z` | Stop xtop and return to the shell; `fg` brings it back |
 | `q` / `Ctrl+C` | Quit; `Ctrl+C` also works in search and overlays |
 | `?` | Help |
 | Arrows / `j` / `k` | Select a process |
@@ -71,8 +88,10 @@ A machine paired with xsh that has no xtop still gets a panel, without processes
 | `5` | Toggle and focus GPU |
 | `g` / `G` | Next GPU / show all GPUs side by side when wide enough |
 | `c` / `m` / `d` | Sort by CPU, RSS, or process I/O; `[` / `]` cycles every sort |
+| `a` | Sort by the CPU use of the last ten seconds, so rows jump less, or by the present one |
 | `C` / `%` | Total vs per-core graphs / process CPU as one-core vs total capacity |
 | `b` / `n` / `D` | Previous/next network interface / next physical disk (including aggregate) |
+| `S` / `R` | Scale of the network graphs: own, shared, 100 Mbit/s, 1 or 10 Gbit/s / set the shown interface's totals to zero |
 | `+` / `-` | Increase/decrease sample interval, clamped to supported values |
 | `z` | Expand/close detail for the focused resource; use Tab to focus |
 | `f` / `i` | Literal/fuzzy/regex filter mode / inline process CPU histories |
@@ -88,6 +107,33 @@ A machine paired with xsh that has no xtop still gets a panel, without processes
 | `x` / `N` | Choose a signal / nice value; Enter reviews, `y` confirms, Escape or `n` cancels |
 
 Mouse clicking selects a process row and the wheel moves selection. Sort tabs and visible column headers are clickable; headers at 150+ columns also include box and interval buttons. Use `--no-mouse` to retain your terminal's normal mouse behavior. In search, shortcut letters are treated as text; Ctrl+U clears the query. Numeric queries match an exact PID; other queries match name, owner, executable or command. `f` cycles literal substring, fuzzy subsequence and case-insensitive regex matching. Invalid regexes are reported in the footer. Tree searches retain matching ancestors inside the current scope when tree context is enabled. Selection follows process identity when changing the sort metric or receiving live samples. Press `r` to toggle ascending/descending and jump to the first row; Home jumps to the top without changing the sort.
+
+### If you come from btop
+
+| To do this | btop | xtop |
+|---|---|---|
+| Filter processes | `f` or `/` | `/`; then `f` changes between plain text, fuzzy and regex |
+| Change the sorting | Left, Right | `c`, `m`, `d`, or `[` and `]` for the others |
+| Steadier CPU order | the `cpu lazy` sort | `a` |
+| Reverse the order | `r` | `r` |
+| Tree, fold a branch | `e`, Space | `v`, Space |
+| Look into a process | Enter | Enter |
+| Send a signal | `t`, `k`, `s` | `x`, then choose, Enter and `y` |
+| Change the interface | `b`, `n` | `b`, `n` |
+| Compare up and down, reset totals | `y`, `z` | `S`, `R` |
+| Hide a panel | `1` CPU, `2` memory, `3` network, `5` GPU | `1` CPU, `2` memory, `3` disk, `4` network, `5` GPU |
+| Change the interval | `+`, `-` | `+`, `-` |
+| Save a layout | presets, `p` | `s`, then `P` and a name; `L` changes between them |
+| Options | `o` | `s` |
+| Themes | the options menu | `t`, `T`; `--btop-theme FILE` reads a btop theme |
+
+**Something is missing?**
+
+- A reading says `unavailable`: `xtop --diagnose` says why.
+- The terminal is small: `1` to `5` hide panels, `--layout processes` keeps the table, and `z` on a panel (Tab goes there) opens it alone.
+- Graphs or frames look broken: `--ascii`. Colors do: `--color indexed`.
+- Text cannot be selected with the mouse: `--no-mouse`.
+- It does not start because of saved settings: `--no-preferences`.
 
 ## Process workflows
 
@@ -105,11 +151,40 @@ The macOS action service rechecks native start identity and real UID, then uses 
 
 CPU detail shows load average, uptime, frequency and temperature when available, and battery state on laptops. `C` selects per-core meters with mini histories. Process CPU uses one-core units by default; `%` switches the table to total capacity, while process detail shows both definitions.
 
-Disk panels use physical device counters, with separate read/write graphs; `D` cycles devices and the aggregate. Expand disk detail with `Tab`, then `z`, for mount usage/free space and use arrows to scroll mounts. Network `b`/`n` switches among independently sampled interfaces; expanded detail includes each direction's scale, session byte totals and an IP address. `G` shows all GPUs when each can fit 30 columns.
+Disk panels use physical device counters, with separate read/write graphs; `D` cycles devices and the aggregate. Its title names what the busiest drive holds. `Tab`, then `z`, opens the [drives](#which-drive-is-busy-and-who-uses-it). Network `b`/`n` switches among independently sampled interfaces; expanded detail includes each direction's scale, session byte totals and an IP address. `G` shows all GPUs when each can fit 30 columns.
+
+### Which drive is busy, and who uses it
+
+`z` on the disk panel lists every drive, the busiest first: how busy it is, what it reads and writes, how long a request waits, its last minute, its temperature and what is on it. Drives of one pool or array stand under it, and Space folds them. The file systems follow below; Down past the last drive scrolls them.
+
+A drive can be 100% busy at a few MB/s, because a hard drive spends its time moving its head. For an SSD, which does many things at once, the wait says more than the busy time.
+
+Enter on a drive shows who uses it, on Linux:
+
+- **measured**: a service or app, with what the kernel counted for it on this drive.
+- **likely**: a process that has files open on this drive, and reads or writes something somewhere. Its rate is for all drives together.
+
+Enter on a process lists its open files there and how fast it moves through each. Escape goes back.
+
+xtop says what it cannot see: files of other users' processes, ZFS writes, which the kernel charges to nobody, and services on a machine that doesn't count their I/O. The rates of the services and of the drive can differ while writes wait in memory. macOS says only how much each drive reads and writes. All of this works with `--host` too, if the xtop on that machine is as new as this one.
+
+xtop looks at open files only while this view is open, every two seconds.
 
 ## Settings and persistence
 
 Press `s` to configure theme, sample interval, layout, and optional PID/User/I/O/Threads/memory-percent/state/elapsed/command/GPU columns. Changes apply immediately; interval changes reach the existing sampler without restarting its histories. Name, CPU, and RSS remain present. Optional columns reduce at narrow widths, and I/O appears automatically when sorting by I/O. Thread counts come from `PROC_PIDTASKINFO` on macOS (readable processes only) and `/proc/PID/stat` on Linux; unavailable values are not invented.
+
+`w` in the settings also saves how you left xtop: the sort and its direction, the tree, and the network interface you chose. While that interface is gone, xtop shows the busiest one, and returns to it when it is back. `--layout NAME` starts with a layout, one of xtop's or one you saved, and `--filter TEXT` with a process filter; options win over what is saved.
+
+`drives` in the settings file chooses which drives and file systems are listed. A pattern with `/` in front is about file systems, any other about drives and pools, and `*` stands for anything:
+
+```yaml
+drives:
+  hide: ['/snap/*', '/System/Volumes/*', 'zram*']
+  show: []
+```
+
+The overview names the first file system, or the fullest once one is 85% full.
 
 Layout presets are `auto` (default breakpoints), `compact` (smaller overview on large terminals), and `processes` (dense table with CPU/GPU totals). CPU and GPU are visible by default; `1`–`5` toggles individual resource boxes. `--layout MODE` selects a startup preset. In settings, `P` prompts for a layout name and saves the current preset/box visibility; `L` cycles those named layouts.
 
@@ -185,13 +260,14 @@ The background sampler owns collection and timestamped histories, and publishes 
 | Metric | Source and meaning |
 | --- | --- |
 | System/core CPU | sysinfo 0.37.2; native user/system/idle splits use Linux `/proc/stat` or macOS `host_processor_info`. Linux iowait is separate; macOS leaves it unavailable. Needs separated samples |
-| CPU sensors and battery | Linux cpufreq/cpuinfo current frequency, CPU hwmon temperature, power_supply battery. macOS nominal `hw.cpufrequency` where exposed, read-only SMC/optional IOHID CPU temperature and IOPowerSources battery. Apple Silicon live frequency remains unimplemented |
+| CPU sensors and battery | Linux cpufreq/cpuinfo current frequency, CPU hwmon temperature, power_supply battery. macOS: on Intel the nominal `hw.cpufrequency`; on Apple silicon the mean clock of the performance cores while they work, from IOReport. The temperature is the hottest core's, from SMC or IOHID; the battery is IOPowerSources' |
 | Process list | macOS: libproc directly (`proc_listallpids`, `PROC_PIDTBSDINFO`, `PROC_PIDTASKINFO` for threads); path and arguments are read once per process identity. Protected macOS processes retain name/owner/parent via `PROC_PIDT_SHORTBSDINFO` and a kernel unique ID when full BSD metadata is denied. Linux: sysinfo without per-thread tasks, thread counts from `/proc/PID/stat` |
 | Process CPU | macOS `proc_pid_rusage`, user + system Mach ticks converted through `mach_timebase_info`, divided by actual monotonic elapsed time; 100% equals one core and values can exceed 100% |
 | Process RSS | macOS `proc_pid_rusage` resident bytes; this is RSS, not Activity Monitor physical footprint |
 | RAM and swap | sysinfo totals; Linux meminfo available/cache/buffers/free and PSI pressure. macOS host_statistics64 wired/compressed/cached/free, app-resident approximation (internal minus purgeable pages) and memorystatus pressure. Swap has its own used/total meter |
-| GPU | macOS: IOKit `IOAccelerator` → `PerformanceStatistics` → `Device Utilization %`, first accelerator exposing a valid 0–100 value, retained between samples. GPU memory uses `In use system memory` on Apple Silicon or `inUseVidMemoryBytes` on AMD; used bytes are shown without an assumed capacity. Linux: DRM sysfs per card — amdgpu `gpu_busy_percent`, VRAM, hwmon temperature/power/clock; i915/xe perf PMU when available, otherwise readable DRM clients as a lower bound. NVIDIA uses optional runtime NVML. Per-process DRM stats deduplicate client IDs, honor engine capacities and support ns or cycle counters. Every detected GPU is listed; `g` cycles. No subprocesses or elevation |
+| GPU | macOS: IOKit `IOAccelerator` → `PerformanceStatistics` → `Device Utilization %`, every accelerator exposing a valid 0–100 value, looked for again every 5 seconds. GPU memory uses `In use system memory` on Apple Silicon or `inUseVidMemoryBytes` on AMD; used bytes are shown without an assumed capacity. Linux: DRM sysfs per card — amdgpu `gpu_busy_percent`, VRAM, hwmon temperature/power/clock; i915/xe perf PMU when available, otherwise readable DRM clients as a lower bound. NVIDIA uses optional runtime NVML. Per-process DRM stats deduplicate client IDs, honor engine capacities and support ns or cycle counters. Every detected GPU is listed; `g` cycles. No subprocesses or elevation |
 | Physical disk I/O | Linux diskstats for whole physical devices, excluding partitions/stacked/loop devices; macOS IOBlockStorageDriver statistics. Aggregate rates sum measured devices. Every device/direction has its own rate baseline and graph scale |
+| Drives | Linux: `/proc/diskstats` for busy time, requests, wait and queue; `/sys/block`, udev and `mountinfo` for what is on a drive; hwmon for temperature. Users of a drive: `io.stat` of the control groups, `/proc/PID/fd` and `fdinfo` |
 | Process disk I/O | Native per-process read/write byte counters divided by elapsed time; kept in the process column/sort, separate from physical disk rates |
 | Mount capacity | sysinfo Disks, refreshed every 10 seconds; mount usage is not summed across shared filesystems |
 | Network | Selected interface counters divided by elapsed time; automatic selection picks the non-loopback interface with the largest cumulative traffic and retains it until it disappears; `--interface IF` fixes selection |
@@ -217,9 +293,49 @@ Unix PTY tests exercise startup, resize, quit, Ctrl+C, SIGTERM, error cleanup, a
 
 M3 tests cover pause/resume, UID scopes, exact PID search, tree ordering/collapse/cycles, pinned detail after PID reuse, confirmation, settings, YAML persistence and interval changes without restarting the sampler. Live PTY checks save and reload preferences and confirm Quit on a disposable child. Native action tests signal only their own children and verify rejection of changed identities, ownership, protected PIDs, and mismatched kernel PID versions. Workflow snapshots cover tree, detail, settings, pause, and confirmation.
 
-Build, live collection, and PTY checks ran on Apple Silicon, macOS 26.6.2, with Rust 1.97.1. The executable links with a macOS 11.0 deployment floor; runtime compatibility with older macOS releases has not been verified. Rust 1.88 is the declared dependency-compatible minimum, rather than a separately tested toolchain in this environment.
+### Where it has been run
 
-Terminal.app automation is unavailable in this environment. The actual ratatui cell buffers were visually reviewed, but emulator-specific font/Unicode rendering, tmux and suspend/resume remain later compatibility checks. Intel macOS collection and PTY behavior were verified over SSH on November 9, 2026.
+December 2026, with the pinned Rust 1.100.1, which is also the declared minimum:
+
+| System | What ran |
+| --- | --- |
+| Apple silicon, macOS 26.6 | All tests, clippy, the release program, the packed download with new and existing settings |
+| Linux on ARM (Debian 13 in a container) | All tests, clippy, the release program, the packed download with new and existing settings, tmux and ssh |
+| Linux on ARM and Intel/AMD (Debian 10 in a container, the latter emulated) | The packed download starts and samples |
+
+A container shows few processes and no GPU, temperature or battery, so those readings on Linux rest on the November checks below. The macOS program links with a deployment floor of 11.0; it has not been run on an older macOS.
+
+`scripts/smoke-terminals.sh` uses xtop in tmux, and in a shell over ssh if given one: start, `Ctrl+Z`, `fg`, help, resize and quit at 80 × 24 and 120 × 40, in full colour, in 256 colours with ASCII and no mouse, and without colour. It also closes the connection under a running xtop. A key pressed at the very moment of a resize can wait for the next key; that is crossterm's.
+
+### Which readings were checked
+
+Checked means that the reading followed a load that was put on, or agreed with another source.
+
+| Reading | Checked on | Not checked |
+| --- | --- | --- |
+| CPU, memory, drives, network, processes | Apple silicon, Intel Mac, Linux on AMD | |
+| CPU clock | M1 Max against counted cycles; Linux on AMD | other Apple chips; an Intel Mac only has a nominal clock |
+| CPU temperature | M1 Max: 95 to 105 °C with every core busy; Linux on AMD | other Apple chips, Intel Macs (none was readable) |
+| Battery | M1 Max on its charger, held at 80% | charging and running down, Linux |
+| GPU use | M1 Max and an AMD card on a Mac under a Metal load; AMD on Linux | NVIDIA and Intel on Linux: only made-up readings |
+| GPU memory | M1 Max and AMD: shown | how exact it is |
+| Several GPUs | made-up readings | a Mac or Linux machine with more than one |
+| Drives screen: busy, wait, users, files | one drive in a Linux container | a machine with ZFS, encrypted or many drives |
+
+### What it costs
+
+`scripts/bench.py` runs xtop and btop side by side at 120 × 40 with a sample every second, and measures how long a key takes to show with 5,000 made-up processes:
+
+| | xtop | btop |
+| --- | --- | --- |
+| Mac, 1,553 processes: CPU | 1.7% of one core | 2.7% |
+| Mac: memory | 28 MiB | 18 MiB |
+| Container, 5 processes: CPU | 0.9% of one core | 0.5% |
+| Container: memory | 7 MiB | 6 MiB |
+
+In 30 minutes on that Mac xtop's memory did not grow: 32 MiB in the first ten minutes and 30 MiB in the last. In the Linux container it stayed at 8 MiB (7.9 and 8.1), and btop at 6 MiB (5.7 and 5.8).
+
+Key to redraw, p95: 25 to 45 ms on the Mac; 34 to 74 ms in the container, and 134 ms for switching the tree. Both ran on a Mac that was very busy with other work (a load of 245 on 10 cores), so a quiet machine should do better. On the Mac a sample's time goes to reading the processes, 12 ms at the median, and to the temperature sensors, which are read every three seconds because asking all of them takes 50 ms or more.
 
 The explicit macOS workload test allocates/touches 64 MiB, writes and syncs a disposable temporary file, transfers loopback traffic, and runs a short CPU loop. It passed with approximately 95% of one core, an RSS increase of about 65 MiB, and positive disk/network rates:
 
@@ -236,7 +352,7 @@ cargo run --locked --example sample_live -- 24
 ./target/gpu-workload
 ```
 
-During that development run, collection took roughly 22–41 ms with about 1,050 processes and 850 readable native queries. This is a measurement on a busy Mac, not an idle overhead guarantee; performance targets and a 30-minute soak remain M5 work.
+During that development run, collection took roughly 22–41 ms with about 1,050 processes and 850 readable native queries. This is a measurement on a busy Mac, not an idle overhead guarantee; a 30-minute run came later, see [What it costs](#what-it-costs).
 
 Tier 1 was verified on November 9, 2026 using `hackintosh.local`: Intel MacPro7,1, 32 logical CPUs, 64 GiB RAM, an AMD Navi14 accelerator, macOS 26.6.2, and Rust 1.99.1. Twenty release samples measured **4–5 ms collection after warm-up** (18 ms first sample), with 677 processes and 406 readable native counters. Before the protected-process fix, only 405 processes appeared and collection took 3–4 ms. The older 22–41 ms measurement above used a different, busier Mac and is not a matched speedup comparison.
 
@@ -257,7 +373,7 @@ Tier 2 verification on November 9, 2026 passed **72 tests on Linux and 72 on Int
 
 Live Linux collection found about 1,170 processes, 18 physical block devices, 62 interfaces and ten readable AMD DRM clients; six release samples took 37–38 ms warm (98 ms first sample). The Intel Mac's six samples took 5 ms warm (39 ms first sample), with five physical devices and 13 interfaces. A 20-interval idle UI run on that Mac averaged **0.66% of one core**, with a 2.1% peak; mount refresh and startup/discovery cost more than ordinary samples. These short runs do not replace the deferred soak test. Logs and cell-buffer exports are under ignored `target/tier2/`.
 
-Remaining platform work: Apple Silicon **live CPU frequency** is unimplemented. SMC/IOHID temperature, batteries, NVIDIA/NVML and Intel PMUs need checks on appropriate hardware; the current Intel Mac exposes nominal frequency but no readable CPU temperature. NVML's compiled C fixture validates ABI/units and PCI identity, not real NVIDIA hardware. macOS GPU collection still uses the first readable accelerator, while Linux enumerates all devices. Sources: [Linux DRM accounting](https://www.kernel.org/doc/html/latest/gpu/drm-usage-stats.html), [NVML queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), [Apple VM statistics](https://developer.apple.com/documentation/kernel/1502863-host_statistics64), and the [IOHID ABI used by Chromium](https://chromium.googlesource.com/chromium/src/+/112.0.5615.165/components/power_metrics/m1_sensors_mac.mm).
+Remaining platform work: batteries, NVIDIA/NVML and Intel PMUs need checks on appropriate hardware; the current Intel Mac exposes nominal frequency but no readable CPU temperature. NVML's compiled C fixture validates ABI/units and PCI identity, not real NVIDIA hardware. Several graphics cards in one Mac have not been tried. Sources: [Linux DRM accounting](https://www.kernel.org/doc/html/latest/gpu/drm-usage-stats.html), [NVML queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), [Apple VM statistics](https://developer.apple.com/documentation/kernel/1502863-host_statistics64), and the [IOHID ABI used by Chromium](https://chromium.googlesource.com/chromium/src/+/112.0.5615.165/components/power_metrics/m1_sensors_mac.mm).
 
 Theme checks render all 18 bundled palettes across four layouts in RGB, indexed, and monochrome modes. They verify YAML inheritance, token validation, CLI precedence, custom selection styles, and switching without losing process state. A PTY test checks `t`/`T` redraws and terminal cleanup. The HoloCSS importer also supports `--check` for reproducible extraction.
 

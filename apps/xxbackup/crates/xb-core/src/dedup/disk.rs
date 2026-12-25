@@ -6,22 +6,26 @@
 //! indexes. Where two parts hold the same content, the one with the smaller
 //! part ID wins, so a rebuild in any order gives the same rows.
 
-use super::{DedupIndex, Found, MemberKey, Span, ingest, member_kinds};
+use super::{
+    DedupIndex, Found, Leftover, MemberKey, MemoryIndex, Span, broken_part, ingest, leftovers,
+    load_leftover, load_snapshot, member_kinds,
+};
+use crate::sqlite::{self, failed as db_err, is_busy};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use xb_format::snapshot::{EntryType, PartRef, Repository, Store};
+use std::time::Duration;
+use xb_format::snapshot::{EntryType, PartRef, Repository, Snapshot, Store};
 
 const SCHEMA_VERSION: i64 = 1;
 /// Page cache budget. The rest of the index lives on disk.
 const CACHE_KIB: i64 = 64 << 10;
-
-fn db_err(e: rusqlite::Error) -> io::Error {
-    io::Error::other(e)
-}
+/// How long to wait for another process that writes to the database. A
+/// backup does so until it ends, so waiting longer is seldom of use.
+const PATIENCE: Duration = Duration::from_secs(2);
 
 fn bad(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
@@ -49,6 +53,8 @@ fn kind_code(kind: EntryType) -> i64 {
 pub struct SyncReport {
     pub snapshots_added: usize,
     pub snapshots_removed: usize,
+    /// Of backups that did not finish.
+    pub checkpoints_added: usize,
     pub parts_added: usize,
     pub parts_removed: usize,
 }
@@ -65,47 +71,41 @@ pub struct DiskIndex {
     in_tx: bool,
     /// The part most recently looked up, which is what a drain inserts into.
     last_part: Option<(String, i64)>,
+    private: Option<Private>,
+}
+
+/// While another backup of this computer writes to the database, this one
+/// keeps what it adds in memory. The next one reads it from the repository.
+#[derive(Default)]
+struct Private {
+    added: MemoryIndex,
+    /// Parts in the database that no snapshot lists any more.
+    gone: HashSet<String>,
 }
 
 impl DiskIndex {
     /// Open or create the index at `path`. An unreadable or old database is
     /// deleted and started again, since everything in it can be rebuilt.
     pub fn open(path: &Path) -> io::Result<Self> {
-        match Self::init(Connection::open(path).map_err(db_err)?, true) {
-            Ok(index) => Ok(index),
-            Err(_) => {
-                for suffix in ["", "-wal", "-shm", "-journal"] {
-                    let mut name = path.as_os_str().to_owned();
-                    name.push(suffix);
-                    match std::fs::remove_file(&name) {
-                        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                        _ => {}
-                    }
-                }
-                Self::init(Connection::open(path).map_err(db_err)?, true)
-            }
-        }
+        sqlite::open(path, |db| Self::init(db, true))
     }
 
     pub fn in_memory() -> io::Result<Self> {
-        Self::init(Connection::open_in_memory().map_err(db_err)?, false)
+        let db = Connection::open_in_memory().map_err(db_err)?;
+        Self::init(db, false).map_err(db_err)
     }
 
-    fn init(db: Connection, file: bool) -> io::Result<Self> {
-        let setup = || -> rusqlite::Result<()> {
-            db.busy_timeout(std::time::Duration::from_secs(30))?;
-            if file {
-                db.pragma_update(None, "journal_mode", "WAL")?;
-            }
-            // The cache can be rebuilt, so a crash may lose recent writes.
-            db.pragma_update(None, "synchronous", "OFF")?;
-            db.pragma_update(None, "cache_size", -CACHE_KIB)?;
-            let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            if version != SCHEMA_VERSION && version != 0 {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS parts (
+    fn init(db: Connection, file: bool) -> rusqlite::Result<Self> {
+        if file {
+            db.pragma_update(None, "journal_mode", "WAL")?;
+        }
+        db.pragma_update(None, "cache_size", -CACHE_KIB)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != SCHEMA_VERSION && version != 0 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS parts (
                     num INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
                     size INTEGER NOT NULL, idx_b3 TEXT NOT NULL, idx_size INTEGER NOT NULL,
                     loaded INTEGER NOT NULL DEFAULT 0);
@@ -119,24 +119,82 @@ impl DiskIndex {
                     off INTEGER NOT NULL, len INTEGER NOT NULL,
                     PRIMARY KEY (kind, dmaj, dmin, id)) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS members_part ON members(part);
-                CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY) WITHOUT ROWID;",
-            )?;
-            db.pragma_update(None, "user_version", SCHEMA_VERSION)
-        };
-        setup().map_err(db_err)?;
+                CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS checkpoint_parts (
+                    checkpoint TEXT NOT NULL, part TEXT NOT NULL,
+                    PRIMARY KEY (checkpoint, part)) WITHOUT ROWID;",
+        )?;
+        if version != SCHEMA_VERSION {
+            db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         Ok(Self {
             db,
             in_tx: false,
             last_part: None,
+            private: None,
         })
     }
 
-    fn begin(&mut self) -> io::Result<()> {
-        if !self.in_tx {
-            self.db.execute_batch("BEGIN").map_err(db_err)?;
-            self.in_tx = true;
+    /// Start to write. Returns the index in memory if that is where to.
+    fn begin(&mut self) -> io::Result<Option<&mut MemoryIndex>> {
+        if !self.in_tx && self.private.is_none() {
+            self.db.busy_timeout(PATIENCE).map_err(db_err)?;
+            match self.db.execute_batch("BEGIN IMMEDIATE") {
+                Ok(()) => self.in_tx = true,
+                Err(error) if is_busy(&error) => self.private = Some(Private::default()),
+                Err(error) => return Err(db_err(error)),
+            }
         }
-        Ok(())
+        Ok(self.private.as_mut().map(|private| &mut private.added))
+    }
+
+    /// `sync` without writing to the database.
+    fn sync_private<S: Store>(
+        &mut self,
+        repo: &Repository<S>,
+        snapshots: &[Snapshot],
+        known: &HashSet<String>,
+        unfinished: &[Leftover],
+        live_parts: &HashSet<&str>,
+    ) -> io::Result<SyncReport> {
+        let mut private = Private {
+            added: MemoryIndex::default(),
+            gone: self
+                .ids("SELECT id FROM parts")?
+                .into_iter()
+                .filter(|id| !live_parts.contains(id.as_str()))
+                .collect(),
+        };
+        let mut report = SyncReport {
+            parts_removed: private.gone.len(),
+            ..SyncReport::default()
+        };
+        for snapshot in snapshots {
+            if !known.contains(snapshot.snapshot_id.as_str()) {
+                load_snapshot(&mut private.added, repo, snapshot)?;
+                report.snapshots_added += 1;
+            }
+        }
+        for leftover in unfinished {
+            load_leftover(&mut private.added, repo, leftover)?;
+            report.checkpoints_added += 1;
+        }
+        self.private = Some(private);
+        Ok(report)
+    }
+
+    fn ids(&self, sql: &str) -> io::Result<HashSet<String>> {
+        self.db
+            .prepare(sql)
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .map_err(db_err)
+    }
+
+    /// Whether what the database says about this part still counts.
+    fn stands(&self, part: &str) -> bool {
+        self.private
+            .as_ref()
+            .is_none_or(|private| !private.gone.contains(part))
     }
 
     fn part_num(&mut self, id: &str) -> io::Result<i64> {
@@ -216,35 +274,73 @@ impl DiskIndex {
     }
 
     /// Bring the index in line with the repository's committed snapshots:
-    /// drop parts no snapshot lists, ingest the ones it has not seen. Cheap
+    /// drop parts no snapshot lists, ingest the ones it has not seen. The
+    /// checkpoints of backups that did not finish count like snapshots. Cheap
     /// when nothing changed. Safe to run on a deleted or stale cache, and
     /// after another host has added snapshots.
     pub fn sync<S: Store>(&mut self, repo: &Repository<S>) -> io::Result<SyncReport> {
+        self.sync_where(repo, |_| true)
+    }
+
+    /// The same with only some of the snapshots. A new snapshot that used the
+    /// parts of a forgotten one would keep them.
+    pub fn sync_where<S: Store>(
+        &mut self,
+        repo: &Repository<S>,
+        wanted: impl Fn(&str) -> bool,
+    ) -> io::Result<SyncReport> {
         let mut snapshots = repo.snapshots()?;
         snapshots.sort_by(|a, b| a.snapshot_id.cmp(&b.snapshot_id));
+        let committed: HashSet<String> = snapshots
+            .iter()
+            .map(|s| s.snapshot_id.as_str().to_owned())
+            .collect();
+        snapshots.retain(|s| wanted(s.snapshot_id.as_str()));
         let live_snapshots: HashSet<String> = snapshots
             .iter()
             .map(|s| s.snapshot_id.as_str().to_owned())
             .collect();
+        let known = self.ids("SELECT id FROM snapshots")?;
+        let gone = known.difference(&live_snapshots).count();
+        let seen = if gone == 0 {
+            self.ids("SELECT DISTINCT checkpoint FROM checkpoint_parts")?
+        } else {
+            // All members are read again, as said below.
+            HashSet::new()
+        };
+        let (kept, unfinished) = leftovers(repo, &committed, &seen)?;
+        let mut kept_parts = Vec::new();
+        for id in &kept {
+            let parts: Vec<String> = self
+                .db
+                .prepare_cached("SELECT part FROM checkpoint_parts WHERE checkpoint = ?1")
+                .and_then(|mut s| s.query_map([id], |r| r.get(0))?.collect())
+                .map_err(db_err)?;
+            kept_parts.extend(parts);
+        }
         let live_parts: HashSet<&str> = snapshots
             .iter()
-            .flat_map(|s| s.parts.iter().map(|p| p.id.as_str()))
+            .flat_map(|s| &s.parts)
+            .chain(unfinished.iter().flat_map(|leftover| &leftover.parts))
+            .map(|part| part.id.as_str())
+            .chain(kept_parts.iter().map(String::as_str))
             .collect();
         let mut report = SyncReport::default();
 
-        self.begin()?;
+        self.private = None;
+        if self.begin()?.is_some() {
+            return self.sync_private(repo, &snapshots, &known, &unfinished, &live_parts);
+        }
         let result = (|| -> io::Result<()> {
-            let known: Vec<String> = self
-                .db
-                .prepare("SELECT id FROM snapshots")
-                .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
-                .map_err(db_err)?;
-            let gone: Vec<&String> = known
-                .iter()
-                .filter(|id| !live_snapshots.contains(*id))
-                .collect();
-            report.snapshots_removed = gone.len();
-            if !gone.is_empty() {
+            for id in self.ids("SELECT DISTINCT checkpoint FROM checkpoint_parts")? {
+                if !kept.contains(&id) {
+                    self.db
+                        .execute("DELETE FROM checkpoint_parts WHERE checkpoint = ?1", [id])
+                        .map_err(db_err)?;
+                }
+            }
+            report.snapshots_removed = gone;
+            if gone > 0 {
                 // Member types come from manifests, so start those over.
                 self.db
                     .execute_batch("DELETE FROM members; DELETE FROM snapshots;")
@@ -274,11 +370,7 @@ impl DiskIndex {
             report.parts_removed = stale.len();
             self.last_part = None;
 
-            let synced: HashSet<String> = self
-                .db
-                .prepare("SELECT id FROM snapshots")
-                .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
-                .map_err(db_err)?;
+            let synced = self.ids("SELECT id FROM snapshots")?;
             for snapshot in &snapshots {
                 if synced.contains(snapshot.snapshot_id.as_str()) {
                     continue;
@@ -306,7 +398,9 @@ impl DiskIndex {
                     if loaded && !members {
                         continue;
                     }
-                    let reader = repo.part_reader(part)?;
+                    let reader = repo
+                        .part_reader(part)
+                        .map_err(|error| broken_part(&part.id, error))?;
                     ingest(&mut *self, part, reader.records(), &kinds, !loaded)?;
                     self.db
                         .execute("UPDATE parts SET loaded = 1 WHERE id = ?1", [&part.id])
@@ -319,6 +413,18 @@ impl DiskIndex {
                     )
                     .map_err(db_err)?;
                 report.snapshots_added += 1;
+            }
+            for leftover in &unfinished {
+                load_leftover(&mut *self, repo, leftover)?;
+                for part in &leftover.parts {
+                    self.db
+                        .prepare_cached(
+                            "INSERT INTO checkpoint_parts(checkpoint, part) VALUES (?1, ?2)",
+                        )
+                        .and_then(|mut s| s.execute([&leftover.id, &part.id]))
+                        .map_err(db_err)?;
+                }
+                report.checkpoints_added += 1;
             }
             Ok(())
         })();
@@ -350,7 +456,8 @@ impl Drop for DiskIndex {
 
 impl DedupIndex for DiskIndex {
     fn part(&self, id: &str) -> io::Result<Option<PartRef>> {
-        self.db
+        let found = self
+            .db
             .prepare_cached("SELECT id, size, idx_b3, idx_size FROM parts WHERE id = ?1")
             .and_then(|mut s| {
                 s.query_row([id], |r| {
@@ -363,14 +470,22 @@ impl DedupIndex for DiskIndex {
                 })
                 .optional()
             })
-            .map_err(db_err)
+            .map_err(db_err)?;
+        match found {
+            Some(found) if self.stands(&found.id) => Ok(Some(found)),
+            _ => self
+                .private
+                .as_ref()
+                .map_or(Ok(None), |private| private.added.part(id)),
+        }
     }
 
     fn whole(&self, key: &MemberKey) -> io::Result<Option<Found>> {
         let (dmaj, dmin) = key
             .device
             .map_or((-1, -1), |(a, b)| (i64::from(a), i64::from(b)));
-        self.db
+        let found = self
+            .db
             .prepare_cached(
                 "SELECT p.id, m.member, m.off, m.len FROM members m
                  JOIN parts p ON p.num = m.part
@@ -393,11 +508,19 @@ impl DedupIndex for DiskIndex {
                 )
                 .optional()
             })
-            .map_err(db_err)
+            .map_err(db_err)?;
+        match found {
+            Some(found) if self.stands(&found.part) => Ok(Some(found)),
+            _ => self
+                .private
+                .as_ref()
+                .map_or(Ok(None), |private| private.added.whole(key)),
+        }
     }
 
     fn chunk(&self, id: &str) -> io::Result<Option<(String, Span)>> {
-        self.db
+        let found = self
+            .db
             .prepare_cached(
                 "SELECT p.id, c.off, c.len FROM chunks c JOIN parts p ON p.num = c.part
                  WHERE c.id = ?1",
@@ -405,7 +528,7 @@ impl DedupIndex for DiskIndex {
             .and_then(|mut s| {
                 s.query_row([&raw_id_lossy(id)[..]], |r| {
                     Ok((
-                        r.get(0)?,
+                        r.get::<_, String>(0)?,
                         Span {
                             offset: r.get::<_, i64>(1)? as u64,
                             length: r.get::<_, i64>(2)? as u64,
@@ -414,11 +537,20 @@ impl DedupIndex for DiskIndex {
                 })
                 .optional()
             })
-            .map_err(db_err)
+            .map_err(db_err)?;
+        match found {
+            Some(found) if self.stands(&found.0) => Ok(Some(found)),
+            _ => self
+                .private
+                .as_ref()
+                .map_or(Ok(None), |private| private.added.chunk(id)),
+        }
     }
 
     fn insert_part(&mut self, part: &PartRef) -> io::Result<()> {
-        self.begin()?;
+        if let Some(memory) = self.begin()? {
+            return memory.insert_part(part);
+        }
         self.db
             .prepare_cached(
                 "INSERT INTO parts(id, size, idx_b3, idx_size, loaded) VALUES (?1, ?2, ?3, ?4, 1)
@@ -443,7 +575,9 @@ impl DedupIndex for DiskIndex {
         member: PathBuf,
         span: Span,
     ) -> io::Result<()> {
-        self.begin()?;
+        if let Some(memory) = self.begin()? {
+            return memory.insert_whole(key, part, member, span);
+        }
         let num = self.part_num(part)?;
         let (dmaj, dmin) = key
             .device
@@ -478,7 +612,9 @@ impl DedupIndex for DiskIndex {
     }
 
     fn insert_chunk(&mut self, id: &str, part: &str, span: Span) -> io::Result<()> {
-        self.begin()?;
+        if let Some(memory) = self.begin()? {
+            return memory.insert_chunk(id, part, span);
+        }
         let num = self.part_num(part)?;
         let id = raw_id(id)?;
         self.db
@@ -497,6 +633,22 @@ impl DedupIndex for DiskIndex {
                     span.length as i64
                 ])
             })
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    fn committed(&mut self, snapshot: &Snapshot) -> io::Result<()> {
+        if self.begin()?.is_some() {
+            return Ok(());
+        }
+        self.db
+            .execute(
+                "INSERT OR IGNORE INTO snapshots(id) VALUES (?1)",
+                [snapshot.snapshot_id.as_str()],
+            )
+            .map_err(db_err)?;
+        self.db
+            .execute("UPDATE parts SET loaded = 1", [])
             .map_err(db_err)?;
         Ok(())
     }

@@ -89,7 +89,9 @@ The same number also means different things:
 
 ---
 
-## 2. Decisions to make first
+## 2. Decisions
+
+**D1 to D5 were accepted on 2026-12-24**, as recommended below.
 
 | # | Question | Recommendation |
 |---|---|---|
@@ -125,6 +127,14 @@ unfinished replacement for `xdis`. Use it only when someone asks for it by name,
 ---
 
 ## 3. Stories
+
+**State on 2026-12-24.** LLM-A1 to A4, B1 to B3 and F1 are written, without the parts that need LLM-E2 (a
+model choosing tools) or LLM-E4 (a model refusing instructions in data). `scripts/llm-docs.py` does LLM-E1
+and most of LLM-D1: it checks length, links, options and exit codes, runs the examples, and writes
+`llms.txt` and `docs/llm/all.md`. It is a script beside `gen-docs.sh` rather than a part of `x-docs`,
+because it reads the finished man pages and needs nothing from the tools' code. Left of LLM-D1: running it
+in CI, and the skill (LLM-D3). LLM-E2 and E3 wait for the accounts to run models with. The tables of §1.3 were
+checked in December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/results.md`.
 
 ### A — Shared pages
 
@@ -212,7 +222,8 @@ tests, and an entry in `plan.md`. Commands that copy rsync, GNU tar or fd keep t
 | LLM-G5 | P1 | S | **`xdis2 queue`** exits 69 when `xq` is unreachable, as `xq` does. | Exit 0 always means it answered. |
 | LLM-G6 | P1 | S | **`xd --version`** names xd first, then the fd version it follows. | A model and a person can both tell which one is installed. |
 | LLM-G7 | P2 | S | **`xtop --once --json`:** one sample, then exit. Fix the "run cargo run" message. | A model can answer "what is using the CPU?" |
-| LLM-G8 | P2 | S | **`xq`:** check the socket path's length before starting the daemon. | It fails at once and suggests a shorter folder. |
+| LLM-G8 | P2 | S | **`xq`:** check the socket path's length before starting the daemon. **Done 2026-12-23.** | It fails at once and suggests a shorter folder. |
+| LLM-G10 | P1 | S | **`xq` with a misspelled option:** `xq --timout 2h make` queues a program called `--timout` and exits 0. Refuse a command that starts with a dash unless it follows `--`. | A typing mistake is a usage error (2), and `xq -- -odd-name` still works. |
 | LLM-G9 | P2 | M | **One exit-code table.** List every place a tool departs from `plan.md` §5.3, then fix it or record why it stays. Includes 20 against 130 for an interrupt. | §1.3's second table gets shorter, and what is left is explained in `plan.md`. |
 
 ---

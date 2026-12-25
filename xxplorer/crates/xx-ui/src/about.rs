@@ -110,11 +110,54 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         Some((DiskUsage, "Size on disk or apparent size")),
     ),
     ("DiskUsageRescan", Some((DiskUsage, "Rescan"))),
-    ("DiskUsageTrash", Some((DiskUsage, "Move to Trash"))),
+    (
+        "DiskUsageTrash",
+        Some((DiskUsage, crate::words::MOVE_TO_TRASH)),
+    ),
     ("DiskUsageDelete", Some((DiskUsage, "Delete permanently"))),
     ("DiskUsageReveal", Some((DiskUsage, "Show in its folder"))),
     ("DiskUsageUndo", Some((DiskUsage, "Undo"))),
     ("DiskUsageMenu", Some((DiskUsage, "Item menu"))),
+    ("DiskUsageSortSize", Some((DiskUsage, "Sort by size"))),
+    ("DiskUsageSortName", Some((DiskUsage, "Sort by name"))),
+    ("DiskUsageSortItems", Some((DiskUsage, "Sort by items"))),
+    (
+        "DiskUsageSortModified",
+        Some((DiskUsage, "Sort by date modified")),
+    ),
+    (
+        "DiskUsageRescanItem",
+        Some((DiskUsage, "Rescan the selected folder")),
+    ),
+    (
+        "DiskUsageToggleHidden",
+        Some((DiskUsage, "Hidden items in the list")),
+    ),
+    ("DiskUsageDetails", Some((DiskUsage, "Properties"))),
+    (
+        "DiskUsageCycleShare",
+        Some((DiskUsage, "Bar, percentage or both")),
+    ),
+    ("DiskUsageTileLeft", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileRight", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileUp", Some((DiskUsage, "Move on the map"))),
+    ("DiskUsageTileDown", Some((DiskUsage, "Move on the map"))),
+    (
+        "DiskUsageTypeNext",
+        Some((DiskUsage, "Move between file types")),
+    ),
+    (
+        "DiskUsageTypePrevious",
+        Some((DiskUsage, "Move between file types")),
+    ),
+    (
+        "DiskUsageTypeOnly",
+        Some((DiskUsage, "Show only this file type")),
+    ),
+    (
+        "DiskUsageTypeExpand",
+        Some((DiskUsage, "List the type’s extensions")),
+    ),
     ("SelectNext", Some((Selection, "Move between items"))),
     ("SelectPrevious", Some((Selection, "Move between items"))),
     ("SelectLeft", Some((Selection, "Move between items"))),
@@ -159,14 +202,14 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ),
     ("NewFolder", Some((Files, "New folder"))),
     ("RenameFiles", Some((Files, "Rename"))),
-    ("TrashFiles", Some((Files, "Move to Trash"))),
+    ("TrashFiles", Some((Files, crate::words::MOVE_TO_TRASH))),
     ("DeleteFiles", Some((Files, "Delete permanently"))),
     ("DuplicateFiles", Some((Files, "Duplicate here"))),
     (
         "NewFolderWithSelection",
         Some((Files, "New folder with the selection")),
     ),
-    ("EmptyTrash", Some((Files, "Empty Trash"))),
+    ("EmptyTrash", Some((Files, crate::words::EMPTY_TRASH))),
     (
         "ToggleDraft",
         Some((Files, "Start or stop a draft (experimental)")),
@@ -196,10 +239,16 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("ToggleHidden", Some((View, "Show or hide hidden files"))),
     ("TogglePreview", Some((View, "Show or hide the inspector"))),
     ("ToggleQuickLook", Some((View, "Quick Look"))),
+    ("Slideshow", Some((View, "Slideshow"))),
     ("ToggleSidebar", Some((View, "Show or hide the sidebar"))),
     (
         "ToggleFolders",
         Some((View, "Switch the sidebar between Places and Folders")),
+    ),
+    ("ToggleTerminal", Some((View, "Show or hide the terminal"))),
+    (
+        "FocusTerminal",
+        Some((View, "Move between the terminal and the files")),
     ),
     ("ShowMoreOptions", Some((View, "More options"))),
     ("ShowViewOptions", Some((View, "View options"))),
@@ -227,6 +276,21 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("MoveToOtherPane", Some((Tabs, "Move to the other pane"))),
     ("SyncPanes", Some((Tabs, "Keep the panes in step"))),
     ("CloseQuickLook", Some((QuickLook, "Close"))),
+    (
+        "QuickLookPlay",
+        Some((QuickLook, "Close, or play a slideshow in full screen")),
+    ),
+    (
+        "QuickLookGrid",
+        Some((QuickLook, "Show several items as a grid")),
+    ),
+    (
+        "QuickLookPause",
+        Some((QuickLook, "Play or pause a song or video")),
+    ),
+    ("QuickLookFullScreen", Some((QuickLook, "Full screen"))),
+    ("QuickLookTurnRight", Some((QuickLook, "Rotate right"))),
+    ("QuickLookTurnLeft", Some((QuickLook, "Rotate left"))),
     ("QuickLookZoomIn", Some((QuickLook, "Zoom in"))),
     ("QuickLookZoomOut", Some((QuickLook, "Zoom out"))),
     ("QuickLookZoomFit", Some((QuickLook, "Zoom to fit"))),
@@ -238,6 +302,7 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ("ConfirmLocation", None),
     ("CancelLocation", None),
     ("CompleteLocation", None),
+    ("CompleteSearch", None),
     ("FocusNext", None),
     ("FocusPrevious", None),
     ("TabLeft", None),
@@ -275,11 +340,17 @@ const ONLY_ON_MAC: &[&str] = &[
     "CloseAllWindows",
 ];
 
+/// The Mac's own Quick Look view plays there.
+const ONLY_ON_LINUX: &[&str] = &["QuickLookPause"];
+
 /// Every labelled action, for the shortcut editor: name and label, in the sheet's order.
 pub(crate) fn labelled_actions() -> Vec<(&'static str, &'static str)> {
     ACTIONS
         .iter()
-        .filter(|(name, _)| crate::words::MAC || !ONLY_ON_MAC.contains(name))
+        .filter(|(name, _)| match crate::words::MAC {
+            true => !ONLY_ON_LINUX.contains(name),
+            false => !ONLY_ON_MAC.contains(name),
+        })
         .filter_map(|(name, labelled)| labelled.as_ref().map(|(_, label)| (*name, *label)))
         .collect()
 }
@@ -417,9 +488,12 @@ pub(crate) fn about_content(cx: &App) -> AnyElement {
         )
         .child(line(format!("Version {VERSION} · commit {COMMIT}")))
         .child(line(
-            pick(
-                "A file manager for KDE Plasma",
-                "A file manager for the Mac",
+            crate::words::on_windows(
+                "A file manager for Windows",
+                pick(
+                    "A file manager for KDE Plasma",
+                    "A file manager for the Mac",
+                ),
             )
             .into(),
         ))

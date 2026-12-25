@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::naming::channels_label;
 use crate::probe::{Probe, SideData, Stream};
 use crate::rate::Rate;
-use crate::settings::{AudioMode, Deinterlace, Schedule, Settings, SubtitleMode, TrackNames};
+use crate::settings::{
+    AudioMode, Deinterlace, Schedule, Settings, SubtitleMode, SubtitleStyle, TrackNames,
+};
 
 /// Subtitle codecs that are already text: copied, never OCRed.
 pub const TEXT_SUBTITLES: &[&str] = &["subrip", "ass", "ssa", "webvtt", "mov_text", "text"];
@@ -70,8 +72,85 @@ pub struct SubTrack {
     /// The published title of an OCRed track. `None`: the source's, marked as OCR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// It is made into ASS with a look of its own, or its pictures are moved for a crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<SubLook>,
+    /// Lines that the user has put right. They are added when the track is about to be read, and
+    /// are never part of a job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<Correction>,
     #[serde(flatten)]
     pub action: SubAction,
+}
+
+/// The right text of one subtitle, by its time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Correction {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// Nothing: there is no such line.
+    pub text: String,
+}
+
+/// What the new track keeps of the one that it is made from, which FFmpeg would lose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubLook {
+    pub language: Option<String>,
+    /// Like `dispositions`, with every flag.
+    pub flags: String,
+}
+
+impl SubTrack {
+    /// It is copied as pictures, whose places are pixels of the whole picture.
+    pub fn is_pgs(&self) -> bool {
+        self.action == SubAction::Copy && self.codec == "hdmv_pgs_subtitle"
+    }
+
+    /// It is made into ASS.
+    pub fn is_styled(&self) -> bool {
+        self.look.is_some() && !self.is_pgs()
+    }
+}
+
+/// The part of the picture that is encoded, in the source's pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crop {
+    pub width: u32,
+    pub height: u32,
+    pub left: u32,
+    pub top: u32,
+}
+
+impl Decision {
+    /// The size of the part of the source that is encoded.
+    pub fn part(&self) -> (u32, u32) {
+        match &self.crop {
+            Some(crop) => (crop.width, crop.height),
+            None => (self.width, self.height),
+        }
+    }
+
+    /// What people call it: `1080` for a film of 1920 by 800 too.
+    pub fn shown_height(&self, height: Option<u16>) -> u32 {
+        height.map_or(self.height, |height| self.height.min(height.into()))
+    }
+
+    /// The size of the made picture. `height` is `video.height`, which counts for the whole
+    /// picture of the source.
+    pub fn picture(&self, height: Option<u16>) -> (u32, u32) {
+        let (width, part) = self.part();
+        match height.map(u32::from) {
+            Some(height) if height < self.height => {
+                let even = |n: u32| {
+                    let twice = u64::from(self.height) * 2;
+                    let half = (u64::from(n) * u64::from(height) + twice / 2) / twice;
+                    u32::try_from(half * 2).unwrap_or(n).max(2)
+                };
+                (even(width), even(part))
+            }
+            _ => (width, part),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,8 +167,14 @@ pub struct Decision {
     pub rate: Rate,
     pub frames: u64,
     pub pix_fmt: String,
+    /// The source's, before a crop.
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    /// The text of the profile's own script (G21.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub color_args: Vec<String>,
     /// A PQ or HLG source: what the encoder is told and every result is checked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,6 +431,26 @@ fn known(value: &Option<String>) -> Option<&str> {
         .filter(|v| !matches!(*v, "unknown" | "unspecified" | "reserved" | ""))
 }
 
+/// Whether Roboto has the letters of a language, by its ISO 639 code: it has Latin, Greek and
+/// Cyrillic ones.
+fn roboto_writes(language: Option<&str>) -> bool {
+    const OTHERS: &[&str] = &[
+        "am", "amh", "ar", "ara", "arm", "hye", "hy", "bn", "ben", "bur", "mya", "my", "chi",
+        "zho", "zh", "fa", "fas", "per", "geo", "kat", "ka", "gu", "guj", "he", "heb", "hi", "hin",
+        "ja", "jpn", "km", "khm", "kn", "kan", "ko", "kor", "lo", "lao", "mal", "ml", "mar", "mr",
+        "nep", "ne", "pa", "pan", "sin", "si", "ta", "tam", "te", "tel", "th", "tha", "tib", "bod",
+        "bo", "ur", "urd", "yid", "yi",
+    ];
+    language.is_none_or(|code| {
+        let code = code
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        !OTHERS.contains(&code.as_str())
+    })
+}
+
 /// `packets` is the video stream's packet count from `ffprobe -count_packets`.
 pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decision, Refusal> {
     let videos: Vec<&Stream> = probe
@@ -496,12 +601,21 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
                         }
                         _ => None,
                     };
+                    let is_text = matches!(action, SubAction::Ocr { .. }) || text(s);
+                    let look = (settings.subtitles.style == SubtitleStyle::Roboto
+                        && is_text
+                        && codec != "ass"
+                        && codec != "ssa"
+                        && roboto_writes(s.language()))
+                    .then(|| sub_look(s));
                     Ok(SubTrack {
                         ordinal,
                         codec,
                         title: s.title().map(str::to_string),
                         dispositions,
                         label,
+                        look,
+                        corrections: Vec::new(),
                         action,
                     })
                 })
@@ -533,6 +647,8 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         pix_fmt,
         width: video.width.unwrap_or(0),
         height: video.height.unwrap_or(0),
+        crop: None,
+        script: None,
         color_args,
         hdr,
         dropped,
@@ -540,6 +656,20 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         subtitles,
         chunks,
     })
+}
+
+/// What a track that is made anew takes over from the source's.
+pub fn sub_look(stream: &Stream) -> SubLook {
+    SubLook {
+        language: stream.language().map(str::to_owned),
+        flags: stream
+            .disposition
+            .iter()
+            .filter(|(_, on)| **on != 0)
+            .map(|(flag, _)| flag.as_str())
+            .collect::<Vec<_>>()
+            .join("+"),
+    }
 }
 
 /// The HDR the output keeps, and the dynamic metadata it drops. The frame source (BestSource
@@ -593,8 +723,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::settings::Subtitles;
 
-    /// The shape of a Vietnam War episode: 1080i AVC, DTS-HD 5.1, two PGS tracks.
-    pub(crate) fn vietnam() -> Probe {
+    /// The shape of an episode of a documentary: 1080i AVC, DTS-HD 5.1, two PGS tracks.
+    pub(crate) fn interlaced() -> Probe {
         Probe::parse(
             br#"{"streams":[
  {"index":0,"codec_type":"video","codec_name":"h264","avg_frame_rate":"30000/1001","field_order":"tt",
@@ -609,7 +739,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn ken_burns() -> Settings {
+    fn text_subtitles() -> Settings {
         let mut s = Settings::default();
         s.audio.tracks = Some(vec![0]);
         s.subtitles = Subtitles {
@@ -621,7 +751,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_interlaced_episode_gets_qtgmc_and_100_second_chunks() {
-        let d = decide(&vietnam(), 156_048, &ken_burns()).unwrap();
+        let d = decide(&interlaced(), 156_048, &text_subtitles()).unwrap();
         assert!(d.qtgmc);
         assert_eq!(
             d.rate,
@@ -667,10 +797,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// House M.D.: text subtitles win over bitmap ones, and the disc's codec names go.
+    /// A drama: text subtitles win over bitmap ones, and the disc's codec names go.
     #[test]
     fn clean_names_and_text_subtitles_as_the_house_runner() {
-        let house = |subtitles: &str| {
+        let drama = |subtitles: &str| {
             Probe::parse(
                 format!(
                     r#"{{"streams":[
@@ -685,14 +815,14 @@ pub(crate) mod tests {
             )
             .unwrap()
         };
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.audio.tracks = None;
         s.track_names = TrackNames::Clean;
         s.subtitles.prefer_text = true;
         s.video.pixel_format = Some(crate::settings::PixelFormat::Yuv420p10le);
         let pgs = r#"{"index":3,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"eng","title":"SDH"}},
  {"index":4,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"spa"}}"#;
-        let d = decide(&house(pgs), 1000, &s).unwrap();
+        let d = decide(&drama(pgs), 1000, &s).unwrap();
         assert_eq!((d.pix_fmt.as_str(), d.qtgmc), ("yuv420p10le", false));
         let names: Vec<_> = d
             .audio
@@ -726,7 +856,7 @@ pub(crate) mod tests {
         let mixed = format!(
             r#"{pgs},{{"index":5,"codec_type":"subtitle","codec_name":"subrip","tags":{{"language":"ara"}}}}"#
         );
-        let d = decide(&house(&mixed), 1000, &s).unwrap();
+        let d = decide(&drama(&mixed), 1000, &s).unwrap();
         assert_eq!(d.subtitles.len(), 1);
         assert_eq!(
             (d.subtitles[0].ordinal, &d.subtitles[0].action),
@@ -736,48 +866,51 @@ pub(crate) mod tests {
 
     #[test]
     fn refusals_say_why() {
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[0].field_order = Some("progressive".into());
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.deinterlace = Deinterlace::Qtgmc;
         assert!(matches!(decide(&p, 10, &s), Err(Refusal::FieldOrder(_))));
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.deinterlace = Deinterlace::None;
         assert!(matches!(
-            decide(&vietnam(), 10, &s),
+            decide(&interlaced(), 10, &s),
             Err(Refusal::Interlaced(_))
         ));
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[0].color_transfer = Some("smpte2084".into());
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.deinterlace = Deinterlace::None;
         p.streams[0].field_order = Some("progressive".into());
         assert_eq!(
             decide(&p, 10, &s).unwrap_err().to_string(),
             "HDR (smpte2084) needs 10-bit output, not yuv420p"
         );
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[4].tags.clear();
-        assert_eq!(decide(&p, 10, &ken_burns()), Err(Refusal::NoLanguage(1)));
-        let mut s = ken_burns();
+        assert_eq!(
+            decide(&p, 10, &text_subtitles()),
+            Err(Refusal::NoLanguage(1))
+        );
+        let mut s = text_subtitles();
         s.audio.tracks = Some(vec![5]);
         assert!(
-            decide(&vietnam(), 10, &s)
+            decide(&interlaced(), 10, &s)
                 .unwrap_err()
                 .to_string()
                 .contains("audio track 5 does not exist")
         );
-        let mut p = vietnam();
+        let mut p = interlaced();
         p.streams[0].start_time = Some("1.5".into());
         assert!(matches!(
-            decide(&p, 10, &ken_burns()),
+            decide(&p, 10, &text_subtitles()),
             Err(Refusal::Start(_))
         ));
     }
 
-    /// A Stranger Things UHD remux: HEVC with Dolby Vision 7.6 and an HDR10 base layer, whose
+    /// A UHD remux: HEVC with Dolby Vision 7.6 and an HDR10 base layer, whose
     /// mastering display and light levels are in its pictures only.
-    fn stranger_things(config: &str) -> Probe {
+    fn dolby_vision(config: &str) -> Probe {
         Probe::parse(
             format!(
                 r#"{{"streams":[
@@ -806,7 +939,7 @@ pub(crate) mod tests {
     fn hdr10_keeps_its_metadata_and_says_what_dolby_vision_loses() {
         let mut s = Settings::default();
         s.subtitles.mode = SubtitleMode::None;
-        let d = decide(&stranger_things(PROFILE_7), 1000, &s).unwrap();
+        let d = decide(&dolby_vision(PROFILE_7), 1000, &s).unwrap();
         let hdr = d.hdr.as_ref().unwrap();
         assert_eq!((hdr.name(), d.pix_fmt.as_str()), ("HDR10", "yuv420p10le"));
         assert_eq!(
@@ -840,7 +973,7 @@ pub(crate) mod tests {
                 "\"dv_bl_signal_compatibility_id\":0",
             );
         assert_eq!(
-            decide(&stranger_things(&p5), 1000, &s),
+            decide(&dolby_vision(&p5), 1000, &s),
             Err(Refusal::DolbyVision("profile 5.0".into()))
         );
 
@@ -848,14 +981,14 @@ pub(crate) mod tests {
         let mut eight = s.clone();
         eight.video.pixel_format = Some(crate::settings::PixelFormat::Yuv420p);
         assert!(matches!(
-            decide(&stranger_things(PROFILE_7), 1000, &eight),
+            decide(&dolby_vision(PROFILE_7), 1000, &eight),
             Err(Refusal::HdrDepth(..))
         ));
     }
 
     #[test]
     fn hlg_and_unknown_light_levels() {
-        let mut p = stranger_things(PROFILE_7);
+        let mut p = dolby_vision(PROFILE_7);
         p.streams[0].side_data_list.clear();
         p.streams[0].color_transfer = Some("arib-std-b67".into());
         p.frames[0]
@@ -876,13 +1009,16 @@ pub(crate) mod tests {
         assert_eq!((hdr.name(), hdr.mastering, hdr.light), ("HLG", None, None));
         assert_eq!(d.dropped, ["HDR10+ dynamic metadata"]);
         // SDR has no HDR record.
-        assert_eq!(decide(&vietnam(), 10, &ken_burns()).unwrap().hdr, None);
+        assert_eq!(
+            decide(&interlaced(), 10, &text_subtitles()).unwrap().hdr,
+            None
+        );
     }
 
     #[test]
     fn results_are_checked_to_the_rounding_of_av1() {
         let d = decide(
-            &stranger_things(PROFILE_7),
+            &dolby_vision(PROFILE_7),
             1000,
             &Settings {
                 subtitles: Subtitles {
@@ -921,12 +1057,12 @@ pub(crate) mod tests {
 
     #[test]
     fn files_schedule_is_one_chunk_and_copy_keeps_tracks() {
-        let mut s = ken_burns();
+        let mut s = text_subtitles();
         s.video.schedule = Schedule::Files;
         s.audio.mode = AudioMode::Copy;
         s.audio.tracks = None;
         s.subtitles.mode = SubtitleMode::Copy;
-        let d = decide(&vietnam(), 1000, &s).unwrap();
+        let d = decide(&interlaced(), 1000, &s).unwrap();
         assert_eq!(
             d.chunks,
             vec![Chunk {
@@ -938,5 +1074,16 @@ pub(crate) mod tests {
         assert_eq!(d.audio.len(), 2);
         assert!(d.audio.iter().all(|a| a.action == AudioAction::Copy));
         assert!(!d.needs_ocr());
+    }
+
+    #[test]
+    fn only_languages_that_roboto_can_write_get_its_look() {
+        for code in ["eng", "rus", "gre", "vie", "pt-BR"] {
+            assert!(roboto_writes(Some(code)), "{code}");
+        }
+        for code in ["jpn", "ara", "zh-Hans", "THA"] {
+            assert!(!roboto_writes(Some(code)), "{code}");
+        }
+        assert!(roboto_writes(None));
     }
 }

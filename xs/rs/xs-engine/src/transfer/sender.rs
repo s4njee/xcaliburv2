@@ -31,6 +31,7 @@ use crate::xattr;
 use super::msg_code;
 use super::outbox::{stopped_writer, FrameOut, FrameTx};
 use super::receiver::dir::{attrs_bytes, DirectoryBudget, DirectoryCharge};
+use super::twin;
 
 /// Where one data stream's DATA frames go: a pipe a transport handed over (`DATA_STREAMS`),
 /// or a sealed TCP connection of `--direct`.
@@ -63,8 +64,17 @@ impl DataLaneLimit {
     }
 }
 
-/// Automatic compression skips listings smaller than this (explicit `-z` does not).
-const AUTO_LISTING_MIN: usize = 16 << 10;
+/// The smallest listing worth compressing without `-z` (OPT-W3). Most are a kilobyte or two, where
+/// a zstd frame costs more CPU than it saves on the wire. With this much waiting to be written the
+/// link is what the copy waits for, and the CPU has time. The link's measured rate says so too late:
+/// a tree that is up to date is listed before a slow link has carried enough to be measured.
+fn listing_minimum(waiting: usize) -> usize {
+    if waiting >= 128 << 10 {
+        512
+    } else {
+        16 << 10
+    }
+}
 /// A worker carries a partial DATA block across NEEDs up to this size, then sends it:
 /// four workers can pack many one-file directories without a tiny frame each.
 const DATA_BATCH: usize = 256 << 10;
@@ -206,6 +216,8 @@ struct Sending<'a> {
     work_changed: Condvar,
     /// Workers waiting for a delta signature, by (directory, index).
     replies: Mutex<HashMap<(u32, u32), SignatureReply>>,
+    /// `--dedup`: the large files sent so far.
+    twins: Option<twin::Sent>,
     failed: Mutex<bool>,
     /// A send that failed only because the writer thread had stopped: the receiver went
     /// away, usually after a fatal message of its own that says why. Said only if none came.
@@ -256,7 +268,6 @@ struct WalkTask {
     /// The root's own filters, or a child's parent's.
     filters: Arc<crate::filter::FilterList>,
 }
-
 
 /// The subdirectories of one sent listing still to be walked. A child's task is made from
 /// the listing when a walker takes it, so a directory with 100k subdirectories queues this,
@@ -389,6 +400,9 @@ impl Sending<'_> {
         self.work.lock().unwrap().aborted = true;
         self.work_changed.notify_all();
         self.replies.lock().unwrap().clear();
+        if let Some(twins) = &self.twins {
+            twins.stop();
+        }
     }
 
     fn push_walks(&self, walk: QueuedWalk) {
@@ -501,7 +515,11 @@ fn walk_dir(s: &Sending, task: WalkTask) -> io::Result<()> {
         (None, None) if also.is_empty() => {
             let (own, opened) = match read {
                 Some(read) => (filters, Ok(read)),
-                None => (Arc::new(filters.in_directory(&path, &rel, false)), scan::DirRuns::open(&path, &rel, opts)),
+                None => {
+                    let own = filters.in_directory(&path, &rel, false);
+                    let runs = scan::DirRuns::open(&path, &rel, opts, &own);
+                    (Arc::new(own), runs)
+                }
             };
             match opened {
                 Ok(mut dir) => {
@@ -581,7 +599,8 @@ fn walk_rest(s: &Sending, mut rest: DirRest) -> io::Result<()> {
 /// them, and not under `-m`, whose receiver prunes the whole tree's listings at once.
 fn splits_listings(s: &Sending) -> bool {
     let wanted = feature::DIR_PARTS | feature::DIR_CHILDREN;
-    s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
+    // A part that leaves a name out for --iconv keeps --delete from the whole directory.
+    s.opts.iconv.is_none() && s.features & wanted == wanted && s.features & feature::PRUNE_EMPTY == 0
 }
 
 /// Send one DIR frame of `head`'s listing, with `entries` (all of it, or one part), and
@@ -597,12 +616,31 @@ fn send_part(
     let (opts, features, selection) = (s.opts, s.features, s.selection);
     let DirHead { rel, path, attrs, walking, filters, .. } = head;
     let (rel, path, walking) = (&rel[..], path.as_path(), *walking);
+    let (mut entries, mut flags) = (entries, flags);
+    if opts.iconv.is_some() {
+        // --iconv: what cannot be named on the wire is left out and said, and what the
+        // destination has of it is not --delete's.
+        let all = entries.len();
+        entries.retain(|entry| {
+            let full = || scan::join_rel(rel, &entry.meta.name);
+            let name = crate::charset::to_wire(opts, &entry.meta.name).map_err(|error| ("filename", error));
+            let link = crate::charset::to_wire(opts, &entry.meta.link).map_err(|error| ("symlink data for", error));
+            let error = name.err().or(link.err());
+            if let Some((what, error)) = &error {
+                crate::charset::cannot("sender", what, &full(), error);
+            }
+            error.is_none()
+        });
+        if entries.len() < all {
+            flags |= protocol::DF_NODELETE;
+        }
+    }
     let mut entries: Vec<SourceEntry> = if !walking {
         entries
     } else {
         entries
             .into_iter()
-            .filter(|entry| !filters.excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR))
+            .filter(|entry| !filters.hides(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR))
             .collect()
     };
     for entry in &mut entries {
@@ -627,11 +665,7 @@ fn send_part(
                 Ok(sum) => entry.meta.sum = sum,
                 Err(error) => crate::errors::report(
                     crate::errors::PARTIAL,
-                    &format!(
-                        "source checksum read failed on \"{}\": {}",
-                        entry.path.display(),
-                        crate::errors::describe(&error)
-                    ),
+                    &format!("source checksum read failed on \"{}\": {}", entry.path.display(), crate::errors::describe(&error)),
                 ),
             }
         }
@@ -650,7 +684,7 @@ fn send_part(
         .map(|(index, _)| index as u32)
         .collect();
     let mut body = Encoder::new();
-    body.str(rel);
+    body.str(crate::charset::to_wire_or_same(opts, rel));
     protocol::put_dir_attrs(&mut body, attrs, features);
     if features & feature::DIR_OUTPUT != 0 {
         body.var(attrs.size.max(0) as u64);
@@ -658,7 +692,7 @@ fn send_part(
         if rel.is_empty() && !source.ends_with(b"/.") {
             source.extend_from_slice(b"/.");
         }
-        body.str(&source);
+        body.str(crate::charset::to_wire_or_same(opts, &source));
     }
     {
         // Decided and queued under one lock, so the names reach the wire before any DIR
@@ -672,7 +706,7 @@ fn send_part(
         s.streams.put(&mut body, &attrs.xattrs, features, &s.tx)?;
     }
     if features & acls::NATIVE_ACL != 0 {
-        acls::put_acls(&mut body, &attrs.acls, opts.numeric_ids);
+        acls::put_acls(&mut body, &attrs.acls, opts);
     }
     if features & feature::DIR_CHILDREN != 0 {
         let count = if opts.recursive || selection.is_some() { child_indices.len() as u64 } else { 0 };
@@ -686,7 +720,7 @@ fn send_part(
             s.streams.put(&mut body, &entry.meta.attrs.xattrs, features, &s.tx)?;
         }
         if features & acls::NATIVE_ACL != 0 {
-            acls::put_acls(&mut body, &entry.meta.attrs.acls, opts.numeric_ids);
+            acls::put_acls(&mut body, &entry.meta.attrs.acls, opts);
         }
     }
     let id = s.next_dir.fetch_add(1, Ordering::Relaxed);
@@ -695,10 +729,9 @@ fn send_part(
     let flag_at = frame.bytes.len();
     frame.byte(flags);
     let level = s.level();
-    // Automatic compression is our choice, not the peer's `-z`: a listing is usually a
-    // kilobyte or two, where a zstd frame costs more CPU than it saves on the wire.
-    // With `-z`, every listing is compressed as the C++ does.
-    let compress = s.compressing() && (opts.compress || body.bytes.len() >= AUTO_LISTING_MIN);
+    // Automatic compression is our choice, not the peer's `-z`: small listings are left out
+    // unless the link is what holds the copy up. With `-z`, every listing is compressed as the C++ does.
+    let compress = s.compressing() && (opts.compress || body.bytes.len() >= listing_minimum(s.tx.waiting()));
     if protocol::pack_body(&mut frame, &body.bytes, compress, level) {
         frame.bytes[flag_at] |= protocol::DF_ZSTD;
         s.link.set_last_level(level);
@@ -708,16 +741,33 @@ fn send_part(
     }
     drop(body);
     // Known before it is sent: its NEED may come back at once.
-    let listing_charge = s.prune_budget.as_ref().map(|budget| {
-        let heap = entries.iter().map(|entry| {
-            entry.path.capacity() + entry.meta.name.capacity() + entry.meta.link.capacity()
-                + entry.meta.output_source.capacity() + attrs_bytes(&entry.meta.attrs)
-                + entry.also.capacity() * std::mem::size_of::<std::path::PathBuf>()
-                + entry.also.iter().map(|path| path.capacity()).sum::<usize>()
-        }).sum::<usize>();
-        budget.reserve(std::mem::size_of::<SentDir>() + rel.len() + entries.capacity() * std::mem::size_of::<SourceEntry>() + heap)
-    }).transpose()?;
-    let sent = Arc::new(SentDir { dest_entries: entries, rel: rel.to_vec(), reading: AtomicUsize::new(0), _listing_charge: listing_charge });
+    let listing_charge = s
+        .prune_budget
+        .as_ref()
+        .map(|budget| {
+            let heap = entries
+                .iter()
+                .map(|entry| {
+                    entry.path.capacity()
+                        + entry.meta.name.capacity()
+                        + entry.meta.link.capacity()
+                        + entry.meta.output_source.capacity()
+                        + attrs_bytes(&entry.meta.attrs)
+                        + entry.also.capacity() * std::mem::size_of::<std::path::PathBuf>()
+                        + entry.also.iter().map(|path| path.capacity()).sum::<usize>()
+                })
+                .sum::<usize>();
+            budget.reserve(
+                std::mem::size_of::<SentDir>() + rel.len() + entries.capacity() * std::mem::size_of::<SourceEntry>() + heap,
+            )
+        })
+        .transpose()?;
+    let sent = Arc::new(SentDir {
+        dest_entries: entries,
+        rel: rel.to_vec(),
+        reading: AtomicUsize::new(0),
+        _listing_charge: listing_charge,
+    });
     s.work.lock().unwrap().listed += sent.dest_entries.len();
     {
         let mut dirs = s.dirs.lock().unwrap();
@@ -746,6 +796,24 @@ fn record(e: Encoder, block: &mut Vec<u8>) {
         block.resize(DATA_HEADER, 0);
     }
     block.extend_from_slice(&e.bytes);
+}
+
+/// In a block's reserved header while it is gathered: its files are not worth compressing
+/// (`--skip-compress`), whoever sends it on.
+const RAW_BLOCK: u8 = 2;
+
+/// Make `block` one for files that are to be compressed or, with `raw`, for ones that are not:
+/// what it holds of the other kind goes first.
+fn block_for(s: &Sending, block: &mut Vec<u8>, raw: bool) -> io::Result<()> {
+    if block.first().is_some_and(|&kind| (kind == RAW_BLOCK) != raw) {
+        flush_data(s, block, s.compress)?;
+        block.clear();
+    }
+    if raw && block.is_empty() {
+        block.resize(DATA_HEADER, 0);
+        block[0] = RAW_BLOCK;
+    }
+    Ok(())
 }
 
 /// Encode a record straight into the DATA block, after its reserved header.
@@ -791,13 +859,14 @@ fn data_tx<'s>(s: &'s Sending) -> &'s FrameTx {
 
 fn flush_data(s: &Sending, block: &mut Vec<u8>, compress: bool) -> io::Result<()> {
     if block.len() <= DATA_HEADER {
+        block.clear();
         return Ok(());
     }
     let opts = s.opts;
     let records = &block[DATA_HEADER..];
     let digest = ffi::checksum64(ChecksumSuite::from_features(s.features).frame, records, 0);
     let level = s.level();
-    if compress && s.compressing() {
+    if compress && block[0] != RAW_BLOCK && s.compressing() {
         // Compressed into a reused scratch buffer, then copied out at its own size: a queued
         // frame that kept the scratch buffer would hold 1 MiB for a few hundred KiB of data.
         let started = std::time::Instant::now();
@@ -840,7 +909,7 @@ fn put_record_attrs(s: &Sending, e: &mut Encoder, attrs: &Attrs) -> io::Result<(
         s.streams.put(e, &attrs.xattrs, s.features, &s.tx)?;
     }
     if s.features & acls::NATIVE_ACL != 0 {
-        acls::put_acls(e, &attrs.acls, s.opts.numeric_ids);
+        acls::put_acls(e, &attrs.acls, s.opts);
     }
     Ok(())
 }
@@ -987,28 +1056,19 @@ fn send_large(
             return flush_data(s, block, compress);
         }
         let jobs = crate::parallel::effective_jobs(opts.jobs);
-        let complete = crate::parallel::read_ranges(
-            &entry.path,
-            planned,
-            jobs,
-            crate::parallel::RANGE_SPAN,
-            |offset, bytes| {
-                encode_into(block, |e| {
-                    chunk_record(e, id, idx, resume.then_some(prefix.size), offset, planned, &bytes);
-                    Ok(())
-                })?;
-                crate::buffers::give(bytes);
-                if block.len() >= protocol::BLOCK_TARGET {
-                    flush_data(s, block, compress)?;
-                }
+        let complete = crate::parallel::read_ranges(&entry.path, planned, jobs, crate::parallel::RANGE_SPAN, |offset, bytes| {
+            encode_into(block, |e| {
+                chunk_record(e, id, idx, resume.then_some(prefix.size), offset, planned, &bytes);
                 Ok(())
-            },
-        )?;
+            })?;
+            crate::buffers::give(bytes);
+            if block.len() >= protocol::BLOCK_TARGET {
+                flush_data(s, block, compress)?;
+            }
+            Ok(())
+        })?;
         if !complete {
-            crate::errors::report(
-                crate::errors::PARTIAL,
-                &format!("read errors mapping \"{}\": the file shrank or could not be read", entry.path.display()),
-            );
+            crate::errors::read_short(&entry.path, Some(rel), planned);
         }
         flush_data(s, block, compress)?;
         let mut e = Encoder::new();
@@ -1065,7 +1125,9 @@ fn send_large(
         let got = block.len() - body;
         if got < want {
             // The file shrank or could not be read: say again how much there is.
-            failed = true;
+            if !std::mem::replace(&mut failed, true) {
+                crate::errors::read_short(&entry.path, Some(rel), planned);
+            }
             let bytes = block.split_off(body);
             block.truncate(start);
             if got == 0 {
@@ -1113,23 +1175,30 @@ fn send_delta(
 ) -> io::Result<()> {
     let checksums = ChecksumSuite::from_features(s.features).delta;
     let matched = match crate::scan::open_source(&entry.path) {
-        Ok(file) => crate::delta::match_file(&file, planned as i64, signature, checksums, s.opts.delta_seed, |offset, first, count, literal| {
-            let mut e = Encoder::new();
-            e.var(id as u64).var(idx as u64).byte(if count != 0 { rec::COPY } else { rec::LITERAL });
-            e.var(0).var(offset.max(0) as u64).var(planned);
-            if count != 0 {
-                e.var(first as u64).var(count as u64);
-                crate::progress::sent(signature.length(first, count).max(0) as u64);
-            } else {
-                e.str(literal);
-                crate::progress::sent(literal.len() as u64);
-            }
-            record(e, block);
-            if block.len() >= protocol::BLOCK_TARGET {
-                flush_data(s, block, compress)?;
-            }
-            Ok(())
-        }),
+        Ok(file) => crate::delta::match_file(
+            &file,
+            planned as i64,
+            signature,
+            checksums,
+            s.opts.delta_seed,
+            |offset, first, count, literal| {
+                let mut e = Encoder::new();
+                e.var(id as u64).var(idx as u64).byte(if count != 0 { rec::COPY } else { rec::LITERAL });
+                e.var(0).var(offset.max(0) as u64).var(planned);
+                if count != 0 {
+                    e.var(first as u64).var(count as u64);
+                    crate::progress::sent(signature.length(first, count).max(0) as u64);
+                } else {
+                    e.str(literal);
+                    crate::progress::sent(literal.len() as u64);
+                }
+                record(e, block);
+                if block.len() >= protocol::BLOCK_TARGET {
+                    flush_data(s, block, compress)?;
+                }
+                Ok(())
+            },
+        ),
         Err(error) => Err(error),
     };
     if let Ok(result) = &matched {
@@ -1138,7 +1207,10 @@ fn send_delta(
     }
     let (processed, status, sum) = match matched {
         Ok(result) if result.ok => (result.processed, 0u8, result.sum),
-        Ok(result) => (result.processed, 2u8, result.sum),
+        Ok(result) => {
+            crate::errors::read_short(&entry.path, Some(rel), planned);
+            (result.processed, 2u8, result.sum)
+        }
         Err(error) => {
             crate::errors::open_failed(&entry.path, Some(rel), &error);
             (0, 2u8, [0u64; 2])
@@ -1154,25 +1226,74 @@ fn send_delta(
     flush_data(s, block, compress)
 }
 
+enum Twin<'a> {
+    /// The receiver makes it from an earlier one.
+    Sent,
+    /// It goes out itself, and others may be made from it.
+    First(twin::Sending<'a>),
+    Other,
+}
+
+/// `--dedup`: have the receiver make this file from one like it that was sent before.
+fn send_twin<'a>(
+    s: &Sending,
+    twins: &'a twin::Sent,
+    id: u32,
+    idx: u32,
+    entry: &SourceEntry,
+    block: &mut Vec<u8>,
+) -> io::Result<Twin<'a>> {
+    let planned = entry.meta.size.max(0) as u64;
+    let earlier = match twins.turn(&entry.path, planned) {
+        twin::Turn::First(first) => return Ok(Twin::First(first)),
+        twin::Turn::Other => return Ok(Twin::Other),
+        twin::Turn::Like(earlier) => earlier,
+    };
+    let wait = twins.asks((id, idx));
+    let mut request = Encoder::new();
+    request.var(id as u64).var(idx as u64).var(earlier.id.0 as u64).var(earlier.id.1 as u64);
+    s.tx.send_bounded(frame_type::TWIN_REQUEST, request.bytes)?;
+    let there =
+        wait.recv().map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "receiver closed before it answered for a file"))?;
+    if !there {
+        // This one is now the first, unless another worker's is by now.
+        twins.forget(&earlier);
+        return Ok(match twins.turn(&entry.path, planned) {
+            twin::Turn::First(first) => Twin::First(first),
+            _ => Twin::Other,
+        });
+    }
+    if !earlier.is(&entry.path) {
+        return Ok(Twin::Other);
+    }
+    encode_into(block, |e| {
+        e.var(id as u64).var(idx as u64).byte(rec::TWIN);
+        e.var(planned);
+        put_record_attrs(s, e, &entry.meta.attrs)
+    })?;
+    crate::progress::sent(planned);
+    crate::progress::stats().matched_bytes.fetch_add(planned, Ordering::Relaxed);
+    flush_data(s, block, false)?;
+    Ok(Twin::Sent)
+}
+
 /// Read one task's files into DATA frames of about `BLOCK_TARGET`.
 fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut Vec<u8>) -> io::Result<()> {
     let (opts, features, id) = (s.opts, s.features, task.id);
-    let mut block_skip = false;
     for (position, &idx) in task.indices.iter().enumerate() {
         let entry = &task.dir.dest_entries[idx as usize];
         if entry.meta.kind != T_REG {
             continue;
         }
-        // A skipped suffix gets a block of its own, as `RawFileBlock` isolates it.
+        // Files with a skipped suffix share blocks of their own.
         let skip = s.compress && s.suffixes.matches(&entry.meta.name);
-        if skip || skip != block_skip {
-            flush_data(s, block, s.compress && !block_skip)?;
-        }
-        block_skip = skip;
+        block_for(s, block, skip)?;
         if entry.meta.size <= protocol::SMALL_MAX as i64 {
             // Read into the worker's reused buffer, then once into the block (`read_one`).
             contents.clear();
-            match crate::scan::open_source(&entry.path).and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents)) {
+            match crate::scan::open_source(&entry.path)
+                .and_then(|mut file| read_whole(&mut file, entry.meta.size as usize, contents))
+            {
                 Ok(_) => {
                     encode_into(block, |e| {
                         e.var(id as u64).var(idx as u64).byte(rec::WHOLE);
@@ -1181,7 +1302,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                             s.streams.put(e, &entry.meta.attrs.xattrs, features, &s.tx)?;
                         }
                         if features & acls::NATIVE_ACL != 0 {
-                            acls::put_acls(e, &entry.meta.attrs.acls, opts.numeric_ids);
+                            acls::put_acls(e, &entry.meta.attrs.acls, opts);
                         }
                         e.str(&contents[..]);
                         Ok(())
@@ -1190,7 +1311,7 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                     crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
                     crate::progress::small_file_done();
                     if block.len() >= DATA_BATCH {
-                        flush_data(s, block, s.compress && !block_skip)?;
+                        flush_data(s, block, s.compress)?;
                     }
                 }
                 Err(error) => {
@@ -1201,6 +1322,22 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
         } else {
             let rel = scan::join_rel(&task.dir.rel, &entry.meta.name);
             let _row = crate::progress::sending(&rel, entry.meta.size);
+            let resumed = task.prefixes.get(&idx).is_some_and(|prefix| !prefix.is_empty());
+            let first = match &s.twins {
+                Some(twins) if !resumed => {
+                    // Another worker's file may be waited for, and its receiver for this block.
+                    flush_data(s, block, s.compress && !skip)?;
+                    match send_twin(s, twins, id, idx, entry, block)? {
+                        Twin::Sent => {
+                            crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        Twin::First(first) => Some(first),
+                        Twin::Other => None,
+                    }
+                }
+                _ => None,
+            };
             send_large(
                 s,
                 id,
@@ -1213,10 +1350,15 @@ fn send_task(s: &Sending, task: &ReadTask, block: &mut Vec<u8>, contents: &mut V
                 task.prefixes.get(&idx),
                 task.eligible[position],
             )?;
+            if let Some(first) = first {
+                flush_data(s, block, s.compress && !skip)?;
+                first.sent((id, idx), &entry.path, (entry.meta.attrs.mtime, i64::from(entry.meta.attrs.mtime_ns)));
+            }
             crate::progress::stats().done_files.fetch_add(1, Ordering::Relaxed);
-        }
-        if skip {
-            flush_data(s, block, false)?;
+            if skip {
+                // Its last blocks were not marked.
+                flush_data(s, block, false)?;
+            }
         }
     }
     // The block stays with the worker: a NEED often asks for one file, and flushing
@@ -1326,7 +1468,8 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
 /// Decode one NEED and queue its reads.
 fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let mut d = Decoder::new(payload);
-    let id = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED id"))?;
+    let id =
+        u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED id"))?;
     let pruned = if s.features & feature::PRUNE_EMPTY != 0 { d.var().map_err(decode_err)? } else { 0 };
     let count = usize::try_from(d.var().map_err(decode_err)?)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED count"))?;
@@ -1349,12 +1492,13 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
     let mut prefixes = HashMap::new();
     let mut previous = 0u32;
     for i in 0..count {
-        let difference =
-            u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
+        let difference = u32::try_from(d.var().map_err(decode_err)?)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
         if i > 0 && difference == 0 {
             return bad("protocol error: bad NEED index");
         }
-        previous = previous.checked_add(difference).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
+        previous =
+            previous.checked_add(difference).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad NEED index"))?;
         let entry = dir
             .dest_entries
             .get(previous as usize)
@@ -1457,9 +1601,11 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         (sizes.data_queues / data_out.writers.len().max(1)).max(DATA_QUEUE_MIN)
     };
     let data_outs: Vec<FrameOut<DataOut>> = if features & (feature::DATA_STREAMS | feature::DIRECT_TCP) != 0 {
-        data_out.writers.into_iter().map(|file| {
-            FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes)
-        }).collect()
+        data_out
+            .writers
+            .into_iter()
+            .map(|file| FrameOut::with_budget(file, Some(link.clone()), Arc::new(control.data_lane()), queue_bytes))
+            .collect()
     } else {
         Vec::new()
     };
@@ -1519,11 +1665,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     if let Some(begin) = journal.as_ref().and_then(|run| run.begin()) {
         output.tx().send(frame_type::JOURNAL_BEGIN, begin.to_vec())?;
     }
-    let root_filters = if root.selection.is_some() {
-        crate::filter::FilterList::default()
-    } else {
-        opts.filters.in_directory(&root.base, b"", false)
-    };
+    let root_filters = root.rules(opts);
     let attrs = root.attrs.clone().unwrap_or_default();
     // Named sources (no trailing slash) do not own the rest of the destination.
     let mut flags = if root.attrs.is_some() { protocol::DF_ATTRS } else { protocol::DF_NODELETE };
@@ -1546,6 +1688,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         work: Mutex::new(WorkState { prune_empty, walk_window: sizes.walk_window, ..WorkState::default() }),
         work_changed: Condvar::new(),
         replies: Mutex::new(HashMap::new()),
+        twins: (opts.extended & xs_wire::consts::extended::DEDUP != 0).then(twin::Sent::default),
         failed: Mutex::new(false),
         held: Mutex::new(None),
         control,
@@ -1640,7 +1783,10 @@ fn remove_sources(s: &Sending, payload: &[u8]) -> io::Result<()> {
                     && now.mtime_nsec() == i64::from(meta.attrs.mtime_ns)));
         if !unchanged {
             if s.moving.is_some() {
-                crate::errors::report(crate::errors::PARTIAL, &format!("{} changed since it was copied, so it stays", entry.path.display()));
+                crate::errors::report(
+                    crate::errors::PARTIAL,
+                    &format!("{} changed since it was copied, so it stays", entry.path.display()),
+                );
             } else {
                 crate::progress::eprint(&format!("xs: Skipping sender remove for changed file: {}", entry.path.display()));
             }
@@ -1694,7 +1840,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                     let digests = s.opts.extended & xs_wire::consts::extended::FILE_DIGESTS != 0;
                     OutputEvent::decode_with(&frame.payload, features, digests).map_err(decode_err).map(|event| {
                         if let Some(local) = local_output.as_deref_mut() {
-                            local.push(event);
+                            local.push(crate::charset::event_from_wire(s.opts, event));
                         }
                         None
                     })
@@ -1707,15 +1853,33 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
                 })
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: malformed progress acknowledgment")),
             frame_type::NEED => queue_need(s, &frame.payload).map(|()| None),
-            frame_type::DELTA_SIGNATURE => crate::delta::decode_signature(&frame.payload, features).and_then(|(id, idx, signature)| {
-                match s.replies.lock().unwrap().remove(&(id, idx)) {
-                    Some(reply) => {
-                        let _ = reply.send(signature);
+            frame_type::DELTA_SIGNATURE => {
+                crate::delta::decode_signature(&frame.payload, features).and_then(|(id, idx, signature)| {
+                    match s.replies.lock().unwrap().remove(&(id, idx)) {
+                        Some(reply) => {
+                            let _ = reply.send(signature);
+                            Ok(None)
+                        }
+                        None => bad("protocol error: unsolicited delta reply"),
+                    }
+                })
+            }
+            frame_type::TWIN_REPLY => {
+                let mut d = Decoder::new(&frame.payload);
+                let mut read = || Ok::<_, xs_wire::DecodeError>((d.var()?, d.var()?, d.byte()?));
+                match (read().map_err(decode_err), &s.twins) {
+                    (Ok((id, idx, there @ 0..=1)), Some(twins))
+                        if d.is_empty()
+                            && u32::try_from(id)
+                                .ok()
+                                .zip(u32::try_from(idx).ok())
+                                .is_some_and(|file| twins.answered(file, there == 1)) =>
+                    {
                         Ok(None)
                     }
-                    None => bad("protocol error: unsolicited delta reply"),
+                    _ => bad("protocol error: unsolicited answer for a file"),
                 }
-            }),
+            }
             frame_type::DONE => {
                 // Before this side's own code is asked for.
                 if let Some(sources) = &s.moving {

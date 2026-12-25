@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/s4njee/xcompress"
+repository = "https://github.com/s4njee/xcaliburv2"
 description = "The xc archive engine: formats, codecs, walking and extraction, with no terminal I/O"
 
 [features]
@@ -20,7 +20,7 @@ experimental-bzip3 = ["dep:pkg-config"]
 
 [dependencies]
 x-config.workspace = true
-age = { workspace = true, features = ["armor", "legacy"] }
+age = { workspace = true, features = ["armor", "legacy", "plugin"] }
 age-core.workspace = true
 anyhow.workspace = true
 base64.workspace = true
@@ -28,29 +28,36 @@ blake3 = { workspace = true, features = ["rayon"] }
 bzip2.workspace = true
 cap-std.workspace = true
 crc32fast.workspace = true
+deflate64.workspace = true
 filetime.workspace = true
-flate2.workspace = true
+flate2 = { workspace = true, features = ["zlib-rs"] }
 globset.workspace = true
+ignore.workspace = true
 libc.workspace = true
+memchr.workspace = true
+lz4_flex = { workspace = true, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 rayon.workspace = true
 ring.workspace = true
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 tar = { workspace = true, features = ["default"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sevenz-rust2 = { package = "xc-sevenz-rust2", version = "0.21.6", path = "../../vendor/sevenz-rust2", optional = true, default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd"] }
+sevenz-rust2 = { package = "xc-sevenz-rust2", version = "0.21.6", path = "../../vendor/sevenz-rust2", optional = true, default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
 sha2.workspace = true
 sha3.workspace = true
 unicode-normalization.workspace = true
 tempfile.workspace = true
+xxhash-rust = { workspace = true, features = ["xxh32"] }
 xz2.workspace = true
 lzma-sys.workspace = true
 encoding_rs.workspace = true
 xattr.workspace = true
 zeroize.workspace = true
-zstd = { workspace = true, features = ["default"] }
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+zstd = { workspace = true, features = ["default", "zstdmt"] }
 
 [dev-dependencies]
+proptest.workspace = true
 rustix = { workspace = true, features = ["time"] }
 
 [build-dependencies]

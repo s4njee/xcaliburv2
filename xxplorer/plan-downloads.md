@@ -49,8 +49,8 @@ including injected faults.
   streams.
 - **The destination is the folder of the active pane**, read when the panel opens and again when you
   switch panes while the link field is empty. A folder you can't write to, or a remote one (xs://,
-  SFTP, a phone), is offered as the destination only when the queue can write there. Until DL-04.5, it
-  falls back to Downloads with a note.
+  SFTP, a phone), is offered as the destination when it can be written to (DL-04.4). Otherwise files
+  go to Downloads, with a note.
 - **Nothing is overwritten.** A name that exists gets ` (1)` before the extension, like a browser.
   The partial file is hidden until it's complete (the xs stage), so a half-download never looks like a
   finished file.
@@ -174,6 +174,10 @@ has a test (plan §6.5).
 
 **DL-02.7 done 2026-12-23**, tested on macOS; the Linux keyring only against a fake Secret Service.
 
+**DL-02.8 done 2026-12-23**, tested on macOS. A connection waits in turns of 0.2 s and looks at its
+download's pause and cancel between them (`xs-download/src/waiting.rs`). Ctrl+C with a stalled server
+took 24.6 s and now takes 0.2 s. Looking up a name and connecting still run to their 15 s timeout.
+
 - Settings ▸ Downloads ▸ Sign-in headers saves a header for a site. The value is in the Keychain or
   the Secret Service; `download-headers` in the settings folder lists the sites and header names.
 - A header goes to its own site only, over HTTPS (or to this computer), never after a redirect
@@ -234,7 +238,7 @@ links is covered by a window test. Not tried on Linux.
   xxplorer adds to two methods of GPUI's window classes, with no patch.
 - It works on folders in every view, a pane's background, tabs, sidebar places, the panel and its
   button. AirDrop and the Trash refuse links.
-- If the folder can't take a download (a share, read-only), the link waits in the panel's field with
+- If the folder can't take a download (a read-only one), the link waits in the panel's field with
   the reason and the folder it would go to.
 - Not done: a real drag from a browser, on KWin and on the Mac (DL-06.2).
 
@@ -251,6 +255,22 @@ links is covered by a window test. Not tried on Linux.
 - **Command line.** The links join the list in the front window's panel, over a new D-Bus method,
   `Download`. A Mac has no such call between instances: a second copy started from Terminal says the
   list is in use.
+
+**DL-04.4 as built** (2026-12-23; `xs_download::can_stage`, `Place::{stage, publish}`,
+`xx_ops::downloads::deliver`)
+- Each new download tries its folder: a private folder that locks, a file written out of order, and
+  records that are replaced. If that works, the partial file is there, as before. If not, it is in
+  `download-parts/ID/` beside the session database, and the whole file is copied over under a hidden
+  name, then named. The panel says "Copying to …".
+- Both ways take the name with `publish_complete`, as conversions do, so a name is never replaced,
+  and one that was being taken when the program died is finished by the next run where there are locks.
+- A file that comes here first needs room on both disks. The panel says which one is full.
+- It keeps going after a restart, and cancelling deletes what is here and there.
+- **exFAT was broken:** with no hard links and no rename that refuses to replace, a download came
+  down whole and then failed. xxplorer and `xs` both take the name with an empty file first now.
+- Tried on a real exFAT image and on a real SFTP mount (loopback; no locks there, so the file comes
+  here first). Not tried: SMB, NFS and WebDAV servers, a Linux desktop's GVfs and KIO mounts, and a
+  phone, which has no folder in xxplorer yet (PH-*). `xs://` folders are read-only until XXPLORER-N5.
 
 ## DL-05 — Benchmark against aria2
 

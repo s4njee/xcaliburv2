@@ -1,4 +1,5 @@
 //! The download queue against a loopback server that misbehaves on request (DL-02).
+#![cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -10,6 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use xx_ops::downloads::*;
+
+#[cfg(target_os = "macos")]
+mod disk_image;
 
 const MIB: usize = 1 << 20;
 
@@ -537,7 +541,8 @@ fn it_waits_for_space_and_starts_when_there_is_some() {
         row.state,
         DownloadState::NoSpace {
             needed: MIB as u64,
-            free: 1_000_000
+            free: 1_000_000,
+            here: false
         }
     );
     std::thread::sleep(Duration::from_millis(150));
@@ -549,6 +554,179 @@ fn it_waits_for_space_and_starts_when_there_is_some() {
     assert!(setup.names().is_empty());
     FREE.store(2_000_000, SeqCst);
     server.assert_whole(&setup.done(id).path());
+}
+
+/// A queue whose folder can't hold a partial file, as on some shares and phones (DL-04.4).
+fn apart() -> DownloadOptions {
+    DownloadOptions {
+        can_stage: |_| Ok(false),
+        ..options()
+    }
+}
+
+/// What is left of the partial files kept on this computer.
+fn parts(setup: &Setup) -> usize {
+    fs::read_dir(setup.root.path().join("download-parts")).map_or(0, Iterator::count)
+}
+
+#[test]
+fn a_folder_that_cant_hold_a_partial_file_gets_the_whole_one() {
+    let server = Server::new(8 * MIB, |_, _| slow(4 * MIB));
+    let setup = setup(apart());
+    fs::write(setup.folder.join("file"), "mine").unwrap();
+    let links = vec![server.link("file", &setup.folder); 2];
+    let ids = setup.queue.add(links).unwrap();
+    for &id in &ids {
+        setup.until(id, |row| row.done > 0);
+        assert_eq!(
+            setup.names(),
+            ["file"],
+            "nothing is there until it is whole"
+        );
+    }
+    for &id in &ids {
+        server.assert_whole(&setup.done(id).path());
+    }
+    assert_eq!(setup.names(), ["file", "file (1)", "file (2)"]);
+    assert_eq!(fs::read(setup.folder.join("file")).unwrap(), b"mine");
+    let mode = fs::metadata(setup.folder.join("file (1)")).unwrap();
+    assert_ne!(mode.permissions().mode() & 0o044, 0, "readable as any file");
+    assert_eq!(parts(&setup), 0);
+}
+
+#[test]
+fn a_file_kept_here_continues_after_a_restart_and_goes_when_cancelled() {
+    const SIZE: usize = 48 * MIB;
+    let server = Server::new(SIZE, |_, n| if n < 5 { slow(8 * MIB) } else { good() });
+    let mut setup = setup(apart());
+    let id = setup
+        .queue
+        .add(vec![server.link("big", &setup.folder)])
+        .unwrap()[0];
+    setup.until(id, |row| row.done > 20 * MIB as u64);
+    setup.queue.close(Duration::from_secs(5));
+    assert!(setup.names().is_empty());
+    assert_eq!(parts(&setup), 1);
+    let database = setup.root.path().join("state.sqlite");
+    // The list's lock is free once every clone of the queue is gone.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let other = DownloadQueue::open(&setup.root.path().join("other/state.sqlite"), apart());
+    drop(std::mem::replace(&mut setup.queue, other.unwrap()));
+    setup.queue = loop {
+        match DownloadQueue::open(&database, apart()) {
+            Ok(queue) => break queue,
+            Err(e) => assert!(Instant::now() < deadline, "{e:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let row = setup.until(id, |row| row.done > 0);
+    assert!(row.done >= 16 * MIB as u64, "{row:?}");
+    let before = server.sent();
+    setup.queue.resume(id).unwrap();
+    server.assert_whole(&setup.done(id).path());
+    assert!(
+        server.sent() - before < (SIZE - 8 * MIB) as u64,
+        "it began again"
+    );
+    assert_eq!(parts(&setup), 0);
+
+    let server = Server::new(8 * MIB, |_, _| slow(MIB));
+    let id = setup
+        .queue
+        .add(vec![server.link("off", &setup.folder)])
+        .unwrap()[0];
+    setup.until(id, |row| row.done > 0);
+    assert_eq!(parts(&setup), 1);
+    setup.queue.remove(id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while parts(&setup) > 0 {
+        assert!(Instant::now() < deadline, "the partial file is still here");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(setup.names(), ["big"]);
+}
+
+#[test]
+fn both_the_folder_and_this_computer_need_space_for_it() {
+    static HERE: AtomicU64 = AtomicU64::new(1000);
+    let server = Server::new(MIB, |_, _| good());
+    let setup = setup(DownloadOptions {
+        free_space: |folder| {
+            let here = folder.ends_with("download-parts");
+            Ok(if here { HERE.load(SeqCst) } else { u64::MAX })
+        },
+        ..apart()
+    });
+    let id = setup
+        .queue
+        .add(vec![server.link("file", &setup.folder)])
+        .unwrap()[0];
+    let row = setup.until(id, |row| matches!(row.state, DownloadState::NoSpace { .. }));
+    assert!(
+        matches!(
+            row.state,
+            DownloadState::NoSpace {
+                free: 1000,
+                here: true,
+                ..
+            }
+        ),
+        "{row:?}"
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(server.requests("file"), 1);
+    HERE.store(u64::MAX, SeqCst);
+    server.assert_whole(&setup.done(id).path());
+}
+
+/// On exFAT there is no rename that refuses to replace, nor a hard link to stand in for it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_download_onto_exfat_gets_its_name() {
+    let server = Server::new(8 * MIB, |_, _| good());
+    let mut setup = setup(options());
+    let image = setup.root.path().join("disk.dmg");
+    let mount = setup.root.path().join("disk");
+    fs::create_dir(&mount).unwrap();
+    let hdiutil = |args: &[&str], last: &Path| {
+        let run = || {
+            std::process::Command::new("hdiutil")
+                .args(args)
+                .arg(last)
+                .output()
+                .unwrap()
+        };
+        // Now and then a busy Mac fails to make one.
+        let ok = (0..5).any(|n| {
+            std::thread::sleep(Duration::from_secs(n));
+            run().status.success()
+        });
+        assert!(ok, "hdiutil {args:?}");
+    };
+    let create = [
+        "create", "-ov", "-size", "40m", "-fs", "ExFAT", "-volname", "xxtest",
+    ];
+    hdiutil(&create, &image);
+    let at = mount.to_str().unwrap();
+    let detach = disk_image::Detach::at_the_end(&image);
+    hdiutil(
+        &["attach", "-quiet", "-nobrowse", "-mountpoint", at],
+        &image,
+    );
+    setup.folder.clone_from(&mount);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let links = vec![server.link("file", &mount); 2];
+        for id in setup.queue.add(links).unwrap() {
+            server.assert_whole(&setup.done(id).path());
+        }
+        setup.names()
+    }));
+    drop(detach);
+    let names = result.unwrap_or_else(|e| std::panic::resume_unwind(e));
+    // The marks of where it came from are in files of their own here.
+    let ours = |name: &String| !name.starts_with("._") && name != ".fseventsd";
+    let names: Vec<_> = names.into_iter().filter(ours).collect();
+    assert_eq!(names, ["file", "file (1)"]);
 }
 
 #[test]
@@ -1006,6 +1184,22 @@ fn the_list_survives_a_restart() {
     assert_eq!(before[0].0, ids[2]);
     assert_eq!(before[0].2, DownloadState::Paused);
     queue.close(Duration::from_secs(5));
+}
+
+/// Quitting and starting again at once: the new window gets the list, not "in use".
+#[test]
+fn the_next_start_waits_for_the_last_one_to_go() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("state.sqlite");
+    let queue = DownloadQueue::open(&database, options()).unwrap();
+    std::thread::scope(|threads| {
+        let next = threads.spawn(|| DownloadQueue::open(&database, options()).map(drop));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!next.is_finished());
+        queue.close(Duration::from_secs(5));
+        drop(queue);
+        next.join().unwrap().unwrap();
+    });
 }
 
 /// A real full disk: a server that doesn't say the size gets past the check beforehand.

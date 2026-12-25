@@ -4,19 +4,17 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use xdis_core::{Probe, Rate, SourceId, Stream};
+use xdis_core::{Probe, Rate, SourceId, Spec, Stream};
 
 use crate::tools::{ResolvedTools, ToolError};
 
-fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, ToolError> {
-    let tool = tools.ffprobe.display().to_string();
-    let out = Command::new(&tools.ffprobe)
-        .args(args)
-        .output()
-        .map_err(|source| ToolError::Spawn {
-            tool: tool.clone(),
-            source,
-        })?;
+/// A program's output, or what it said when it failed.
+pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>, ToolError> {
+    let tool = Path::new(command.get_program()).display().to_string();
+    let out = command.output().map_err(|source| ToolError::Spawn {
+        tool: tool.clone(),
+        source,
+    })?;
     if !out.status.success() {
         let message = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(ToolError::Output {
@@ -27,11 +25,32 @@ fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, Tool
     Ok(out.stdout)
 }
 
+fn run(tools: &ResolvedTools, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, ToolError> {
+    output(Command::new(&tools.ffprobe).args(args))
+}
+
 fn parsed(tools: &ResolvedTools, json: Vec<u8>) -> Result<Probe, ToolError> {
     Probe::parse(&json).map_err(|message| ToolError::Output {
         tool: tools.ffprobe.display().to_string(),
         message,
     })
+}
+
+/// The file's length in seconds, as its container says.
+pub fn duration(tools: &ResolvedTools, path: &Path) -> Result<f64, ToolError> {
+    let args = ["-v", "error", "-show_entries", "format=duration"];
+    let args = args.into_iter().chain(["-of", "default=nw=1:nk=1"]);
+    let mut args: Vec<&std::ffi::OsStr> = args.map(std::ffi::OsStr::new).collect();
+    args.push(path.as_os_str());
+    let said = run(tools, &args)?;
+    let said = String::from_utf8_lossy(&said);
+    let seconds = said.trim().parse().ok();
+    seconds
+        .filter(|s: &f64| s.is_finite() && *s > 0.0)
+        .ok_or_else(|| ToolError::Output {
+            tool: tools.ffprobe.display().to_string(),
+            message: format!("the file has no length: {:?}", said.trim()),
+        })
 }
 
 /// Streams and chapters, without reading the whole file. `count`: also every stream's packets.
@@ -108,6 +127,38 @@ pub fn source_id(meta: &std::fs::Metadata) -> SourceId {
             .saturating_mul(1_000_000_000)
             .saturating_add(meta.mtime_nsec()),
     }
+}
+
+/// Whether `path` still is the source that `spec` was planned from, or with `copied` a copy of it.
+///
+/// Device and inode numbers alone say nothing: a disk that is mounted again may have others.
+pub fn is_source(path: &std::path::Path, spec: &Spec, copied: bool) -> std::io::Result<bool> {
+    let meta = std::fs::metadata(path)?;
+    let (found, planned) = (source_id(&meta), &spec.source_id);
+    let same_time = found.mtime_ns == planned.mtime_ns
+        || copied && is_rounded(found.mtime_ns, planned.mtime_ns);
+    if !meta.is_file() || found.size != planned.size || !same_time {
+        return Ok(false);
+    }
+    match &spec.source_sample {
+        Some(sample) => Ok(crate::files::source_sample(path)? == *sample),
+        None => Ok(copied || found == *planned),
+    }
+}
+
+/// Whether `time` is `exact` as a disk keeps it that counts in larger steps: NTFS and Windows
+/// shares in 100 ns, ExFAT in 10 ms, FAT in 2 s.
+fn is_rounded(time: i64, exact: i64) -> bool {
+    [
+        100,
+        1_000,
+        1_000_000,
+        10_000_000,
+        1_000_000_000,
+        2_000_000_000,
+    ]
+    .into_iter()
+    .any(|step| time % step == 0 && time.abs_diff(exact) < step.unsigned_abs())
 }
 
 /// How many frames the video has, and whether its own timestamps can be trusted.
@@ -366,10 +417,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copy_may_have_a_rounded_time() {
+        let exact = 1_766_600_001_234_567_891;
+        for rounded in [
+            1_766_600_001_234_567_800,
+            1_766_600_001_230_000_000,
+            1_766_600_001_000_000_000,
+            1_766_600_000_000_000_000,
+            1_766_600_002_000_000_000,
+        ] {
+            assert!(is_rounded(rounded, exact), "{rounded}");
+        }
+        for other in [
+            1_766_600_001_234_567_892,
+            1_766_600_001_250_000_000,
+            1_766_600_001_234_000_001,
+            1_766_600_004_000_000_000,
+        ] {
+            assert!(!is_rounded(other, exact), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_known_by_its_size_time_and_sample() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.mkv");
+        std::fs::write(&path, b"a film").unwrap();
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "title": "", "source": "/s", "source_id": {"dev": 0, "ino": 0, "size": 0, "mtime_ns": 0}, "output": "/o",
+            "settings": {}, "ffmpeg_version": "",
+            "decision": {"video_index": 0, "field_order": "tt", "qtgmc": true, "rate": "60000/1001", "frames": 10,
+                         "pix_fmt": "yuv420p10le", "width": 0, "height": 0, "color_args": [], "audio": [], "subtitles": [], "chunks": []}
+        }))
+        .unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        spec.source_id = source_id(&meta);
+        spec.source_sample = Some(crate::files::source_sample(&path).unwrap());
+        assert!(is_source(&path, &spec, false).unwrap());
+        // As after the disk was mounted again.
+        spec.source_id.dev += 1;
+        spec.source_id.ino += 1;
+        assert!(is_source(&path, &spec, false).unwrap());
+        let write = |bytes: &[u8], time| {
+            std::fs::write(&path, bytes).unwrap();
+            let times = std::fs::FileTimes::new().set_modified(time);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        };
+        let time = meta.modified().unwrap();
+        write(b"b film", time);
+        assert!(!is_source(&path, &spec, false).unwrap());
+        assert!(!is_source(&path, &spec, true).unwrap());
+        let whole = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            );
+        write(b"a film", whole);
+        assert!(is_source(&path, &spec, true).unwrap());
+        write(b"a film", whole + std::time::Duration::from_secs(60));
+        assert!(!is_source(&path, &spec, true).unwrap());
+    }
+
+    #[test]
     fn missing_presentation_times_need_an_exact_decode_grid() {
         let rate = Rate::new(24000, 1001).unwrap();
         let ms = Rate::new(1, 1000).unwrap();
-        // As House S06E12: Matroska milliseconds, with over half of the PTS missing.
+        // As one real source: Matroska milliseconds, with over half of the PTS missing.
         let good: Vec<_> = (0..5000_i64)
             .map(|i| {
                 let t = (i * 1_001_000 + 12_000) / 24_000;

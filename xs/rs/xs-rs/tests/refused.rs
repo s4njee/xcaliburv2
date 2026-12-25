@@ -113,7 +113,10 @@ fn a_locked_folder_loses_only_what_goes_in_it() {
             let said = errors(&output);
             assert_eq!(output.status.code(), Some(23), "{options:?}: {said}");
             for name in ["new", "link", "small", "large"] {
-                assert!(said.contains(&format!("dst/shut/{name}\": Operation not permitted (1)\n")), "{options:?} {name}: {said}");
+                assert!(
+                    said.contains(&format!("dst/shut/{name}\": Operation not permitted (1)\n")),
+                    "{options:?} {name}: {said}"
+                );
             }
             assert!(said.contains("xs: hint: the destination refuses changes even to its owner"), "{said}");
             assert!(lab.has("top") && lab.has("open/small"), "{options:?}: {said}");
@@ -131,15 +134,22 @@ fn a_failed_connection_names_the_command_to_try() {
     let shell = lab.at("no shell");
     fs::write(&shell, "#!/bin/sh\necho 'Host key verification failed.' >&2\nexit 255\n").unwrap();
     chmod(&shell, 0o755);
-    let output = Command::new(env!("CARGO_BIN_EXE_xs"))
-        .current_dir(lab.0.path())
-        .env("XSYNC_CONFIG", "")
-        .args(["-a", "-e", "'./no shell' -p 22", "src/", "me@host:dst/"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(255));
-    let said = errors(&output);
-    assert!(said.ends_with("xs: hint: check the connection by itself with `'./no shell' -p 22 me@host true`\n"), "{said}");
+    // More than a pipe holds, so that xs is still writing when the shell ends.
+    let rules: String = (0..20_000).map(|n| format!("- a name that is not there {n}\n")).collect();
+    fs::write(lab.at("rules"), rules).unwrap();
+    for more in [&[][..], &["--exclude-from=rules"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xs"))
+            .current_dir(lab.0.path())
+            .env("XSYNC_CONFIG", "")
+            .args(["-a", "-e", "'./no shell' -p 22"])
+            .args(more)
+            .args(["src/", "me@host:dst/"])
+            .output()
+            .unwrap();
+        let said = errors(&output);
+        assert_eq!(output.status.code(), Some(255), "{more:?}: {said}");
+        assert!(said.ends_with("xs: hint: check the connection by itself with `'./no shell' -p 22 me@host true`\n"), "{said}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -157,7 +167,10 @@ fn a_mode_or_time_that_cannot_be_set_is_reported() {
         assert!(Command::new("chflags").arg("nouchg").arg(&path).status().unwrap().success());
         let said = errors(&output);
         assert_eq!(output.status.code(), Some(23), "{said}");
-        assert!(said.contains("xs: failed to set permissions on \"") && said.contains("dst/top\": Operation not permitted (1)\n"), "{said}");
+        assert!(
+            said.contains("xs: failed to set permissions on \"") && said.contains("dst/top\": Operation not permitted (1)\n"),
+            "{said}"
+        );
         assert!(said.contains("xs: hint: only an owner may set these"), "{said}");
         assert!(lab.has("shut/large"));
     }

@@ -92,7 +92,7 @@ impl Template {
     }
 }
 
-/// What a scene-style name says: `The.Vietnam.War.2017.S01E05.This.Is.What.We.Do.1080i.BluRay…`.
+/// What a scene-style name says: `A.Documentary.2017.S01E05.This.Is.What.We.Do.1080i.BluRay…`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SceneName {
     pub title: Option<String>,
@@ -157,6 +157,37 @@ impl SceneName {
     }
 }
 
+/// A name that [`SceneName::parse`] reads back: `The.Show.S02E05.Its.Name`.
+pub fn scene_stem(title: &str, season: u32, episode: u32, name: &str) -> String {
+    let dotted = |text: &str| {
+        let kept: String = text
+            .chars()
+            .map(|c| match c {
+                '\'' | '’' | '"' | '“' | '”' | '?' | '!' | '*' | '<' | '>' | '|' => '\0',
+                c if c.is_whitespace() || c.is_control() => ' ',
+                '.' | ',' | ':' | ';' | '/' | '\\' | '…' => ' ',
+                c => c,
+            })
+            .filter(|c| *c != '\0')
+            .collect();
+        kept.split_whitespace().collect::<Vec<_>>().join(".")
+    };
+    let number = format!("S{season:02}E{episode:02}");
+    [dotted(title), number, dotted(name)]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// The name that a title gives this file in place of its own: the longest end of its path counts,
+/// as discs use the same names.
+pub fn given<'a>(names: &'a BTreeMap<String, String>, source: &std::path::Path) -> Option<&'a str> {
+    let ends = names.iter().filter(|(end, _)| source.ends_with(end));
+    ends.max_by_key(|(end, _)| end.len())
+        .map(|(_, name)| name.as_str())
+}
+
 /// `5.1` for six channels, as release names write them.
 pub fn channels_label(channels: u32) -> String {
     match channels {
@@ -186,7 +217,7 @@ pub fn check_output_name(name: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const KEN_BURNS: &str = "{title}.S{season:02}E{episode:02}.{episode_name}.{height}p.BluRay.AV1.Opus.{channels}-XDiS.mkv";
+    const PATTERN: &str = "{title}.S{season:02}E{episode:02}.{episode_name}.{height}p.BluRay.AV1.Opus.{channels}-XDiS.mkv";
 
     fn values(stem: &str, height: u32, channels: u32) -> BTreeMap<&'static str, String> {
         let n = SceneName::parse(stem);
@@ -211,24 +242,42 @@ mod tests {
 
     #[test]
     fn makes_the_names_legacy_published() {
-        let t = Template::parse(KEN_BURNS).unwrap();
-        let stem = "The.Vietnam.War.2017.S01E05.This.Is.What.We.Do.1080i.BluRay.REMUX.AVC.DTS-HD.MA.5.1-EPSiLON";
+        let t = Template::parse(PATTERN).unwrap();
+        let stem = "A.Documentary.2017.S01E05.This.Is.What.We.Do.1080i.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GROUP";
         assert_eq!(
             t.fill(&values(stem, 1080, 6)).unwrap(),
-            "The.Vietnam.War.2017.S01E05.This.Is.What.We.Do.1080p.BluRay.AV1.Opus.5.1-XDiS.mkv"
+            "A.Documentary.2017.S01E05.This.Is.What.We.Do.1080p.BluRay.AV1.Opus.5.1-XDiS.mkv"
         );
     }
 
     #[test]
     fn reads_space_separated_names_without_episodes() {
-        let n = SceneName::parse("The World at War 1973 1080p Remux AVC FLAC 1.0");
-        assert_eq!(n.title.as_deref(), Some("The.World.at.War.1973"));
+        let n = SceneName::parse("An Old Documentary 1973 1080p Remux AVC FLAC 1.0");
+        assert_eq!(n.title.as_deref(), Some("An.Old.Documentary.1973"));
         assert_eq!(n.episode, None);
-        let t = Template::parse(KEN_BURNS).unwrap();
+        let t = Template::parse(PATTERN).unwrap();
         let err = t
-            .fill(&values("The World at War 1973 1080p", 1080, 1))
+            .fill(&values("An Old Documentary 1973 1080p", 1080, 1))
             .unwrap_err();
         assert!(err.contains("{season}"), "{err}");
+    }
+
+    #[test]
+    fn scene_stems_read_back() {
+        let stem = scene_stem("Mr. Robot", 2, 5, "eps2.3_logic-b0mb: what's/next?");
+        assert_eq!(stem, "Mr.Robot.S02E05.eps2.3_logic-b0mb.whats.next");
+        let scene = SceneName::parse(&stem);
+        assert_eq!(scene.title.as_deref(), Some("Mr.Robot"));
+        assert_eq!((scene.season, scene.episode), (Some(2), Some(5)));
+        assert_eq!(
+            scene.episode_name.as_deref(),
+            Some("eps2.3_logic-b0mb.whats.next")
+        );
+        let names = [("t1.mkv", "one"), ("d2/t1.mkv", "two")];
+        let names = names.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        assert_eq!(given(&names, "/r/d2/t1.mkv".as_ref()), Some("two"));
+        assert_eq!(given(&names, "/r/d1/t1.mkv".as_ref()), Some("one"));
+        assert_eq!(given(&names, "/r/d1/at1.mkv".as_ref()), None);
     }
 
     #[test]

@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use xs_wire::OutputEvent;
 
-use x_term::text::width;
 use x_term::event::{Events, Kind, Value};
+use x_term::text::width;
 use x_term::{ColorChoice, Line, Live, Role, Theme};
 
 use crate::api::{Message, Stream};
@@ -228,7 +228,11 @@ impl State {
     pub(crate) fn new() -> State {
         State {
             slots: [const {
-                Slot { active: AtomicBool::new(false), done: AtomicI64::new(0), meta: Mutex::new(SlotMeta { name: Vec::new(), size: 0, started: 0 }) }
+                Slot {
+                    active: AtomicBool::new(false),
+                    done: AtomicI64::new(0),
+                    meta: Mutex::new(SlotMeta { name: Vec::new(), size: 0, started: 0 }),
+                }
             }; SLOTS],
             claim: Mutex::new(()),
             small_completed: AtomicU64::new(0),
@@ -653,7 +657,8 @@ impl ErrorTally {
         for cause in self.causes.iter().filter(|cause| cause.hidden > 0) {
             let mut folders: Vec<_> = cause.folders.iter().collect();
             folders.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-            let named: Vec<String> = folders.iter().take(3).map(|(folder, count)| format!("{} under {folder}", fmt_num(**count))).collect();
+            let named: Vec<String> =
+                folders.iter().take(3).map(|(folder, count)| format!("{} under {folder}", fmt_num(**count))).collect();
             let rest: u64 = folders.iter().skip(3).map(|(_, count)| **count).sum();
             let mut line = format!("{} … and {} more like it: {}", cause.key, fmt_num(cause.hidden), named.join(", "));
             if rest > 0 {
@@ -688,7 +693,6 @@ impl ErrorTally {
     }
 }
 
-
 fn raw(text: &str) {
     if to_sink(Stream::Stderr, text.as_bytes(), None) {
         return;
@@ -710,11 +714,8 @@ impl Ui {
     fn progress2_line(&self, t: &Totals, now: u64, complete: bool) {
         let elapsed = (now as f64 / 1e9).max(1e-9);
         let mut rate = if complete { t.bytes as f64 / elapsed } else { self.rate_b };
-        let time = if !complete && rate > 0.0 && t.bytes < t.bytes_total {
-            (t.bytes_total - t.bytes) as f64 / rate
-        } else {
-            elapsed
-        };
+        let time =
+            if !complete && rate > 0.0 && t.bytes < t.bytes_total { (t.bytes_total - t.bytes) as f64 / rate } else { elapsed };
         let seconds = time as u64;
         const UNITS: [&str; 5] = ["B/s", "kB/s", "MB/s", "GB/s", "TB/s"];
         let base = human_base();
@@ -814,7 +815,10 @@ impl Ui {
             let pct = (t.frac.clamp(0.0, 1.0) * 100.0) as u32;
             let done = t.frac >= 1.0 && !t.scanning;
             let mut fields = vec![
-                (if done { Ink::Finished } else { Ink::Percent }, if self.tty { format!("{pct:>3}%") } else { format!("{pct}%") }),
+                (
+                    if done { Ink::Finished } else { Ink::Percent },
+                    if self.tty { format!("{pct:>3}%") } else { format!("{pct}%") },
+                ),
                 (Ink::Plain, format!("{}/{} files", fmt_num(t.files), fmt_num(t.files_total))),
                 (
                     Ink::Size,
@@ -948,11 +952,8 @@ impl Ui {
                 tail.push(Ink::Plain, " ");
                 tail.push(Ink::Percent, pct);
                 let size = snap.size.max(0) as u64;
-                let sizes = if !theme.colored() {
-                    fmt_size(size)
-                } else {
-                    size_pair(snap.done.clamp(0, snap.size.max(0)) as u64, size)
-                };
+                let sizes =
+                    if !theme.colored() { fmt_size(size) } else { size_pair(snap.done.clamp(0, snap.size.max(0)) as u64, size) };
                 tail.push(Ink::Plain, "  ");
                 tail.push(Ink::Size, format!("{sizes:>12}"));
             } else {
@@ -1344,8 +1345,14 @@ pub fn restore_cursor() {
     x_term::live::restore_cursor();
 }
 
+/// `--stderr=all`, on the client: nothing goes to stdout.
+pub fn all_to_stderr() -> bool {
+    crate::context::with(|context| context.all_to_stderr.load(Relaxed))
+}
+
 /// Print `text` on stdout or stderr above the live region.
 pub fn ui_write(to_stderr: bool, text: &[u8]) {
+    let to_stderr = to_stderr || all_to_stderr();
     if to_sink(if to_stderr { Stream::Stderr } else { Stream::Stdout }, text, None) {
         return;
     }
@@ -1531,18 +1538,15 @@ pub(crate) fn json_string(value: &[u8]) -> String {
 // ---------------------------------------------------------------- the summary
 
 /// `--stats`, the `-v` summary and the dry-run plan, as `print_summary` prints them.
-pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String {
+pub fn summary((stats, verbose): (bool, i64), dry_run: bool, human: bool) -> String {
     let s = self::stats();
     let load = |counter: &AtomicU64| counter.load(Relaxed);
     let elapsed = start_time().elapsed().as_secs_f64().max(1e-6);
     let (sent, recv) = (load(&s.wire_sent), load(&s.wire_recv));
     let total = load(&s.bytes_seen);
     let t = totals(false);
-    let (xfer_files, xfer_bytes) = if s.acknowledged.load(Relaxed) {
-        (load(&s.acked_files), load(&s.acked_bytes))
-    } else {
-        (t.files, t.bytes)
-    };
+    let (xfer_files, xfer_bytes) =
+        if s.acknowledged.load(Relaxed) { (load(&s.acked_files), load(&s.acked_bytes)) } else { (t.files, t.bytes) };
     let mut out = String::new();
     if stats {
         let (reg, dir, lnk, spec) = (load(&s.files_seen), load(&s.dirs_seen), load(&s.links_seen), load(&s.specials_seen));
@@ -1620,6 +1624,25 @@ pub fn summary(stats: bool, verbose: i64, dry_run: bool, human: bool) -> String 
 /// The dry run's line on the destination's disk, and its end when the copy would not fit.
 pub(crate) const ROOM: &str = "the destination needs ";
 pub(crate) const TOO_LITTLE: &str = ": too little";
+
+/// What a server's receiver counted, as TOTALS carries it to a client that sees neither end's files.
+pub(crate) fn encoded_totals() -> Vec<u8> {
+    let stats = stats();
+    let mut totals = xs_wire::Encoder::new();
+    for counter in [
+        &stats.files_seen,
+        &stats.dirs_seen,
+        &stats.links_seen,
+        &stats.specials_seen,
+        &stats.bytes_seen,
+        &stats.done_files,
+        &stats.done_bytes,
+        &stats.matched_bytes,
+    ] {
+        totals.var(counter.load(Relaxed));
+    }
+    totals.bytes
+}
 
 #[cfg(test)]
 mod tests {

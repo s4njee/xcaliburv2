@@ -9,8 +9,11 @@
 //! server's own rules, or a security module (SELinux, AppArmor). Headless and read-only: it
 //! only looks (`lstat`, xattrs, `statx`, `statvfs`).
 
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -43,7 +46,17 @@ pub struct User {
 }
 
 impl User {
+    /// Windows' accounts have no such numbers, and nothing is decided by them there.
+    #[cfg(windows)]
+    pub fn current() -> Self {
+        Self {
+            uid: 0,
+            groups: Vec::new(),
+        }
+    }
+
     /// This process's user.
+    #[cfg(unix)]
     pub fn current() -> Self {
         let uid = rustix::process::getuid().as_raw();
         let mut groups = vec![rustix::process::getgid().as_raw()];
@@ -121,6 +134,24 @@ pub enum Protection {
 }
 
 impl Node {
+    /// Windows' access lists aren't read yet, so this refuses nothing: a refusal is explained by
+    /// a drive that can't be written to, something that is missing, or not at all.
+    #[cfg(windows)]
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let folder = std::fs::symlink_metadata(path)?.is_dir();
+        Ok(Self {
+            path: path.to_owned(),
+            mode: if folder { 0o040_777 } else { 0o100_777 },
+            uid: 0,
+            gid: 0,
+            acl: None,
+            immutable: false,
+            append_only: false,
+            protection: None,
+        })
+    }
+
+    #[cfg(unix)]
     fn read(path: &Path) -> std::io::Result<Self> {
         let meta = std::fs::symlink_metadata(path)?;
         #[cfg(target_os = "linux")]
@@ -339,6 +370,26 @@ impl System for Live {
         Node::read(path)
     }
 
+    #[cfg(windows)]
+    fn mount(&self, path: &Path) -> Option<Mount> {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return None;
+        };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+            return None;
+        };
+        let letter = char::from(letter).to_ascii_uppercase();
+        let volume = (xx_winapi::volumes::drive_letters().into_iter())
+            .find(|drive| drive.letter == letter)?
+            .volume?;
+        Some(Mount {
+            point: format!("{letter}:\\").into(),
+            fstype: volume.filesystem,
+            read_only: volume.read_only,
+        })
+    }
+
     #[cfg(target_os = "macos")]
     fn mount(&self, path: &Path) -> Option<Mount> {
         // What is about to be made isn't there yet.
@@ -388,7 +439,7 @@ impl System for Live {
         best
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     fn security(&self, _: &Path) -> Option<(String, Option<String>)> {
         None
     }
@@ -493,7 +544,7 @@ fn protected(path: &Path, need: Need, system: &dyn System) -> Option<(Node, Prot
 /// Why macOS would refuse `need` on `path` whatever its permissions say, in a sentence. Looks at
 /// the disk, but never at another one than the Mac's own, which could be slow.
 pub fn refused_by_system(path: &Path, need: Need) -> Option<String> {
-    if cfg!(target_os = "linux") || path.starts_with("/Volumes") {
+    if cfg!(not(target_os = "macos")) || path.starts_with("/Volumes") {
         return None;
     }
     protected(path, need, &Live).map(|(node, by)| protection_text(&node, by))
@@ -521,7 +572,16 @@ fn protection_text(node: &Node, by: Protection) -> String {
 
 /// Why `user` can't do `need` to `target`, on the running system.
 pub fn diagnose(target: &Path, need: Need) -> Diagnosis {
-    diagnose_with(target, need, &User::current(), &Live)
+    live(target, need, &User::current())
+}
+
+fn live(target: &Path, need: Need, user: &User) -> Diagnosis {
+    let mut found = diagnose_with(target, need, user, &Live);
+    if cfg!(windows) {
+        // They would show permissions that Windows doesn't have.
+        found.steps.clear();
+    }
+    found
 }
 
 /// [`diagnose`] with the user and the system given.
@@ -1051,26 +1111,34 @@ pub fn diagnose_first(checks: &[(PathBuf, Need)]) -> Diagnosis {
     let user = User::current();
     let mut first = None;
     for (path, need) in checks {
-        let d = diagnose_with(path, *need, &user, &Live);
+        let d = live(path, *need, &user);
         if !matches!(d.reason, Reason::Allowed) {
             return d;
         }
         first.get_or_insert(d);
     }
-    first.unwrap_or_else(|| diagnose_with(Path::new("/"), Need::List, &user, &Live))
+    first.unwrap_or_else(|| live(Path::new("/"), Need::List, &user))
 }
 
 /// Whether an I/O error is about permissions (EACCES, EPERM, EROFS).
 pub fn is_permission_error(error: &std::io::Error) -> bool {
-    use rustix::io::Errno;
+    use std::io::ErrorKind;
     matches!(
-        error.raw_os_error().map(Errno::from_raw_os_error),
-        Some(Errno::ACCESS | Errno::PERM | Errno::ROFS)
-    ) || error.kind() == std::io::ErrorKind::PermissionDenied
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    )
 }
 
 /// Apply a [`Fix::Chmod`]: only when the item still has the mode and owner it was diagnosed
 /// with, so a changed item is never touched.
+#[cfg(windows)]
+pub fn apply_chmod(_: &Path, _: u32, _: u32) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Apply a [`Fix::Chmod`]: only when the item still has the mode and owner it was diagnosed
+/// with, so a changed item is never touched.
+#[cfg(unix)]
 pub fn apply_chmod(path: &Path, from: u32, to: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::symlink_metadata(path)?;
@@ -1083,7 +1151,7 @@ pub fn apply_chmod(path: &Path, from: u32, to: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(to))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::HashMap;

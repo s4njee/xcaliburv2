@@ -166,6 +166,23 @@ pub(crate) fn times_set(path: &Path, result: io::Result<()>) {
     set(path, "times", result);
 }
 
+/// The ACLs of `path` were set, or not. A file system that has none is no error, as rsync takes it.
+pub(crate) fn acls_set(path: &Path, result: io::Result<bool>) {
+    if !matches!(&result, Err(error) if error.raw_os_error() == Some(libc::ENOTSUP)) {
+        set(path, "ACLs", result.map(|_| ()));
+    }
+}
+
+/// The creation time of `path` was set, or not.
+pub(crate) fn crtime_set(path: &Path, result: io::Result<()>) {
+    set(path, "creation time", result);
+}
+
+/// The flags of `path` were set, or not.
+pub(crate) fn flags_set(path: &Path, result: io::Result<()>) {
+    set(path, "flags", result);
+}
+
 fn set(path: &Path, what: &str, result: io::Result<()>) {
     if let Err(error) = result {
         attribute_failed(path, &error, &format!("failed to set {what} on \"{}\": {}", path.display(), describe(&error)));
@@ -236,6 +253,15 @@ pub fn open_failed(path: &Path, rel: Option<&[u8]>, error: &io::Error) {
 pub fn read_failed(path: &Path, rel: Option<&[u8]>, error: &io::Error) {
     let detail = Detail::new(Side::Sender, rel, Some(error));
     report_detail(PARTIAL, &format!("read errors mapping \"{}\": {}", path.display(), describe(error)), &detail);
+}
+
+/// A source file of which less than its `size` could be read, so that what was read is not
+/// taken for the file. Mostly it was cut or written anew meanwhile.
+pub fn read_short(path: &Path, rel: Option<&[u8]>, size: u64) {
+    let detail = Detail::new(Side::Sender, rel, None);
+    let shorter = std::fs::metadata(path).is_ok_and(|now| now.len() < size);
+    let why = if shorter { "it became shorter while it was read" } else { "it could not be read to its end" };
+    report_detail(PARTIAL, &format!("read errors mapping \"{}\": {why}, so it is left out", path.display()), &detail);
 }
 
 /// A source directory that could not be listed: it is sent, empty.

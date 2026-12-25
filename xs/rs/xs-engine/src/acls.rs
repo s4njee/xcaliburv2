@@ -1,38 +1,38 @@
 //! POSIX ACLs as `src/acls.cpp` and `put_acls`/`get_acls` in `src/remote.cpp`
 //! implement them. Linux keeps an ACL as the `system.posix_acl_access` and
 //! `system.posix_acl_default` xattrs; the wire carries validated records, never
-//! an opaque kernel blob.
+//! an opaque kernel blob. A Mac has ACLs of another kind (`acls_darwin.rs`), in records of
+//! their own, which only another Mac is sent (`extended::MAC_ACLS`). Between a Mac and anything
+//! else the sets sent are empty, and each end leaves the ACLs it has alone (`compared`).
 
+#[cfg(not(target_os = "macos"))]
 use std::ffi::CString;
 use std::io;
+#[cfg(not(target_os = "macos"))]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use xs_wire::{Decoder, Encoder};
 
-use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
 use crate::ffi;
 use crate::protocol::{self, Options, T_BLK, T_DIR, T_LNK, T_REG};
+#[cfg(not(target_os = "macos"))]
+use crate::xattr::{lgetxattr, lremovexattr, lsetxattr};
+
+#[cfg(target_os = "macos")]
+#[path = "acls_darwin.rs"]
+mod darwin;
 
 pub use xs_wire::config::NATIVE_ACL;
 pub const MAX_RECORDS: usize = 8191;
 pub const MAX_BYTES: usize = 65536;
 pub const UNDEFINED: u32 = u32::MAX;
 
-const ACCESS: &[u8] = b"system.posix_acl_access";
-const DEFAULT: &[u8] = b"system.posix_acl_default";
-#[cfg(target_os = "linux")]
-const ENODATA: i32 = 61;
-#[cfg(target_os = "linux")]
-const ENOTSUP: i32 = 95;
-// macOS has no POSIX ACLs in xattrs (xs-c++ sends Darwin ACLs there, PF_ACL_DARWIN): reading one finds nothing (ENOATTR).
-#[cfg(target_os = "macos")]
-const ENODATA: i32 = 93;
-#[cfg(target_os = "macos")]
-const ENOTSUP: i32 = 45;
-const ERANGE: i32 = 34;
-
-
+#[cfg(not(target_os = "macos"))]
+mod posix {
+    pub const ACCESS: &[u8] = b"system.posix_acl_access";
+    pub const DEFAULT: &[u8] = b"system.posix_acl_default";
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AclRecord {
@@ -82,26 +82,39 @@ pub fn supported_type(kind: u8) -> bool {
     (T_REG..=T_BLK).contains(&kind) && kind != T_LNK
 }
 
-fn named(tag: u32) -> bool {
-    tag == 2 || tag == 8
+/// Whether an entry is for a user or a group that its id names.
+fn named(tag: u32, mac: bool) -> bool {
+    if mac {
+        (1..=4).contains(&tag)
+    } else {
+        tag == 2 || tag == 8
+    }
 }
 
-fn group_entry(tag: u32) -> bool {
-    tag == 8
+fn group_entry(tag: u32, mac: bool) -> bool {
+    if mac {
+        tag == 3 || tag == 4
+    } else {
+        tag == 8
+    }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn c_name(name: &[u8]) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in ACL xattr name"))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn absent(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(ENODATA | ENOTSUP))
+    matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn read_value(path: &Path, name: &[u8]) -> io::Result<Option<Vec<u8>>> {
     let path = c_path(path)?;
     let name = c_name(name)?;
@@ -127,7 +140,7 @@ fn read_value(path: &Path, name: &[u8]) -> io::Result<Option<Vec<u8>>> {
             return Ok(Some(value));
         }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERANGE) {
+        if error.raw_os_error() != Some(libc::ERANGE) {
             if absent(&error) {
                 return Ok(None);
             }
@@ -137,6 +150,7 @@ fn read_value(path: &Path, name: &[u8]) -> io::Result<Option<Vec<u8>>> {
     Err(io::Error::other("ACL value changed while it was read"))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn write_value(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     let path = c_path(path)?;
     let name = c_name(name)?;
@@ -155,9 +169,19 @@ fn write_value(path: &Path, name: &[u8], value: &[u8]) -> io::Result<()> {
     Err(error)
 }
 
+/// What `path` itself has.
+#[cfg(target_os = "macos")]
+fn read_set(path: &Path, _kind: u8) -> AclSet {
+    match darwin::read(path) {
+        Ok(access) => AclSet { access, ..AclSet::default() },
+        Err(_) => AclSet { complete: false, ..AclSet::default() },
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn read_set(path: &Path, kind: u8) -> AclSet {
     let mut result = AclSet::default();
-    match read_value(path, ACCESS) {
+    match read_value(path, posix::ACCESS) {
         Ok(Some(value)) => result.access = value,
         Ok(None) => {}
         Err(_) => {
@@ -166,7 +190,7 @@ fn read_set(path: &Path, kind: u8) -> AclSet {
         }
     }
     if kind == T_DIR {
-        match read_value(path, DEFAULT) {
+        match read_value(path, posix::DEFAULT) {
             Ok(Some(value)) => result.defaults = value,
             Ok(None) => {}
             Err(_) => {
@@ -207,10 +231,12 @@ fn tag_at(data: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([data[offset], data[offset + 1]])
 }
 
+#[cfg(not(target_os = "macos"))]
 fn id_at(data: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
 }
 
+#[cfg(not(target_os = "macos"))]
 fn linux_records(value: &[u8], numeric: bool) -> Vec<AclRecord> {
     let mut result = Vec::new();
     let mut offset = 4;
@@ -218,13 +244,14 @@ fn linux_records(value: &[u8], numeric: bool) -> Vec<AclRecord> {
         let tag = u32::from(tag_at(value, offset));
         let permissions = u32::from(tag_at(value, offset + 2));
         let id = id_at(value, offset + 4);
-        let name = if named(tag) { name_of(group_entry(tag), id, numeric) } else { Vec::new() };
+        let name = if named(tag, false) { name_of(group_entry(tag, false), id, numeric) } else { Vec::new() };
         result.push(AclRecord { tag, permissions, flags: 0, id, name });
         offset += 8;
     }
     result
 }
 
+#[cfg(not(target_os = "macos"))]
 fn linux_value(records: &mut [AclRecord]) -> Vec<u8> {
     if records.is_empty() {
         return Vec::new();
@@ -242,6 +269,7 @@ fn linux_value(records: &mut [AclRecord]) -> Vec<u8> {
     data
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Access ACL owner/other/mask permissions live in the mode bits, so only the
 /// independent named entries and an owning-group access entry distinguish ACLs.
 fn independent(data: &[u8]) -> Vec<u8> {
@@ -266,6 +294,7 @@ fn independent(data: &[u8]) -> Vec<u8> {
     result
 }
 
+#[cfg(not(target_os = "macos"))]
 fn with_mode(data: &[u8], mode: u32) -> Vec<u8> {
     let mut result = data.to_vec();
     let mut mask = false;
@@ -295,8 +324,29 @@ fn with_mode(data: &[u8], mode: u32) -> Vec<u8> {
     result
 }
 
-fn valid(records: &AclRecords, kind: u8) -> bool {
-    if (!supported_type(kind) || !records.complete) && (records.flags != 0 || !records.access.is_empty() || !records.defaults.is_empty()) {
+#[cfg(not(target_os = "macos"))]
+fn valid_mac(_records: &AclRecords) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn valid_mac(records: &AclRecords) -> bool {
+    records.defaults.is_empty()
+        && records.flags & !darwin::LIST_FLAGS == 0
+        && records.access.iter().all(|record| {
+            let principal = match record.tag {
+                1..=4 => record.id != UNDEFINED && record.name.len() <= 255 && !record.name.contains(&0),
+                5 | 6 => record.id == UNDEFINED && record.name.len() == 16,
+                _ => false,
+            };
+            principal && record.permissions & !darwin::PERMISSIONS == 0 && record.flags & !darwin::ENTRY_FLAGS == 0
+        })
+}
+
+fn valid(records: &AclRecords, kind: u8, mac: bool) -> bool {
+    if (!supported_type(kind) || !records.complete)
+        && (records.flags != 0 || !records.access.is_empty() || !records.defaults.is_empty())
+    {
         return false;
     }
     if kind != T_DIR && !records.defaults.is_empty() {
@@ -304,6 +354,9 @@ fn valid(records: &AclRecords, kind: u8) -> bool {
     }
     if records.access.len() > MAX_RECORDS || records.defaults.len() > MAX_RECORDS {
         return false;
+    }
+    if mac {
+        return valid_mac(records);
     }
     if records.flags != 0 {
         return false;
@@ -318,7 +371,7 @@ fn valid(records: &AclRecords, kind: u8) -> bool {
             if record.permissions > 7 || record.flags != 0 || record.tag < previous_tag {
                 return false;
             }
-            if named(record.tag) {
+            if named(record.tag, false) {
                 if record.id == UNDEFINED || (record.tag == previous_tag && record.id < previous_id) {
                     return false;
                 }
@@ -345,8 +398,24 @@ fn valid(records: &AclRecords, kind: u8) -> bool {
     true
 }
 
-pub fn export_acls(source: &AclSet, numeric_ids: bool) -> AclRecords {
-    if !source.complete {
+/// `source` as records, of the kind `mac` says. A Mac has no POSIX ones, nor anything else a
+/// Mac's.
+#[cfg(target_os = "macos")]
+fn export_acls(source: &AclSet, numeric_ids: bool, mac: bool) -> AclRecords {
+    if source.complete && !mac {
+        return AclRecords::default();
+    }
+    if source.complete {
+        if let Ok((flags, access)) = darwin::records(&source.access, |group, id| name_of(group, id, numeric_ids)) {
+            return AclRecords { flags, access, ..AclRecords::default() };
+        }
+    }
+    AclRecords { complete: false, ..AclRecords::default() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn export_acls(source: &AclSet, numeric_ids: bool, mac: bool) -> AclRecords {
+    if !source.complete || mac {
         return AclRecords { complete: false, ..AclRecords::default() };
     }
     AclRecords {
@@ -357,29 +426,39 @@ pub fn export_acls(source: &AclSet, numeric_ids: bool) -> AclRecords {
     }
 }
 
-pub fn import_acls(records: AclRecords, opts: &Options) -> AclSet {
-    let mut result = AclSet { complete: records.complete, ..AclSet::default() };
-    if !result.complete {
-        return result;
+fn import_acls(records: AclRecords, opts: &Options) -> AclSet {
+    let mac = opts.mac_acls();
+    let unknown = AclSet { complete: false, ..AclSet::default() };
+    if !records.complete {
+        return unknown;
+    }
+    if mac != cfg!(target_os = "macos") {
+        return AclSet::default();
     }
     let mut access = records.access;
     let mut defaults = records.defaults;
     for record in access.iter_mut().chain(defaults.iter_mut()) {
-        if named(record.tag) {
-            record.id = id_of(group_entry(record.tag), record.id, &record.name, opts);
+        if named(record.tag, mac) {
+            record.id = id_of(group_entry(record.tag, mac), record.id, &record.name, opts);
         }
     }
-    result.access = linux_value(&mut access);
-    result.defaults = linux_value(&mut defaults);
-    result
+    #[cfg(target_os = "macos")]
+    return darwin::value(records.flags, &access).map_or(unknown, |access| AclSet { access, ..AclSet::default() });
+    #[cfg(not(target_os = "macos"))]
+    AclSet { complete: true, access: linux_value(&mut access), defaults: linux_value(&mut defaults) }
+}
+
+/// Whether `-A` looks at the ACLs of this kind of entry: both ends have the same sort.
+fn compared(kind: u8, opts: &Options) -> bool {
+    opts.acls && supported_type(kind) && !opts.foreign_acls && opts.mac_acls() == cfg!(target_os = "macos")
 }
 
 fn roundtrip(source: &AclSet, opts: &Options) -> AclSet {
-    import_acls(export_acls(source, opts.numeric_ids), opts)
+    import_acls(export_acls(source, opts.numeric_ids, opts.mac_acls()), opts)
 }
 
 pub fn source_acls(path: &Path, kind: u8, opts: &Options) -> AclSet {
-    if !opts.acls || !supported_type(kind) {
+    if !compared(kind, opts) {
         return AclSet::default();
     }
     let mut result = read_set(path, kind);
@@ -389,12 +468,12 @@ pub fn source_acls(path: &Path, kind: u8, opts: &Options) -> AclSet {
     result
 }
 
-pub fn put_acls(e: &mut Encoder, set: &AclSet, numeric_ids: bool) {
-    if !set.complete {
+pub fn put_acls(e: &mut Encoder, set: &AclSet, opts: &Options) {
+    let records = export_acls(set, opts.numeric_ids, opts.mac_acls());
+    if !records.complete {
         e.byte(0).var(0).var(0).var(0);
         return;
     }
-    let records = export_acls(set, numeric_ids);
     e.byte(1).var(u64::from(records.flags));
     for list in [&records.access, &records.defaults] {
         e.var(list.len() as u64);
@@ -436,7 +515,7 @@ pub fn get_acls(d: &mut Decoder<'_>, kind: u8, opts: &Options) -> io::Result<Acl
             list.push(AclRecord { tag, permissions, flags: entry_flags, id, name });
         }
     }
-    if !valid(&records, kind) {
+    if !valid(&records, kind, opts.mac_acls()) {
         return protocol::bad("protocol error: invalid ACL entries");
     }
     Ok(import_acls(records, opts))
@@ -445,21 +524,27 @@ pub fn get_acls(d: &mut Decoder<'_>, kind: u8, opts: &Options) -> io::Result<Acl
 /// Whether `path`'s ACLs differ from `source`'s, as `acls_differ` (acls.cpp) compares them:
 /// (any difference, a difference in the access ACL's own entries).
 pub fn differs(source: &AclSet, path: &Path, kind: u8, opts: &Options) -> (bool, bool) {
-    if !source.complete || !opts.acls || !supported_type(kind) {
+    if !source.complete || !compared(kind, opts) {
         return (false, false);
     }
     let current = read_set(path, kind);
     if !current.complete {
         return (false, false);
     }
-    let access = independent(&source.access) != independent(&current.access);
-    (access || source.defaults != current.defaults, access)
+    // A Mac's is apart from the mode, which is reported as itself.
+    #[cfg(target_os = "macos")]
+    return (source.access != current.access, false);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let access = independent(&source.access) != independent(&current.access);
+        (access || source.defaults != current.defaults, access)
+    }
 }
 
 /// A receiving `--chmod` changed `source_mode` to `mode`: an owning-group entry the sender
 /// encoded as equal to its group bits follows the new ones (`incoming_acl_mode`, acls.cpp).
 pub fn incoming_mode(set: &mut AclSet, source_mode: u32, mode: u32) {
-    if !set.complete || (mode & 0o070) == (source_mode & 0o070) {
+    if cfg!(target_os = "macos") || !set.complete || (mode & 0o070) == (source_mode & 0o070) {
         return;
     }
     let mut offset = 4;
@@ -475,25 +560,37 @@ pub fn incoming_mode(set: &mut AclSet, source_mode: u32, mode: u32) {
 /// Apply a received set, writing only what differs and using the destination
 /// mode for the mode-linked owner/group/other/mask entries.
 pub fn apply(source: &AclSet, path: &Path, kind: u8, mode: u32, opts: &Options) -> io::Result<bool> {
-    if !source.complete || !opts.acls || !supported_type(kind) {
+    if !source.complete || !compared(kind, opts) {
         return Ok(false);
     }
     let current = read_set(path, kind);
     if !current.complete {
         return Ok(false);
     }
-    let changed = independent(&source.access) != independent(&current.access) || source.defaults != current.defaults;
-    let desired = with_mode(&source.access, mode);
-    if desired != current.access {
-        write_value(path, ACCESS, &desired)?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = mode;
+        if source.access != current.access {
+            darwin::write(path, &source.access)?;
+        }
+        Ok(source.access != current.access)
     }
-    if kind == T_DIR && source.defaults != current.defaults {
-        write_value(path, DEFAULT, &source.defaults)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let changed = independent(&source.access) != independent(&current.access) || source.defaults != current.defaults;
+        let desired = with_mode(&source.access, mode);
+        if desired != current.access {
+            write_value(path, posix::ACCESS, &desired)?;
+        }
+        if kind == T_DIR && source.defaults != current.defaults {
+            write_value(path, posix::DEFAULT, &source.defaults)?;
+        }
+        Ok(changed)
     }
-    Ok(changed)
 }
 
-#[cfg(test)]
+/// The POSIX records.
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::*;
 
@@ -538,12 +635,11 @@ mod tests {
             defaults: linux(&[(1, 7, UNDEFINED), (4, 5, UNDEFINED), (32, 5, UNDEFINED)]),
         };
         let mut e = Encoder::new();
-        put_acls(&mut e, &set, true);
+        put_acls(&mut e, &set, &numeric());
         let expected = [
-            1, 0, 5, 1, 7, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 2, 4, 0, 0xe0, 0xd4, 3, 0, 4, 5, 0, 0xff, 0xff, 0xff,
-            0xff, 0x0f, 0, 16, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 3,
-            1, 7, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 4, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff,
-            0xff, 0xff, 0x0f, 0,
+            1, 0, 5, 1, 7, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 2, 4, 0, 0xe0, 0xd4, 3, 0, 4, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f,
+            0, 16, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 3, 1, 7, 0, 0xff, 0xff,
+            0xff, 0xff, 0x0f, 0, 4, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 32, 5, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 0,
         ];
         assert_eq!(e.bytes, expected);
         let mut d = Decoder::new(&e.bytes);
@@ -554,12 +650,32 @@ mod tests {
 
     #[test]
     fn a_named_id_keeps_the_numeric_identity_and_a_name_maps_on_import() {
-        let bytes = acl(&[record(1, 6, UNDEFINED, b""), record(2, 4, 60000, b""), record(4, 4, UNDEFINED, b""),
-            record(16, 4, UNDEFINED, b""), record(32, 4, UNDEFINED, b"")], &[], 1, 0);
+        let bytes = acl(
+            &[
+                record(1, 6, UNDEFINED, b""),
+                record(2, 4, 60000, b""),
+                record(4, 4, UNDEFINED, b""),
+                record(16, 4, UNDEFINED, b""),
+                record(32, 4, UNDEFINED, b""),
+            ],
+            &[],
+            1,
+            0,
+        );
         let parsed = get_acls(&mut Decoder::new(&bytes), T_REG, &numeric()).unwrap();
         assert_eq!(id_at(&parsed.access, 16), 60000);
-        let named = acl(&[record(1, 6, UNDEFINED, b""), record(2, 4, 60000, b"root"), record(4, 4, UNDEFINED, b""),
-            record(16, 4, UNDEFINED, b""), record(32, 4, UNDEFINED, b"")], &[], 1, 0);
+        let named = acl(
+            &[
+                record(1, 6, UNDEFINED, b""),
+                record(2, 4, 60000, b"root"),
+                record(4, 4, UNDEFINED, b""),
+                record(16, 4, UNDEFINED, b""),
+                record(32, 4, UNDEFINED, b""),
+            ],
+            &[],
+            1,
+            0,
+        );
         let opts = Options { acls: true, ..Options::default() };
         let parsed = get_acls(&mut Decoder::new(&named), T_REG, &opts).unwrap();
         assert_eq!(id_at(&parsed.access, 16), ffi::user_id(b"root").unwrap_or(60000));
@@ -569,7 +685,7 @@ mod tests {
     fn an_incomplete_set_sends_an_empty_header() {
         let set = AclSet { complete: false, access: vec![1, 2, 3, 4], defaults: vec![5] };
         let mut e = Encoder::new();
-        put_acls(&mut e, &set, true);
+        put_acls(&mut e, &set, &numeric());
         assert_eq!(e.bytes, [0, 0, 0, 0]);
     }
 
@@ -605,5 +721,79 @@ mod tests {
         assert_eq!(tag_at(&adjusted, 36), 32);
         assert_eq!(tag_at(&adjusted, 38), 0);
         assert_eq!(independent(&value), independent(&adjusted));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    fn opts(mac: bool) -> Options {
+        let extended = if mac { xs_wire::consts::extended::MAC_ACLS } else { 0 };
+        Options { acls: true, extended, ..Options::default() }
+    }
+
+    fn record(tag: u32, permissions: u32, flags: u32, id: u32, name: &[u8]) -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.byte(1).var(0).var(1);
+        e.var(u64::from(tag)).var(u64::from(permissions)).var(u64::from(flags)).var(u64::from(id)).str(name).var(0);
+        e.bytes
+    }
+
+    fn parse(bytes: &[u8], mac: bool) -> io::Result<AclSet> {
+        get_acls(&mut Decoder::new(bytes), T_REG, &opts(mac))
+    }
+
+    #[test]
+    fn entries_come_back_as_they_were_sent() {
+        let nobody_known = record(6, 2, 0, UNDEFINED, b"0123456789abcdef");
+        for bytes in [record(1, 2, 0, 0, b"root"), record(4, 4, 0x10, 20, b"staff"), nobody_known] {
+            let set = parse(&bytes, true).unwrap();
+            assert!(set.complete && !set.access.is_empty());
+            let mut e = Encoder::new();
+            put_acls(&mut e, &set, &opts(true));
+            assert_eq!(e.bytes, bytes);
+        }
+    }
+
+    #[test]
+    fn malformed_entries_are_refused() {
+        for bytes in [
+            record(7, 2, 0, 0, b""),
+            record(1, 1, 0, 0, b""),
+            record(1, 2, 1, 0, b""),
+            record(1, 2, 0, UNDEFINED, b""),
+            record(5, 2, 0, UNDEFINED, b"short"),
+            record(5, 2, 0, 3, b"0123456789abcdef"),
+        ] {
+            assert!(parse(&bytes, true).is_err(), "{bytes:?}");
+        }
+    }
+
+    /// Another system's ACLs are read past, and take none away.
+    #[test]
+    fn posix_entries_are_not_a_macs() {
+        let mut e = Encoder::new();
+        e.byte(1).var(0).var(3);
+        for tag in [1u64, 4, 32] {
+            e.var(tag).var(4).var(0).var(u64::from(UNDEFINED)).str(b"");
+        }
+        e.var(0);
+        // Complete, or the file would count as one that could not be read.
+        assert_eq!(parse(&e.bytes, false).unwrap(), AclSet::default());
+        assert!(parse(&e.bytes, true).is_err());
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let given = parse(&record(1, 2, 0, 0, b"root"), true).unwrap();
+        assert!(apply(&given, file.path(), T_REG, 0o600, &opts(true)).unwrap());
+        assert_eq!(source_acls(file.path(), T_REG, &opts(true)), given);
+        let mut sent = Encoder::new();
+        put_acls(&mut sent, &source_acls(file.path(), T_REG, &opts(false)), &opts(false));
+        assert_eq!(sent.bytes, [1, 0, 0, 0]);
+        for foreign in [opts(false), Options { foreign_acls: true, ..opts(true) }] {
+            assert_eq!(differs(&AclSet::default(), file.path(), T_REG, &foreign), (false, false));
+            assert!(!apply(&AclSet::default(), file.path(), T_REG, 0o600, &foreign).unwrap());
+        }
+        assert_eq!(source_acls(file.path(), T_REG, &opts(true)), given);
     }
 }

@@ -170,15 +170,15 @@ fn finishing_extraction_can_be_cancelled_and_retried() {
         assert!(token.is_cancelled());
         assert!(result.unwrap_err().is_cancelled());
 
-        assert_eq!(fs::read(&member).unwrap(), contents);
-        for alias in [&link, &middle] {
+        // Everything is as it was before the job.
+        for path in [&member, &link, &middle] {
             if existing_links {
-                assert_eq!(fs::read(alias).unwrap(), b"from a previous extraction");
+                assert_eq!(fs::read(path).unwrap(), b"from a previous extraction");
             } else {
-                assert!(!alias.exists());
+                assert!(!path.exists());
             }
         }
-        assert_ne!(fs::metadata(&folder).unwrap().mtime(), restored_time as i64);
+        assert_eq!(folder.exists(), existing_links);
 
         assert_eq!(
             Engine::new().run(Request::Extract(extraction)).status,
@@ -291,11 +291,8 @@ fn fake_password_round_trip() {
 fn cancel_large_create_within_250_ms() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("large.dat");
-    // Sparse on disk, expensive to read and compress as part of a tar.gz.
-    fs::File::create(&src)
-        .unwrap()
-        .set_len(512 * 1024 * 1024)
-        .unwrap();
+    // Written out, because a tar leaves out holes.
+    fs::write(&src, vec![b'x'; 512 * 1024 * 1024]).unwrap();
     let archive = dir.path().join("cancelled.tar.gz");
     let mut runner = XcRunner::default();
     let id = runner.start(create(&archive, src, None)).unwrap();
@@ -525,6 +522,7 @@ fn cancel_at_create_verify_and_convert_phase_boundaries() {
         archive: archive.clone(),
     });
     let convert = Request::Convert(Convert {
+        rar: None,
         archive: archive.clone(),
         output: output.clone(),
         format: None,
@@ -536,7 +534,7 @@ fn cancel_at_create_verify_and_convert_phase_boundaries() {
         (&creation, Phase::FinalizingArchive),
         (&creation, Phase::FinishingCompression),
         (&verify, Phase::Reading),
-        (&convert, Phase::StagingConversion),
+        (&convert, Phase::Scanning),
         (&convert, Phase::FinalizingArchive),
     ];
     let rar = Request::Create(Create {

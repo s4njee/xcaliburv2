@@ -1,7 +1,7 @@
-//! `xxplorer` and `xxdu` in Terminal (MAC-H9). The app's programs live inside its bundle, so
-//! Settings writes two small scripts into a folder on the PATH. `xxplorer PATH…` hands the
+//! `xxplorer`, `xxdu` and `xximg` in Terminal (MAC-H9). The app's programs live inside its bundle, so
+//! Settings writes small scripts into a folder on the PATH. `xxplorer PATH…` hands the
 //! paths to the running app through `open`, as Finder would, so a second launch never starts a
-//! second copy; `xxdu` runs the bundle's own `xxdu`. Each script carries a marker line, and only
+//! second copy; the other two run the bundle's own programs. Each script carries a marker line, and only
 //! files with it are replaced or removed.
 
 use std::fs;
@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-pub const TOOLS: [&str; 2] = ["xxplorer", "xxdu"];
+pub const TOOLS: [&str; 3] = ["xxplorer", "xxdu", "xximg"];
 const MARKER: &str = "# Installed by xxplorer's Settings (MAC-H9).";
 
 /// Where the scripts go: the first of these that is there and writable. A Mac without Homebrew
@@ -186,7 +186,7 @@ mod tests {
         let bin = dir.path().join("bin");
         let app = Path::new("/Users/me/Applications/It's XXplorer.app");
         let written = install(app, &bin).unwrap();
-        assert_eq!(written, [bin.join("xxplorer"), bin.join("xxdu")]);
+        assert_eq!(written, TOOLS.map(|tool| bin.join(tool)));
         let mode = fs::metadata(&written[0]).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         let cwd = dir.path().join("here");

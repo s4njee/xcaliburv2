@@ -1,4 +1,4 @@
-//! App menu ▸ Install Command-Line Tools… (MAC-H9): `xxplorer PATH` and `xxdu` in Terminal.
+//! App menu ▸ Install Command-Line Tools… (MAC-H9): `xxplorer PATH`, `xxdu` and `xximg` in Terminal.
 //! The scripts are xx_sys::cli_tools'; this asks, writes them, and says where they went.
 
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ pub(crate) fn run(cx: &mut App) {
     let (question, detail, buttons) = match cli_tools::installed(&home) {
         Some(dir) => (
             "The command-line tools are installed.".to_owned(),
-            format!("xxplorer and xxdu are in {}.", dir.display()),
+            format!("xxplorer, xxdu and xximg are in {}.", dir.display()),
             ["Reinstall", "Remove", "Cancel"].as_slice(),
         ),
         None => {
@@ -58,7 +58,7 @@ pub(crate) fn run(cx: &mut App) {
             (
                 "Install the command-line tools?".to_owned(),
                 format!(
-                    "Puts xxplorer and xxdu in {}. “xxplorer PATH” in Terminal opens it here.",
+                    "Puts xxplorer, xxdu and xximg in {}. “xxplorer PATH” in Terminal opens it here.",
                     dir.display()
                 ),
                 ["Install", "Cancel"].as_slice(),

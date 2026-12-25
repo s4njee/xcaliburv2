@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! `UDisks` against a fake udisks2 on a private peer-to-peer D-Bus connection: the calls and
 //! their order are checked without touching any real device.
 
@@ -147,11 +149,15 @@ struct Filesystem {
 
 #[zbus::interface(name = "org.freedesktop.UDisks2.Filesystem")]
 impl Filesystem {
-    fn mount(&self, _options: HashMap<String, OwnedValue>) -> String {
+    fn mount(&self, options: HashMap<String, OwnedValue>) -> String {
+        let quietly = match options.contains_key("auth.no_user_interaction") {
+            true => " quietly",
+            false => "",
+        };
         self.log
             .lock()
             .unwrap()
-            .push(format!("mount {}", self.name));
+            .push(format!("mount {}{quietly}", self.name));
         format!("/run/media/me/{}", self.name)
     }
     fn unmount(&self, _options: HashMap<String, OwnedValue>) -> Result<(), UError> {
@@ -284,6 +290,9 @@ fn snapshot_mount_unlock_and_eject() {
         .mount("/org/freedesktop/UDisks2/block_devices/sdz1")
         .unwrap();
     assert_eq!(at, std::path::PathBuf::from("/run/media/me/DATA"));
+    // One nobody asked for just now never asks for a password.
+    u.mount_quietly("/org/freedesktop/UDisks2/block_devices/sdz1")
+        .unwrap();
 
     let wrong = u.unlock_and_mount("/org/freedesktop/UDisks2/block_devices/sdz2", "guess");
     assert!(wrong.is_err());
@@ -302,6 +311,7 @@ fn snapshot_mount_unlock_and_eject() {
         *log.lock().unwrap(),
         [
             "mount DATA",
+            "mount DATA quietly",
             "unlock vault",
             "mount vault",
             "unmount DATA",
@@ -384,6 +394,25 @@ fn a_drive_is_opened_for_an_image_once_nothing_on_it_is_in_use() {
             "lock vault",
             "open rw direct",
             "rescan"
+        ]
+    );
+}
+
+/// IMG-I5: saved as an image, a drive is opened for reading only, and mounted again after.
+#[test]
+fn a_drive_is_opened_for_reading_only_and_mounted_again() {
+    let (snapshot, target) = stick();
+    let (u, log, _server) = fake(false);
+    u.open_for_reading(&snapshot, &target).unwrap();
+    u.mount_again(&snapshot, &target);
+    assert_eq!(
+        *log.lock().unwrap(),
+        [
+            "unmount DATA",
+            "unmount vault",
+            "lock vault",
+            "open r direct",
+            "mount DATA quietly"
         ]
     );
 }

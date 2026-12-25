@@ -43,7 +43,12 @@ pub fn usage(cli: &Cli) -> Result<(), String> {
 fn changed() -> bool {
     let stats = crate::progress::stats();
     let counts = [
-        &stats.done_files, &stats.acked_files, &stats.deleted, &stats.created_files, &stats.created_dirs, &stats.created_links,
+        &stats.done_files,
+        &stats.acked_files,
+        &stats.deleted,
+        &stats.created_files,
+        &stats.created_dirs,
+        &stats.created_links,
         &stats.created_specials,
     ];
     counts.iter().any(|count| count.load(Relaxed) > 0)
@@ -142,8 +147,13 @@ pub fn notify(cli: &Cli, code: i32) {
     }
     let dest = cli.paths.last().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
     let summary = summary(code, &dest);
-    let status = tool(command, &summary).env("XS_EXIT", code.to_string()).env("XS_SUMMARY", &summary).env("XS_DEST", &dest)
-        .stdin(Stdio::null()).stdout(Stdio::null()).status();
+    let status = tool(command, &summary)
+        .env("XS_EXIT", code.to_string())
+        .env("XS_SUMMARY", &summary)
+        .env("XS_DEST", &dest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status();
     let why = match status {
         Ok(status) if status.success() => return,
         Ok(status) => status.to_string(),
@@ -169,12 +179,19 @@ fn tool(command: &OsString, summary: &str) -> Command {
         ("/bin/sh", &["-c"])
     } else if cfg!(target_os = "macos") {
         // The text is an argument, never part of the script.
-        ("/usr/bin/osascript", &["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"xs\"", "-e", "end run"])
+        (
+            "/usr/bin/osascript",
+            &["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"xs\"", "-e", "end run"],
+        )
     } else {
         ("notify-send", &["--app-name=xs", "xs"])
     };
     let mut tool = Command::new(program);
     tool.args(args);
-    if command.is_empty() { tool.arg(summary) } else { tool.arg(command) };
+    if command.is_empty() {
+        tool.arg(summary)
+    } else {
+        tool.arg(command)
+    };
     tool
 }

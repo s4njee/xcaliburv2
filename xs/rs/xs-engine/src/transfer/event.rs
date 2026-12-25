@@ -12,7 +12,7 @@ use crate::protocol::{self, feature, frame_type, Attrs, EntryMeta, Options, T_BL
 
 use super::file;
 use super::outbox::FrameOut;
-use super::receiver::dir::same_secs;
+use super::receiver::dir::{same_mtime, same_secs};
 
 pub(super) fn report_event<W: Write + Send + 'static>(
     output: &mut FrameOut<W>,
@@ -23,7 +23,7 @@ pub(super) fn report_event<W: Write + Send + 'static>(
 ) -> io::Result<()> {
     if opts.am_server {
         if features & feature::OUTPUT != 0 {
-            output.send(frame_type::OUTPUT, &event.encode(features).payload)?;
+            output.send(frame_type::OUTPUT, &crate::charset::event_to_wire(opts, event).encode(features).payload)?;
         }
     } else if let Some(local) = local {
         local.push(event);
@@ -46,7 +46,10 @@ pub(super) fn progress_ack<W: Write + Send + 'static>(
     let changed = bytes != last.0 || files != last.1;
     let now = Instant::now();
     if !force
-        && (!changed || (now.duration_since(last.2) < Duration::from_millis(100) && bytes >= last.0 && bytes - last.0 < protocol::BLOCK_TARGET as u64))
+        && (!changed
+            || (now.duration_since(last.2) < Duration::from_millis(100)
+                && bytes >= last.0
+                && bytes - last.0 < protocol::BLOCK_TARGET as u64))
     {
         return Ok(());
     }
@@ -75,7 +78,10 @@ pub(super) fn taken_event(code: &[u8], path: &[u8], source: &[u8], kind: u8, siz
 /// them: the source's with `-p`; with `-E` alone, a regular file's own bits following the
 /// source's executability.
 pub(super) fn wanted_perms(opts: &Options, kind: u8, before: &file::Stat, source_mode: u32) -> Option<u32> {
-    if opts.perms {
+    if kind == T_LNK && !crate::ffi::LINK_MODES {
+        // A symlink has none to change here.
+        None
+    } else if opts.perms {
         Some(source_mode & 0o7777)
     } else if opts.executability && kind == T_REG && before.is_file() {
         Some(crate::perms::execution_mode(source_mode, before.mode()) & 0o7777)
@@ -115,6 +121,29 @@ pub(super) fn atime_differs(opts: &Options, kind: u8, before: &file::Stat, attrs
     opts.atimes > 0 && kind != T_DIR && kind != T_LNK && before.atime() != attrs.atime
 }
 
+/// `-N`: the creation time.
+pub(super) fn crtime_differs(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> bool {
+    opts.preserve_crtime(kind) && !same_secs(opts, before.crtime(), attrs.crtime)
+}
+
+/// The access and creation time column: `u`, `n`, or `b` for both.
+fn time_column(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> u8 {
+    // As rsync, which tells of a link's even when -J has it left alone.
+    let made = crtime_differs(opts, kind, before, attrs)
+        || kind == T_LNK && opts.crtimes && !same_secs(opts, before.crtime(), attrs.crtime);
+    match (atime_differs(opts, kind, before, attrs), made) {
+        (true, true) => b'b',
+        (true, false) => b'u',
+        (false, true) => b'n',
+        (false, false) => b'.',
+    }
+}
+
+/// `--fileflags`: whether the flags differ. A symlink's are left alone.
+pub(super) fn flags_differ(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> bool {
+    opts.fileflags && kind != T_LNK && before.flags() != attrs.flags
+}
+
 /// The event for a directory, if the output asks for one.
 pub(super) fn directory_event(
     opts: &Options,
@@ -126,10 +155,11 @@ pub(super) fn directory_event(
 ) -> Option<OutputEvent> {
     let mut code = *b".d.........";
     let mut changed = created;
+    let flags = !created && before.is_some_and(|before| flags_differ(opts, T_DIR, before, attrs));
     if created {
         code = *b"cd+++++++++";
     } else if let Some(before) = before {
-        if opts.preserve_mtime(T_DIR) && !same_secs(opts, before.mtime(), attrs.mtime) {
+        if opts.preserve_mtime(T_DIR) && !same_mtime(opts, before, attrs) {
             code[4] = b't';
             changed = true;
         }
@@ -145,7 +175,10 @@ pub(super) fn directory_event(
             code[7] = b'g';
             changed = true;
         }
+        code[8] = time_column(opts, T_DIR, before, attrs);
+        changed |= code[8] != b'.';
         changed |= metadata_columns(&mut code, before);
+        changed |= flags;
     }
     if !changed && !opts.output_unchanged {
         return None;
@@ -154,6 +187,10 @@ pub(super) fn directory_event(
         code[2..].fill(b' ');
     } else if !created && !opts.output_attrs {
         return None;
+    }
+    let mut code = code.to_vec();
+    if flags {
+        code.push(b'f');
     }
     Some(taken_event(&code, path, source, file_type::DIR, attrs.size, 0))
 }
@@ -173,7 +210,7 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
         }
         if !opts.times {
             code[4] = b'T';
-        } else if !same_secs(opts, before.mtime(), entry.attrs.mtime) {
+        } else if !same_mtime(opts, before, &entry.attrs) {
             code[4] = b't';
         }
         // A rewritten file reports its mode as `p` whatever its ACL does (only a metadata
@@ -188,10 +225,11 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
         if opts.sets_group() && before.gid() != entry.attrs.gid {
             code[7] = b'g';
         }
-        if atime_differs(opts, T_REG, before, &entry.attrs) {
-            code[8] = b'u';
-        }
+        code[8] = time_column(opts, T_REG, before, &entry.attrs);
         metadata_columns(&mut code, before);
+        if flags_differ(opts, T_REG, before, &entry.attrs) {
+            return [&code[..], b"f"].concat();
+        }
     }
     code.to_vec()
 }
@@ -205,12 +243,16 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
     let mut code = *b"cLc........";
     if !opts.preserve_mtime(T_LNK) {
         code[4] = b'T';
-    } else if !same_secs(opts, before.mtime(), entry.attrs.mtime) {
+    } else if !same_mtime(opts, before, &entry.attrs) {
         code[4] = b't';
     }
     if opts.sets_group() && before.gid() != entry.attrs.gid {
         code[7] = b'g';
     }
+    if perms_differ(opts, T_LNK, before, entry.attrs.mode) {
+        code[5] = b'p';
+    }
+    code[8] = time_column(opts, T_LNK, before, &entry.attrs);
     if before.differs().xattr {
         code[10] = b'x';
     }
@@ -218,7 +260,7 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
 }
 
 /// The columns for what differs besides the contents, and whether anything does.
-fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> ([u8; 11], bool) {
+fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> (Vec<u8>, bool) {
     let letter = match kind {
         T_REG => b'f',
         T_LNK => b'L',
@@ -229,7 +271,7 @@ fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &Entry
     let mut code = *b".f.........";
     code[1] = letter;
     let mut changed = false;
-    if opts.preserve_mtime(kind) && !same_secs(opts, before.mtime(), entry.attrs.mtime) {
+    if opts.preserve_mtime(kind) && !same_mtime(opts, before, &entry.attrs) {
         code[4] = b't';
         changed = true;
     }
@@ -245,11 +287,14 @@ fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &Entry
         code[7] = b'g';
         changed = true;
     }
-    if atime_differs(opts, kind, before, &entry.attrs) {
-        code[8] = b'u';
+    code[8] = time_column(opts, kind, before, &entry.attrs);
+    changed |= code[8] != b'.';
+    changed |= metadata_columns(&mut code, before);
+    let mut code = code.to_vec();
+    if flags_differ(opts, kind, before, &entry.attrs) {
+        code.push(b'f');
         changed = true;
     }
-    changed |= metadata_columns(&mut code, before);
     (code, changed)
 }
 
@@ -261,10 +306,10 @@ pub(super) fn metadata_differs(opts: &Options, kind: u8, before: &file::Stat, en
 pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> Option<Vec<u8>> {
     let (mut code, changed) = metadata_changes(opts, kind, before, entry);
     if changed && opts.output_attrs {
-        Some(code.to_vec())
+        Some(code)
     } else if !changed && opts.output_unchanged {
         code[2..].fill(b' ');
-        Some(code.to_vec())
+        Some(code)
     } else {
         None
     }

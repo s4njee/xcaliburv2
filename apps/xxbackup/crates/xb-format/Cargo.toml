@@ -11,10 +11,12 @@ publish = false
 age = { workspace = true, features = ["legacy"] }
 base64.workspace = true
 bech32.workspace = true
-blake3 = { workspace = true, features = ["zeroize"] }
+blake3 = { workspace = true, features = ["rayon", "zeroize"] }
 getrandom.workspace = true
 hex.workspace = true
 jiff.workspace = true
+minisign.workspace = true
+qrcode = { workspace = true, features = ["std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tar.workspace = true

@@ -120,11 +120,11 @@ pub fn places_file() -> PathBuf {
     file_in(&crate::xdg::data_home())
 }
 
-/// Dolphin's file on Linux. A Mac has no Dolphin to share it with, so there it is with
-/// xxplorer's other files (MAC-P6), unless an earlier version's couldn't be moved.
+/// Dolphin's file on Linux. A Mac and Windows have no Dolphin to share it with, so there it is
+/// with xxplorer's other files (MAC-P6), unless an earlier version's couldn't be moved.
 fn file_in(data_home: &Path) -> PathBuf {
     let shared = data_home.join("user-places.xbel");
-    if !cfg!(target_os = "macos") {
+    if cfg!(target_os = "linux") {
         return shared;
     }
     let own = data_home.join("xxplorer/user-places.xbel");
@@ -142,7 +142,7 @@ pub fn move_old_file() -> std::io::Result<()> {
     move_old_file_in(&crate::xdg::data_home())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn move_old_file_in(data_home: &Path) -> std::io::Result<()> {
     let old = data_home.join("user-places.xbel");
     let own = data_home.join("xxplorer/user-places.xbel");
@@ -359,11 +359,37 @@ fn fallback_title(t: &PlaceTarget) -> String {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".into()),
-        PlaceTarget::Trash => "Trash".into(),
+        PlaceTarget::Trash => TRASH.into(),
         PlaceTarget::Recent => "Recent".into(),
         PlaceTarget::Network => "Network".into(),
         PlaceTarget::Other(u) => u.clone(),
     }
+}
+
+/// What the system calls it.
+const TRASH: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
+
+/// Where the account's own folders are: Windows lets each be moved, as OneDrive does.
+#[cfg(windows)]
+pub fn own_folder(home: &Path, name: &str) -> PathBuf {
+    use xx_winapi::known_folders::KnownFolder;
+    let known = match name {
+        "Desktop" => KnownFolder::Desktop,
+        "Documents" => KnownFolder::Documents,
+        "Downloads" => KnownFolder::Downloads,
+        "Pictures" => KnownFolder::Pictures,
+        _ => KnownFolder::Videos,
+    };
+    known.path().unwrap_or_else(|_| home.join(name))
+}
+
+#[cfg(unix)]
+pub fn own_folder(home: &Path, name: &str) -> PathBuf {
+    home.join(name)
 }
 
 /// The icon name of a folder of apps.
@@ -395,13 +421,13 @@ pub fn defaults(home: &Path) -> Vec<Place> {
             "folder-videos",
         ),
     ] {
-        let p = home.join(dir);
+        let p = own_folder(home, dir);
         if p.is_dir() {
             v.push(place(dir, p, icon));
         }
     }
     v.push(Place {
-        title: "Trash".into(),
+        title: TRASH.into(),
         target: PlaceTarget::Trash,
         href: "trash:/".into(),
         icon: "user-trash".into(),
@@ -436,7 +462,9 @@ pub fn parse_location(text: &str, home: &Path) -> Option<String> {
         Some(home.to_path_buf())
     } else if let Some(rest) = text.strip_prefix("~/") {
         Some(home.join(rest))
-    } else if text.starts_with('/') {
+    } else if let Some(rest) = text.strip_prefix(r"~\").filter(|_| cfg!(windows)) {
+        Some(home.join(rest))
+    } else if Path::new(text).is_absolute() {
         Some(PathBuf::from(text))
     } else {
         None
@@ -965,7 +993,7 @@ pub fn trash_files_dir() -> PathBuf {
     crate::xdg::data_home().join("Trash/files")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -1390,5 +1418,46 @@ mod tests {
         assert!(media.read_only && media.smb_encrypt);
         assert_eq!(media.smb_min, Some(xx_core::servers::SmbMin::Smb3));
         assert!(all.options_for("smb://nas/other").is_default());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn drive_and_share_paths_are_places() {
+        let home = Path::new(r"C:\Users\u");
+        for (typed, href) in [
+            (r"D:\My Files", "file:///D:/My%20Files"),
+            (r"\\nas\media\x", "file://nas/media/x"),
+            (r"~\Music", "file:///C:/Users/u/Music"),
+            ("~/Music", "file:///C:/Users/u/Music"),
+            ("smb://nas/share", "smb://nas/share"),
+        ] {
+            assert_eq!(
+                parse_location(typed, home).as_deref(),
+                Some(href),
+                "{typed}"
+            );
+        }
+        assert_eq!(parse_location(r"\no\drive", home), None);
+        let to = PlaceTarget::Path(r"D:\My Files".into());
+        assert_eq!(target_for("file:///D:/My%20Files"), to);
+    }
+
+    #[test]
+    fn places_start_with_the_accounts_folders_and_are_kept_in_our_folder() {
+        let home = crate::xdg::home();
+        let places = defaults(&home);
+        assert_eq!(places[0].target, PlaceTarget::Path(home));
+        assert!(places.iter().all(|place| !place.href.is_empty()));
+        assert_eq!(places.last().unwrap().title, "Recycle Bin");
+        let file = file_in(Path::new(r"C:\data"));
+        assert_eq!(file, Path::new(r"C:\data\xxplorer\user-places.xbel"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("user-places.xbel");
+        assert_eq!(read_from(&file).places, places);
     }
 }

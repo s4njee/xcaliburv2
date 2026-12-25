@@ -6,14 +6,16 @@ use std::time::{Duration, Instant};
 use crate::scale::px;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EntityId, ExternalPaths, FocusHandle,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, Role,
-    ScrollHandle, Styled, Subscription, Window, WindowBounds, actions, div, prelude::*,
+    Focusable as _, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement,
+    Render, Role, ScrollHandle, Styled, Subscription, Window, WindowBounds, actions, div,
+    prelude::*,
 };
 use mkit::split_pane::{RatioChanged, SplitPane};
 use xx_core::session::{Geometry, PaneView, TabState, WindowMode, WindowState};
 use xx_ops::Transfer;
 
 use crate::shell::{DragFiles, PaneEvent, Shell};
+use crate::terminal_panel::{PanelEvent, TerminalPanel};
 use crate::theme::{Palette, palette};
 use crate::widgets::{icon_button, tip};
 use mkit::context_menu::{ContextMenu, ItemSelected, MenuItem, OpenChanged};
@@ -29,6 +31,8 @@ actions!(
         NewWindow,
         Quit,
         ToggleSplit,
+        ToggleTerminal,
+        FocusTerminal,
         ShowDownloads,
         FocusOtherPane,
         CopyToOtherPane,
@@ -78,6 +82,9 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-n", NewWindow, w),
         KeyBinding::new("ctrl-q", Quit, w),
         KeyBinding::new("f3", ToggleSplit, w),
+        // Dolphin's keys for its terminal panel.
+        KeyBinding::new("f4", ToggleTerminal, w),
+        KeyBinding::new("ctrl-shift-f4", FocusTerminal, w),
         // Firefox's on Linux; its list of downloads, as this is.
         KeyBinding::new("ctrl-shift-y", ShowDownloads, w),
         KeyBinding::new("ctrl-f3", FocusOtherPane, w),
@@ -312,6 +319,9 @@ pub struct Workspace {
     mac_lights: Option<gpui::Point<gpui::Pixels>>,
     mac_folder: Option<PathBuf>,
     closing: Option<(Entity<mkit::dialog::Dialog>, Subscription)>,
+    /// The terminal (F4), kept while hidden, and whether it is shown.
+    terminal: Option<(Entity<TerminalPanel>, Subscription)>,
+    terminal_shown: bool,
 }
 
 impl Workspace {
@@ -370,7 +380,7 @@ impl Workspace {
                 .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
                 .into_owned();
             let detail = match path.strip_prefix(&home) {
-                Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+                Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.to_string_lossy()),
                 Err(_) => path.to_string_lossy().into_owned(),
             };
             Item {
@@ -565,6 +575,24 @@ impl Workspace {
 
     /// Whether the window can close now; otherwise "Close N tabs?" is shown.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let busy =
+            (self.terminal.as_ref()).is_some_and(|(terminal, _)| terminal.read(cx).is_busy());
+        if busy {
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                "A program is still running in the terminal. Close the window anyway?",
+                Some("It ends when the window closes."),
+                &["Close", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |_, cx| {
+                if answer.await == Ok(0) {
+                    let _ = cx.update(|window, _| window.remove_window());
+                }
+            })
+            .detach();
+            return false;
+        }
         let tabs = self.tabs.len();
         if tabs < 2 || !crate::settings::general(cx).confirm_close_tabs {
             return true;
@@ -732,6 +760,8 @@ impl Workspace {
             mac_lights: None,
             mac_folder: None,
             closing: None,
+            terminal: None,
+            terminal_shown: false,
         };
         // The compositor's close (Alt+F4, the task bar) asks too.
         let this = cx.weak_entity();
@@ -888,6 +918,7 @@ impl Workspace {
                 PaneEvent::LocationChanged => {
                     this.left_page(id, cx);
                     this.follow_in_step(id, window, cx);
+                    this.terminal_follows(cx);
                     this.publish(window, cx)
                 }
                 PaneEvent::ViewChanged => this.publish(window, cx),
@@ -995,6 +1026,14 @@ impl Workspace {
         }
     }
 
+    /// Whether a pane is at `root` or inside it.
+    pub(crate) fn shows(&self, root: &Path, cx: &App) -> bool {
+        let at = |pane: &Pane| pane.browser.read(cx).location().starts_with(root);
+        self.tabs
+            .iter()
+            .any(|tab| at(&tab.left) || tab.split.as_ref().is_some_and(|split| at(&split.right)))
+    }
+
     /// A device just plugged in (MAC-E8): open it in a tab, and start Import Photos… on it if
     /// `import`.
     pub(crate) fn open_plugged(
@@ -1089,6 +1128,13 @@ impl Workspace {
                             .parent()
                             .map_or(path.clone(), std::path::Path::to_path_buf);
                         this.add_tab(folder, vec![path.clone()], true, window, cx);
+                    }
+                    FlashEvent::OneMore(image) => {
+                        let start = crate::imager::Start {
+                            image: Some(image.clone()),
+                            drive: None,
+                        };
+                        this.add_flash_tab(start, window, cx);
                     }
                 })
             }
@@ -1728,7 +1774,7 @@ impl Workspace {
         if active.read(cx).is_trash() || destination == xx_desktop::places::trash_files_dir() {
             active.update(cx, |pane, cx| {
                 pane.status_notice(
-                    "Use Move to Trash or Restore for items in the Trash".into(),
+                    crate::words::bin("Use Move to Trash or Restore for items in the Trash"),
                     cx,
                 )
             });
@@ -1786,8 +1832,57 @@ impl Workspace {
             let folder = self.active().path(cx);
             panel.update(cx, |panel, cx| panel.follow(folder, cx));
         }
+        self.terminal_follows(cx);
         self.publish(window, cx);
         cx.notify();
+    }
+
+    fn terminal_follows(&self, cx: &mut Context<Self>) {
+        if let Some((terminal, _)) = &self.terminal {
+            let folder = self.active().path(cx);
+            terminal.update(cx, |terminal, _| terminal.follow(&folder));
+        }
+    }
+
+    /// F4: show the terminal, starting its shell the first time, or hide it.
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_shown = !self.terminal_shown;
+        if !self.terminal_shown {
+            self.focus_pane(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.terminal.is_none() {
+            let folder = self.active().path(cx);
+            let panel = cx.new(|cx| TerminalPanel::new(folder, cx));
+            let ended = cx.subscribe_in(&panel, window, |this, _, _: &PanelEvent, window, cx| {
+                this.terminal = None;
+                if std::mem::take(&mut this.terminal_shown) {
+                    this.focus_pane(window, cx);
+                }
+                cx.notify();
+            });
+            self.terminal = Some((panel, ended));
+        }
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    fn focus_terminal(&self, window: &mut Window, cx: &mut App) {
+        if let Some((terminal, _)) = &self.terminal {
+            window.focus(&terminal.read(cx).focus_handle(cx), cx);
+        }
+    }
+
+    /// Between the terminal and the files, showing the terminal if it is hidden.
+    fn move_to_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = (self.terminal.as_ref())
+            .is_some_and(|(terminal, _)| terminal.read(cx).focus_handle(cx).is_focused(window));
+        match (self.terminal_shown, inside) {
+            (false, _) => self.toggle_terminal(window, cx),
+            (true, false) => self.focus_terminal(window, cx),
+            (true, true) => self.focus_pane(window, cx),
+        }
     }
 
     /// Keep the system's window buttons level with the toolbar, whose height follows the scale
@@ -1842,6 +1937,7 @@ impl Workspace {
                 .then(|| self.active().browser.read(cx).menu_state()),
             typing: window.is_action_available(&mkit::text_field::Paste, cx),
             sidebar: self.sidebar_visible,
+            terminal: self.terminal_shown,
             folders: self.sidebar_visible
                 && crate::sidebar_mode::get(cx) == xx_core::folder_tree::SidebarMode::Folders,
             split: tab.split.is_some(),
@@ -2273,6 +2369,16 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &SyncPanes, window, cx| this.toggle_in_step(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                    this.toggle_terminal(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FocusTerminal, window, cx| {
+                    this.move_to_terminal(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.sidebar_visible = !this.sidebar_visible;
                 this.slide_sidebar(this.sidebar_visible, cx);
@@ -2385,6 +2491,11 @@ impl Render for Workspace {
                     .on_drop(cx.listener(|this, drag: &TabDrag, window, cx| {
                         this.drop_tab_on_panes(drag, window, cx)
                     })),
+            )
+            .children(
+                (self.terminal.as_ref())
+                    .filter(|_| self.terminal_shown)
+                    .map(|(terminal, _)| terminal.clone()),
             )
             .children(crate::operations::view(cx));
         let dialog = crate::operations::conflict_dialog(window, cx);
@@ -2560,6 +2671,113 @@ mod tests {
             "the other pane is nearer the root"
         );
         assert_eq!(go("/a", "/a", "/x"), p("/x"));
+    }
+
+    /// F4 (plan §6.11): the terminal opens in the folder shown, takes the keys while it has the
+    /// focus, goes along, and keeps its shell while hidden.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn the_terminal_goes_along_and_takes_the_keys(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (a, b) = (dir.join("a"), dir.join("b's"));
+        for folder in [&a, &b] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        cx.update(|cx| {
+            crate::settings::install(Default::default(), cx);
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+            cx.bind_keys(key_bindings());
+        });
+        let mut state = WindowState::single(a.clone());
+        state.tabs.push(TabState::single(b.clone()));
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(state, Vec::new(), window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |w, window, cx| w.focus_pane(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f4");
+        let panel = workspace.read_with(cx, |w, _| w.terminal.as_ref().unwrap().0.clone());
+        let until = |what: &str,
+                     cx: &mut gpui::VisualTestContext,
+                     done: &dyn Fn(&TerminalPanel) -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                cx.run_until_parked();
+                if panel.read_with(cx, |panel, _| done(panel)) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "waited for {what}: {}",
+                    panel.read_with(cx, |panel, _| panel.shown())
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("the shell", cx, &|t| t.shell().is_idle());
+        until("its folder", cx, &|t| t.shell().folder() == Some(a.clone()));
+
+        // Typed text, and Ctrl+W to the shell rather than to the tabs.
+        cx.simulate_input("echo $((40+2)) wrong");
+        cx.simulate_keystrokes("ctrl-w enter");
+        until("the answer", cx, &|t| {
+            t.shown().lines().any(|line| line.trim_end() == "42")
+        });
+        workspace.update_in(cx, |w, window, cx| {
+            assert_eq!(w.tabs.len(), 2);
+            w.activate(1, true, window, cx);
+        });
+        until("the other folder", cx, &|t| {
+            t.shell().folder() == Some(b.clone())
+        });
+
+        // Its upper edge drags.
+        let (height, edge) = panel.read_with(cx, |panel, _| panel.edge());
+        let none = gpui::Modifiers::default();
+        cx.simulate_mouse_down(edge, MouseButton::Left, none);
+        for up in [10., 60.] {
+            let to = edge - gpui::point(px(0.), px(up));
+            cx.simulate_mouse_move(to, MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(edge - gpui::point(px(0.), px(60.)), MouseButton::Left, none);
+        cx.run_until_parked();
+        let taller = panel.read_with(cx, |panel, _| panel.edge().0);
+        assert!((taller - height - 60.).abs() < 4., "{height} to {taller}");
+
+        // Hidden, it stays; closing the window with something running asks.
+        workspace.update_in(cx, |w, window, cx| w.toggle_terminal(window, cx));
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, _| {
+            assert!(!w.terminal_shown && w.terminal.is_some())
+        });
+        cx.simulate_keystrokes("f4");
+        cx.run_until_parked();
+        // It says when it runs: before that, Ctrl+C may reach only the shell's copy of itself.
+        cx.simulate_input("sh -c 'echo $((40+3)); exec sleep 60'");
+        cx.simulate_keystrokes("enter");
+        until("the program", cx, &|t| {
+            t.is_busy() && t.shown().lines().any(|line| line.trim_end() == "43")
+        });
+        workspace.update_in(cx, |w, window, cx| assert!(!w.may_close(window, cx)));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.simulate_keystrokes("ctrl-c");
+        until("its end", cx, &|t| t.shell().is_idle());
+        cx.simulate_input("exit");
+        cx.simulate_keystrokes("enter");
+        let end = Instant::now() + Duration::from_secs(20);
+        while workspace.read_with(cx, |w, _| w.terminal.is_some()) {
+            assert!(Instant::now() < end, "waited for the panel to close");
+            std::thread::sleep(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
     }
 
     /// UI-13 and UI-14: pinned tabs stay first through pinning, dragging and reopening, and

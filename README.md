@@ -67,6 +67,7 @@ xcalibur keeps the command lines people already know and replaces what is undern
 | [**`xct`**](xc/) | A Rust port of the GNU tar command line | GNU `tar` 1.35 | ![preview](https://img.shields.io/badge/-preview-e6a700?style=flat-square) |
 | [**`xdis`**](tools/xdis/) | Distributed, resumable batch runs across your machines over ssh | GNU `parallel`, across hosts | ![production](https://img.shields.io/badge/-in%20production-2ea44f?style=flat-square) |
 | [**`xd`**](tools/xdis/) | `fd -x`, with the commands spread over xdis's workers | `fd -x` | ![working](https://img.shields.io/badge/-working-2ea44f?style=flat-square) |
+| [**`xdis2`**](tools/xdis2/) | Encode a season or a film to AV1 on all of your computers at once, over ssh ([documentation](tools/xdis2/docs/README.md)) | `Av1an`, across hosts | ![in development](https://img.shields.io/badge/-in%20development-e6a700?style=flat-square) |
 | [**`xv`**](tools/xv/) | Private, peer-to-peer remote desktop with hardware video, driven from the terminal | Parsec, RustDesk | ![early](https://img.shields.io/badge/-early%20development-e6a700?style=flat-square) |
 | [**`xdu`**](tools/xdu/) | Find what fills a disk: parallel scan, browse by size or as a treemap, trash with undo, on this machine or over ssh | `ncdu` | ![new](https://img.shields.io/badge/-new-e6a700?style=flat-square) |
 | [**`xon`**](tools/xon/) | Run commands, stage files, and check tool versions across SSH hosts | `pssh`, `pdsh` | In tree |
@@ -82,7 +83,7 @@ xcalibur keeps the command lines people already know and replaces what is undern
 |---|---|---|---|
 | [**xxplorer**](xxplorer/) | Finder-style file manager for KDE Plasma and macOS | Dolphin, Finder | ![M6](https://img.shields.io/badge/-M6%20in%20progress-e6a700?style=flat-square) |
 | [**xxtract**](apps/xxtract/) | Archive manager on the xc engine | Ark, 7-Zip, WinRAR | ![M4](https://img.shields.io/badge/-M4%20in%20progress-e6a700?style=flat-square) |
-| [**xxbackup**](apps/xxbackup/) | Backups stored as plain multipart tar with BLAKE3 manifests, restorable with stock tools | restic, borg | ![planned](https://img.shields.io/badge/-planned-8b949e?style=flat-square) |
+| [**xxbackup**](apps/xxbackup/) | Backups stored as plain multipart tar with BLAKE3 manifests, restorable with stock tools | restic, borg | ![early](https://img.shields.io/badge/-early%20development-e6a700?style=flat-square) |
 
 ### Planned
 
@@ -185,6 +186,7 @@ xcalibur/
 ├── assets/      suite logo
 ├── crates/common/x-config where the tools keep config, state and cache; XCAL_<TOOL>_<SETTING>
 ├── crates/common/x-docs  man pages and shell completions, generated from each tool's options
+├── crates/common/x-block the drives of a machine, what is on each, and how busy they are
 ├── crates/common/x-hosts the suite's machines: hosts.toml, host selectors, shared ssh connections
 ├── crates/common/x-term  the suite's terminal look: colours, live rows, NDJSON events, exit codes
 ├── crates/common/x-time  the suite's times: durations, clock times, dates, `every`, ETAs
@@ -222,6 +224,15 @@ the built xs site live on the [`bench-data`](https://github.com/s4njee/xcaliburv
 Earlier history is in the original repositories: [xsyncv4](https://github.com/s4njee/xsyncv4),
 [xc](https://github.com/s4njee/xc), [xdis](https://github.com/s4njee/xdis) and
 [xv](https://github.com/s4njee/xv).
+
+## Downloads
+
+[Releases](https://github.com/s4njee/xcaliburv2/releases) have `xs` and `xxplorer` for Linux
+(x86-64 and ARM64) and macOS (one build for Apple silicon and Intel). They aren't signed yet, and
+macOS blocks apps that aren't notarized: the release notes say how to open them.
+
+To make a release, push a tag: `git tag v0.1.0 && git push origin v0.1.0`. CI builds and tests
+every file before it publishes any.
 
 ## Building
 

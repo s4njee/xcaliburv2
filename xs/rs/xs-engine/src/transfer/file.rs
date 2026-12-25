@@ -13,11 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::acls;
-use crate::errors::{perms_set, times_set};
+use crate::errors::{acls_set, crtime_set, perms_set, times_set};
 use crate::ffi;
 use crate::idmap;
 use crate::protocol::{Attrs, EntryMeta, HardlinkKey, Options};
 use crate::xattr;
+
+use super::receiver::dir::same_secs;
 
 /// The receiver maps file I/O errors with this prefix to rsync's exit code 11.
 pub(super) const WRITE_FAILED: &str = "write failed on ";
@@ -48,6 +50,8 @@ pub(super) struct Stat {
     dev: u64,
     ino: u64,
     atime: i64,
+    crtime: i64,
+    flags: u32,
     /// What `-A`/`-X` found differing from the source before anything was written: the
     /// `IF_ACL`/`IF_XATTR` item flags of fs.cpp (see `note_metadata`).
     differs: MetadataDiffers,
@@ -125,6 +129,12 @@ impl Stat {
     pub(super) fn atime(&self) -> i64 {
         self.atime
     }
+    pub(super) fn crtime(&self) -> i64 {
+        self.crtime
+    }
+    pub(super) fn flags(&self) -> u32 {
+        self.flags
+    }
 
     /// `--dest-index`'s copy (receiver/index.rs). `differs` is the source's, not kept.
     pub(super) fn put(&self, e: &mut xs_wire::Encoder) {
@@ -145,6 +155,9 @@ impl Stat {
             dev: d.var()?,
             ino: d.var()?,
             atime: d.svar()?,
+            // Not kept: -N does not go with an index.
+            crtime: 0,
+            flags: 0,
             differs: MetadataDiffers::default(),
         })
     }
@@ -179,6 +192,8 @@ impl From<&fs::Metadata> for Stat {
             dev: metadata.dev(),
             ino: metadata.ino(),
             atime: metadata.atime(),
+            crtime: ffi::crtime(metadata),
+            flags: ffi::file_flags(metadata),
             differs: MetadataDiffers::default(),
         }
     }
@@ -223,6 +238,8 @@ pub(super) struct InFile {
     pub(super) chunks: BTreeMap<i64, i64>,
     /// This attempt carries LITERAL/COPY records and a DELTA_END digest.
     pub(super) delta: bool,
+    /// The file started as a clone of the basis, so a block that stays where it was is there.
+    pub(super) cloned: bool,
     pub(super) delta_sum: [u64; 2],
     /// A basis block or temp write failed; the attempt drains but never publishes.
     pub(super) ok: bool,
@@ -256,8 +273,8 @@ impl InFile {
     pub(super) fn keep(&mut self, length: i64, opts: &Options) -> bool {
         let keep_at = partial_path(opts, &self.final_path);
         let _alone = settling();
-        let kept = self.file.set_len(length as u64).is_ok()
-            && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
+        let kept =
+            self.file.set_len(length as u64).is_ok() && keep_partial(&self.temp, keep_at.as_deref().unwrap_or(&self.final_path));
         self.notes.end();
         kept
     }
@@ -563,13 +580,24 @@ impl DestDir {
 
     pub(super) fn open_inplace(&self, name: &[u8], path: &Path, before: &Stat, read: bool) -> io::Result<File> {
         let result = (|| {
-            let file = match self.fd.as_ref() {
-                Some(fd) => ffi::open_output_at(fd, name, read)?,
-                None => OpenOptions::new()
-                    .read(read)
-                    .write(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(path)?,
+            let open = || match self.fd.as_ref() {
+                Some(fd) => ffi::open_output_at(fd, name, read),
+                None => OpenOptions::new().read(read).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path),
+            };
+            let file = match open() {
+                // As rsync, a read-only file of this user's is opened up to be written; it ends
+                // with the mode this transfer gives it.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let now = fs::symlink_metadata(path)?;
+                    let same = now.is_file() && (now.dev(), now.ino()) == (before.dev(), before.ino());
+                    if !same || now.mode() & 0o600 == 0o600 {
+                        return Err(error);
+                    }
+                    let mode = now.mode() & 0o7777 | 0o600;
+                    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|_| error)?;
+                    open()?
+                }
+                result => result?,
             };
             let metadata = file.metadata()?;
             if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (before.dev(), before.ino()) {
@@ -673,6 +701,8 @@ pub(super) fn finish_infile(infile: &mut InFile, opts: &Options) -> io::Result<b
     let attrs = infile.attrs.clone().unwrap_or_default();
     set_temp_attrs(&infile.file, &infile.temp, &infile.final_path, &attrs, opts);
     if infile.direct {
+        // It has its name already.
+        acls_late(&infile.final_path, &attrs, opts);
         return Ok(true);
     }
     match publish(&infile.temp, &infile.final_path, &attrs, opts) {
@@ -701,8 +731,103 @@ pub(super) fn set_temp_attrs(file: &File, temp: &Path, final_path: &Path, attrs:
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, temp, crate::protocol::T_REG, &opts.filters, opts);
     }
+    keep_crtime(temp, final_path, crate::protocol::T_REG, attrs, opts);
+    acls_early(temp, final_path, attrs, opts);
+}
+
+/// `-A`: give `path` the source's ACLs; `named` is what an error calls it.
+pub(super) fn keep_acls(path: &Path, named: &Path, kind: u8, attrs: &Attrs, opts: &Options) {
     if opts.acls {
-        let _ = acls::apply(&attrs.acls, temp, crate::protocol::T_REG, attrs.mode, opts);
+        acls_set(named, acls::apply(&attrs.acls, path, kind, attrs.mode, opts));
+    }
+}
+
+/// `-A` for a file that has yet to be renamed into place. A Mac's ACL can deny that very
+/// rename, so there it is [`acls_late`]'s.
+fn acls_early(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) {
+    if !cfg!(target_os = "macos") {
+        keep_acls(temp, final_path, crate::protocol::T_REG, attrs, opts);
+    }
+}
+
+fn acls_late(final_path: &Path, attrs: &Attrs, opts: &Options) {
+    if cfg!(target_os = "macos") {
+        keep_acls(final_path, final_path, crate::protocol::T_REG, attrs, opts);
+    }
+}
+
+/// `-N`: the source's creation time, after the mtime, which when older takes it back too.
+pub(super) fn keep_crtime(path: &Path, named: &Path, kind: u8, attrs: &Attrs, opts: &Options) {
+    if !opts.preserve_crtime(kind) {
+        return;
+    }
+    let Ok(now) = fs::symlink_metadata(path) else { return };
+    // A volume's root (inode 2) keeps its own.
+    if same_secs(opts, ffi::crtime(&now), attrs.crtime) || (now.is_dir() && now.ino() == 2) {
+        return;
+    }
+    crtime_set(named, ffi::set_crtime(path, attrs.crtime));
+}
+
+/// An entry whose flags `--fileflags` sets at the end of the run.
+pub(crate) struct FlagsLater {
+    path: PathBuf,
+    kind: u8,
+    flags: u32,
+    /// Files: the size and the time that say the copy is whole.
+    size: u64,
+    mtime: i64,
+    /// The file that was there, when it is to be replaced.
+    replaces: Option<u64>,
+}
+
+/// `--fileflags`: note the flags `path` is to have. They wait for the end, because a locked entry
+/// can be neither renamed, linked nor written to, and nothing can be made in a locked directory.
+/// A run that stops before that leaves a difference for the next one to find.
+pub(super) fn flags_later(opts: &Options, path: &Path, kind: u8, attrs: &Attrs, size: i64, before: Option<&Stat>, stays: bool) {
+    let had = before.map_or(0, Stat::flags);
+    if !opts.fileflags || opts.dry_run || kind == crate::protocol::T_LNK || (attrs.flags == 0 && had == 0) {
+        return;
+    }
+    let later = FlagsLater {
+        path: path.to_path_buf(),
+        kind,
+        flags: attrs.flags,
+        size: size.max(0) as u64,
+        mtime: attrs.mtime,
+        replaces: before.filter(|_| !stays && !opts.inplace).map(Stat::ino),
+    };
+    crate::context::with(|context| context.flags_later.lock().unwrap().push(later));
+}
+
+/// Set the flags that waited, once nothing else is left to change.
+pub(super) fn finish_flags(opts: &Options) {
+    let waiting = crate::context::with(|context| std::mem::take(&mut *context.flags_later.lock().unwrap()));
+    for later in waiting {
+        let now = match fs::symlink_metadata(&later.path) {
+            Ok(now) => Stat::from(&now),
+            // Not made, which was said, or left out by --compare-dest.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                crate::errors::flags_set(&later.path, Err(error));
+                continue;
+            }
+        };
+        // Locking what a failed copy left behind would keep the next run from mending it.
+        let whole = !now.is_file()
+            || now.len() == later.size
+                && later.replaces != Some(now.ino())
+                && (!opts.times || same_secs(opts, now.mtime(), later.mtime));
+        if whole && now.kind() == later.kind && now.flags() != later.flags {
+            crate::errors::flags_set(&later.path, ffi::set_file_flags(&later.path, later.flags));
+        }
+    }
+}
+
+/// A symlink's own permissions, where it has any.
+pub(super) fn chmod_link(path: &Path, mode: u32) {
+    if fs::symlink_metadata(path).is_ok_and(|now| now.mode() & 0o7777 != mode) {
+        perms_set(path, ffi::set_link_mode(path, mode));
     }
 }
 
@@ -736,18 +861,16 @@ pub(super) fn backup(opts: &Options, path: &Path, copy: bool) -> io::Result<bool
         return trash.keep(path).map(|()| true);
     }
     let kept = backup_path(opts, path);
-    if opts.backup_dir.is_some() {
-        if let Some(parent) = kept.parent() {
-            fs::create_dir_all(parent)?;
-        }
-    }
+    make_backup_parents(opts, &kept, path)?;
     let copied = |kept: &Path| -> io::Result<()> {
+        // An earlier backup may be read-only.
+        let _ = fs::remove_file(kept);
         if metadata.is_symlink() {
-            let _ = fs::remove_file(kept);
             std::os::unix::fs::symlink(fs::read_link(path)?, kept)
         } else {
             fs::copy(path, kept)?;
-            File::options().write(true).open(kept)?.set_modified(metadata.modified()?)
+            // The copy is read-only if the file is.
+            File::open(kept)?.set_modified(metadata.modified()?)
         }
     };
     if copy {
@@ -773,7 +896,56 @@ pub(super) fn note_added(opts: &Options, path: &Path, folder: bool) -> io::Resul
 /// `--trash`: keep what a rename over `path` replaces. (`-b` has never kept what a hard link
 /// replaces, as rsync does not.)
 pub(super) fn keep_replaced(opts: &Options, path: &Path) -> io::Result<()> {
-    if opts.trash.is_some() { backup(opts, path, false).map(|_| ()) } else { Ok(()) }
+    if opts.trash.is_some() {
+        backup(opts, path, false).map(|_| ())
+    } else {
+        Ok(())
+    }
+}
+
+/// The directories on the way to a file kept in `--backup-dir`. Each made here gets the owner and
+/// mode of the one it mirrors, as rsync's do ([`finish_backup_dirs`]): what was private stays so.
+fn make_backup_parents(opts: &Options, kept: &Path, path: &Path) -> io::Result<()> {
+    let (Some(dir), Some(parent)) = (&opts.backup_dir, kept.parent()) else { return Ok(()) };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let Ok(rel) = path.strip_prefix(&opts.backup_base) else { return fs::create_dir_all(parent) };
+    let (mut made, mut mirrored) = (dir.clone(), opts.backup_base.clone());
+    for part in rel.parent().into_iter().flat_map(Path::components) {
+        made.push(part);
+        mirrored.push(part);
+        let (mode, crtime) =
+            fs::metadata(&mirrored).map_or((0o755, 0), |metadata| (metadata.mode() & 0o7777, ffi::crtime(&metadata)));
+        match fs::DirBuilder::new().mode(mode | 0o700).create(&made) {
+            Ok(()) => crate::context::with(|context| {
+                context.backup_dirs.lock().unwrap().push((made.clone(), mirrored.clone(), mode, crtime));
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// At the end, when the directories themselves have theirs, give the ones made for backups the
+/// owner and mode of what they mirror.
+pub(super) fn finish_backup_dirs(opts: &Options) {
+    let made = crate::context::with(|context| std::mem::take(&mut *context.backup_dirs.lock().unwrap()));
+    for (made, mirrored, mode, crtime) in made.into_iter().rev() {
+        // One that has gone since had `mode`.
+        let now = fs::symlink_metadata(&mirrored).ok().filter(|metadata| metadata.is_dir());
+        if let Some(metadata) = now.as_ref().filter(|_| opts.as_root() && !opts.fake_super) {
+            let _ = std::os::unix::fs::lchown(&made, Some(metadata.uid()), Some(metadata.gid()));
+        }
+        let mode = now.as_ref().map_or(mode, |metadata| metadata.mode() & 0o7777);
+        let _ = fs::set_permissions(&made, fs::Permissions::from_mode(mode));
+        let crtime = now.as_ref().map_or(crtime, ffi::crtime);
+        if crtime != 0 {
+            keep_crtime(&made, &made, crate::protocol::T_DIR, &Attrs { crtime, ..Attrs::default() }, opts);
+        }
+    }
 }
 
 /// Remove a non-directory, or with `-b` keep it ([`backup`]).
@@ -828,7 +1000,7 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
     if !backup(opts, final_path, false)? {
         note_added(opts, final_path, false)?;
     }
-    match fs::rename(temp, final_path) {
+    let placed = match fs::rename(temp, final_path) {
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
             let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
@@ -852,7 +1024,11 @@ fn place(temp: &Path, final_path: &Path, attrs: &Attrs, opts: &Options) -> io::R
             }
         }
         other => other,
+    };
+    if placed.is_ok() {
+        acls_late(final_path, attrs, opts);
     }
+    placed
 }
 
 /// `--delay-updates`' end: every finished file put in place, in the order they finished.
@@ -967,12 +1143,11 @@ fn finish_inplace(file: &File, path: &Path, length: u64, attrs: &Attrs, opts: &O
     if opts.xattrs != 0 {
         let _ = xattr::apply(&attrs.xattrs, path, crate::protocol::T_REG, &opts.filters, opts);
     }
-    if opts.acls {
-        let _ = acls::apply(&attrs.acls, path, crate::protocol::T_REG, attrs.mode, opts);
-    }
+    keep_acls(path, path, crate::protocol::T_REG, attrs, opts);
     if let Some((atime, mtime)) = file_times(opts, attrs) {
         times_set(path, ffi::set_file_times(file, atime, mtime));
     }
+    keep_crtime(path, path, crate::protocol::T_REG, attrs, opts);
     if opts.fsync {
         file.sync_all()?;
     }
@@ -1035,8 +1210,11 @@ pub(super) fn write_whole(
                 // A signal removes the half-written file, as it would a temporary one.
                 let _guard = TempGuard::new(final_path, final_path);
                 let result = fill(dir, name, final_path, file, created, attrs, bytes, opts);
-                if result.is_err() {
-                    let _ = ffi::unlink_at(fd, name);
+                match result {
+                    Ok(()) => acls_late(final_path, attrs, opts),
+                    Err(_) => {
+                        let _ = ffi::unlink_at(fd, name);
+                    }
                 }
                 return result;
             }
@@ -1067,8 +1245,11 @@ pub(super) fn write_whole(
     };
     let _guard = TempGuard::new(&dir.path.join(OsString::from_vec(temp.clone())), &dir.path.join(OsStr::from_bytes(name)));
     let result = fill(dir, &temp, final_path, file, created, attrs, bytes, opts).and_then(|()| ffi::rename_at(fd, &temp, name));
-    if result.is_err() {
-        let _ = ffi::unlink_at(fd, &temp);
+    match result {
+        Ok(()) => acls_late(final_path, attrs, opts),
+        Err(_) => {
+            let _ = ffi::unlink_at(fd, &temp);
+        }
     }
     result
 }
@@ -1076,7 +1257,16 @@ pub(super) fn write_whole(
 /// A just-created file `written` in `dir`: its contents, then owner, mode, times (last, so a
 /// file cut short never carries the source's), xattrs and ACLs. Closes it.
 #[allow(clippy::too_many_arguments)]
-fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u32, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
+fn fill(
+    dir: &DestDir,
+    written: &[u8],
+    final_path: &Path,
+    file: File,
+    created: u32,
+    attrs: &Attrs,
+    bytes: &[u8],
+    opts: &Options,
+) -> io::Result<()> {
     write_contents(&file, bytes, opts)?;
     let (uid, gid) = idmap::targets(opts, attrs);
     let uid = uid.filter(|&id| opts.fake_super || id != ffi::effective_uid());
@@ -1092,17 +1282,25 @@ fn fill(dir: &DestDir, written: &[u8], final_path: &Path, file: File, created: u
         if opts.xattrs != 0 {
             let _ = xattr::apply(&attrs.xattrs, &path, crate::protocol::T_REG, &opts.filters, opts);
         }
-        if opts.acls {
-            let _ = acls::apply(&attrs.acls, &path, crate::protocol::T_REG, attrs.mode, opts);
-        }
+        acls_early(&path, final_path, attrs, opts);
     }
     if let Some((atime, mtime)) = file_times(opts, attrs) {
         times_set(final_path, ffi::set_file_times(&file, atime, mtime));
     }
+    if opts.crtimes {
+        keep_crtime(&dir.path.join(OsStr::from_bytes(written)), final_path, crate::protocol::T_REG, attrs, opts);
+    }
     Ok(())
 }
 
-fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &Attrs, bytes: &[u8], opts: &Options) -> io::Result<()> {
+fn write_whole_by_path(
+    path_dir: &Path,
+    name: &[u8],
+    final_path: &Path,
+    attrs: &Attrs,
+    bytes: &[u8],
+    opts: &Options,
+) -> io::Result<()> {
     let (temp, file) = create_temp(opts.temp_dir.as_deref().unwrap_or(path_dir), name)?;
     let _guard = TempGuard::new(&temp, final_path);
     let result = (|| {
@@ -1115,9 +1313,8 @@ fn write_whole_by_path(path_dir: &Path, name: &[u8], final_path: &Path, attrs: &
         if opts.xattrs != 0 {
             let _ = xattr::apply(&attrs.xattrs, &temp, crate::protocol::T_REG, &opts.filters, opts);
         }
-        if opts.acls {
-            let _ = acls::apply(&attrs.acls, &temp, crate::protocol::T_REG, attrs.mode, opts);
-        }
+        keep_crtime(&temp, final_path, crate::protocol::T_REG, attrs, opts);
+        acls_early(&temp, final_path, attrs, opts);
         drop(file);
         publish(&temp, final_path, attrs, opts)
     })();
@@ -1190,8 +1387,9 @@ fn bulk_listing(path: &Path) -> Option<BTreeMap<Vec<u8>, Stat>> {
                 gid: entry.gid,
                 dev: entry.dev,
                 ino: entry.ino,
-                // The bulk listing carries no access time; -U compares against 0.
-                atime: 0,
+                atime: entry.atime,
+                crtime: entry.crtime,
+                flags: entry.flags,
                 differs: MetadataDiffers::default(),
             }
         } else {

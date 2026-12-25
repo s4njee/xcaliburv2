@@ -25,16 +25,15 @@ use crate::xattr;
 
 use crate::parallel::{WriteDone, WritePool};
 
+use crate::transfer::event::{taken_event, transferred_code};
 use crate::transfer::file::{
-    refused,
-    add_range, adopt_partial, covered_from, create_direct, create_temp, direct_create, drop_partial, file_mode, is_device, finish_infile, partial_path, reserve_chunk, write_error, write_whole, DestDir, InFile,
-    Stat, TempGuard,
+    add_range, adopt_partial, covered_from, create_direct, create_temp, direct_create, drop_partial, file_mode, finish_infile,
+    is_device, partial_path, refused, reserve_chunk, write_error, write_whole, DestDir, InFile, Stat, TempGuard,
 };
 use crate::transfer::hardlink::HardLinks;
 use crate::transfer::local;
-use crate::transfer::restart::{note_path, Notes};
-use crate::transfer::event::{taken_event, transferred_code};
 use crate::transfer::outbox::FrameTx;
+use crate::transfer::restart::{note_path, Notes};
 
 use super::dir::{release_finished, RecvDir};
 use super::{Contents, QueuedData, ReceivedData, Receiving, WholeJob};
@@ -68,12 +67,25 @@ pub(super) fn data_job(r: &Receiving, frame: QueuedData) -> io::Result<()> {
     let bytes = {
         let mut streams = r.streams.lock().unwrap();
         let ids = r.ids.lock().unwrap();
-        process_data(&records, base, r.opts, r.features, &mut streams, &ids, &mut table.dirs, &mut data.infiles, &mut data.pool, &mut writes, r)?
+        process_data(
+            &records,
+            base,
+            r.opts,
+            r.features,
+            &mut streams,
+            &ids,
+            &mut table.dirs,
+            &mut data.infiles,
+            &mut data.pool,
+            &mut writes,
+            r,
+        )?
     };
     r.queue_writes(writes);
     r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
     crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
-    let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
+    let finished = drain_writes(r, &mut table.dirs, &mut data.infiles, &data.pool)?
+        + settle_waited(r, &mut table.dirs, &mut data.infiles, &data.pool)?;
     r.created_files.fetch_add(finished, Ordering::Relaxed);
     crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
     Ok(())
@@ -107,7 +119,11 @@ pub(in crate::transfer) fn decode_data(payload: Vec<u8>, features: u64) -> io::R
 
 /// `error`, saying which file it was about.
 fn named(path: &std::path::Path, error: io::Error) -> io::Error {
-    if error.raw_os_error().is_some() { write_error(path, error) } else { error }
+    if error.raw_os_error().is_some() {
+        write_error(path, error)
+    } else {
+        error
+    }
 }
 
 /// Write one small file and report it.
@@ -115,7 +131,15 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let mut event = job.event;
     match &job.contents {
         Contents::Records(records, bytes) => {
-            match write_whole(&job.dir, &job.name, &job.final_path, &job.attrs, &records[bytes.clone()], r.opts, job.before.as_ref()) {
+            match write_whole(
+                &job.dir,
+                &job.name,
+                &job.final_path,
+                &job.attrs,
+                &records[bytes.clone()],
+                r.opts,
+                job.before.as_ref(),
+            ) {
                 Err(error) if refused(&error) => {
                     r.write_refused(&job.final_path, error);
                     return Ok(());
@@ -123,8 +147,12 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
                 written => written.map_err(|error| named(&job.final_path, error))?,
             }
         }
-        Contents::Local(source, total) => {
-            let copied = local::copy(source, *total, &job.final_path, &job.attrs, r.opts, |bytes| {
+        Contents::Local(source, total) | Contents::Twin((source, _), total) => {
+            let known = match &job.contents {
+                Contents::Twin((_, identity), _) => Some(*identity),
+                _ => None,
+            };
+            let copied = local::copy(source, known, *total, &job.final_path, &job.attrs, r.opts, |bytes| {
                 r.progress_bytes.fetch_add(bytes, Ordering::Relaxed);
                 crate::progress::stats().done_bytes.fetch_add(bytes, Ordering::Relaxed);
                 !r.lanes.lock().unwrap().closed
@@ -134,16 +162,21 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
                 Ok(_) => {}
                 Err(local::Failed::Write(error)) if refused(&error) => {
                     r.write_refused(&job.final_path, error);
-                    return Ok(());
+                    return r.twin_done(job.removal, None);
                 }
                 Err(local::Failed::Write(error)) => return Err(error),
                 Err(local::Failed::Source(error)) => {
                     let text = format!("read errors mapping \"{}\": {}", source.display(), crate::errors::describe(&error));
                     r.file_failed(&job.final_path, Some(&error), &text);
-                    return Ok(());
+                    return r.twin_done(job.removal, None);
                 }
             }
+            r.twin_done(job.removal, Some(&job.final_path))?;
         }
+    }
+    if r.opts.partial_dir.is_some() {
+        // What an earlier run kept of it is no use any more.
+        drop_partial(r.opts, &job.final_path);
     }
     r.confirm(&[job.removal])?;
     r.created_files.fetch_add(1, Ordering::Relaxed);
@@ -168,6 +201,7 @@ pub(super) fn open_infile(
     prefix: ResumePrefix,
     resume_digest: FileDigest,
     delta: bool,
+    moved: Option<&delta::DeltaBasis>,
     attempt: u32,
     r: &Receiving,
 ) -> io::Result<InFile> {
@@ -220,7 +254,7 @@ pub(super) fn open_infile(
             Err(error) => Err(error),
         }
     };
-    let (temp, file, denied) = match opened {
+    let (temp, mut file, denied) = match opened {
         Ok((temp, file)) => (temp, file, false),
         // Only this file is lost: what comes for it is read and dropped, as when the prefix of
         // a file written in place has changed.
@@ -231,9 +265,21 @@ pub(super) fn open_infile(
         }
         Err(error) => return Err(named(&final_path, error)),
     };
+    // A moved file shares its old one's storage where the filesystem can do that. The finished
+    // file is compared with the sender's as a whole all the same.
+    let whole = |basis: &&delta::DeltaBasis| basis.signature.size == total && !opts.sparse && !opts.preallocate && !opts.no_clone;
+    let mut cloned = false;
+    if let Some(basis) = moved.filter(whole).filter(|_| !(device || inplace || direct || in_place) && prefix.is_empty()) {
+        let metadata = basis.file.metadata()?;
+        if let Some(clone) = local::clone(&basis.file, &metadata, &temp, &file).map_err(|error| named(&final_path, error))? {
+            file = clone;
+            cloned = true;
+        }
+    }
     let basis = if in_place { &temp } else { earlier.unwrap_or(&final_path) };
-    let prefix_ok = !denied && (prefix.is_empty()
-        || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace || in_place).is_ok()));
+    let prefix_ok = !denied
+        && (prefix.is_empty()
+            || (!device && resume::restore_prefix(&file, basis, &prefix, resume_digest, inplace || in_place).is_ok()));
     if opts.preallocate && !device && prefix_ok {
         crate::sparse::preallocate(&file, u64::try_from(total).unwrap_or(0));
     }
@@ -273,6 +319,7 @@ pub(super) fn open_infile(
         prefix_ok,
         chunks: Default::default(),
         delta,
+        cloned,
         delta_sum: [0, 0],
         ok: true,
         slot: crate::progress::FileSlot::claim(&scan::join_rel(&dir.rel, &entry.name), total),
@@ -320,9 +367,13 @@ pub(super) fn process_delta_request(
         return bad("protocol error: duplicate delta request");
     }
     let name = dir.rename_to.clone().unwrap_or_else(|| entry.name.clone());
-    let path = dir.dest.join(dir.similar.get(&idx).map_or(OsStr::from_bytes(&name), |similar| similar.as_os_str()));
+    let path = match dir.alternates.get(&idx).filter(|_| dir.lacks(idx)) {
+        Some((path, _)) => path.clone(),
+        None => dir.dest.join(dir.similar.get(&idx).map_or(OsStr::from_bytes(&name), |similar| similar.as_os_str())),
+    };
     let checksums = ChecksumSuite::from_features(features).delta;
-    let basis = delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace, opts.block_size).ok().flatten().map(Arc::new);
+    let basis =
+        delta::destination_basis(&path, checksums, opts.delta_seed, opts.inplace, opts.block_size).ok().flatten().map(Arc::new);
     let signature = basis.as_ref().map(|basis| basis.signature.clone());
     let reply = delta::signature_reply(id, idx, signature.as_ref(), opts.compress, opts.compress_level);
     if let Some(basis) = basis {
@@ -384,8 +435,10 @@ pub(super) fn process_data(
         } else {
             None
         };
+        // Another file that this one likely is, under a new name.
+        let moved = basis.as_deref().filter(|_| dir.similar.contains_key(&idx));
         match kind {
-            rec::WHOLE | rec::LOCAL => {
+            rec::WHOLE | rec::LOCAL | rec::TWIN => {
                 // Only a local copy's own peer agreed to read a path the sender names.
                 let source = if kind == rec::LOCAL {
                     if opts.extended & xs_wire::consts::extended::LOCAL_COPY == 0 {
@@ -396,7 +449,15 @@ pub(super) fn process_data(
                     if !path.is_absolute() || i64::try_from(total).is_err() {
                         return bad("protocol error: bad local source");
                     }
-                    Some((path, total))
+                    Some(Contents::Local(path, total))
+                } else if kind == rec::TWIN {
+                    let total = d.var().map_err(decode_err)?;
+                    let from = r.twins.as_ref().and_then(|twins| twins.source((id, idx), total));
+                    let Some(from) = from else {
+                        return bad("protocol error: a copy of a file that was not agreed");
+                    };
+                    crate::progress::stats().matched_bytes.fetch_add(total, Ordering::Relaxed);
+                    Some(Contents::Twin(from, total))
                 } else {
                     None
                 };
@@ -415,10 +476,13 @@ pub(super) fn process_data(
                 }
                 crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_REG);
                 ids.apply(&mut attrs, opts);
-                attrs.mode = file_mode(opts, attrs.mode, before.as_ref());
+                attrs.mode = file_mode(opts, attrs.mode, dir.compared(idx, before.as_ref()));
                 let (contents, size) = match source {
                     // Counted as they are written.
-                    Some((path, total)) => (Contents::Local(path, total), total as i64),
+                    Some(contents) => {
+                        let (Contents::Local(_, total) | Contents::Twin(_, total)) = contents else { unreachable!() };
+                        (contents, total as i64)
+                    }
                     None => {
                         let bytes = d.str().map_err(decode_err)?;
                         let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
@@ -430,7 +494,7 @@ pub(super) fn process_data(
                 let final_path = dir.dest.join(OsStr::from_bytes(&name));
                 let target = dir.out.clone().unwrap_or_else(|| Arc::new(DestDir::by_path(&dir.dest)));
                 dir.received(idx);
-                let code = transferred_code(opts, before.as_ref(), &entry);
+                let code = transferred_code(opts, dir.compared(idx, before.as_ref()), &entry);
                 let mut event = taken_event(&code, &event_path, &event_source, T_REG, size, size);
                 if let (true, Contents::Records(_, bytes)) = (r.digests, &contents) {
                     event.digest = delta::bytes_digest(&records[bytes.clone()]).ok();
@@ -489,25 +553,45 @@ pub(super) fn process_data(
                     return bad("protocol error: unverified resume prefix");
                 }
                 let key = (id, idx, attempt);
+                let end = offset + length;
                 let infile = match infiles.entry(key) {
                     Entry::Occupied(occupied) => occupied.into_mut(),
                     Entry::Vacant(vacant) => {
                         if prefix.size > 0 {
                             added_bytes += prefix.size as u64;
                         }
-                        let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, r)?)
+                        let restore =
+                            if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
+                        vacant.insert(open_infile(
+                            dir,
+                            &entry,
+                            total,
+                            before,
+                            link_key.clone(),
+                            restore,
+                            resume_digest,
+                            is_delta,
+                            moved,
+                            attempt,
+                            r,
+                        )?)
                     }
                 };
-                if infile.total != Some(total) {
-                    return bad("protocol error: inconsistent file size");
-                }
-                let end = offset + length;
-                if let Some(status) = infile.status {
-                    let strict = if is_delta { status == 0 } else { status != 2 };
-                    if end > total || (strict && total != infile.total.unwrap_or(total)) {
-                        return bad("protocol error: inconsistent file size");
+                // The file's end may be read first, by another worker. One that could not be read
+                // whole ends with the size it came to, which is less than its chunks say.
+                let current = infile.total.unwrap_or(total);
+                let strict = match infile.status {
+                    None => true,
+                    Some(status) => {
+                        if is_delta {
+                            status == 0
+                        } else {
+                            status != 2
+                        }
                     }
+                };
+                if end > current || (strict && total != current) {
+                    return bad("protocol error: inconsistent file size");
                 }
                 if infile.prefix != prefix.size || infile.delta != is_delta {
                     return bad("protocol error: inconsistent transfer method");
@@ -524,7 +608,10 @@ pub(super) fn process_data(
                 if is_delta {
                     let basis = basis.as_ref().unwrap();
                     if infile.ok {
-                        let written = if count != 0 {
+                        let block = i64::from(basis.signature.block_size);
+                        let written = if count != 0 && infile.cloned && offset == i64::from(first) * block {
+                            Ok(())
+                        } else if count != 0 {
                             let mut scratch = Vec::new();
                             let mut at = offset;
                             let mut written = Ok(());
@@ -559,7 +646,14 @@ pub(super) fn process_data(
                     let start = bytes.as_ptr() as usize - records.as_ptr() as usize;
                     // Counted when the write completes (`apply_write`), not here: on a slow
                     // destination a queued range is not yet anywhere but this process.
-                    pool.submit(infile.file.as_raw_fd(), records.clone(), start..start + bytes.len(), offset..end, key, infile.layout());
+                    pool.submit(
+                        infile.file.as_raw_fd(),
+                        records.clone(),
+                        start..start + bytes.len(),
+                        offset..end,
+                        key,
+                        infile.layout(),
+                    );
                 }
             }
             rec::END | rec::DELTA_END => {
@@ -603,8 +697,21 @@ pub(super) fn process_data(
                         if prefix.size > 0 {
                             added_bytes += prefix.size as u64;
                         }
-                        let restore = if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
-                        vacant.insert(open_infile(dir, &entry, total, before, link_key.clone(), restore, resume_digest, is_delta, attempt, r)?)
+                        let restore =
+                            if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
+                        vacant.insert(open_infile(
+                            dir,
+                            &entry,
+                            total,
+                            before,
+                            link_key.clone(),
+                            restore,
+                            resume_digest,
+                            is_delta,
+                            moved,
+                            attempt,
+                            r,
+                        )?)
                     }
                 };
                 if infile.prefix != prefix.size || infile.delta != is_delta {
@@ -623,13 +730,14 @@ pub(super) fn process_data(
                     }
                 }
                 infile.total = Some(total);
-                attrs.mode = file_mode(opts, attrs.mode, infile.before.as_ref());
+                attrs.mode = file_mode(opts, attrs.mode, dir.compared(idx, infile.before.as_ref()));
                 infile.attrs = Some(attrs);
                 infile.status = Some(status);
                 infile.delta_sum = delta_sum;
             }
             rec::FAIL => {
                 dir.received(idx);
+                r.twin_done((id, idx), None)?;
             }
             _ => return bad("protocol error: unknown DATA record"),
         }
@@ -766,6 +874,7 @@ pub(super) fn finish_ready(
             dir.bases.remove(&key.1);
         }
         release_finished(dirs, key.0, &r.held);
+        r.twin_done((key.0, key.1), None)?;
         return Ok(0);
     }
     let infile = infiles.get_mut(&key).unwrap();
@@ -783,11 +892,13 @@ pub(super) fn finish_ready(
     // XDO-05.1: what is now on disk, whichever workers wrote its ranges.
     let digest = if r.digests && !infile.device { delta::file_digest(&infile.file, total).ok().flatten() } else { None };
     let entry = infile.entry.clone();
-    let before = infile.before;
+    let mut before = infile.before;
     let event_path = infile.event_path.clone();
     let link_key = infile.link_key.clone();
+    r.twin_done((key.0, key.1), Some(&infile.final_path))?;
     infiles.remove(&key);
     if let Some(dir) = dirs.get_mut(key.0 as usize).and_then(Option::as_mut) {
+        before = dir.compared(key.1, before.as_ref()).cloned();
         dir.received(key.1);
         dir.bases.remove(&key.1);
     }
@@ -798,6 +909,25 @@ pub(super) fn finish_ready(
     event.digest = digest;
     r.emit_or_defer(link_key.as_ref(), &event_path, event)?;
     Ok(1)
+}
+
+/// `--dedup`: finish the files that others wait for. A finished write is otherwise noticed when
+/// the next data comes, and the sender may wait for the answer before it sends any.
+pub(super) fn settle_waited(
+    r: &Receiving,
+    dirs: &mut [Option<Box<RecvDir>>],
+    infiles: &mut HashMap<(u32, u32, u32), InFile>,
+    pool: &WritePool,
+) -> io::Result<u64> {
+    let Some(twins) = &r.twins else { return Ok(0) };
+    let mut files = 0;
+    while infiles.iter().any(|(key, infile)| infile.status.is_some() && infile.pending != 0 && twins.waited((key.0, key.1))) {
+        let Some(done) = pool.recv_done() else { break };
+        if let Some(key) = apply_write(Some(r), done, infiles)? {
+            files += finish_ready(r, dirs, infiles, key)?;
+        }
+    }
+    Ok(files)
 }
 
 pub(super) fn drain_writes(

@@ -13,12 +13,12 @@ mod save;
 mod sites;
 mod speed;
 mod stage;
+mod sys;
+mod waiting;
 
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -28,15 +28,15 @@ use url::Url;
 
 pub use control::Control;
 use hosts::{Hosts, Permit};
-pub use name::{disposition_name, remote_name, safe_name, url_name};
+pub use name::{disposition_name, os_name, remote_name, safe_name, url_name};
 use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
 use save::Saver;
 pub use sites::{private, site, site_header, SiteHeaders};
 pub use speed::SpeedLimit;
+pub use stage::{can_stage, discard, saved};
 use stage::{check_destination, looks_complete, parent, resume_prefix, Stage};
-pub use stage::{discard, saved};
 
 const BUFFER: usize = 128 << 10;
 const CHECKPOINT: u64 = 4 << 20;
@@ -268,7 +268,7 @@ impl Checksum {
 
 /// Whether an argument looks like a download: `http://` or `https://`, in any case.
 pub fn is_url(arg: &std::ffi::OsStr) -> bool {
-    let b = arg.as_bytes();
+    let b = arg.as_encoded_bytes();
     b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
         || b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
 }
@@ -311,7 +311,9 @@ impl Client {
             .timeout_per_write(Some(settings.timeout))
             .user_agent(settings.user_agent.as_str())
             .build();
-        Self { agent: config.into(), settings, claims: Mutex::default(), hosts: Hosts::default() }
+        let agent =
+            ureq::Agent::with_parts(config, waiting::connector(), ureq::unversioned::resolver::DefaultResolver::default());
+        Self { agent, settings, claims: Mutex::default(), hosts: Hosts::default() }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -388,7 +390,11 @@ impl Client {
             if let Some(v) = validator {
                 req = req.header("if-range", v.value());
             }
-            let response = req.call().map_err(|e| {
+            let answer = waiting::heeding(control, || req.call());
+            if answer.is_err() {
+                control.check()?;
+            }
+            let response = answer.map_err(|e| {
                 // Do not place signed URLs or credentials in progress/error output.
                 if untrusted(&e) {
                     return Failure::Final(Error::Certificate);
@@ -527,8 +533,10 @@ fn content_range(headers: &HeaderMap) -> Option<(u64, u64, u64)> {
 fn network_read(control: &Control, body: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
     loop {
         control.check()?;
-        match body.read(buf) {
+        match waiting::heeding(control, || body.read(buf)) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // Loops to say which: paused or cancelled.
+            Err(_) if control.check().is_err() => continue,
             Err(_) => return Err(Failure::Retry("HTTP body interrupted or timed out".into(), None)),
             Ok(n) => return Ok(n),
         }
@@ -591,6 +599,20 @@ pub trait Place: Sync {
 
     /// `path` was taken while the file came in: another free path in the same folder.
     fn taken(&self, path: &Path) -> std::result::Result<PathBuf, Error>;
+
+    /// Where the partial file of `path` is kept: beside this path, which is `path` itself unless
+    /// its folder can't hold one (see [`can_stage`]). Called once, after [`place`](Self::place).
+    fn stage(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+
+    /// Gives the finished file at `staged` the name `path` and returns the name it has. It must
+    /// not replace anything: [`io::ErrorKind::AlreadyExists`] has [`taken`](Self::taken) choose
+    /// another. After any other error the partial file is still there to continue from.
+    fn publish(&self, staged: &Path, path: &Path) -> std::result::Result<PathBuf, Error> {
+        stage::name_file(staged, path).map_err(Error::Local)?;
+        Ok(path.to_path_buf())
+    }
 
     /// The file is whole and checked, and about to get its name.
     fn complete(&self, _file: &std::fs::File) {}
@@ -752,7 +774,7 @@ impl Job<'_> {
                     if n == 0 {
                         break;
                     }
-                    stage.payload.write_all_at(&buf[..n], first + pos)?;
+                    sys::write_all_at(&stage.payload, &buf[..n], first + pos)?;
                     if pos + n as u64 == asked {
                         before_end = Some((pos, sum.clone()));
                     }
@@ -845,7 +867,7 @@ impl Job<'_> {
                 if n == 0 {
                     break;
                 }
-                stage.payload.write_all_at(&buf[..n], pos)?;
+                sys::write_all_at(&stage.payload, &buf[..n], pos)?;
                 pos += n as u64;
                 progress.add(stream, n as u64);
             }
@@ -964,7 +986,7 @@ impl Job<'_> {
         control.wait()?;
         let (probe, name) = self.probe()?;
         let path = match name.filter(|_| self.request.rename) {
-            Some(name) => self.request.path.with_file_name(std::ffi::OsStr::from_bytes(&name)),
+            Some(name) => self.request.path.with_file_name(os_name(name)),
             None => self.request.path.clone(),
         };
         let path = match self.place {
@@ -988,14 +1010,20 @@ impl Job<'_> {
     fn publish(&self, stage: &Stage, path: &Path) -> Result<()> {
         let Some(place) = self.place else { return Ok(stage.publish(path, self.client.settings.overwrite)?) };
         place.complete(&stage.payload);
+        stage.payload.sync_all()?;
         let mut path = path.to_path_buf();
         loop {
-            match stage.publish(&path, false) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            match place.publish(&stage.path(), &path) {
+                Err(Error::Local(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
                     path = place.taken(&path).map_err(Failure::Final)?;
                     self.path.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&path);
                 }
-                result => return Ok(result?),
+                Ok(named) => {
+                    *self.path.lock().unwrap_or_else(|e| e.into_inner()) = named;
+                    stage.clean();
+                    return Ok(());
+                }
+                Err(e) => return Err(Failure::Final(e)),
             }
         }
     }
@@ -1007,7 +1035,7 @@ impl Job<'_> {
             check_destination(path, opts.overwrite)?;
             std::fs::create_dir_all(parent(path))?;
         }
-        let stage = Stage::open(path)?;
+        let stage = Stage::open(&self.place.map_or_else(|| path.to_path_buf(), |place| place.stage(path)))?;
         let result = (|| {
             let size = self.transfer(&stage, probe)?;
             if let Some(checksum) = self.checksum {

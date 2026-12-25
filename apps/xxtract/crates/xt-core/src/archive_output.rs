@@ -30,6 +30,7 @@ pub const fn suffix(format: Format) -> &'static str {
         Format::Tar(Filter::Bzip3) => "tar.bz3",
         Format::Tar(Filter::Xz) => "tar.xz",
         Format::Tar(Filter::Zstd) => "tar.zst",
+        Format::Tar(Filter::Lz4) => "tar.lz4",
         Format::Zip => "zip",
         Format::SevenZip => "7z",
         Format::Rar => "rar",
@@ -128,6 +129,7 @@ impl ArchiveOutput<'_> {
         }
         let level = self.level()?;
         let request = Request::Convert(Convert {
+            rar: None,
             archive,
             output: self.path,
             format: Some(self.support.format),

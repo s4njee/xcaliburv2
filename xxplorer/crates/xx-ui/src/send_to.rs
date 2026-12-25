@@ -1,5 +1,6 @@
 //! What Send to can offer beyond the drives and panes (research.md "Send to"): KDE Connect
-//! devices in reach, the Desktop folder and whether Plasma's Bluetooth sender is installed.
+//! devices in reach, the Desktop folder and whether Plasma's Bluetooth sender and `xdg-email` are
+//! installed.
 //! Read on a background thread at startup and again each time an item menu opens, so the
 //! menu itself never waits on D-Bus or the disk.
 
@@ -13,6 +14,7 @@ pub struct SendTo {
     pub devices: Vec<Device>,
     pub desktop: Option<PathBuf>,
     pub bluetooth: bool,
+    pub email: bool,
 }
 impl Global for SendTo {}
 
@@ -26,6 +28,7 @@ fn read() -> SendTo {
             .unwrap_or_default(),
         desktop: xx_sys::send_to::desktop_dir(&home, user_dirs.as_deref()),
         bluetooth: xx_desktop::address::installed("bluedevil-sendfile"),
+        email: cfg!(target_os = "linux") && xx_desktop::address::installed("xdg-email"),
     }
 }
 

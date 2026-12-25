@@ -44,9 +44,26 @@ impl OutputEvent {
 
     /// As `encode`, ending with a flag byte and the digest when `digests`
     /// (`extended::FILE_DIGESTS` was agreed).
+    /// With `--fileflags`, a code has a twelfth column. One that says nothing of the flags gets
+    /// what the others say: new, nothing at all, or no change.
+    pub fn widen(&mut self) {
+        if self.code.len() == 11 && !self.code.starts_with(b"*deleting") {
+            self.code.push(match self.code[10] {
+                last @ (b'+' | b' ') => last,
+                _ => b'.',
+            });
+        }
+    }
+
     pub fn encode_with(&self, features: u64, digests: bool) -> Frame {
         let mut e = Encoder::new();
-        e.str(&self.code)
+        let mut wide = None;
+        if features & feature::FILEFLAGS != 0 {
+            let mut event = self.clone();
+            event.widen();
+            wide = Some(event.code);
+        }
+        e.str(wide.as_ref().unwrap_or(&self.code))
             .str(&self.path)
             .str(&self.source)
             .str(&self.target)
@@ -188,8 +205,8 @@ mod tests {
         let expected = Frame::new(
             11,
             [
-                11, b'>', b'f', b'+', b'+', b'+', b'+', b'+', b'+', b'+', b'+', b'+', 1, b'a', 6, b'/', b's', b'r', b'c',
-                b'/', b'a', 0, 1, 5, 5, 0x80, 0xc4, 0x9f, 0xd5, 0x0c,
+                11, b'>', b'f', b'+', b'+', b'+', b'+', b'+', b'+', b'+', b'+', b'+', 1, b'a', 6, b'/', b's', b'r', b'c', b'/',
+                b'a', 0, 1, 5, 5, 0x80, 0xc4, 0x9f, 0xd5, 0x0c,
             ]
             .to_vec(),
         );
@@ -250,13 +267,9 @@ mod tests {
 
     #[test]
     fn hostile_output_events_are_refused() {
-        let valid = OutputEvent {
-            code: b">f+++++++++".to_vec(),
-            path: b"p".to_vec(),
-            kind: file_type::REG,
-            ..OutputEvent::default()
-        }
-        .encode(feature::CORE);
+        let valid =
+            OutputEvent { code: b">f+++++++++".to_vec(), path: b"p".to_vec(), kind: file_type::REG, ..OutputEvent::default() }
+                .encode(feature::CORE);
         let mut trailing = valid.payload.clone();
         trailing.push(b'x');
         assert!(OutputEvent::decode(&trailing, feature::CORE).is_err());
@@ -269,8 +282,7 @@ mod tests {
             e.bytes
         };
         assert!(OutputEvent::decode(&negative, feature::CORE).is_err());
-        let deleting =
-            OutputEvent { code: b"*deleting  ".to_vec(), path: b"gone".to_vec(), ..OutputEvent::default() };
+        let deleting = OutputEvent { code: b"*deleting  ".to_vec(), path: b"gone".to_vec(), ..OutputEvent::default() };
         assert_eq!(OutputEvent::decode(&deleting.encode(feature::CORE).payload, feature::CORE).unwrap(), deleting);
     }
 

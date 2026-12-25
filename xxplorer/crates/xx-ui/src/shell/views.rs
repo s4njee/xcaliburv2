@@ -7,7 +7,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollWheelEvent, Styled, Window,
     canvas, div, img, point, prelude::*, size,
 };
-use xx_core::config::SelectToggles;
+use xx_core::config::{IconSpacing, SelectToggles};
 use xx_core::group::Section;
 use xx_core::{BandMode, Entry, ViewMode};
 
@@ -22,7 +22,6 @@ use xx_desktop::kind_icons;
 /// Icon-view geometry (`design/Main.dc.html`: padding 16, `minmax(112px, 1fr)`, gap 8; tile
 /// padding 10/6, 64 px icon area, 4 px gaps, 20 px name, 16 px meta).
 pub(super) const GRID_PAD: f32 = 16.;
-pub(super) const GRID_GAP: f32 = 8.;
 /// List view padding (`padding: 4px 8px` around header and rows; rows follow the header
 /// directly, so the row area itself has no top padding).
 pub(super) const LIST_PAD_X: f32 = 8.;
@@ -43,6 +42,8 @@ pub(super) struct Grid {
     pub cols: usize,
     pub tile_w: f32,
     pub tile_h: f32,
+    /// Between two tiles, and between two rows.
+    pub gap: f32,
     /// Row pitch: tile plus the gap below it.
     pub row_h: f32,
     pub icon: f32,
@@ -57,12 +58,18 @@ pub(super) fn tile_pad() -> f32 {
 
 impl Grid {
     /// Tiles for `icon`-sized icons whose names take up to `lines` lines (S18), with `pad`
-    /// above and below (S31).
-    pub fn new(width: f32, icon: f32, lines: u8, pad: f32) -> Self {
-        let min_tile = icon + 48.; // 64 px icon → the design's 112 px minimum
+    /// above and below (S31), as far apart as `spacing` says (MAC-A14).
+    pub fn new(width: f32, icon: f32, lines: u8, pad: f32, spacing: IconSpacing) -> Self {
+        // Normal: a 64 px icon has the design's 112 px minimum and 8 px gap.
+        let (beside, gap) = match spacing {
+            IconSpacing::Close => (24., 2.),
+            IconSpacing::Normal => (48., 8.),
+            IconSpacing::Wide => (88., 24.),
+        };
+        let min_tile = icon + beside;
         let avail = (width - 2. * GRID_PAD).max(min_tile);
-        let cols = (((avail + GRID_GAP) / (min_tile + GRID_GAP)).floor() as usize).max(1);
-        let tile_w = (avail - GRID_GAP * (cols as f32 - 1.)) / cols as f32;
+        let cols = (((avail + gap) / (min_tile + gap)).floor() as usize).max(1);
+        let tile_w = (avail - gap * (cols as f32 - 1.)) / cols as f32;
         // The gaps and the size line take 24; a one-line name the design's 20.
         let name = (LABEL_LINE * f32::from(lines.max(1))).max(20.);
         let tile_h = icon + 2. * pad + 24. + name;
@@ -70,7 +77,8 @@ impl Grid {
             cols,
             tile_w,
             tile_h,
-            row_h: tile_h + GRID_GAP,
+            gap,
+            row_h: tile_h + gap,
             icon,
             pad,
         }
@@ -83,7 +91,7 @@ impl Grid {
 
     fn hits_with_padding(&self, r: Bounds<Pixels>, n: usize, pad: f32) -> Vec<usize> {
         let (l, t, rr, b) = rect_f32(r);
-        let pitch_x = self.tile_w + GRID_GAP;
+        let pitch_x = self.tile_w + self.gap;
         let mut out = Vec::new();
         let rows = n.div_ceil(self.cols);
         let first_row = (((t - pad) / self.row_h).floor().max(0.)) as usize;
@@ -275,7 +283,7 @@ impl Shell {
                     None => ((ix / g.cols.max(1)) as f32 * g.row_h, ix % g.cols.max(1)),
                 };
                 point(
-                    px(GRID_PAD + col as f32 * (g.tile_w + GRID_GAP) + g.tile_w * 0.5),
+                    px(GRID_PAD + col as f32 * (g.tile_w + g.gap) + g.tile_w * 0.5),
                     px(GRID_PAD + top + g.tile_h * 0.5),
                 )
             }
@@ -313,6 +321,7 @@ impl Shell {
             };
             self.listing.set_group(by, &tags, &xx_core::dates::now());
         }
+        self.sync_tree(cx);
     }
 
     /// How the view is laid out while it shows groups.
@@ -384,6 +393,7 @@ impl Shell {
             self.icon_size(),
             crate::settings::icon_label_lines(),
             tile_pad(),
+            crate::settings::icon_spacing(),
         )
     }
 
@@ -637,12 +647,27 @@ impl Shell {
             })
     }
 
+    /// The icon or colour a folder has of its own (V8). A folder on a share isn't asked: the
+    /// server may take its time for each.
+    fn folder_look(&self, e: &Entry, cx: &App) -> Option<crate::folder_looks::Look> {
+        (e.is_dir && !self.on_share)
+            .then(|| crate::folder_looks::get(&e.path, e.modified, cx))
+            .flatten()
+    }
+
     /// The image standing for `e` at `size` in the chosen icon style: the system theme's file
     /// (when it has one) or a bundled set's icon. None in the line style, which draws the
     /// design's glyphs.
     fn styled_icon(&self, e: &Entry, size: f32, cx: &App) -> Option<ImageSource> {
         let prefs = cx.try_global::<IconPrefs>()?;
         let desktop = cx.try_global::<Desktop>();
+        if let Some(look) = self.folder_look(e, cx) {
+            let picture = crate::folder_looks::picture(&look, size, cx);
+            // One in a colour is drawn by the caller, unless the theme or the set has it.
+            if picture.is_some() || look.tint().is_some() {
+                return picture;
+            }
+        }
         if crate::words::MAC {
             let system = prefs.style == IconStyle::System;
             // A folder on a share isn't asked whether it has an icon of its own: the server
@@ -756,8 +781,14 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Whether files show what is in them here (S28). Gallery view is about nothing else.
+    pub(super) fn shows_thumbnails(&self) -> bool {
+        self.settings.thumbnails || self.settings.mode == ViewMode::Gallery
+    }
+
     pub(super) fn small_icon(&self, e: &Entry, size: f32, p: Palette, cx: &App) -> AnyElement {
         let thumbnail = (crate::thumbnails::shows_contents(e)
+            && self.shows_thumbnails()
             && (size >= ROW_THUMBNAIL || image_entry(e)))
         .then(|| crate::thumbnails::get(e, size, cx))
         .flatten();
@@ -774,7 +805,8 @@ impl Shell {
             img(src).size(px(size)).flex_none().into_any_element()
         } else {
             let (ic, color) = kind_icon(e.kind, p);
-            icon(ic, size, color).into_any_element()
+            let own = self.folder_look(e, cx).and_then(|look| look.tint());
+            icon(ic, size, own.unwrap_or(color)).into_any_element()
         };
         decorate(glyph, e, self.git_status(e, cx), size, p, cx)
     }
@@ -800,17 +832,40 @@ impl Shell {
             GlyphSize::Tile(a) => (a, a),
             GlyphSize::Preview => (PREVIEW_THUMB.0, PREVIEW_THUMB.1),
         };
+        // The preview pane shows one item, which was asked for.
+        let thumbnails = matches!(at, GlyphSize::Preview) || self.shows_thumbnails();
         // Folders keep their glyph; their preview goes inside it (below).
-        if crate::thumbnails::shows_contents(e)
+        if thumbnails
+            && crate::thumbnails::shows_contents(e)
             && let Some(path) = crate::thumbnails::get(e, thumb_w.max(thumb_h), cx)
         {
-            return img(path)
+            let picture = img(path)
                 .w(px(thumb_w))
                 .h(px(thumb_h))
                 // As in `small_icon`: a tall picture would cover the name below it.
                 .aspect_ratio(thumb_w / thumb_h)
-                .flex_none()
-                .into_any_element();
+                .flex_none();
+            // S28: what kind of file it is. The bottom corners have the emblems and the top left
+            // one the selection's toggle.
+            if matches!(at, GlyphSize::Tile(a) if a >= 48.)
+                && crate::settings::previews(cx).kind_badge
+            {
+                let size = (area * 0.3).clamp(16., 40.);
+                let badge = match self.styled_icon(e, size, cx) {
+                    Some(src) => img(src).size(px(size)).into_any_element(),
+                    None => {
+                        let (name, color) = kind_icon(e.kind, p);
+                        icon(name, size, color).into_any_element()
+                    }
+                };
+                return div()
+                    .relative()
+                    .flex_none()
+                    .child(picture)
+                    .child(div().absolute().top_0().right_0().child(badge))
+                    .into_any_element();
+            }
+            return picture.into_any_element();
         }
         if let Some(src) = self.styled_icon(e, area, cx) {
             let icon = img(src).size(px(area)).flex_none();
@@ -819,6 +874,9 @@ impl Shell {
             // 35–88 % down; the preview sits inside it, over the emblem.
             if e.is_dir
                 && area >= 48.
+                && thumbnails
+                // An icon someone chose is what they want to see.
+                && self.folder_look(e, cx).is_none_or(|look| look.tint().is_some())
                 && let Some(inner) = crate::thumbnails::get(e, area, cx)
             {
                 return div()
@@ -847,13 +905,20 @@ impl Shell {
             };
             // A folder preview (2×2 of the images inside) sits in the folder's body: on the
             // 24-unit glyph, x 3.5–20.5 and y 8–18.5.
-            let inner = crate::thumbnails::get(e, s, cx);
+            let inner = thumbnails
+                .then(|| crate::thumbnails::get(e, s, cx))
+                .flatten();
             let unit = s / 24.;
+            let own = self.folder_look(e, cx).and_then(|look| look.tint());
+            let (fill, edge) = match own {
+                Some(colour) => (colour.opacity(0.35), colour),
+                None => (p.folder_fill, p.folder),
+            };
             return div()
                 .relative()
                 .size(px(s))
                 .flex_none()
-                .child(icon("folder-filled", s, p.folder_fill))
+                .child(icon("folder-filled", s, fill))
                 .when_some(inner, |d, path| {
                     d.child(
                         img(path)
@@ -866,7 +931,7 @@ impl Shell {
                             .object_fit(gpui::ObjectFit::Cover),
                     )
                 })
-                .child(icon(line, s, p.folder).absolute().top_0().left_0())
+                .child(icon(line, s, edge).absolute().top_0().left_0())
                 .into_any_element();
         }
         // (width, height, small radius, folded-corner radius, label size, label padding)
@@ -1047,31 +1112,44 @@ mod tests {
     #[test]
     fn grid_matches_the_design_at_1280() {
         // 1280 window − 221 sidebar = 1059 content; − 32 padding = 1027 → 8 columns.
-        let g = Grid::new(1059., 64., 1, 10.);
+        let g = Grid::new(1059., 64., 1, 10., IconSpacing::Normal);
         assert_eq!(g.cols, 8);
         assert!(g.tile_w >= 112.);
         assert_eq!(g.tile_h, 128.);
-        let narrow = Grid::new(100., 64., 1, 10.);
+        let narrow = Grid::new(100., 64., 1, 10., IconSpacing::Normal);
         assert_eq!(narrow.cols, 1);
-        let big = Grid::new(1059., 256., 1, 10.);
+        let big = Grid::new(1059., 256., 1, 10., IconSpacing::Normal);
         assert_eq!(big.cols, 3);
         // S18: each line a name may take beyond the first makes the tiles taller, not wider.
-        let two = Grid::new(1059., 64., 2, 10.);
+        let two = Grid::new(1059., 64., 2, 10., IconSpacing::Normal);
         assert_eq!((two.cols, two.tile_w), (g.cols, g.tile_w));
         assert_eq!(two.tile_h, 64. + 44. + 36.);
-        assert_eq!(Grid::new(1059., 64., 4, 10.).tile_h, 64. + 44. + 72.);
         assert_eq!(
-            Grid::new(1059., 64., 4, 10.).row_h,
-            64. + 44. + 72. + GRID_GAP
+            Grid::new(1059., 64., 4, 10., IconSpacing::Normal).tile_h,
+            64. + 44. + 72.
+        );
+        assert_eq!(
+            Grid::new(1059., 64., 4, 10., IconSpacing::Normal).row_h,
+            64. + 44. + 72. + 8.
         );
         // S31: compact tiles are 8 px shorter, and as wide.
-        let compact = Grid::new(1059., 64., 1, 6.);
+        let compact = Grid::new(1059., 64., 1, 6., IconSpacing::Normal);
         assert_eq!((compact.cols, compact.tile_h), (g.cols, 120.));
+        // MAC-A14: spacing changes how many fit, not the icons or the names below them.
+        let spaced = |spacing| {
+            let grid = Grid::new(1059., 64., 1, 10., spacing);
+            assert_eq!((grid.icon, grid.tile_h), (g.icon, g.tile_h));
+            let used = grid.tile_w * grid.cols as f32 + grid.gap * (grid.cols as f32 - 1.);
+            assert!((used - 1027.).abs() < 0.1, "{used}");
+            grid.cols
+        };
+        assert_eq!(spaced(IconSpacing::Close), 11);
+        assert_eq!(spaced(IconSpacing::Wide), 5);
     }
 
     #[test]
     fn grid_hits() {
-        let g = Grid::new(1059., 64., 1, 10.);
+        let g = Grid::new(1059., 64., 1, 10., IconSpacing::Normal);
         let r = |x0: f32, y0: f32, x1: f32, y1: f32| {
             // Grid::hits takes design-space bounds. Other UI tests can change the
             // process-wide scale, so don't feed already scaled pixels to it.

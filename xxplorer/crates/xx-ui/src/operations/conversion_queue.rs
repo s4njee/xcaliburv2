@@ -128,7 +128,7 @@ impl Lane {
 
 impl Operations {
     pub(super) fn open_conversion_queue(&mut self, cx: &mut Context<Self>) {
-        if std::env::var_os("XXPLORER_MULTI_INSTANCE").is_some() {
+        if crate::beside_xxplorer() {
             self.conversions.storage = Storage::Memory;
             return;
         }
@@ -194,7 +194,7 @@ impl Operations {
             destination,
             sources: request.paths.clone(),
             journal: None,
-            cleanup: None,
+            cleanup: super::After::default(),
             merged: 0,
             dialog: false,
             state: State::ConversionQueued,

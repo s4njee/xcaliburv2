@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc doctor, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "version",
+    "commit",
+    "system",
+    "features",
+    "terminal",
+    "configuration",
+    "temporary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "system": {
+      "type": "string"
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "about",
+          "on",
+          "detail"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "about": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "terminal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interactive",
+        "columns",
+        "rows",
+        "colors",
+        "locale",
+        "unicode"
+      ],
+      "properties": {
+        "interactive": {
+          "type": "boolean"
+        },
+        "columns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "colors": {
+          "enum": [
+            "none",
+            "16",
+            "256",
+            "true color"
+          ]
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unicode": {
+          "type": "boolean"
+        }
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "warnings"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "read",
+            "missing",
+            "ignored"
+          ]
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "temporary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chosen",
+        "writable",
+        "free"
+      ],
+      "properties": {
+        "chosen": {
+          "type": "boolean"
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "free": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

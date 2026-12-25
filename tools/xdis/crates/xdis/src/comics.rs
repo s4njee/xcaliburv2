@@ -172,6 +172,10 @@ pub struct Summary {
     pub already_settled: usize,
     /// Ctrl-C (or SIGTERM) stopped the run before every unit settled.
     pub interrupted: bool,
+    /// It was stopped at once, without letting the tasks in flight finish.
+    pub aborted: bool,
+    /// Units not settled when it ended.
+    pub left: usize,
     pub bytes_before: u64,
     pub bytes_after: u64,
     /// The units are files of a command job, not archives.
@@ -1125,13 +1129,13 @@ pub fn run(
                 let Some(tx) = interrupts.lock().ok().and_then(|t| t.clone()) else {
                     crate::tui::restore_terminal();
                     crate::events::interrupted("Interrupted before any work started. Rerun the same command to resume.");
-                    std::process::exit(130);
+                    std::process::exit(i32::from(crate::cli::exit::INTERRUPTED));
                 };
                 count += 1;
                 if count >= 3 {
                     crate::tui::restore_terminal();
                     crate::events::interrupted("Interrupted. Rerun the same command to resume.");
-                    std::process::exit(130);
+                    std::process::exit(i32::from(crate::cli::exit::INTERRUPTED));
                 }
                 let _ = tx.send(Event::Interrupt(count));
             }
@@ -1242,6 +1246,7 @@ pub fn run(
     });
     let mut summary = driver.summary.clone();
     summary.interrupted = interrupted;
+    summary.left = driver.left();
     // A run with failures stays active, with its errors.log, whether they happened now or in an
     // earlier invocation; the failure record keeps them from being encoded again.
     let any_failed = summary.failed > 0
@@ -1604,16 +1609,20 @@ impl<W: Write> Driver<'_, W> {
         }
     }
 
+    /// The units that are not settled yet.
+    fn left(&self) -> usize {
+        self.summary
+            .units
+            .saturating_sub(self.settled + self.summary.already_settled)
+    }
+
     /// What is left at the rate of the last 10 minutes, once there have been 2 of them.
     fn eta(&mut self, now: Instant) -> Option<Duration> {
         if now.duration_since(self.started) < Duration::from_secs(120) {
             return None;
         }
         let rate = self.settles.per_sec(now);
-        let left = self
-            .summary
-            .units
-            .saturating_sub(self.settled + self.summary.already_settled);
+        let left = self.left();
         (rate > 0.0).then(|| Duration::from_secs_f64(left as f64 / rate))
     }
 
@@ -1680,6 +1689,7 @@ impl<W: Write> Driver<'_, W> {
     /// next start to reconcile; nothing is ever renamed halfway, because publishing happens on
     /// this thread.
     fn abort(&mut self) -> anyhow::Result<()> {
+        self.summary.aborted = true;
         for w in &mut self.workers {
             if let Some(s) = &mut w.session {
                 let _ = s.send(&ToWorker::Abort);

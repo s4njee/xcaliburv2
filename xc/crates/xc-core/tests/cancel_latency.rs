@@ -402,19 +402,25 @@ fn cancelling_one_job_leaves_a_concurrent_job_running() {
     assert_eq!(names.len(), 1 + 1 + 3 + 40, "{names:?}");
 }
 
-/// A tar.zst is compressed in frames of up to 64 MiB, which take many seconds at a high level.
+/// zstd's frames and xz's blocks take many seconds at a high level.
 #[test]
-fn a_large_zstd_frame_is_given_up_halfway() {
+fn a_large_block_is_given_up_halfway() {
     let scratch = tempfile::tempdir().unwrap();
     let input = scratch.path().join("large");
     fs::write(&input, payload(70 << 20, 1)).unwrap();
-    for threads in [1, 2] {
+    for (threads, suffix, level) in [
+        (1, "tar.zst", 19),
+        (2, "tar.zst", 19),
+        (1, "tar.xz", 9),
+        (2, "tar.xz", 9),
+        (2, "tar.bz2", 9),
+    ] {
         let mut request: CreateMapped = serde_json::from_value(serde_json::json!({
-            "archive": scratch.path().join(format!("out-{threads}.tar.zst")),
+            "archive": scratch.path().join(format!("out-{threads}.{suffix}")),
             "sources": [{ "source": input, "member": "large" }],
         }))
         .unwrap();
-        request.encoding.level = Some(19);
+        request.encoding.level = Some(level);
         request.encoding.threads = Some(threads);
         let job = Engine::new().start(Request::CreateMapped(request)).unwrap();
         thread::sleep(Duration::from_millis(1500));
@@ -423,9 +429,12 @@ fn a_large_zstd_frame_is_given_up_halfway() {
         let result = job.wait();
         let latency = latency.elapsed();
         assert_eq!(result.status, Status::Cancelled, "{result:?}");
-        eprintln!("{threads} threads stopped in {latency:?}");
+        eprintln!("{suffix} on {threads} threads stopped in {latency:?}");
         // Giving the frame up takes milliseconds, and finishing it 20 seconds or more.
-        assert!(latency < Duration::from_secs(4), "{threads}: {latency:?}");
+        assert!(
+            latency < Duration::from_secs(4),
+            "{suffix} on {threads}: {latency:?}"
+        );
     }
 }
 

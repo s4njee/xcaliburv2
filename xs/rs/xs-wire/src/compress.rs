@@ -3,12 +3,13 @@
 //! `CompressionSuffixes::assign` and `matches` in `src/compression.cpp` are the reference,
 //! including its literal character classes of the form `mp[34]` and the lazy default list.
 
-/// `DEFAULT_SKIP_COMPRESS` in `src/compression.h`: the suffixes xs skips unless told otherwise.
-pub const DEFAULT_SKIP_COMPRESS: &str = "3g2/3gp/7z/aac/ace/apk/avi/bz2/deb/dmg/ear/f4v/flac/flv/gpg/gz/iso/jar/jpeg/jpg/\
+/// The suffixes xs skips unless told otherwise: rsync's, and image, book, comic and game formats
+/// that are compressed already.
+pub const DEFAULT_SKIP_COMPRESS: &str = "3g2/3gp/7z/aac/ace/apk/avi/avif/bz2/cb7/cbr/cbz/chd/cia/deb/dmg/ear/epub/f4v/flac/flv/gpg/gz/heic/heif/iso/jar/jpeg/jpg/jxl/\
 lrz/lz/lz4/lzma/lzo/m1a/m1v/m2a/m2ts/m2v/m4a/m4b/m4p/m4r/m4v/mka/mkv/mov/mp1/mp2/\
-mp3/mp4/mpa/mpeg/mpg/mpv/mts/odb/odf/odg/odi/odm/odp/ods/odt/oga/ogg/ogm/ogv/ogx/\
-opus/otg/oth/otp/ots/ott/oxt/png/qt/rar/rpm/rz/rzip/spx/squashfs/sxc/sxd/sxg/sxm/sxw/\
-sz/tbz/tbz2/tgz/tlz/ts/txz/tzo/vob/war/webm/webp/xz/z/zip/zst";
+mp3/mp4/mpa/mpeg/mpg/mpv/mts/nsp/odb/odf/odg/odi/odm/odp/ods/odt/oga/ogg/ogm/ogv/ogx/\
+opus/otg/oth/otp/ots/ott/oxt/pbp/png/qt/rar/rpm/rvz/rz/rzip/spx/squashfs/sxc/sxd/sxg/sxm/sxw/\
+sz/tbz/tbz2/tgz/tlz/ts/txz/tzo/vob/war/wbfs/webm/webp/xci/xz/z/zip/zst";
 
 /// The parsed form of a `--skip-compress` list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +59,7 @@ impl Suffixes {
                     index += 1;
                     continue;
                 }
-                let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at)
-                else {
+                let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at) else {
                     return false;
                 };
                 if close == index + 1 || pattern[index + 1..close].contains(&b'[') {
@@ -111,8 +111,7 @@ fn suffix_match(pattern: &[u8], suffix: &[u8]) -> bool {
             return false;
         }
         if pattern[index] == b'[' {
-            let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at)
-            else {
+            let Some(close) = pattern[index + 1..].iter().position(|&byte| byte == b']').map(|at| index + 1 + at) else {
                 return false;
             };
             if !pattern[index + 1..close].contains(&suffix[position]) {
@@ -138,6 +137,7 @@ mod tests {
     fn the_defaults_match_as_compression_cpp_does() {
         let suffixes = Suffixes::default();
         assert!(suffixes.matches(b"path.to/file.JPG"));
+        assert!(suffixes.matches(b"book.epub") && suffixes.matches(b"IMG_1.HEIC") && suffixes.matches(b"disc.chd"));
         assert!(suffixes.matches(b"movie.MP4"));
         assert!(suffixes.matches(b"archive.gz"));
         assert!(!suffixes.matches(b"path.gz/file"));

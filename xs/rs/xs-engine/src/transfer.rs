@@ -94,6 +94,7 @@ pub(crate) fn record_deleted(deleted: u64) {
 
 mod event;
 mod file;
+pub(crate) use file::FlagsLater;
 mod hardlink;
 mod local;
 mod moving;
@@ -105,14 +106,15 @@ mod restart;
 /// rsync's lexical test for a symlink leaving the transfer: the receiver's `--safe-links`, the
 /// sender's `--copy-unsafe-links`.
 pub(crate) use receiver::dir::{unsafe_link, MUNGE_PREFIX};
-mod sender;
 #[cfg(fuzzing)]
 pub(crate) mod fuzz;
 #[cfg(test)]
 mod lane_tests;
+mod sender;
+mod twin;
 
-pub use receiver::{run_receiver, DataIn};
-pub(crate) use receiver::ReceivedData;
-pub use sender::{run_sender, DataLaneLimit, DataOut};
-pub(crate) use sender::DataOutputs;
 pub(crate) use file::{abandon_temps, Writing};
+pub(crate) use receiver::ReceivedData;
+pub use receiver::{run_receiver, DataIn};
+pub(crate) use sender::DataOutputs;
+pub use sender::{run_sender, DataLaneLimit, DataOut};

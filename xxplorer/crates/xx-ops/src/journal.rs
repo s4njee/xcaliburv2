@@ -18,12 +18,18 @@ use crate::Transfer;
 use crate::Trash;
 use crate::control::Reservation;
 use crate::coordinate::{self, Access};
-use crate::locked::{self, Locked};
+use crate::locked;
+use crate::report::Locked;
+use crate::report::{
+    Conflict, EntryDetails, JobError, JobOutcome, JobProgress, MergeRequest, NoSpace,
+    OverwritePermit, PendingJob,
+};
 use crate::tree::{
     self, Bytes, Checkpoint, CopyHooks, Counts, Dir, Dropped, Inode, Kind, PinnedDir, Stamp,
     component,
 };
 use crate::undo::{EntryRef, LastOperation, OperationKind, StampAliases};
+use xx_core::names::split_extension;
 use xx_core::names::{self, Rules};
 
 const VERSION: u8 = 1;
@@ -202,65 +208,6 @@ impl ItemState {
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum JobProgress {
-    Queued,
-    /// Another app has the item open, or its cloud provider is busy with it.
-    WaitingForApps,
-    Planning {
-        entries: u64,
-        bytes: u64,
-    },
-    Started {
-        items: usize,
-        bytes: u64,
-        resolved: usize,
-    },
-    Copying {
-        index: usize,
-        bytes: u64,
-    },
-    /// The copy reaches an entry (V22), named from the item's own name down: `Photos/a.jpg`
-    /// inside item `Photos`. Once for every entry `Planning` counted, folders included, so
-    /// what is left can be counted; `file` says a regular file's data comes next. For showing
-    /// only.
-    Entering {
-        index: usize,
-        path: PathBuf,
-        file: bool,
-    },
-    Ready {
-        index: usize,
-    },
-    Published {
-        index: usize,
-    },
-    SourceQuarantined {
-        index: usize,
-    },
-    SourcePurgeStarted {
-        index: usize,
-    },
-    FinishedItem {
-        index: usize,
-        bytes: u64,
-        resolved: usize,
-    },
-}
-
-#[derive(Debug)]
-pub struct JobError {
-    pub index: usize,
-    pub source: PathBuf,
-    pub destination: PathBuf,
-    pub conflict: bool,
-    pub conflict_details: Option<Conflict>,
-    /// Something is locked, and nothing was changed. [`Job::unlock`] with this, then run the
-    /// job again.
-    pub unlock: Option<UnlockPermit>,
-    pub error: anyhow::Error,
-}
-
 /// The locked items the user was asked about.
 #[derive(Clone, Copy, Debug)]
 pub struct UnlockPermit {
@@ -293,26 +240,6 @@ impl std::fmt::Display for NeedsUnlock {
 
 impl std::error::Error for NeedsUnlock {}
 
-/// Identifies the exact entry displayed when an overwrite was offered.
-#[derive(Clone, Copy, Debug)]
-pub struct OverwritePermit {
-    index: usize,
-    expected: Stamp,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Conflict {
-    pub source: EntryDetails,
-    pub destination: EntryDetails,
-    pub overwrite: Option<OverwritePermit>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct EntryDetails {
-    pub size: Option<u64>,
-    pub modified: Option<std::time::SystemTime>,
-}
-
 impl From<Stamp> for EntryDetails {
     fn from(stamp: Stamp) -> Self {
         Self {
@@ -320,71 +247,6 @@ impl From<Stamp> for EntryDetails {
             modified: stamp.modified_time(),
         }
     }
-}
-
-#[derive(Debug, Default)]
-pub struct JobOutcome {
-    pub completed: usize,
-    pub skipped: usize,
-    pub errors: Vec<JobError>,
-    /// The destination keeps no permission bits (a GVfs SMB share): the data copied, the
-    /// modes didn't.
-    pub permissions_dropped: bool,
-    /// macOS: other things the destination can't store, named for a message such as
-    /// "creation dates not kept".
-    pub metadata_dropped: Vec<&'static str>,
-    /// The destination can't confirm the data reached its disk (a GVfs share, where `fsync`
-    /// does nothing).
-    pub cached_writes: bool,
-}
-
-/// A folder conflict resolved by merging: the incoming folder's contents become a new job into
-/// the existing folder, so every merged item gets the same staging, conflict and undo handling.
-#[derive(Clone, Debug)]
-pub struct MergeRequest {
-    pub operation: Transfer,
-    /// The incoming folder's direct children.
-    pub sources: Vec<PathBuf>,
-    /// The existing folder they go into.
-    pub destination: PathBuf,
-    /// For a move: the incoming folder, removed once empty after the child job finishes.
-    pub emptied_source: Option<PathBuf>,
-}
-
-/// Planning found less free space than the copy needs (§6.5 planning phase).
-#[derive(Debug)]
-pub struct NoSpace {
-    pub destination: PathBuf,
-    pub needed: u64,
-    pub available: u64,
-}
-
-impl std::fmt::Display for NoSpace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Not enough free space in {}: needs {}, {} available",
-            self.destination.display(),
-            human(self.needed),
-            human(self.available)
-        )
-    }
-}
-
-impl std::error::Error for NoSpace {}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
 }
 
 /// Space to have before copying these, given what each holds and whether its copy shares it.
@@ -415,15 +277,6 @@ fn shares_data(source: &Path, target: &Path) -> bool {
             .unwrap_or(0);
         kind == BTRFS || kind == XFS
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct PendingJob {
-    pub journal: PathBuf,
-    pub operation: Transfer,
-    pub destination: PathBuf,
-    pub completed: usize,
-    pub items: usize,
 }
 
 pub struct Job {
@@ -770,6 +623,15 @@ impl Job {
             redo.resumed();
         }
         let mut completed = 0;
+        // Folders this Undo made again, also in an earlier run that was interrupted.
+        let mut remade: Vec<PinnedDir> = Vec::new();
+        for state in &self.states {
+            if let Some(pending) = &state.undo_move
+                && let Ok(inverse) = Job::open(&history.join(component(&pending.0)?))
+            {
+                remade.push(inverse.plan.target);
+            }
+        }
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
             if !state.can_undo() {
@@ -787,12 +649,20 @@ impl Job {
                     Job::open(&history.join(component(&pending.0)?))?
                 } else {
                     entry.require_current()?;
+                    let home = match remade.iter().find(|dir| dir.path.0 == item.source.path.0) {
+                        Some(dir) => dir.clone(),
+                        None => {
+                            let dir = item.source.remade(history)?;
+                            remade.push(dir.clone());
+                            dir
+                        }
+                    };
                     let reverse = Job::start_plan(
                         history,
                         Plan {
                             version: VERSION,
                             operation: Transfer::Move,
-                            target: item.source.clone(),
+                            target: home,
                             items: vec![Item {
                                 source: entry.parent.clone(),
                                 name: entry.name.clone(),
@@ -827,7 +697,7 @@ impl Job {
                 let back = inverse.states[0].published;
                 if let Some(stamp) = back {
                     redo.moved_back(
-                        EntryRef::new(item.source.clone(), inverse.target_name(0)?, stamp),
+                        EntryRef::new(inverse.plan.target.clone(), inverse.target_name(0)?, stamp),
                         &self.plan.target,
                         component(&entry.name.0)?,
                         item.counts,
@@ -1294,6 +1164,12 @@ impl Job {
             lock.put_back(target, self.target_name(index)?)?;
         }
         Ok(())
+    }
+
+    /// Where item `index` comes from.
+    pub fn item_source(&self, index: usize) -> Option<PathBuf> {
+        let item = self.plan.items.get(index)?;
+        Some(item.source.path.0.join(&item.name.0))
     }
 
     pub fn skip(&mut self, index: usize) -> anyhow::Result<()> {
@@ -2253,36 +2129,6 @@ fn apply(
         Record::Plan { .. } => bail!("Unexpected plan after first journal record"),
     }
     Ok(())
-}
-
-/// "a.tar.gz" → ("a", "tar.gz"): known double extensions stay together, so a kept copy is
-/// "a (2).tar.gz" rather than "a.tar (2).gz". Dotfiles keep their name as the stem.
-pub(crate) fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
-    let bytes = name.as_bytes();
-    let lower = bytes.to_ascii_lowercase();
-    for compound in [
-        &b".tar.gz"[..],
-        b".tar.xz",
-        b".tar.zst",
-        b".tar.bz2",
-        b".tar.lz",
-        b".tar.lzma",
-    ] {
-        if lower.len() > compound.len() && lower.ends_with(compound) {
-            let cut = bytes.len() - compound.len();
-            return (
-                OsStr::from_bytes(&bytes[..cut]),
-                Some(OsStr::from_bytes(&bytes[cut + 1..])),
-            );
-        }
-    }
-    match bytes.iter().rposition(|&b| b == b'.') {
-        Some(0) | None => (name, None),
-        Some(i) => (
-            OsStr::from_bytes(&bytes[..i]),
-            Some(OsStr::from_bytes(&bytes[i + 1..])),
-        ),
-    }
 }
 
 fn default_states(plan: &Plan) -> Vec<ItemState> {

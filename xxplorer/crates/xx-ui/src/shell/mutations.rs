@@ -1,7 +1,6 @@
 //! File operation commands and their dialogs.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::scale::px;
@@ -17,6 +16,8 @@ use mkit::text_field::TextField;
 
 use super::Shell;
 use super::pairs::{self, Then};
+use super::typed_name::{editable_name, parse_name, replaced};
+use crate::operations::admin::{self, Again};
 use crate::theme::Palette;
 use xx_core::access::Need;
 use xx_sys::feedback::Sound;
@@ -109,13 +110,13 @@ enum Intent {
         label: String,
     },
     /// A disk image to make from a folder (MAC-D7).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     DiskImage {
         folder: PathBuf,
         format: xx_sys::images::Format,
     },
     /// An encrypted disk image the system didn't ask about (MAC-D2).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     UnlockImage(PathBuf),
     /// A drive's filesystem label (research.md "Rename the drive label").
     RenameDrive {
@@ -139,6 +140,8 @@ enum Intent {
         folder: PathBuf,
         query: String,
     },
+    /// Name a library that starts with this folder (V18).
+    NewLibrary(PathBuf),
 }
 
 struct TrashChanged;
@@ -146,6 +149,12 @@ impl Global for TrashChanged {}
 
 /// Trash's contents changed (an undo moved things in or out): Trash views reload.
 pub(crate) fn trash_changed(cx: &mut App) {
+    cx.set_global(TrashChanged);
+    crate::trash_limits::apply(cx);
+}
+
+/// Items past Dolphin's limits are gone (S9): only the listings change.
+pub(crate) fn trash_emptied_some(cx: &mut App) {
     cx.set_global(TrashChanged);
 }
 
@@ -212,9 +221,12 @@ fn dont_ask_again(
     .detach();
 }
 
-const TAGS_SHOWN: &str = crate::words::pick(
-    "Tags show in the sidebar and in Dolphin.",
-    "Tags show in the sidebar and in Finder.",
+const TAGS_SHOWN: &str = crate::words::on_windows(
+    "Tags show in the sidebar.",
+    crate::words::pick(
+        "Tags show in the sidebar and in Dolphin.",
+        "Tags show in the sidebar and in Finder.",
+    ),
 );
 
 impl Shell {
@@ -260,6 +272,7 @@ impl Shell {
         };
         name.push(".");
         name.push(format.extension());
+        let directory = self.folder_of(sources.iter().map(PathBuf::as_path));
         self.prompt(
             Intent::Archive {
                 action: xx_ops::archive::Action::Compress {
@@ -267,7 +280,7 @@ impl Shell {
                     format,
                     mac,
                 },
-                directory: self.location.clone(),
+                directory,
                 name,
             },
             window,
@@ -473,8 +486,11 @@ impl Shell {
         let total = self.listing.total_len();
         let selected = self.listing.selection_len();
         let summary = match (total, selected) {
-            (0, _) => "Trash is empty".to_string(),
-            (n, 0) => format!("{n} {} in Trash", if n == 1 { "item" } else { "items" }),
+            (0, _) => crate::words::bin("Trash is empty"),
+            (n, 0) => crate::words::bin(format!(
+                "{n} {} in Trash",
+                if n == 1 { "item" } else { "items" }
+            )),
             (n, s) => format!("{s} of {n} selected"),
         };
         Some(
@@ -507,7 +523,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    Button::new("Empty Trash…")
+                    Button::new(crate::words::bin("Empty Trash…"))
                         .id(2)
                         .size(ButtonSize::Small)
                         .variant(Variant::Destructive)
@@ -532,7 +548,7 @@ impl Shell {
             );
         }
         items.push(
-            MenuItem::new("empty-trash", "Empty Trash…")
+            MenuItem::new("empty-trash", crate::words::bin("Empty Trash…"))
                 .destructive(true)
                 .disabled(self.listing.total_len() == 0),
         );
@@ -569,7 +585,7 @@ impl Shell {
     /// for them here, which is then named.
     pub(super) fn folder_with_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.selected_paths();
-        let here = self.location.clone();
+        let here = self.folder_of(items.iter().map(PathBuf::as_path));
         if !items.is_empty() && !self.is_trash() && self.drafting(cx) {
             self.draft_folder_with_selection(items, cx);
             return;
@@ -647,12 +663,18 @@ impl Shell {
         match paths.as_slice() {
             [] => {}
             [path] => self.start_rename(path.clone(), window, cx),
+            // One job renames in one folder.
+            _ if self.listing.has_open()
+                && !(paths.iter()).all(|p| p.parent() == paths[0].parent()) =>
+            {
+                self.status_notice("Rename items from one folder at a time".into(), cx)
+            }
             #[cfg(target_os = "macos")]
             _ => self.prompt_batch_rename(paths, window, cx),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             _ => self.prompt(
                 Intent::BatchRename {
-                    directory: self.location.clone(),
+                    directory: self.folder_of(paths.iter().map(PathBuf::as_path)),
                     paths,
                 },
                 window,
@@ -675,7 +697,7 @@ impl Shell {
         }
         self.prompt(
             Intent::Rename {
-                directory: self.location.clone(),
+                directory: self.folder_of([path.as_path()]),
                 path,
             },
             window,
@@ -714,6 +736,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let location = self.location.clone();
+        let asked = paths.clone().filter(|_| !in_trash).unwrap_or_default();
         let task = cx.background_spawn(async move {
             if in_trash {
                 let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
@@ -722,7 +745,11 @@ impl Shell {
                 if let Some(paths) = paths {
                     entries.retain(|entry| paths.contains(&entry.path));
                 }
-                anyhow::ensure!(!entries.is_empty(), "There are no matching Trash items");
+                anyhow::ensure!(
+                    !entries.is_empty(),
+                    "{}",
+                    crate::words::bin("There are no matching Trash items")
+                );
                 let locked = trash.locked(&entries);
                 Ok(Intent::DeleteTrash {
                     entries,
@@ -756,7 +783,8 @@ impl Shell {
                         Ok(intent) if Self::asks(&intent, cx) => this.prompt(intent, window, cx),
                         Ok(intent) => this.submit(&intent, &[], window, cx),
                         Err(error) => {
-                            this.status_notice(format!("Cannot delete items · {error:#}"), cx)
+                            let notice = format!("Cannot delete items · {error:#}");
+                            this.status_refused(notice, still_there(&asked, &[error]), cx)
                         }
                     }
                 });
@@ -810,8 +838,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // Only a Mac has locked items, or can tell beforehand that a disk has no Trash. Looking
-        // may wait for a slow disk.
-        if cfg!(target_os = "linux") && !xx_sys::cloud::available() {
+        // may wait for a slow disk. The Trash of a folder that Nextcloud syncs is on this computer.
+        if cfg!(target_os = "linux") && !xx_sys::cloud::can_be_online_only() {
             self.trash_checked(paths, Vec::new(), None, window, cx);
             return;
         }
@@ -1038,6 +1066,21 @@ impl Shell {
                     },
                 )],
             ),
+            Intent::NewLibrary(folder) => (
+                "New library",
+                Some(
+                    "A library shows several folders as one, in the sidebar. This folder is its \
+                     first, and where its new items go."
+                        .to_owned(),
+                ),
+                "Create",
+                vec![(
+                    "Name",
+                    (folder.file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )],
+            ),
             Intent::RenameDrive { label, fs, .. } => (
                 "Rename drive",
                 Some(format!(
@@ -1092,7 +1135,7 @@ impl Shell {
             } => {
                 let title = match then {
                     Then::Move(_) => "Move",
-                    Then::Trash => "Move to Trash",
+                    Then::Trash => crate::words::MOVE_TO_TRASH,
                 };
                 (
                     title,
@@ -1106,12 +1149,12 @@ impl Shell {
                 locked,
                 cloud,
             } => (
-                "Move to Trash",
+                crate::words::MOVE_TO_TRASH,
                 Some(
                     trash_question(paths.len(), locked)
                         + &cloud_note(cloud.as_deref(), paths.len()),
                 ),
-                "Move to Trash",
+                crate::words::MOVE_TO_TRASH,
                 Vec::new(),
             ),
             Intent::Delete {
@@ -1124,7 +1167,10 @@ impl Shell {
                 Some(format!(
                     "{}Permanently delete {} selected {}?{}{}",
                     if *no_trash {
-                        "This disk has no Trash. "
+                        crate::words::on_windows(
+                            "This disk has no Recycle Bin. ",
+                            "This disk has no Trash. ",
+                        )
                     } else {
                         ""
                     },
@@ -1142,17 +1188,21 @@ impl Shell {
                 locked,
             } => (
                 if *empty {
-                    "Empty Trash"
+                    crate::words::EMPTY_TRASH
                 } else {
                     "Delete permanently"
                 },
-                Some(format!(
+                Some(crate::words::bin(format!(
                     "Permanently delete {} {} from the Trash?{}",
                     entries.len(),
                     if entries.len() == 1 { "item" } else { "items" },
                     locked_note(*locked)
-                )),
-                if *empty { "Empty Trash" } else { "Delete" },
+                ))),
+                if *empty {
+                    crate::words::EMPTY_TRASH
+                } else {
+                    "Delete"
+                },
                 Vec::new(),
             ),
         };
@@ -1564,6 +1614,7 @@ impl Shell {
     }
 
     /// Open with ▸ Other Application… (B11): every installed app, to open `targets` with.
+    #[cfg(unix)]
     pub(super) fn prompt_open_with_other(
         &mut self,
         targets: Vec<PathBuf>,
@@ -1675,6 +1726,7 @@ impl Shell {
     }
 
     /// These files open with `app` from now on, in Finder too (MAC-S2).
+    #[cfg(unix)]
     fn always_open_with(&mut self, app: &str, files: &[PathBuf], cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
@@ -1694,7 +1746,7 @@ impl Shell {
             })
             .detach();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = (app, files, cx);
     }
 
@@ -1769,6 +1821,15 @@ impl Shell {
         }
     }
 
+    pub(super) fn prompt_new_library(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt(Intent::NewLibrary(folder), window, cx);
+    }
+
     pub(super) fn prompt_save_search(
         &mut self,
         folder: PathBuf,
@@ -1821,7 +1882,7 @@ impl Shell {
             return;
         }
         let name = name.trim();
-        if name.contains('/') || name.starts_with('.') {
+        if name.contains(std::path::is_separator) || name.starts_with('.') {
             self.status_notice(format!("“{name}” can't be a file name"), cx);
             return;
         }
@@ -2010,6 +2071,7 @@ impl Shell {
                     self.apply_tag(paths, tag, true, cx);
                 }
             }
+            Intent::NewLibrary(folder) => self.add_to_library(first, folder, cx),
             Intent::SaveSearch { folder, query } => {
                 let search = xx_core::searches::SavedSearch {
                     name: first.trim().to_owned(),
@@ -2054,13 +2116,13 @@ impl Shell {
             Intent::DiskImage { folder, format } => {
                 #[cfg(target_os = "macos")]
                 self.make_disk_image(folder, *format, values, cx);
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 let _ = (folder, format);
             }
             Intent::UnlockImage(image) => {
                 #[cfg(target_os = "macos")]
                 self.open_disk_image(image.clone(), Some(first.to_string()), window, cx);
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 let _ = image;
             }
             Intent::RenameDrive {
@@ -2105,9 +2167,9 @@ impl Shell {
                 let mappings = paths
                     .iter()
                     .filter_map(|path| {
-                        let old = path.file_name()?.as_bytes();
-                        let changed = replace_bytes(old, from.as_bytes(), to.as_bytes());
-                        (old != changed).then(|| (path.clone(), OsString::from_vec(changed)))
+                        let old = path.file_name()?;
+                        let changed = replaced(old, &from, &to);
+                        (old != changed).then(|| (path.clone(), changed))
                     })
                     .collect::<Vec<_>>();
                 if mappings.is_empty() {
@@ -2152,7 +2214,7 @@ impl Shell {
         }
     }
 
-    fn create_entry(
+    pub(super) fn create_entry(
         &mut self,
         directory: PathBuf,
         name: OsString,
@@ -2168,6 +2230,10 @@ impl Shell {
             return;
         }
         let source = directory.clone();
+        let again = folder.then(|| Again::NewFolder {
+            folder: directory.clone(),
+            name: name.clone(),
+        });
         let task = cx.background_spawn(async move {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
             if folder {
@@ -2181,8 +2247,40 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| match result {
                 Ok(path) if shell.location == directory => shell.load(directory, vec![path], cx),
                 Ok(_) => {}
-                Err(error) => shell.status_notice(format!("Could not create item · {error:#}"), cx),
+                Err(error) => {
+                    let again = again.filter(|_| admin::refused(&error));
+                    shell.status_refused(format!("Could not create item · {error:#}"), again, cx)
+                }
             });
+        })
+        .detach();
+    }
+
+    /// The notice's Try as Administrator (PLAN-ADMIN). A deletion asks first: it is for good,
+    /// even where the Trash was meant.
+    pub(super) fn admin_from_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(again) = self.notice_admin.take() else {
+            return;
+        };
+        self.notice = None;
+        cx.notify();
+        let Again::Delete(paths) = &again else {
+            drop(admin::enqueue_admin(again, cx));
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &delete_question(paths),
+            Some(&crate::words::bin(
+                "It is deleted for good. It doesn't go to the Trash, and Undo can't bring it back.",
+            )),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                cx.update(|cx| drop(admin::enqueue_admin(again, cx)));
+            }
         })
         .detach();
     }
@@ -2277,8 +2375,15 @@ impl Shell {
             _ => None,
         };
         let put = trashed.is_some();
+        // Items in the Trash itself aren't tried again.
+        let asked: Vec<PathBuf> = match &command {
+            TrashCommand::Put(paths) => paths.clone(),
+            TrashCommand::Erase(plans) => plans.iter().map(xx_ops::ErasePlan::path).collect(),
+            _ => Vec::new(),
+        };
         let task = cx.background_spawn(async move {
             let result = command.run(unlock);
+            let left = still_there(&asked, &result.1);
             if let Some(sound) = sound.filter(|_| result.0 > 0) {
                 xx_sys::feedback::play(sound);
             }
@@ -2291,10 +2396,10 @@ impl Shell {
                         .flatten()
                 })
                 .flatten();
-            (result, last)
+            (result, last, left)
         });
         cx.spawn(async move |shell, cx| {
-            let ((completed, errors), last) = task.await;
+            let ((completed, errors), last, left) = task.await;
             let _ = shell.update(cx, |shell, cx| {
                 let done = match (&trashed, completed) {
                     (Some(words), n) if n > 0 => words(n),
@@ -2305,15 +2410,40 @@ impl Shell {
                     None => done,
                 };
                 match last {
-                    Some(last) => shell.status_undoable(notice, last, cx),
-                    None => shell.status_notice(notice, cx),
+                    Some(last) if left.is_none() => shell.status_undoable(notice, last, cx),
+                    _ => shell.status_refused(notice, left, cx),
                 }
-                cx.set_global(TrashChanged);
+                trash_changed(cx);
             });
         })
         .detach();
     }
 }
+
+/// What a removal was refused, to try again as administrator: every error must be a refusal.
+fn still_there(asked: &[PathBuf], errors: &[anyhow::Error]) -> Option<Again> {
+    let left: Vec<PathBuf> = (asked.iter())
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .cloned()
+        .collect();
+    (!left.is_empty() && !errors.is_empty() && errors.iter().all(admin::refused))
+        .then_some(Again::Delete(left))
+}
+
+fn delete_question(paths: &[PathBuf]) -> String {
+    match paths {
+        [path] => format!(
+            "Delete “{}” as administrator?",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        _ => format!(
+            "Delete {} items as administrator?",
+            xx_core::format_count(paths.len() as u64)
+        ),
+    }
+}
+
+const TRASH: &str = crate::words::on_windows("Recycle Bin", "Trash");
 
 /// "Moved “notes.txt” to the Trash" for one item, "Moved 3 items to the Trash" for more (UI-32),
 /// given how many went.
@@ -2325,10 +2455,10 @@ fn trashed_words(paths: &[PathBuf]) -> impl Fn(usize) -> String + Send + 'static
         _ => None,
     };
     move |count| match (&name, count) {
-        (Some(name), 1) => format!("Moved “{name}” to the Trash"),
-        (_, 1) => "Moved 1 item to the Trash".into(),
+        (Some(name), 1) => format!("Moved “{name}” to the {TRASH}"),
+        (_, 1) => format!("Moved 1 item to the {TRASH}"),
         (_, n) => format!(
-            "Moved {} items to the Trash",
+            "Moved {} items to the {TRASH}",
             xx_core::format_count(n as u64)
         ),
     }
@@ -2386,21 +2516,21 @@ impl TrashCommand {
 fn trash_question(count: usize, locked: &[PathBuf]) -> String {
     let items = if count == 1 { "item" } else { "items" };
     match locked {
-        [] => format!("Move {count} selected {items} to the Trash?"),
+        [] => format!("Move {count} selected {items} to the {TRASH}?"),
         [path] => {
             let name = path.file_name().unwrap_or(path.as_os_str());
             let rest = if count == 1 {
-                "Move it to the Trash anyway?".to_owned()
+                format!("Move it to the {TRASH} anyway?")
             } else {
-                format!("Move all {count} selected items to the Trash anyway?")
+                format!("Move all {count} selected items to the {TRASH} anyway?")
             };
             format!("“{}” is locked. {rest}", name.to_string_lossy())
         }
         locked if locked.len() == count => {
-            format!("All {count} selected items are locked. Move them to the Trash anyway?")
+            format!("All {count} selected items are locked. Move them to the {TRASH} anyway?")
         }
         locked => format!(
-            "{} of the {count} selected items are locked. Move all of them to the Trash anyway?",
+            "{} of the {count} selected items are locked. Move all of them to the {TRASH} anyway?",
             locked.len()
         ),
     }
@@ -2423,58 +2553,6 @@ pub(crate) fn cloud_note(provider: Option<&str>, count: usize) -> String {
     })
 }
 
-fn editable_name(name: &OsStr) -> String {
-    let bytes = name.as_bytes();
-    if let Ok(text) = std::str::from_utf8(bytes)
-        && !text.contains(|ch: char| ch.is_control())
-    {
-        return text.replace('\\', "\\\\");
-    }
-    use std::fmt::Write;
-    let mut result = String::new();
-    for &b in bytes {
-        if b == b'\\' {
-            result.push_str("\\\\");
-        } else if b.is_ascii_graphic() || b == b' ' {
-            result.push(char::from(b));
-        } else {
-            let _ = write!(result, "\\x{b:02X}");
-        }
-    }
-    result
-}
-
-pub(super) fn parse_name(input: &str) -> OsString {
-    let mut rest = input.as_bytes();
-    let mut out = Vec::new();
-    while let Some((&byte, tail)) = rest.split_first() {
-        if let [b'\\', b'\\', ..] = rest {
-            out.push(byte);
-            rest = &rest[2..];
-        } else if let [b'\\', b'x', a, b, ..] = rest
-            && let (Some(a), Some(b)) = (char::from(*a).to_digit(16), char::from(*b).to_digit(16))
-        {
-            out.push((a * 16 + b) as u8);
-            rest = &rest[4..];
-        } else {
-            out.push(byte);
-            rest = tail;
-        }
-    }
-    OsString::from_vec(out)
-}
-
-fn replace_bytes(mut name: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut result = Vec::new();
-    while let Some(index) = name.windows(from.len()).position(|bytes| bytes == from) {
-        result.extend_from_slice(&name[..index]);
-        result.extend_from_slice(to);
-        name = &name[index + from.len()..];
-    }
-    result.extend_from_slice(name);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2488,13 +2566,13 @@ mod tests {
     #[test]
     fn trashing_says_what_went() {
         let one = super::trashed_words(&["/home/me/notes.txt".into()]);
-        assert_eq!(one(1), "Moved “notes.txt” to the Trash");
+        assert_eq!(one(1), crate::words::bin("Moved “notes.txt” to the Trash"));
         let many = super::trashed_words(&["/a".into(), "/b".into(), "/c".into()]);
-        assert_eq!(many(3), "Moved 3 items to the Trash");
-        assert_eq!(many(1), "Moved 1 item to the Trash");
+        assert_eq!(many(3), crate::words::bin("Moved 3 items to the Trash"));
+        assert_eq!(many(1), crate::words::bin("Moved 1 item to the Trash"));
         assert_eq!(
             super::trashed_words(&[])(1_200),
-            "Moved 1,200 items to the Trash"
+            crate::words::bin("Moved 1,200 items to the Trash")
         );
     }
 
@@ -2522,18 +2600,11 @@ mod tests {
                 "2 of the 5 selected items are locked. Move all of them to the Trash anyway?",
             ),
         ] {
-            assert_eq!(trash_question(count, &paths(locked)), text);
+            assert_eq!(
+                trash_question(count, &paths(locked)),
+                crate::words::bin(text)
+            );
         }
         assert_eq!(locked_note(0), "");
-    }
-
-    #[test]
-    fn escaped_name_round_trips_byte_names_and_backslashes() {
-        let name = OsStr::from_bytes(b"a-\xff\n\\xFF");
-        assert_eq!(parse_name(&editable_name(name)), name);
-        assert_eq!(
-            replace_bytes(name.as_bytes(), b"a-", b"new-"),
-            b"new-\xff\n\\xFF"
-        );
     }
 }

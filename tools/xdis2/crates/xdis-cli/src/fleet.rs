@@ -49,6 +49,7 @@ pub(crate) struct FleetArgs {
 enum FleetAction {
     /// Change each named host's chunk slot target, as HOST=N.
     Slots {
+        /// Machines with their numbers, such as workstation1=4
         #[arg(required = true, value_name = "HOST=N")]
         targets: Vec<String>,
         /// Give back the chunks that have done the least, instead of waiting for them
@@ -65,10 +66,13 @@ enum FleetAction {
     ///   min-free=6G       memory to keep free
     ///   cores=N           cores that tasks may use, for running ones too; also -2 (all but two),
     ///                     leave-threads=4, fast, slow or all
+    ///   cpu=50%           the most that all tasks together use of the processor
     ///   yield=on|off      run tasks at the lowest priority, so that other programs go first
     ///   staging=pieces|whole
+    ///   bandwidth=50M     the most that copies to the host take a second, and those from it; or off
     #[command(verbatim_doc_comment)]
     Set {
+        /// Machines, or `all`, and then settings from the list above
         #[arg(required = true, value_name = "HOST|SETTING=VALUE")]
         words: Vec<String>,
         /// Give chunks back until the new slots and min-free fit, instead of waiting
@@ -115,6 +119,7 @@ enum FleetAction {
     /// Take a machine out of the fleet and out of hosts.toml. Its running chunks finish first, and
     /// then what xdis2 made there is deleted.
     Remove {
+        /// The machine, as hosts.toml names it
         host: String,
         /// Stop its chunks and give them to other machines, instead of waiting for them
         #[arg(long)]
@@ -123,6 +128,9 @@ enum FleetAction {
         #[arg(long)]
         keep_files: bool,
     },
+    /// Try several numbers of slots during a real encode, and say which is fastest. Nothing is
+    /// changed for good without --apply.
+    Tune(crate::tune::Args),
     /// Drop the live changes made with `set` and `slots`: the values in hosts.toml count again.
     Reset {
         /// The hosts, or `all`
@@ -160,17 +168,10 @@ impl TimeArgs {
 }
 
 pub(crate) fn daemon(env: &Env, args: DaemonArgs) -> Result<i32> {
-    let scratch = args
-        .scratch
-        .or_else(|| {
-            env.config
-                .fleet
-                .coordinator_scratch
-                .as_ref()
-                .map(|p| xdis_pipeline::tools::expand(&p.to_string_lossy()))
-        })
-        .or_else(|| env.cache())
-        .context("no coordinator scratch directory; pass --scratch")?;
+    let scratch = match args.scratch {
+        Some(scratch) => scratch,
+        None => env.scratch()?,
+    };
     xdis_fleet::daemon::run(xdis_fleet::daemon::Options {
         database: std::path::absolute(env.database()?)?,
         socket: std::path::absolute(env.socket())?,
@@ -183,37 +184,43 @@ pub(crate) fn daemon(env: &Env, args: DaemonArgs) -> Result<i32> {
     Ok(exit::OK)
 }
 
-struct Client {
+/// How long the coordinator may take to answer. It accepts clients between other work, which a
+/// slow disk can hold up for seconds.
+const ANSWER: Duration = Duration::from_secs(30);
+
+pub(crate) struct Client {
     output: UnixStream,
     input: BufReader<UnixStream>,
 }
 
 impl Client {
-    fn connect(path: &std::path::Path) -> Result<Self> {
+    pub(crate) fn connect(path: &std::path::Path) -> Result<Self> {
         let output =
             UnixStream::connect(path).with_context(|| format!("connect to {}", path.display()))?;
-        Self::hello(output)
+        Self::hello(output, ANSWER)
     }
 
-    fn hello(mut output: UnixStream) -> Result<Self> {
+    fn hello(mut output: UnixStream, within: Duration) -> Result<Self> {
         output.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut input = BufReader::new(output.try_clone()?);
-        input
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(3)))?;
+        input.get_ref().set_read_timeout(Some(within))?;
         xdis_wire::write(&mut output, &FleetRequest::Hello { version: VERSION })?;
-        ensure!(
-            matches!(
-                xdis_wire::read(&mut input)?,
-                Some(FleetReply::Hello { version: VERSION })
+        let answer = xdis_wire::read(&mut input).map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => anyhow::anyhow!(
+                "the coordinator runs but did not answer within {} s",
+                within.as_secs()
             ),
+            _ => error.into(),
+        })?;
+        ensure!(
+            matches!(answer, Some(FleetReply::Hello { version: VERSION })),
             "the fleet coordinator did not accept protocol {VERSION}"
         );
         input.get_ref().set_read_timeout(None)?;
         Ok(Self { output, input })
     }
 
-    fn request(&mut self, request: FleetRequest) -> Result<FleetReply> {
+    pub(crate) fn request(&mut self, request: FleetRequest) -> Result<FleetReply> {
         xdis_wire::write(&mut self.output, &request)?;
         let reply = xdis_wire::read(&mut self.input)?.context("coordinator went away")?;
         if let FleetReply::Error { message, .. } = &reply {
@@ -221,6 +228,11 @@ impl Client {
         }
         Ok(reply)
     }
+}
+
+/// The state of a coordinator that runs. None is started.
+pub(crate) fn ask_running(socket: &std::path::Path) -> Result<FleetReply> {
+    Client::connect(socket)?.request(FleetRequest::Snapshot)
 }
 
 pub(crate) fn subscribe(
@@ -239,7 +251,7 @@ pub(crate) fn subscribe(
 fn ensure_coordinator(env: &Env, args: &RunArgs) -> Result<Client> {
     let path = env.socket();
     match UnixStream::connect(&path) {
-        Ok(stream) => return Client::hello(stream),
+        Ok(stream) => return Client::hello(stream, ANSWER),
         Err(error)
             if matches!(
                 error.kind(),
@@ -277,7 +289,7 @@ fn ensure_coordinator(env: &Env, args: &RunArgs) -> Result<Client> {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
-            return Client::hello(output);
+            return Client::hello(output, ANSWER);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -286,6 +298,65 @@ fn ensure_coordinator(env: &Env, args: &RunArgs) -> Result<Client> {
         "cannot start coordinator at {}; run xdis2 daemon to see its startup error",
         path.display()
     )
+}
+
+/// Makes sure that a coordinator runs.
+pub(crate) fn start(env: &Env) -> Result<()> {
+    let args = RunArgs {
+        job: 0,
+        local: false,
+        slots: 2,
+        min_free_mib: 2048,
+        scratch: None,
+        every: 15,
+        progress: None,
+    };
+    ensure_coordinator(env, &args).map(drop)
+}
+
+/// The error of a job that [`follow`] was told to stop.
+pub(crate) const STOPPED: &str = "it was stopped";
+
+/// Runs a job on the fleet to its end, saying nothing.
+pub(crate) fn follow(env: &Env, job: i64, stop: &dyn Fn() -> bool) -> Result<()> {
+    let Client { mut output, input } = Client::connect(&env.socket())?;
+    xdis_wire::write(&mut output, &FleetRequest::Attach { job })?;
+    let (send, receive) = mpsc::sync_channel(4);
+    let mut input = input;
+    std::thread::spawn(move || {
+        while let Ok(Some(message)) = xdis_wire::read(&mut input) {
+            if send.send(message).is_err() {
+                return;
+            }
+        }
+    });
+    let mut heartbeat = Instant::now();
+    let mut stopped: Option<Instant> = None;
+    loop {
+        if heartbeat.elapsed() >= Duration::from_secs(2) {
+            xdis_wire::write(&mut output, &FleetRequest::Heartbeat { job })?;
+            heartbeat = Instant::now();
+        }
+        if stop() && stopped.is_none() {
+            xdis_wire::write(&mut output, &FleetRequest::Stop { job })?;
+            stopped = Some(Instant::now());
+        }
+        ensure!(
+            stopped.is_none_or(|at| at.elapsed() < Duration::from_secs(3)),
+            STOPPED
+        );
+        match receive.recv_timeout(Duration::from_millis(200)) {
+            Ok(FleetReply::Published { .. }) => return Ok(()),
+            Ok(FleetReply::Finished { message, .. } | FleetReply::Error { message, .. }) => {
+                if stopped.is_some() {
+                    bail!(STOPPED);
+                }
+                bail!("job {job}: {message}");
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the coordinator went away"),
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn run_job(env: &Env, args: RunArgs) -> Result<i32> {
@@ -457,7 +528,18 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
             json,
             ..
         } => {
-            ensure!(!json, "fleet add has no JSON output");
+            if add.is_question() {
+                let names = machines::addable()?;
+                if json {
+                    println!("{}", serde_json::json!({ "hosts": names }));
+                } else if names.is_empty() {
+                    println!("every other machine in hosts.toml encodes already");
+                } else {
+                    names.iter().for_each(|name| println!("{name}"));
+                }
+                return Ok(exit::OK);
+            }
+            ensure!(!json, "fleet add has JSON output only for the list");
             let mut messages = machines::add(env, add)?;
             match Client::connect(&env.socket()) {
                 Ok(mut client) => messages.extend(done(client.request(FleetRequest::Reload))?),
@@ -494,6 +576,11 @@ pub(crate) fn fleet(env: &Env, args: FleetArgs) -> Result<i32> {
             }
             return Ok(code);
         }
+        FleetArgs {
+            action: Some(FleetAction::Tune(tune)),
+            json,
+            ..
+        } => return crate::tune::run(env, &tune, json),
         args => args,
     };
     let mut client = Client::connect(&env.socket())?;
@@ -587,7 +674,7 @@ fn done(reply: Result<FleetReply>) -> Result<Vec<String>> {
     }
 }
 
-/// How the clean-up of a removed machine ended, if that is a matter of seconds.
+/// How the clean-up of a removed machine ended, or after 15 seconds how far it is.
 fn cleaned(
     client: &mut Client,
     store: &xdis_store::Store,
@@ -595,7 +682,7 @@ fn cleaned(
     name: &str,
 ) -> Result<Option<String>> {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
+    loop {
         for event in store.events(since, 1000)? {
             since = event.seq;
             let text = event.body["message"].as_str().unwrap_or_default();
@@ -612,15 +699,17 @@ fn cleaned(
             .and_then(|host| host.leaving.as_ref())
             .is_some_and(|leaving| leaving.chunks + leaving.episodes > 0);
         // One that cannot be reached says so at once.
-        let away = notes.iter().find(|note| {
-            note.starts_with(&format!("{name} has left")) && note.contains("can be reached")
-        });
-        if working || away.is_some() {
-            return Ok(away.cloned());
+        let note = notes
+            .into_iter()
+            .find(|note| note.starts_with(&format!("{name} has left")));
+        let away = note
+            .as_ref()
+            .is_some_and(|note| note.contains("can be reached"));
+        if working || away || Instant::now() >= deadline {
+            return Ok(note);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(None)
 }
 
 /// A machine's line in `xdis2 fleet`: its state, then every setting that is not the usual one.
@@ -649,6 +738,11 @@ fn host_line(host: &HostView) -> String {
         Some(normal) => format!(" (normally {normal}{})", clock(setting)),
         None => clock(setting),
     };
+    let ruled = |setting: &str| match host.rules.get(setting) {
+        Some(rule) => format!(" by {rule}"),
+        None => String::new(),
+    };
+    let normally = |normal, setting: &str| ruled(setting) + &normally(normal, setting);
     let mut parts = vec![host.name.clone(), state];
     let settling = match host.settling_seconds {
         Some(seconds) if host.running > host.slots => format!(
@@ -677,14 +771,15 @@ fn host_line(host: &HostView) -> String {
             gib(pause.held_mib)
         ));
     }
-    if !matches!(host.cores.as_str(), "" | "all") || host.normal_cores.is_some() {
+    let ruled = |setting: &str| host.rules.contains_key(setting);
+    if !matches!(host.cores.as_str(), "" | "all") || host.normal_cores.is_some() || ruled("cores") {
         parts.push(format!(
             "cores {}{}",
             host.cores,
             normally(host.normal_cores.clone(), "cores")
         ));
     }
-    if host.yields || host.normal_yield.is_some() {
+    if host.yields || host.normal_yield.is_some() || ruled("yield") {
         let on = |on| if on { "on" } else { "off" };
         parts.push(format!(
             "yield {}{}",
@@ -692,7 +787,21 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_yield.map(|n| on(n).to_owned()), "yield")
         ));
     }
-    if host.normal_min_free_mib.is_some() || host.timers.contains_key("min_free_mib") {
+    if host.cpu.is_some() || host.normal_cpu.is_some() || ruled("cpu") {
+        let by = match (&host.share, host.cpu) {
+            (Some(share), Some(_)) => format!(" by {}", share.by),
+            _ => String::new(),
+        };
+        parts.push(format!(
+            "cpu {}%{by}{}",
+            host.cpu.unwrap_or(100),
+            normally(host.normal_cpu.map(|n| format!("{n}%")), "cpu")
+        ));
+    }
+    if host.normal_min_free_mib.is_some()
+        || host.timers.contains_key("min_free_mib")
+        || ruled("min_free_mib")
+    {
         parts.push(format!(
             "keeps {} free{}",
             gib(host.min_free_mib),
@@ -707,6 +816,20 @@ fn host_line(host: &HostView) -> String {
             normally(host.normal_pieces.map(|n| name(n).to_owned()), "staging")
         ));
     }
+    if host.bandwidth.is_some() || host.normal_bandwidth.is_some() || ruled("bandwidth") {
+        parts.push(format!(
+            "copies {}{}",
+            host.bandwidth
+                .as_ref()
+                .map_or("without a limit".into(), |limit| format!("at {limit}/s")),
+            normally(host.normal_bandwidth.clone(), "bandwidth")
+        ));
+    }
+    let busy = host.busy.as_ref();
+    parts.extend(busy.map(|why| format!("stepped back: {why}")));
+    let held = host.held.as_ref();
+    parts.extend(held.map(|why| format!("held back: it had {why}")));
+    parts.extend(host.next.as_ref().map(|next| next.text.clone()));
     parts.extend(host.blocked.clone());
     // The state says these already.
     let told = |reason: &&String| {
@@ -798,6 +921,7 @@ fn changes(action: FleetAction) -> Result<Vec<Change>> {
         FleetAction::Reload
         | FleetAction::Remove { .. }
         | FleetAction::Add(_)
+        | FleetAction::Tune(_)
         | FleetAction::Upgrade(_) => unreachable!("handled by the caller"),
         FleetAction::Reset { hosts } => {
             let change = HostChange {
@@ -835,13 +959,25 @@ pub(crate) fn parse_mib(text: &str) -> Result<u64> {
     Ok((amount * scale).round() as u64)
 }
 
+/// What `fleet set` takes.
+pub(crate) const SETTINGS: [&str; 8] = [
+    "slots",
+    "min-free",
+    "cores",
+    "leave-threads",
+    "cpu",
+    "yield",
+    "staging",
+    "bandwidth",
+];
+
 /// `fleet set`'s words: hosts, then settings.
 fn set_change(words: &[String]) -> Result<(Vec<String>, HostChange)> {
     let (settings, hosts): (Vec<_>, Vec<_>) =
         words.iter().cloned().partition(|word| word.contains('='));
     ensure!(
         !hosts.is_empty() && !settings.is_empty(),
-        "name one or more hosts, then SETTING=VALUE, for example: fleet set apollo cores=-2 yield=on"
+        "name one or more hosts, then SETTING=VALUE, for example: fleet set workstation1 cores=-2 yield=on"
     );
     let mut change = HostChange::default();
     for setting in settings {
@@ -870,9 +1006,18 @@ fn set_change(words: &[String]) -> Result<(Vec<String>, HostChange)> {
                 };
                 change.yields.replace(on).is_some()
             }
+            "cpu" => {
+                let percent = xdis_core::parse_percent(value).map_err(anyhow::Error::msg)?;
+                change.cpu.replace(percent).is_some()
+            }
+            "bandwidth" => {
+                let limit = xdis_core::bandwidth::parse(value).map_err(anyhow::Error::msg)?;
+                let text = xdis_core::bandwidth::show(limit);
+                change.bandwidth.replace(text).is_some()
+            }
             _ => bail!(
-                "{key} is not a setting; the settings are slots, min-free, cores, leave-threads, \
-                 yield and staging"
+                "{key} is not a setting; the settings are {}",
+                SETTINGS.join(", ")
             ),
         };
         ensure!(!twice, "{key} is given twice");
@@ -889,10 +1034,30 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_coordinator_has_time_to_answer() {
+        let (here, there) = UnixStream::pair().unwrap();
+        let error = Client::hello(here, Duration::from_secs(1)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "the coordinator runs but did not answer within 1 s"
+        );
+        drop(there);
+
+        let (here, mut there) = UnixStream::pair().unwrap();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            xdis_wire::write(&mut there, &FleetReply::Hello { version: VERSION }).unwrap();
+            there
+        });
+        assert!(Client::hello(here, ANSWER).is_ok());
+        late.join().unwrap();
+    }
+
+    #[test]
     fn fleet_set_checks_every_word_first() {
         assert_eq!(
             set_change(&words(
-                "north south staging=whole slots=2 min-free=1.5G yield=on leave-threads=4"
+                "north south staging=whole slots=2 min-free=1.5G yield=on cpu=50% leave-threads=4"
             ))
             .unwrap(),
             (
@@ -903,6 +1068,7 @@ mod tests {
                     pieces: Some(false),
                     cores: Some("leave-threads=4".into()),
                     yields: Some(true),
+                    cpu: Some(50),
                     ..HostChange::default()
                 }
             )
@@ -910,18 +1076,33 @@ mod tests {
         assert_eq!(set_change(&words("all cores=-2")).unwrap().0, words(""));
         for wrong in [
             "north staging=some",
+            "north bandwidth=50",
             "north slots=33",
             "north slots=2 slots=3",
             "north cores=few",
             "north min-free=-1",
             "north min-free=lots",
             "north yield=maybe",
+            "north cpu=0",
             "north speed=4",
             "staging=whole",
             "north",
         ] {
             assert!(set_change(&words(wrong)).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_guide_shows_what_fleet_says() {
+        let recording = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../xdis-monitor/tests/fixtures/monitor/demo.ndjson");
+        let file = std::fs::File::open(recording).unwrap();
+        let model = xdis_monitor::replay(&mut std::io::BufReader::new(file)).unwrap();
+        let mut text = String::new();
+        for host in model.state.hosts.values() {
+            text += &format!("{}\n", host_line(host));
+        }
+        crate::pages::assert_shown("docs/troubleshooting.md", "fleet", &text);
     }
 
     #[test]

@@ -7,7 +7,8 @@ use crate::frame::Frame;
 pub const MAX_FILES_DATA: usize = 65536;
 pub const MAX_FILTER_RULES: u64 = 10_000;
 pub const MAX_LINK_DEST: u64 = 20;
-/// The ACL style an xs of any platform speaks. Darwin ACLs are not carried yet (P2-6).
+/// The feature that carries ACLs on any platform. Between two Macs `extended::MAC_ACLS` has the
+/// records be a Mac's.
 pub const NATIVE_ACL: u64 = feature::ACL_POSIX;
 fn bad(why: &str) -> DecodeError {
     DecodeError::Invalid(why.into())
@@ -23,25 +24,61 @@ fn one(payload: &[u8]) -> Result<(), DecodeError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Config {
     DeltaSeed(std::num::NonZeroU64),
-    Io { bwlimit: u64, timeout: u64 },
-    Compress { explicit_level: bool, skip_compress: Vec<u8> },
+    Io {
+        bwlimit: u64,
+        timeout: u64,
+    },
+    Compress {
+        explicit_level: bool,
+        skip_compress: Vec<u8>,
+    },
     Xattr(u8),
     Acl,
-    Chown { user: Vec<u8>, group: Vec<u8> },
+    Chown {
+        user: Vec<u8>,
+        group: Vec<u8>,
+    },
     Sparse,
-    LinkDest { dirs: Vec<Vec<u8>> },
+    LinkDest {
+        dirs: Vec<Vec<u8>>,
+    },
     Relative,
-    Files { mode: u8, from0: bool, path: Vec<u8> },
-    Filter { cvs: Option<bool>, rules: Vec<Vec<u8>> },
+    Files {
+        mode: u8,
+        from0: bool,
+        path: Vec<u8>,
+    },
+    Filter {
+        cvs: Option<bool>,
+        rules: Vec<Vec<u8>>,
+    },
     Delete,
     Prune,
-    Output { attrs: bool, unchanged: bool, mkpath: bool, delete_before: bool },
+    Output {
+        attrs: bool,
+        unchanged: bool,
+        mkpath: bool,
+        delete_before: bool,
+    },
     /// `--max-delete=N%`, in hundredths of a percent, and whether to refuse a destination
     /// unrelated to the source (`xs mirror`).
-    DeleteGuard { share: Option<u32>, unrelated: bool },
+    DeleteGuard {
+        share: Option<u32>,
+        unrelated: bool,
+    },
     /// The client's word of `extended` feature bits, `--memory` with `extended::MEMORY`, and
     /// which run it is with `extended::TRASH` or `VERIFY`.
-    Extended { word: u64, memory: Option<u64>, age: Option<(i64, i64)>, block: Option<u64>, maps: Option<(Vec<u8>, Vec<u8>)>, run: Option<Vec<u8>> },
+    Extended {
+        word: u64,
+        memory: Option<u64>,
+        age: Option<(i64, i64)>,
+        block: Option<u64>,
+        maps: Option<(Vec<u8>, Vec<u8>)>,
+        run: Option<Vec<u8>>,
+        charset: Option<Vec<u8>>,
+        /// The second of the client's day, and `--bwlimit` as given.
+        rates: Option<(u64, Vec<u8>)>,
+    },
 }
 
 impl Config {
@@ -97,7 +134,7 @@ impl Config {
                 e.byte(*attrs as u8).byte(*unchanged as u8).byte(*mkpath as u8).byte(*delete_before as u8)
             }
             Self::DeleteGuard { share, unrelated } => e.var(share.map_or(0, |share| u64::from(share) + 1)).byte(*unrelated as u8),
-            Self::Extended { word, memory, age, block, maps, run } => {
+            Self::Extended { word, memory, age, block, maps, run, charset, rates } => {
                 e.var(*word);
                 if let Some(memory) = memory {
                     e.var(*memory);
@@ -114,6 +151,12 @@ impl Config {
                 if let Some(run) = run {
                     e.str(run);
                 }
+                if let Some(charset) = charset {
+                    e.str(charset);
+                }
+                if let Some((second, rates)) = rates {
+                    e.var(*second).str(rates);
+                }
                 &mut e
             }
         };
@@ -124,8 +167,7 @@ impl Config {
         let config = match kind {
             frame_type::DELTA_SEED => {
                 let bytes = payload.try_into().map_err(|_| bad("malformed delta checksum seed"))?;
-                let seed = std::num::NonZeroU64::new(u64::from_le_bytes(bytes))
-                    .ok_or_else(|| bad("zero delta checksum seed"))?;
+                let seed = std::num::NonZeroU64::new(u64::from_le_bytes(bytes)).ok_or_else(|| bad("zero delta checksum seed"))?;
                 if features & feature::DELTA == 0 {
                     return Err(bad("delta checksum seed requires delta support"));
                 }
@@ -155,10 +197,19 @@ impl Config {
                 let block = if word & extended::BLOCK_SIZE != 0 { Some(d.var()?) } else { None };
                 let maps = if word & extended::ID_MAPS != 0 { Some((d.str()?.to_vec(), d.str()?.to_vec())) } else { None };
                 let run = if word & (extended::TRASH | extended::VERIFY) != 0 { Some(d.str()?.to_vec()) } else { None };
-                if !d.is_empty() || run.as_ref().is_some_and(|run| run.len() > 256) {
+                let charset = if word & extended::ICONV != 0 { Some(d.str()?.to_vec()) } else { None };
+                let rates = if word & extended::RATE_SCHEDULE != 0 { Some((d.var()?, d.str()?.to_vec())) } else { None };
+                let bad_charset = |name: &Vec<u8>| name.is_empty() || name.len() > 256 || name.contains(&0);
+                let bad_rates =
+                    |(second, text): &(u64, Vec<u8>)| *second >= 86_400 || text.len() > crate::io_control::SCHEDULE_MAX;
+                if !d.is_empty()
+                    || charset.as_ref().is_some_and(bad_charset)
+                    || run.as_ref().is_some_and(|run| run.len() > 256)
+                    || rates.as_ref().is_some_and(bad_rates)
+                {
                     return Err(bad("malformed extended features"));
                 }
-                Self::Extended { word, memory, age, block, maps, run }
+                Self::Extended { word, memory, age, block, maps, run, charset, rates }
             }
             frame_type::DELETE_GUARD_CONFIG => {
                 let mut d = Decoder::new(payload);
@@ -360,12 +411,112 @@ mod tests {
         case!(Config::Prune, 21, [1]);
         case!(Config::DeleteGuard { share: Some(1000), unrelated: false }, 73, [0xe9, 0x07, 0]);
         case!(Config::DeleteGuard { share: None, unrelated: true }, 73, [0, 1]);
-        case!(Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None }, 74, [3]);
-        case!(Config::Extended { word: 16, memory: Some(64), age: None, block: None, maps: None, run: None }, 74, [16, 64]);
-        case!(Config::Extended { word: 1 << 11, memory: None, age: Some((-1, 2)), block: None, maps: None, run: None }, 74, [128, 16, 1, 4]);
-        case!(Config::Extended { word: 1 << 14, memory: None, age: None, block: None, maps: Some((b"a:b".to_vec(), vec![])), run: None }, 74, [128, 128, 1, 3, b'a', b':', b'b', 0]);
-        case!(Config::Extended { word: 1 << 12, memory: None, age: None, block: Some(4096), maps: None, run: None }, 74, [128, 32, 128, 32]);
-        case!(Config::Extended { word: 1 << 16, memory: None, age: None, block: None, maps: None, run: Some(b"1 a".to_vec()) }, 74, [128, 128, 4, 3, b'1', b' ', b'a']);
+        case!(
+            Config::Extended { word: 3, memory: None, age: None, block: None, maps: None, run: None, charset: None, rates: None },
+            74,
+            [3]
+        );
+        case!(
+            Config::Extended {
+                word: 16,
+                memory: Some(64),
+                age: None,
+                block: None,
+                maps: None,
+                run: None,
+                charset: None,
+                rates: None
+            },
+            74,
+            [16, 64]
+        );
+        case!(
+            Config::Extended {
+                word: 1 << 11,
+                memory: None,
+                age: Some((-1, 2)),
+                block: None,
+                maps: None,
+                run: None,
+                charset: None,
+                rates: None
+            },
+            74,
+            [128, 16, 1, 4]
+        );
+        case!(
+            Config::Extended {
+                word: 1 << 14,
+                memory: None,
+                age: None,
+                block: None,
+                maps: Some((b"a:b".to_vec(), vec![])),
+                run: None,
+                charset: None,
+                rates: None
+            },
+            74,
+            [128, 128, 1, 3, b'a', b':', b'b', 0]
+        );
+        case!(
+            Config::Extended {
+                word: 1 << 12,
+                memory: None,
+                age: None,
+                block: Some(4096),
+                maps: None,
+                run: None,
+                charset: None,
+                rates: None
+            },
+            74,
+            [128, 32, 128, 32]
+        );
+        case!(
+            Config::Extended {
+                word: 1 << 16,
+                memory: None,
+                age: None,
+                block: None,
+                maps: None,
+                run: Some(b"1 a".to_vec()),
+                charset: None,
+                rates: None
+            },
+            74,
+            [128, 128, 4, 3, b'1', b' ', b'a']
+        );
+        case!(
+            Config::Extended {
+                word: extended::ICONV,
+                memory: None,
+                age: None,
+                block: None,
+                maps: None,
+                run: None,
+                charset: Some(b"l1".to_vec()),
+                rates: None
+            },
+            74,
+            [128, 128, 128, 16, 2, b'l', b'1']
+        );
+        case!(
+            Config::Extended {
+                word: extended::RATE_SCHEDULE,
+                memory: None,
+                age: None,
+                block: None,
+                maps: None,
+                run: None,
+                charset: None,
+                rates: Some((61, b"8-9:1".to_vec()))
+            },
+            74,
+            [128, 128, 128, 64, 61, 5, b'8', b'-', b'9', b':', b'1']
+        );
+        // No such second of a day.
+        assert!(Config::decode(74, &[128, 128, 128, 64, 128, 163, 5, 0], feature::EXTENDED).is_err());
+        assert!(Config::decode(74, &[128, 128, 128, 16, 0], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[128, 128, 4], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[16], feature::EXTENDED).is_err());
         assert!(Config::decode(74, &[3, 64], feature::EXTENDED).is_err());

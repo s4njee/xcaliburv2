@@ -12,8 +12,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::Arc;
 
-use xs_wire::{Decoder, Encoder};
 use xs_wire::io_control::IoControl;
+use xs_wire::{Decoder, Encoder};
 
 use crate::filter::FilterList;
 use crate::protocol::{self, feature, frame_type, msg_kind, Options, T_BLK, T_DIR, T_LNK, T_REG};
@@ -55,7 +55,15 @@ fn absolute(path: &Path) -> Vec<u8> {
     full.as_os_str().as_bytes().to_vec()
 }
 
-fn item(opts: &Options, path: Vec<u8>, entry_kind: u8, attrs: &protocol::Attrs, size: i64, target: Vec<u8>, source: &Path) -> Item {
+fn item(
+    opts: &Options,
+    path: Vec<u8>,
+    entry_kind: u8,
+    attrs: &protocol::Attrs,
+    size: i64,
+    target: Vec<u8>,
+    source: &Path,
+) -> Item {
     Item {
         path,
         kind: entry_kind,
@@ -100,12 +108,12 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
     } else {
         scan::build_root(&sources, opts)?
     };
+    let root_filters = root.rules(opts);
     let selection = root.selection.as_ref();
     if let Some(attrs) = &root.attrs {
         let source = root.base.join(".");
         emit(Event::Item(item(opts, b".".to_vec(), T_DIR, attrs, attrs.size, Vec::new(), &source)))?;
     }
-    let root_filters = if selection.is_some() { FilterList::default() } else { opts.filters.in_directory(&root.base, b"", false) };
     let root_dev = root.attrs.as_ref().map_or(0, |attrs| attrs.hdev);
     let mut stack = vec![Frame {
         entries: prepare(opts, root.entries, b"", &root_filters, selection.is_some(), root_dev),
@@ -167,11 +175,21 @@ pub fn walk(sources: &[OsString], opts: &Options, emit: &mut dyn FnMut(Event) ->
 
 /// A directory's entries as the sender keeps them: its filters (a selection is filtered
 /// already), and `-x`, which marks a mount point once and leaves it out twice.
-fn prepare(opts: &Options, entries: Vec<SourceEntry>, rel: &[u8], filters: &FilterList, selected: bool, dev: u64) -> Vec<SourceEntry> {
+fn prepare(
+    opts: &Options,
+    entries: Vec<SourceEntry>,
+    rel: &[u8],
+    filters: &FilterList,
+    selected: bool,
+    dev: u64,
+) -> Vec<SourceEntry> {
     let mut entries: Vec<SourceEntry> = if selected {
         entries
     } else {
-        entries.into_iter().filter(|entry| !filters.excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR)).collect()
+        entries
+            .into_iter()
+            .filter(|entry| !filters.excluded(&scan::join_rel(rel, &entry.meta.name), entry.meta.kind == T_DIR))
+            .collect()
     };
     if opts.one_fs > 0 && dev != 0 {
         entries.retain_mut(|entry| {
@@ -205,11 +223,7 @@ pub fn line(item: &Item, links: bool, ungrouped: bool, raw_names: bool) -> Optio
     if item.mode & 0o1000 != 0 {
         mode[9] = if item.mode & 0o001 != 0 { b't' } else { b'T' };
     }
-    let (size, width) = if ungrouped {
-        (item.size.to_string(), 11)
-    } else {
-        (crate::output::fmt_num(item.size as u64), 14)
-    };
+    let (size, width) = if ungrouped { (item.size.to_string(), 11) } else { (crate::output::fmt_num(item.size as u64), 14) };
     let time = crate::ffi::local_time(item.mtime);
     if time == "?" {
         crate::errors::report(
@@ -285,9 +299,12 @@ fn print_pending(pending: &[Item], opts: &Options, printer: &Printer) {
         pending.iter().for_each(|item| printer.print(item));
         return;
     }
-    let mut directory: HashMap<&[u8], bool> = pending.iter().filter(|item| item.kind == T_DIR)
-        .map(|item| (item.path.as_slice(), item.path == b"."
-            || opts.filters.protected(&item.path, true, opts.delete_excluded, false)))
+    let mut directory: HashMap<&[u8], bool> = pending
+        .iter()
+        .filter(|item| item.kind == T_DIR)
+        .map(|item| {
+            (item.path.as_slice(), item.path == b"." || opts.filters.protected(&item.path, true, opts.delete_excluded, false))
+        })
         .collect();
     for item in pending {
         let mut path = item.path.as_slice();
@@ -313,9 +330,29 @@ fn carries_source(features: u64) -> bool {
     features & (feature::CVS_FILTERS | feature::RELATIVE | feature::FILES_FROM) != 0
 }
 
+/// A LIST_ENTRY's payload.
+pub(crate) fn encode(item: &Item, opts: &Options, features: u64) -> Vec<u8> {
+    let wire = |text: &[u8]| crate::charset::to_wire_or_same(opts, text).into_owned();
+    let mut e = Encoder::new();
+    e.str(wire(&item.path))
+        .byte(item.kind)
+        .var(u64::from(item.mode))
+        .var(item.size as u64)
+        .svar(item.mtime)
+        .str(wire(&item.target));
+    if carries_source(features) {
+        e.str(wire(&item.source));
+    }
+    e.bytes
+}
+
 /// The server's side: stream the listing, then LIST_END with the code and the count.
 pub fn serve<W: Write + Send + 'static>(
-    writer: W, sources: &[OsString], opts: &Options, features: u64, control: Arc<IoControl>,
+    writer: W,
+    sources: &[OsString],
+    opts: &Options,
+    features: u64,
+    control: Arc<IoControl>,
 ) -> io::Result<i32> {
     let output = FrameOut::new(writer, None, control);
     output.route_diagnostics();
@@ -325,12 +362,7 @@ pub fn serve<W: Write + Send + 'static>(
     let code = walk(sources, opts, &mut |event| {
         match event {
             Event::Item(item) => {
-                let mut e = Encoder::new();
-                e.str(&item.path).byte(item.kind).var(u64::from(item.mode)).var(item.size as u64).svar(item.mtime).str(&item.target);
-                if carries_source(features) {
-                    e.str(&item.source);
-                }
-                tx.send_bounded(frame_type::LIST_ENTRY, e.bytes)?;
+                tx.send_bounded(frame_type::LIST_ENTRY, encode(&item, opts, features))?;
                 count += 1;
             }
             Event::Note(text) => {
@@ -355,12 +387,11 @@ pub fn path_valid(path: &[u8]) -> bool {
     if path.is_empty() || path.contains(&0) {
         return false;
     }
-    path.split(|&b| b == b'/').all(|part| {
-        !part.is_empty() && part.len() <= protocol::MAX_COMPONENT_BYTES && part != b"." && part != b".."
-    })
+    path.split(|&b| b == b'/')
+        .all(|part| !part.is_empty() && part.len() <= protocol::MAX_COMPONENT_BYTES && part != b"." && part != b"..")
 }
 
-pub(crate) fn decode(payload: &[u8], features: u64) -> Option<Item> {
+pub(crate) fn decode(payload: &[u8], opts: &Options, features: u64) -> Option<Item> {
     let mut d = Decoder::new(payload);
     let path = protocol::path_field(&mut d, protocol::MAX_PATH_BYTES).ok()?;
     let kind = d.byte().ok()?;
@@ -377,7 +408,16 @@ pub(crate) fn decode(payload: &[u8], features: u64) -> Option<Item> {
         && !target.contains(&0)
         && !source.contains(&0)
         && (kind == T_LNK || target.is_empty());
-    valid.then(|| Item { path: path.to_vec(), kind, mode: mode as u32, size: size as i64, mtime, target: target.to_vec(), source: source.to_vec() })
+    let own = |text: &[u8]| crate::charset::from_wire(opts, text.to_vec());
+    valid.then(|| Item {
+        path: own(path),
+        kind,
+        mode: mode as u32,
+        size: size as i64,
+        mtime,
+        target: own(target),
+        source: own(source),
+    })
 }
 
 /// The client's side of a remote listing (`receive_listing`): print each entry with this
@@ -435,7 +475,7 @@ pub fn receive<R: Read>(input: &mut R, opts: &Options, features: u64, printer: &
                 return Ok(code as i32);
             }
             frame_type::LIST_ENTRY => {
-                let Some(mut item) = decode(&frame.payload, features) else {
+                let Some(mut item) = decode(&frame.payload, opts, features) else {
                     return protocol::bad("protocol error: malformed listing entry");
                 };
                 item.mode = crate::perms::apply(&opts.chmod_rules, item.mode, item.kind) & 0o7777;
@@ -456,7 +496,15 @@ mod tests {
     use super::*;
 
     fn sample(kind: u8, mode: u32) -> Item {
-        Item { path: b"a b".to_vec(), kind, mode, size: 2_012_345, mtime: 1_600_000_000, target: b"t".to_vec(), source: Vec::new() }
+        Item {
+            path: b"a b".to_vec(),
+            kind,
+            mode,
+            size: 2_012_345,
+            mtime: 1_600_000_000,
+            target: b"t".to_vec(),
+            source: Vec::new(),
+        }
     }
 
     #[test]
@@ -487,7 +535,7 @@ mod tests {
             if features == 0 {
                 expected.source.clear();
             }
-            assert_eq!(decode(&e.bytes, features), Some(expected));
+            assert_eq!(decode(&e.bytes, &Options::default(), features), Some(expected));
         }
         for path in [&b"../x"[..], b"/x", b"a//b", b"a/./b", b"", b"a/"] {
             assert!(!path_valid(path), "{path:?}");
@@ -495,6 +543,6 @@ mod tests {
         assert!(path_valid(b".") && path_valid(b"a/b c"));
         let mut e = Encoder::new();
         e.str(b"f").byte(T_REG).var(0o644).var(1).svar(0).str(b"target");
-        assert_eq!(decode(&e.bytes, 0), None, "a target on a regular file");
+        assert_eq!(decode(&e.bytes, &Options::default(), 0), None, "a target on a regular file");
     }
 }

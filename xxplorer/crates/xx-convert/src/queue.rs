@@ -1,18 +1,16 @@
 //! Durable waiting conversions, stored alongside windows in the session database.
 //! The transaction removing a row is the handoff to execution. Running work and
 //! output publication are deliberately not replayed by this queue.
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
-use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 
 use crate::Job;
+use crate::platform::{path_from_bytes, path_to_bytes};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConversionRequest {
@@ -70,19 +68,21 @@ impl ConversionQueue {
             .parent()
             .context("Conversion session has no directory")?;
         fs::create_dir_all(parent)?;
-        let owner = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(parent.join("conversion-queue.lock"))?;
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let owner = options.open(parent.join("conversion-queue.lock"))?;
         ensure!(
             owner.metadata()?.is_file(),
             "Conversion queue lock is not a regular file"
         );
-        flock(&owner, FlockOperation::NonBlockingLockExclusive)
+        xx_ops::when_free(|| Ok(owner.try_lock()?))
             .context("The conversion queue is in use by another process")?;
         let conn = Connection::open(database)?;
         conn.busy_timeout(Duration::from_secs(2))?;
@@ -118,8 +118,8 @@ impl ConversionQueue {
                     paths: payload
                         .paths
                         .into_iter()
-                        .map(|p| PathBuf::from(OsString::from_vec(p)))
-                        .collect(),
+                        .map(path_from_bytes)
+                        .collect::<std::io::Result<_>>()?,
                 };
                 request.validate()?;
                 Ok(request)
@@ -143,8 +143,8 @@ impl ConversionQueue {
             paths: request
                 .paths
                 .into_iter()
-                .map(|p| p.into_os_string().into_vec())
-                .collect(),
+                .map(|path| path_to_bytes(&path))
+                .collect::<std::io::Result<_>>()?,
         })?;
         self.conn.execute(
             "INSERT INTO session_conversion_waiting (payload) VALUES (?)",
@@ -172,10 +172,12 @@ impl ConversionQueue {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::{ImageJob, Output};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
 
     fn request(byte: u8) -> ConversionRequest {
         let path = |part: &[u8]| {
@@ -195,17 +197,18 @@ mod tests {
         }
     }
 
-    /// Opens a queue that was just closed. A tool another test starts at that moment holds a copy
-    /// of the lock from its fork until its exec.
-    fn reopen(db: &Path) -> ConversionQueue {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match ConversionQueue::open(db) {
-                Ok(queue) => return queue,
-                Err(error) if std::time::Instant::now() > deadline => panic!("{error:#}"),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
-        }
+    #[test]
+    fn the_next_start_waits_for_the_last_one_to_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let queue = ConversionQueue::open(&db).unwrap();
+        std::thread::scope(|threads| {
+            let next = threads.spawn(|| ConversionQueue::open(&db).map(drop));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!next.is_finished());
+            drop(queue);
+            next.join().unwrap().unwrap();
+        });
     }
 
     #[test]
@@ -219,7 +222,7 @@ mod tests {
         assert!(ConversionQueue::open(&db).is_err());
         queue.retire(&[first]).unwrap();
         drop(queue);
-        let mut opened = reopen(&db);
+        let mut opened = ConversionQueue::open(&db).unwrap();
         let recovery = opened.load().unwrap();
         assert!(recovery.issues.is_empty());
         assert_eq!(

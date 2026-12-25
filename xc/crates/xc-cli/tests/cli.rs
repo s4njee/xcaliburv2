@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use tempfile::tempdir;
@@ -56,6 +57,14 @@ fn raw_name(name: &[u8]) -> std::ffi::OsString {
         byte => std::slice::from_ref(byte),
     });
     std::ffi::OsString::from_vec(name.copied().collect())
+}
+
+/// An output whose reader has gone. Dropping the other end is not enough: a program that another test
+/// starts at that moment can inherit it.
+fn closed_output() -> UnixStream {
+    let (closed, _reader) = UnixStream::pair().unwrap();
+    closed.shutdown(std::net::Shutdown::Both).unwrap();
+    closed
 }
 
 /// Whether GNU tar can open files here without changing their access times.
@@ -730,7 +739,7 @@ fn native_decoder_limits_reject_large_windows_and_metadata_before_payloads() {
         Some(metadata.as_bytes()),
     );
     let rejected = cmd(root, XC, &["list", "-"], Some(&archived.stdout));
-    assert_eq!(rejected.status.code(), Some(1));
+    assert_eq!(rejected.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("header exceeds 16 MiB"));
     assert!(rejected.stdout.is_empty());
 }
@@ -888,7 +897,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
     let mut bad_crc = stream.clone();
     bad_crc[17] ^= 1;
     let mut oversized_block = stream.clone();
-    oversized_block[5..9].copy_from_slice(&(33_u32 * 1024 * 1024).to_le_bytes());
+    oversized_block[5..9].copy_from_slice(&(512_u32 * 1024 * 1024).to_le_bytes());
     let mut invalid_length = stream.clone();
     invalid_length[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
     for (damaged, message) in [
@@ -896,7 +905,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
         (&stream[..12], "truncated bzip3 block header"),
         (&stream[..stream.len() - 1], "truncated bzip3 block payload"),
         (&bad_crc, "CRC32 check failed"),
-        (&oversized_block, "32 MiB decoder limit"),
+        (&oversized_block, "invalid bzip3 block size"),
         (&invalid_length, "invalid bzip3 block lengths"),
     ] {
         let result = cmd(
@@ -910,7 +919,7 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
         assert!(stderr.contains(message), "{stderr}");
         assert_eq!(fs::read(root.join("out")).unwrap(), b"previous output");
     }
-    for level in ["--level=0", "--level=33"] {
+    for level in ["--level=0", "--level=512"] {
         let result = cmd(
             root,
             XC,
@@ -920,6 +929,64 @@ fn bzip3_rejects_bad_blocks_without_publishing_output() {
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&result.stderr).contains("invalid compression level"));
         assert!(!root.join("bad.bz3").exists());
+    }
+}
+
+#[cfg(feature = "experimental-bzip3")]
+#[test]
+fn bzip3_blocks_stay_within_the_memory_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let text = b"some words that come again and again, with a number between them: ";
+    let mut payload = Vec::new();
+    for n in 0..1_300_000u32 {
+        payload.extend_from_slice(&text[(n % 40) as usize..]);
+        payload.extend_from_slice(n.wrapping_mul(2_654_435_761).to_string().as_bytes());
+    }
+    fs::write(root.join("payload"), &payload).unwrap();
+
+    // The largest block works for whoever allows the memory, and the default doesn't.
+    let huge = |limit: &str| {
+        let args = ["compress", "payload", "huge.bz3", "--level=511", limit];
+        cmd(root, XC, &args, None)
+    };
+    let refused = huge("--memory-limit=2G");
+    assert_eq!(refused.status.code(), Some(6));
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(message.contains("raise --memory-limit"), "{message}");
+    assert!(!root.join("huge.bz3").exists());
+    let done = huge("--memory-limit=4G");
+    assert!(done.status.success(), "{done:?}");
+    let read = cmd(root, XC, &["decompress", "huge.bz3", "back"], None);
+    assert!(read.status.success(), "{read:?}");
+    assert!(fs::read(root.join("back")).unwrap() == payload);
+
+    let peak = |arguments: &[&str]| -> u64 {
+        #[expect(clippy::zombie_processes, reason = "wait4 below waits for it")]
+        let child = Command::new(XC)
+            .current_dir(root)
+            .args(arguments)
+            .spawn()
+            .unwrap();
+        let (mut status, mut usage) = (0, unsafe { std::mem::zeroed::<libc::rusage>() });
+        // SAFETY: the child is this test's, and both places to write to are valid.
+        let waited = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) };
+        assert_eq!((waited, status), (child.id() as i32, 0), "{arguments:?}");
+        let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+        usage.ru_maxrss as u64 * unit
+    };
+    for limit in [260, 700] {
+        let option = format!("--memory-limit={limit}M");
+        let used = peak(&[
+            "compress",
+            "payload",
+            "x.bz3",
+            "--level=32",
+            "--overwrite",
+            &option,
+        ]);
+        eprintln!("{} MiB used of {limit}", used >> 20);
+        assert!(used <= limit << 20, "{used} of {limit} MiB");
     }
 }
 
@@ -1993,7 +2060,6 @@ fn gnu_tar_stdout_extracts_payloads_in_archive_order_without_creating_files() {
 #[test]
 fn gnu_tar_stdout_reports_unbuffered_write_failures_and_pipe_signals() {
     use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
 
     let tmp = tempdir().unwrap();
@@ -2034,8 +2100,7 @@ fn gnu_tar_stdout_reports_unbuffered_write_failures_and_pipe_signals() {
         }
     }
     for exe in ["tar", XCT] {
-        let (closed, peer) = UnixStream::pair().unwrap();
-        drop(peer);
+        let closed = closed_output();
         let out = base(exe)
             .args(["-xOf", "seed"])
             .stdout(Stdio::from(OwnedFd::from(closed)))
@@ -3860,7 +3925,6 @@ fn gnu_tar_empty_and_large_members_interoperate() {
 #[test]
 fn xc_ends_quietly_by_sigpipe_when_stdout_closes() {
     use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
 
     let tmp = tempdir().unwrap();
@@ -3883,8 +3947,7 @@ fn xc_ends_quietly_by_sigpipe_when_stdout_closes() {
         &["compress", "tree/file-00", "-", "--format=xz"],
     ] {
         // Every write meets a reader that has already gone, as with `| head`.
-        let (closed, peer) = UnixStream::pair().unwrap();
-        drop(peer);
+        let closed = closed_output();
         let out = Command::new(XC)
             .args(["--progress=never"])
             .args(args)
@@ -3930,9 +3993,10 @@ fn xc_cli_detects_content_and_explains_stream_requirements() {
         b"file\n"
     );
     let archive = fs::read(root.join("no-extension")).unwrap();
-    let error = cmd(root, XC, &["list", "-"], Some(&archive));
-    assert_eq!(error.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&error.stderr).contains("needs an archive file"));
+    assert_eq!(
+        ok(root, XC, &["list", "-"], Some(&archive)).stdout,
+        b"file\n"
+    );
     ok(
         root,
         XC,
@@ -3962,7 +4026,7 @@ fn xc_detects_fragmented_signatures_on_named_pipes() {
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     fs::write(root.join("member"), b"short pipe chunks").unwrap();
 
-    for (format, success) in [("tar.gz", true), ("zip", false)] {
+    for format in ["tar.gz", "zip"] {
         let archive = ok(
             root,
             XC,
@@ -4001,12 +4065,8 @@ fn xc_detects_fragmented_signatures_on_named_pipes() {
         writer.write_all(&archive[1..]).unwrap();
         drop(writer);
         let received = child.wait_with_output().unwrap();
-        assert_eq!(received.status.success(), success);
-        if success {
-            assert_eq!(received.stdout, b"member\n");
-        } else {
-            assert!(String::from_utf8_lossy(&received.stderr).contains("needs a seekable file"));
-        }
+        assert!(received.status.success(), "{format}: {received:?}");
+        assert_eq!(received.stdout, b"member\n");
     }
 }
 
@@ -4453,8 +4513,9 @@ fn gnu_tar_finishes_later_members_after_a_source_shrinks_or_changes() {
         (false, Some("gnu")),
         (false, Some("posix")),
     ] {
+        // When APFS writes out a file of up to 16 MiB, it fills the holes, and the file is not sparse any more.
         let declared = if sparse_style.is_some() {
-            4 * 1024 * 1024
+            32 * 1024 * 1024
         } else {
             1024 * 1024
         };
@@ -4494,6 +4555,11 @@ fn gnu_tar_finishes_later_members_after_a_source_shrinks_or_changes() {
                     file.write_all(&vec![b'u'; 256 * 1024]).unwrap();
                     file.seek(SeekFrom::End(-4096)).unwrap();
                     file.write_all(&[b'z'; 4096]).unwrap();
+                    file.sync_all().unwrap();
+                    assert!(
+                        file.metadata().unwrap().blocks() * 512 < declared,
+                        "the file system filled the hole"
+                    );
                 }
                 xc_core::times::set_file_mtime(&input, filetime::FileTime::from_unix_time(100, 0))
                     .unwrap();
@@ -9860,10 +9926,8 @@ fn a_mutating_input_fails_without_a_success_summary() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let source = root.join("changing");
-    fs::File::create(&source)
-        .unwrap()
-        .set_len(16 * 1024 * 1024)
-        .unwrap();
+    // Not a hole, which would be left out.
+    fs::write(&source, vec![b'x'; 16 * 1024 * 1024]).unwrap();
     let mut child = Command::new(XC)
         .env("TERM", "xterm")
         .args(["create", "-", "changing", "--progress=always"])
@@ -9900,10 +9964,7 @@ fn a_builtin_encoder_cancels_without_a_success_summary() {
     use std::io::Read;
     let dir = tempdir().unwrap();
     let root = dir.path();
-    fs::File::create(root.join("source"))
-        .unwrap()
-        .set_len(16 * 1024 * 1024)
-        .unwrap();
+    fs::write(root.join("source"), vec![b'x'; 16 * 1024 * 1024]).unwrap();
     let mut child = Command::new(XC)
         .env("TERM", "xterm")
         .args(["create", "-", "source", "--progress=always"])
@@ -10037,10 +10098,11 @@ fn failed_writes_leave_named_archives_intact_and_report_partial_stdout() {
     }
     let dir = tempdir().unwrap();
     let root = dir.path();
-    fs::File::create(root.join("input"))
-        .unwrap()
-        .set_len(16 * 1024)
-        .unwrap();
+    // Data, because a tar stores a hole in a few bytes, and a time that needs no PAX header.
+    fs::write(root.join("input"), vec![7; 16 * 1024]).unwrap();
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let input = fs::File::open(root.join("input")).unwrap();
+    input.set_modified(time).unwrap();
     for archive in ["old.tar", "old.zip"] {
         let output = root.join(archive);
         fs::write(&output, b"keep the committed archive").unwrap();
@@ -15789,6 +15851,66 @@ fn raw_zip(members: &[(&[u8], u16, &[u8])]) -> Vec<u8> {
     out.extend(directory.to_le_bytes());
     out.extend(0u16.to_le_bytes());
     out
+}
+
+#[test]
+fn a_chosen_encoding_reads_names_the_same_everywhere() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let name = "Größe/Übersicht.txt";
+    let raw = b"Gr\x94\xe1e/\x9abersicht.txt";
+    // Also valid UTF-8, which xc would take it for.
+    let (tricky, tricky_raw) = ("├⌐.txt", "é.txt".as_bytes());
+    fs::write(
+        root.join("a.zip"),
+        raw_zip(&[
+            (raw, 0, b"one"),
+            (tricky_raw, 0, b"two"),
+            ("é marked".as_bytes(), 0x800, b"three"),
+        ]),
+    )
+    .unwrap();
+    let mut tar = tar::Builder::new(fs::File::create(root.join("a.tar")).unwrap());
+    for (path, contents) in [(&raw[..], "one"), (tricky_raw, "two")] {
+        let mut header = tar::Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(contents.len() as u64);
+        header
+            .set_path(Path::new(std::ffi::OsStr::from_bytes(path)))
+            .unwrap();
+        header.set_cksum();
+        tar.append(&header, contents.as_bytes()).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let manifest = ok(root, XC, &["manifest", "a.tar"], None).stdout;
+    fs::write(root.join("a.tar.manifest"), manifest).unwrap();
+
+    for archive in ["a.zip", "a.tar"] {
+        let run = |args: &[&str]| {
+            let mut args = args.to_vec();
+            args.extend(["--encoding", "cp437"]);
+            ok(root, XC, &args, None).stdout
+        };
+        let listed = String::from_utf8(run(&["list", archive])).unwrap();
+        assert!(listed.lines().any(|line| line == name), "{listed}");
+        assert!(listed.lines().any(|line| line == tricky), "{listed}");
+        assert_eq!(listed.contains("é marked"), archive == "a.zip");
+        assert_eq!(run(&["cat", archive, name]), b"one");
+        run(&["test", archive, name]);
+        run(&["test", archive]);
+
+        let whole = format!("whole-{archive}");
+        run(&["extract", archive, "-C", &whole]);
+        assert_eq!(fs::read(root.join(&whole).join(name)).unwrap(), b"one");
+        assert_eq!(fs::read(root.join(&whole).join(tricky)).unwrap(), b"two");
+        let one = format!("one-{archive}");
+        run(&["extract", archive, tricky, "-C", &one]);
+        assert_eq!(fs::read(root.join(&one).join(tricky)).unwrap(), b"two");
+        assert!(!root.join(&one).join(name).exists());
+        let saved = format!("saved-{archive}");
+        run(&["extract", archive, "--salvage", "-C", &saved]);
+        assert_eq!(fs::read(root.join(&saved).join(name)).unwrap(), b"one");
+    }
 }
 
 #[test]

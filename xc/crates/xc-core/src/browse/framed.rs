@@ -1,4 +1,5 @@
-//! Reading a zstd file in the seekable format: the seek table at its end,
+//! Reading compressed files whose parts decode on their own: the blocks of an xz file, which its
+//! index lists, those of a bzip2 file, which [`super::scan`] finds, and a zstd file in the seekable format: the seek table at its end,
 //! and a reader of the decoded stream that decodes only the frames it
 //! touches. The writer is `codec::seekable`.
 //!
@@ -9,25 +10,41 @@
 
 use super::source::{Source, read_at_most};
 use crate::Error;
+use crate::codec::Filter;
+use crate::codec::blocks::{self, unbzip2};
+use crate::codec::ordered::Ordered;
 use crate::codec::seekable::{
     FOOTER_LEN, FrameSizes, MANIFEST_MAGIC, MANIFEST_PREFIX_LEN, MANIFEST_TAG, MAX_FRAME_SIZE,
-    MAX_FRAMES, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
+    MAX_FRAMES, PADDING_MAGIC, SEEKABLE_MAGIC, SKIPPABLE_MAGIC, seek_table,
 };
+use crate::stream::frame::FrameRecord;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Where each frame of a seekable zstd file starts, compressed and decoded.
+/// The most that a block of xz may hold for this. `xz -T` at the highest level makes 192 MiB.
+const MAX_XZ_BLOCK: u64 = 256 << 20;
+
+/// Where each frame starts, compressed and decoded. For xz and bzip2 a frame is a block.
 #[derive(Debug)]
 pub(crate) struct SeekTable {
-    /// The compressed start of each frame, then the end of the last.
+    filter: Filter,
+    /// The compressed start of each frame, then the end of the last. For bzip2 it counts bits.
     compressed: Vec<u64>,
     /// The decoded start of each frame, then the end of the last.
     decoded: Vec<u64>,
     /// Frames decoded through this table, for tests of what a read costs.
     decodes: AtomicU64,
 }
+
+impl PartialEq for SeekTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.filter == other.filter && self.offsets().eq(other.offsets())
+    }
+}
+
+impl Eq for SeekTable {}
 
 fn le32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[..4].try_into().expect("four bytes"))
@@ -86,10 +103,107 @@ impl SeekTable {
             return Ok(None);
         }
         Ok(Some(Self {
+            filter: Filter::Zstd,
             compressed,
             decoded,
             decodes: AtomicU64::new(0),
         }))
+    }
+
+    /// The table of the blocks of an xz file of one stream, if it has several, of a size that can be
+    /// decoded whole.
+    pub fn read_xz(source: &dyn Source) -> io::Result<Option<Self>> {
+        let Some(sizes) = crate::stream::frame::xz_index(source)? else {
+            return Ok(None);
+        };
+        if sizes.len() < 2 || sizes.iter().any(|&(_, size)| size > MAX_XZ_BLOCK) {
+            return Ok(None);
+        }
+        let (mut packed, mut decoded) = (blocks::xz::HEADER as u64, 0);
+        let mut starts = vec![(packed, decoded)];
+        for (size, holds) in sizes {
+            packed += size;
+            decoded += holds;
+            starts.push((packed, decoded));
+        }
+        Ok(Self::from_offsets(Filter::Xz, &starts))
+    }
+
+    /// The table of what was read of a bzip2 file.
+    pub fn of_bzip2(pieces: &[unbzip2::Piece]) -> Option<Self> {
+        let mut decoded = 0;
+        let mut starts = vec![(32, 0)];
+        for piece in pieces {
+            decoded += piece.size;
+            starts.push((piece.end, decoded));
+        }
+        Self::from_offsets(Filter::Bzip2, &starts)
+    }
+
+    /// The compressed and decoded offsets of each frame, and at last those of the end.
+    pub fn offsets(&self) -> impl ExactSizeIterator<Item = (u64, u64)> {
+        (0..self.compressed.len()).map(|at| (self.compressed[at], self.decoded[at]))
+    }
+
+    /// The table with these [`Self::offsets`].
+    pub fn from_offsets(filter: Filter, offsets: &[(u64, u64)]) -> Option<Self> {
+        let rising = offsets
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1);
+        let (&end, starts) = offsets.split_last()?;
+        (rising && !starts.is_empty()).then(|| Self {
+            filter,
+            ..Self::from_starts(starts, end)
+        })
+    }
+
+    /// A table of the zstd frames that start at these compressed and decoded offsets.
+    pub(super) fn from_starts(starts: &[(u64, u64)], end: (u64, u64)) -> Self {
+        let (compressed, decoded) = starts.iter().copied().chain([end]).unzip();
+        Self {
+            filter: Filter::Zstd,
+            compressed,
+            decoded,
+            decodes: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether each frame that still states its size states the table's.
+    pub(super) fn agrees(&self, source: &dyn Source) -> io::Result<bool> {
+        for frame in 0..self.frames() {
+            crate::check_interrupt()?;
+            let mut header = [0; 18];
+            let n = read_at_most(source, &mut header, self.compressed[frame])?;
+            let decoded = self.decoded_range(frame);
+            if let Ok(Some(size)) = zstd::zstd_safe::get_frame_content_size(&header[..n])
+                && size != decoded.end - decoded.start
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether every frame ends in a checksum of its contents.
+    pub(super) fn has_checksums(&self, source: &dyn Source) -> io::Result<bool> {
+        let magic = zstd::zstd_safe::MAGICNUMBER.to_le_bytes();
+        for &start in &self.compressed[..self.frames()] {
+            let mut header = [0; 5];
+            read_at_most(source, &mut header, start)?;
+            // Damaged frames are not read, and other frames have no contents.
+            if header[..4] == magic && header[4] & 0x04 == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn compressed_range(&self, frame: usize) -> Range<u64> {
+        self.compressed[frame]..self.compressed[frame + 1]
+    }
+
+    pub(crate) fn decoded_range(&self, frame: usize) -> Range<u64> {
+        self.decoded[frame]..self.decoded[frame + 1]
     }
 
     /// The number of frames.
@@ -97,9 +211,34 @@ impl SeekTable {
         self.compressed.len() - 1
     }
 
+    /// How many of these frames hold something. What is between two bzip2 streams doesn't.
+    pub fn holding(&self, frames: Range<usize>) -> usize {
+        frames
+            .filter(|&frame| self.decoded[frame] < self.decoded[frame + 1])
+            .count()
+    }
+
     /// Range of the manifest records, after checking both indexes against the wire layout.
     pub(super) fn manifest_range(&self, source: &dyn Source) -> crate::Result<Option<Range<u64>>> {
-        let count = self.frames();
+        let mut count = self.frames();
+        let corrupt =
+            || Error::corrupt("invalid seek tables or skippable frame for embedded manifest");
+        // An archive that was inside age may be padded after its manifest.
+        while count > 3 && self.decoded[count - 1] == self.decoded[count] {
+            let start = self.compressed[count - 1];
+            let size = self.compressed[count] - start;
+            let mut header = [0; 8];
+            if size < 8
+                || read_at_most(source, &mut header, start)? != header.len()
+                || le32(&header[..4]) != PADDING_MAGIC
+            {
+                break;
+            }
+            if size != 8 + u64::from(le32(&header[4..])) {
+                return Err(corrupt());
+            }
+            count -= 1;
+        }
         if count < 3 || self.decoded[count - 1] != self.decoded[count] {
             return Ok(None);
         }
@@ -113,8 +252,6 @@ impl SeekTable {
         {
             return Ok(None);
         }
-        let corrupt =
-            || Error::corrupt("invalid seek tables or skippable frame for embedded manifest");
         if end - start != 8 + u64::from(le32(&header[4..8]))
             || self.decoded[count - 2] != self.decoded[count]
         {
@@ -128,14 +265,42 @@ impl SeekTable {
         {
             return Err(corrupt());
         }
-        entries.extend([self.sizes(count - 2), self.sizes(count - 1)]);
+        entries.extend((count - 2..self.frames()).map(|i| self.sizes(i)));
         let terminal_table = seek_table(&entries);
-        if terminal_table.len() as u64 != source.len() - end
-            || !matches_at(source, end, &terminal_table)?
+        let end_of_frames = self.compressed[self.frames()];
+        if terminal_table.len() as u64 != source.len() - end_of_frames
+            || !matches_at(source, end_of_frames, &terminal_table)?
         {
             return Err(corrupt());
         }
         Ok(Some(start + MANIFEST_PREFIX_LEN as u64..end))
+    }
+
+    /// Whether the padding after a manifest, which no digest covers, is all zeros.
+    pub(super) fn is_padding_empty(&self, source: &dyn Source) -> crate::Result<bool> {
+        let mut buf = vec![0; 64 << 10];
+        for frame in (0..self.frames()).rev() {
+            let mut at = self.compressed[frame];
+            let end = self.compressed[frame + 1];
+            if self.decoded[frame] != self.decoded[frame + 1]
+                || end - at < 8
+                || read_at_most(source, &mut buf[..8], at)? != 8
+                || le32(&buf[..4]) != PADDING_MAGIC
+            {
+                break;
+            }
+            at += 8;
+            while at < end {
+                let want = buf.len().min((end - at) as usize);
+                if read_at_most(source, &mut buf[..want], at)? != want
+                    || buf[..want].iter().any(|&byte| byte != 0)
+                {
+                    return Ok(false);
+                }
+                at += want as u64;
+            }
+        }
+        Ok(true)
     }
 
     fn sizes(&self, i: usize) -> FrameSizes {
@@ -165,17 +330,22 @@ impl SeekTable {
     }
 
     /// The frame holding decoded offset `at`, which is before the end.
-    fn frame_at(&self, at: u64) -> usize {
+    pub(super) fn frame_at(&self, at: u64) -> usize {
         self.decoded.partition_point(|&start| start <= at) - 1
     }
 
     /// Where the frame holding decoded offset `at` starts in the file,
     /// for progress.
     pub fn compressed_at(&self, at: u64) -> u64 {
-        if at >= self.decoded_len() {
-            return self.compressed[self.frames()];
+        let frame = if at >= self.decoded_len() {
+            self.frames()
+        } else {
+            self.frame_at(at)
+        };
+        match self.filter {
+            Filter::Bzip2 => self.compressed[frame] / 8,
+            _ => self.compressed[frame],
         }
-        self.compressed[self.frame_at(at)]
     }
 
     /// The frames holding decoded bytes `start..start + len`, as a range
@@ -213,7 +383,7 @@ fn matches_at(source: &dyn Source, mut offset: u64, expected: &[u8]) -> io::Resu
     Ok(true)
 }
 
-/// The decoded stream of a seekable zstd file, read and seeked anywhere.
+/// The decoded stream of a file with a [`SeekTable`], read and seeked anywhere.
 /// It keeps the last frame it decoded.
 pub(crate) struct FramedReader {
     source: Arc<dyn Source>,
@@ -222,8 +392,8 @@ pub(crate) struct FramedReader {
     /// The frame `frame` holds, decoded.
     frame: Option<usize>,
     decoded: Vec<u8>,
-    compressed: Vec<u8>,
-    decoder: zstd::bulk::Decompressor<'static>,
+    decoder: Decoder,
+    ahead: Option<Box<Ahead>>,
 }
 
 impl FramedReader {
@@ -234,6 +404,117 @@ impl FramedReader {
             position: 0,
             frame: None,
             decoded: Vec::new(),
+            decoder: Decoder::new()?,
+            ahead: None,
+        })
+    }
+
+    pub(super) fn table(&self) -> &SeekTable {
+        &self.table
+    }
+
+    pub(super) fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// Pass over `bytes` without decoding them.
+    pub(super) fn advance(&mut self, bytes: u64) {
+        self.position += bytes;
+    }
+
+    /// Decode on several threads from now on, wherever frames are read one after the other.
+    pub(super) fn ahead(mut self) -> Self {
+        let frame = self.table.largest_frame();
+        self.ahead = Some(Box::new(Ahead {
+            // Parsing what they decode keeps no more than these busy.
+            threads: crate::resources::threads_for(2 * frame, 4 * frame).min(4),
+            row: 0,
+            pool: None,
+            given: 0,
+        }));
+        self
+    }
+
+    /// Decode frame `at` into `decoded`.
+    fn decode(&mut self, at: usize) -> io::Result<()> {
+        crate::check_interrupt()?;
+        let before = self.frame.take();
+        if let Some(ahead) = &mut self.ahead
+            && ahead.threads > 1
+        {
+            if before.is_some_and(|before| before + 1 == at) {
+                ahead.row += 1;
+            } else {
+                ahead.row = 0;
+                ahead.pool = None;
+            }
+            // Where members are large, headers are far apart, and most frames aren't needed.
+            if ahead.row >= Ahead::ROW {
+                self.decoded = ahead.next(&self.source, &self.table, at)?;
+                self.frame = Some(at);
+                return Ok(());
+            }
+        }
+        self.decoder
+            .decode(&*self.source, &self.table, at, &mut self.decoded)?;
+        self.frame = Some(at);
+        Ok(())
+    }
+}
+
+/// Frames decoded before they are asked for.
+struct Ahead {
+    threads: usize,
+    /// How many frames were read right after the one before them.
+    row: usize,
+    pool: Option<Ordered<usize, Vec<u8>>>,
+    /// The next frame to give to the pool.
+    given: usize,
+}
+
+impl Ahead {
+    const ROW: usize = 3;
+
+    fn next(
+        &mut self,
+        source: &Arc<dyn Source>,
+        table: &Arc<SeekTable>,
+        at: usize,
+    ) -> io::Result<Vec<u8>> {
+        let pool = self.pool.get_or_insert_with(|| {
+            self.given = at;
+            let (source, table) = (source.clone(), table.clone());
+            Ordered::new(self.threads, move || {
+                let (source, table) = (source.clone(), table.clone());
+                let mut decoder = Decoder::new()?;
+                Ok(Box::new(move |at, check| {
+                    check()?;
+                    let mut decoded = Vec::new();
+                    decoder.decode(&*source, &table, at, &mut decoded)?;
+                    Ok(decoded)
+                }))
+            })
+        });
+        while self.given < table.frames() && !pool.is_full() {
+            // A frame that nobody asks for may be damaged, or no zstd at all: errors come with the
+            // frame, not before.
+            pool.give(self.given, false)?;
+            self.given += 1;
+        }
+        pool.next()?
+            .ok_or_else(|| io::Error::other("no frame to decode"))
+    }
+}
+
+/// Decodes frames, each by itself.
+pub(crate) struct Decoder {
+    compressed: Vec<u8>,
+    decoder: zstd::bulk::Decompressor<'static>,
+}
+
+impl Decoder {
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self {
             compressed: Vec::new(),
             decoder: zstd::bulk::Decompressor::new()?,
         })
@@ -244,15 +525,45 @@ impl FramedReader {
     }
 
     /// Decode frame `at` into `decoded`.
-    fn decode(&mut self, at: usize) -> io::Result<()> {
-        crate::check_interrupt()?;
-        self.frame = None;
-        let table = &self.table;
-        let start = table.compressed[at];
-        let packed = (table.compressed[at + 1] - start) as usize;
-        let size = (table.decoded[at + 1] - table.decoded[at]) as usize;
+    fn decode(
+        &mut self,
+        source: &dyn Source,
+        table: &SeekTable,
+        at: usize,
+        decoded: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let decoded_range = table.decoded_range(at);
+        let size = (decoded_range.end - decoded_range.start) as usize;
+        let packed = table.compressed_range(at);
+        match table.filter {
+            Filter::Xz => {
+                let block = FrameRecord {
+                    compressed_offset: packed.start,
+                    compressed_size: packed.end - packed.start,
+                    uncompressed_offset: decoded_range.start,
+                    uncompressed_size: size as u64,
+                };
+                crate::stream::frame::decode_xz(source, &block, decoded)?;
+            }
+            Filter::Bzip2 => unbzip2::decode(source, packed, size, decoded)?,
+            _ => self.decode_range(source, packed, size, decoded)?,
+        }
+        table.decodes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Decode the one frame in `compressed`, which must make `size` bytes, into `decoded`.
+    pub(crate) fn decode_range(
+        &mut self,
+        source: &dyn Source,
+        compressed: Range<u64>,
+        size: usize,
+        decoded: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let start = compressed.start;
+        let packed = (compressed.end - start) as usize;
         self.compressed.resize(packed, 0);
-        if read_at_most(&*self.source, &mut self.compressed, start)? < packed {
+        if read_at_most(source, &mut self.compressed, start)? < packed {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "the archive ends inside a zstd frame",
@@ -270,19 +581,17 @@ impl FramedReader {
                 "a zstd frame decodes to a size other than its seek table says",
             ));
         }
-        self.decoded.clear();
-        self.decoded.reserve_exact(size);
+        decoded.clear();
+        decoded.reserve_exact(size);
         let made = self
             .decoder
-            .decompress_to_buffer(&self.compressed[..], &mut self.decoded)
+            .decompress_to_buffer(&self.compressed[..], decoded)
             .map_err(|error| Self::corrupt(&format!("a zstd frame does not decode: {error}")))?;
         if made != size {
             return Err(Self::corrupt(
                 "a zstd frame decodes to a size other than its seek table says",
             ));
         }
-        self.table.decodes.fetch_add(1, Ordering::Relaxed);
-        self.frame = Some(at);
         Ok(())
     }
 }
@@ -327,13 +636,9 @@ pub(crate) struct VerificationReader<'a> {
 
 impl<'a> VerificationReader<'a> {
     pub(crate) fn open(
-        file: &std::fs::File,
+        source: Arc<dyn Source>,
         damage: &'a std::cell::RefCell<Vec<crate::manifest::FrameDamage>>,
     ) -> io::Result<Option<Self>> {
-        let source = Arc::new(super::source::FileSource {
-            file: file.try_clone()?,
-            identity: super::source::Identity::of(file)?,
-        });
         let Some(table) = SeekTable::read(&*source)? else {
             return Ok(None);
         };
@@ -490,6 +795,48 @@ mod tests {
         reader.seek(SeekFrom::Start(0)).unwrap();
         reader.read_exact(&mut tail).unwrap();
         assert_eq!(tail, input[500_000..500_009]);
+    }
+
+    #[test]
+    fn reading_ahead_gives_the_same_bytes_and_errors() {
+        let input = input();
+        let good = file(&input, 50_000);
+        let open = |bytes: &[u8]| {
+            let (source, table) = table_of(bytes.to_vec());
+            let table = Arc::new(table.unwrap());
+            let mut reader = FramedReader::new(source, table.clone()).unwrap().ahead();
+            reader.ahead.as_mut().unwrap().threads = 3;
+            (reader, table)
+        };
+        let (mut reader, table) = open(&good);
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).unwrap();
+        assert_eq!(all, input);
+        assert_eq!(table.decodes(), 36);
+        // Going elsewhere in between.
+        for start in [1_700_000u64, 1_000_000, 1_000_010, 0] {
+            reader.seek(SeekFrom::Start(start)).unwrap();
+            let mut part = vec![0; 100_000];
+            reader.read_exact(&mut part).unwrap();
+            assert_eq!(part, input[start as usize..][..100_000]);
+        }
+        // Far apart, only the frames asked for are decoded.
+        let (mut reader, table) = open(&good);
+        for start in (0..1_800_000).step_by(150_000) {
+            reader.seek(SeekFrom::Start(start)).unwrap();
+            reader.read_exact(&mut [0; 9]).unwrap();
+        }
+        assert_eq!(table.decodes(), 12);
+        // Damage in frame 20 stops the reader there, not earlier.
+        let mut bad = good.clone();
+        let at = table.compressed_range(20);
+        bad[(at.start + at.end) as usize / 2] ^= 0xff;
+        let (mut reader, _) = open(&bad);
+        let mut seen = Vec::new();
+        let error = reader.read_to_end(&mut seen).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(seen, input[..1_000_000]);
+        assert!(reader.read(&mut [0; 9]).is_err());
     }
 
     #[test]

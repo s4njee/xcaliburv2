@@ -67,13 +67,25 @@ fn every_request(dir: &Path) -> Vec<Request> {
         Request::TestSelected(xc_core::job::TestSelected {
             archive: p("a.tar.xz"),
             selection: vec![xc_core::job::MemberSelector::Glob("**/*.txt".into())],
+            matching: Default::default(),
         }),
         Request::Edit(Edit {
+            verify: false,
             archive: p("a.tar"),
             add: vec![p("new")],
+            add_as: vec![xc_core::job::SourceMapping {
+                source: p("other"),
+                member: "folder/other".into(),
+            }],
             remove: vec![PathBuf::from("old")],
+            rename: vec![xc_core::job::Renaming {
+                from: "a".into(),
+                to: "b".into(),
+            }],
+            comment: Some("text".into()),
         }),
         Request::Convert(Convert {
+            rar: None,
             archive: p("a.tar"),
             output: p("a.zip"),
             format: Some(Format::Zip),
@@ -119,6 +131,7 @@ fn requests_round_trip_through_json() {
     );
 }
 
+#[cfg(feature = "libarchive")]
 #[test]
 fn invalid_requests_fail_before_any_io() {
     let dir = tempfile::tempdir().unwrap();
@@ -160,6 +173,7 @@ fn invalid_requests_fail_before_any_io() {
             overwrite: false,
         }),
         Request::Convert(Convert {
+            rar: None,
             archive: missing.clone(),
             output: dir.path().join("out.rar"),
             format: None,
@@ -180,7 +194,16 @@ fn invalid_requests_fail_before_any_io() {
         }),
     ];
     let engine = Engine::new();
-    for request in invalid {
+    let nothing_to_change = Request::Edit(Edit {
+        verify: false,
+        archive: missing,
+        add: vec![],
+        add_as: vec![],
+        remove: vec![],
+        rename: vec![],
+        comment: None,
+    });
+    for request in invalid.into_iter().chain([nothing_to_change]) {
         let error = engine.start(request.clone()).err().expect("refused");
         // The missing input would have been an I/O error had the job run.
         assert_eq!(
@@ -189,15 +212,6 @@ fn invalid_requests_fail_before_any_io() {
             "{request:?}: {error:#}"
         );
     }
-    let edit = engine
-        .start(Request::Edit(Edit {
-            archive: missing,
-            add: vec![],
-            remove: vec![],
-        }))
-        .err()
-        .expect("refused");
-    assert_eq!(edit.kind(), &ErrorKind::UnsupportedFormat);
     assert_eq!(
         fs::read_dir(dir.path()).unwrap().count(),
         0,
@@ -331,6 +345,7 @@ fn jobs_run_on_their_own_threads_and_report_events() {
 
     let converted = engine
         .run(Request::Convert(Convert {
+            rar: None,
             archive: archive.clone(),
             output: dir.path().join("tree.tar.xz"),
             format: None,
@@ -443,4 +458,69 @@ fn a_cancelled_job_ends_as_cancelled_and_publishes_nothing() {
     let error = result.into_outcome().unwrap_err();
     assert_eq!(error.kind(), &ErrorKind::Cancelled, "{error:#}");
     assert!(!archive.exists());
+}
+
+#[test]
+fn a_job_extracts_with_the_names_that_the_caller_chose() {
+    use xc_core::browse::{ArchiveIndex, Encoding};
+    use xc_core::job::{ExtractSelected, MemberSelector, TestSelected};
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("a.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
+    // The first is 日本語.txt in Shift-JIS.
+    for name in [&b"\x93\xfa\x96{\x8c\xea.txt"[..], b"plain.txt"] {
+        let mut header = tar::Header::new_ustar();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_mode(0o644);
+        header.set_size(2);
+        header.set_cksum();
+        tar.append(&header, &b"ok"[..]).unwrap();
+    }
+    tar.into_inner().unwrap();
+    let mut index = ArchiveIndex::open(&archive).unwrap();
+    index.set_name_encoding(Some(Encoding::ShiftJis));
+    let shown = index.entries().next().unwrap();
+    assert_eq!(shown.name, "日本語.txt");
+    assert_eq!(index.path_on_disk(&shown), Path::new("日本語.txt"));
+
+    let mut request = ExtractSelected {
+        extract: Extract {
+            archive: archive.clone(),
+            destination: dir.path().join("one"),
+            conflicts: OnConflict::Fail,
+            strip_components: 0,
+            members: vec![],
+            keep_going: false,
+            limits: Default::default(),
+        },
+        selection: vec![MemberSelector::Id(shown.id)],
+        re_root: false,
+        flatten: false,
+        special_permissions: Default::default(),
+        matching: Default::default(),
+    };
+    request.matching.encoding = Some(Encoding::ShiftJis);
+    let engine = Engine::new();
+    let plan = engine
+        .plan(Request::ExtractSelected(request.clone()))
+        .unwrap();
+    let result = engine.start_planned(plan).unwrap().wait();
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert!(dir.path().join("one/日本語.txt").is_file());
+    assert!(!dir.path().join("one/plain.txt").exists());
+
+    // Everything, with only an encoding.
+    request.extract.destination = dir.path().join("all");
+    request.selection.clear();
+    let matching = request.matching.clone();
+    let result = engine.run(Request::ExtractSelected(request));
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert!(dir.path().join("all/日本語.txt").is_file());
+    assert!(dir.path().join("all/plain.txt").is_file());
+    let result = engine.run(Request::TestSelected(TestSelected {
+        archive,
+        selection: vec![MemberSelector::Path("日本語.txt".into())],
+        matching,
+    }));
+    assert_eq!(result.outcome, Some(Outcome::Tested { entries: 1 }));
 }

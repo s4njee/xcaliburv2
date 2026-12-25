@@ -7,6 +7,14 @@ use zeroize::Zeroizing;
 
 mod seekable;
 
+/// What `age -p` uses too: about a second on small computers, and 256 MiB of
+/// memory. Without a fixed value a fast computer would ask for a GiB, which
+/// others may not have.
+const WORK_FACTOR: u8 = 18;
+
+/// 2^22 is 4 GiB of memory. More is an attack or a mistake.
+const MAX_WORK_FACTOR: u8 = 22;
+
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct ContentKey(Zeroizing<[u8; 32]>);
 
@@ -42,6 +50,68 @@ impl RepositoryIdentity {
     pub fn write_key(&self, mut output: impl Write) -> io::Result<()> {
         let key = self.0.to_string();
         writeln!(output, "{}", key.expose_secret())
+    }
+
+    /// The object stored as `keys/K.age` for a passphrase: this identity in
+    /// age's scrypt mode, which stock `age -d` opens.
+    pub fn wrap(&self, passphrase: &age::secrecy::SecretString) -> io::Result<Vec<u8>> {
+        let mut recipient = age::scrypt::Recipient::new(passphrase.clone());
+        recipient.set_work_factor(WORK_FACTOR);
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                .map_err(io::Error::other)?;
+        let mut stored = Vec::new();
+        let mut stream = encryptor.wrap_output(&mut stored)?;
+        self.write_key(&mut stream)?;
+        stream.finish()?;
+        Ok(stored)
+    }
+
+    /// The object stored as `keys/K.age` for someone with an age key.
+    pub fn wrap_for(&self, recipient: xc_core::envelope::Recipient) -> io::Result<Vec<u8>> {
+        let seal = xc_core::envelope::Seal::Recipients(vec![recipient]);
+        let mut stream = seal.wrap(Vec::new()).map_err(io::Error::other)?;
+        self.write_key(&mut stream)?;
+        stream.finish()
+    }
+
+    /// Whether this identity opens an object of the repository.
+    pub fn opens(&self, stored: Box<dyn Object>) -> bool {
+        self.decrypt(stored).is_ok()
+    }
+
+    /// Read the one line that a wrapper has.
+    pub fn read(mut input: impl Read) -> io::Result<Self> {
+        // An identity line has 75 bytes. Room for more keeps it from moving.
+        let mut line = Zeroizing::new(Vec::with_capacity(256));
+        (&mut input).take(200).read_to_end(&mut line)?;
+        let text = str::from_utf8(&line).map_err(|_| invalid("invalid repository age identity"))?;
+        Self::from_key(&age::secrecy::SecretString::from(text))
+    }
+
+    /// Open a passphrase wrapper. `Ok(None)` means it is not one, or that the
+    /// passphrase does not open it.
+    pub fn unwrap(
+        stored: &[u8],
+        passphrase: &age::secrecy::SecretString,
+    ) -> io::Result<Option<Self>> {
+        let damaged = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        let decryptor = age::Decryptor::new(stored).map_err(damaged)?;
+        if !decryptor.is_scrypt() {
+            return Ok(None);
+        }
+        let mut identity = age::scrypt::Identity::new(passphrase.clone());
+        identity.set_max_work_factor(MAX_WORK_FACTOR);
+        let stream = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
+            Ok(stream) => stream,
+            Err(
+                age::DecryptError::DecryptionFailed
+                | age::DecryptError::KeyDecryptionFailed
+                | age::DecryptError::NoMatchingKeys,
+            ) => return Ok(None),
+            Err(error) => return Err(damaged(error)),
+        };
+        Self::read(stream).map(Some)
     }
 
     pub(crate) fn content_key(&self, repository: &str) -> io::Result<ContentKey> {

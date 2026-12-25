@@ -1,12 +1,18 @@
 //! Human-readable archive listings. The plain pipe path keeps its byte interface.
+use crate::select::Selection;
+use crate::template::Template;
 use crate::{progress, theme};
 use clap::{Args, ValueEnum};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, IsTerminal, Seek, Write};
 use std::path::Path;
 use xc_core::Result;
-use xc_core::browse::{ArchiveIndex, EntryInfo, EntryKind, ListOptions, OpenOptions, SortBy};
+use xc_core::browse::{
+    ArchiveIndex, ArchiveInfo, EntryId, EntryInfo, EntryKind, ListOptions, NodeId, OpenOptions,
+    SortBy, TreeView,
+};
 use xc_core::questions::Timestamp;
 
 #[derive(Args)]
@@ -29,6 +35,48 @@ pub struct Options {
     /// Reverse the listing order.
     #[arg(short, long)]
     reverse: bool,
+    /// Print what a template says of each entry, such as '{path}\t{size}'.
+    #[arg(
+        long,
+        value_name = "TEMPLATE",
+        conflicts_with_all = ["long", "human_readable", "bytes", "tree"],
+        long_help = "Print what a template says of each entry, such as '{path}\\t{size}'.\n\
+                     It can name path, kind, size, packed, mode, modified, mtime, crc32, method, user, group, \
+                     uid, gid, link and comment, and has \\t, \\n, \\0, \\\\, {{ and }}. What the archive does \
+                     not say is left empty."
+    )]
+    format: Option<Template>,
+    /// End each entry with a NUL byte instead of a line break, for xargs -0. Names are written as
+    /// they are.
+    #[arg(short = '0', long, conflicts_with_all = ["long", "human_readable", "bytes", "tree"])]
+    null: bool,
+}
+
+/// The JSON forms of a listing.
+#[derive(Args, Clone, Copy)]
+#[group(id = "json_listing", multiple = false)]
+pub struct Json {
+    /// Write a JSON array containing one index per archive.
+    #[arg(long, conflicts_with_all = ["long", "human_readable", "bytes", "tree", "sort", "reverse", "format", "null"])]
+    json: bool,
+    /// Write a JSON line for each entry.
+    #[arg(long, conflicts_with_all = ["long", "human_readable", "bytes", "tree", "sort", "reverse", "format", "null"])]
+    jsonl: bool,
+}
+
+impl Json {
+    pub fn given(self) -> bool {
+        self.json || self.jsonl
+    }
+}
+
+/// An entry on a line of its own.
+#[derive(serde::Serialize)]
+struct Line<'a, T> {
+    archive: &'a str,
+    format: &'a str,
+    #[serde(flatten)]
+    entry: &'a T,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -40,7 +88,8 @@ enum Sort {
 
 pub struct View {
     options: Options,
-    tty: bool,
+    /// What each entry's line says, of a listing for scripts.
+    lines: Option<Template>,
     human: bool,
     width: Option<usize>,
     colours: Colours,
@@ -50,11 +99,14 @@ pub fn open(path: &Path, options: &OpenOptions) -> Result<ArchiveIndex> {
     let input = if path == Path::new("-") {
         None
     } else {
-        Some(File::open(path)?)
+        Some(File::open(path).map_err(|error| xc_core::Error::io(error, "opening", path))?)
     };
     if let Some(file) = &input
         && file.metadata()?.is_file()
     {
+        if xc_core::browse::volumes::Volumes::find(path)?.is_some() {
+            return ArchiveIndex::open_with(path, options);
+        }
         return ArchiveIndex::open_file(path, file.try_clone()?, options);
     }
     let mut spool = tempfile::tempfile()?;
@@ -67,14 +119,19 @@ pub fn open(path: &Path, options: &OpenOptions) -> Result<ArchiveIndex> {
 }
 
 pub fn write_json(
+    form: Json,
     archives: &[std::path::PathBuf],
+    selection: Option<&Selection>,
     progress: &xc_core::progress::Progress,
 ) -> crate::diagnostics::Result<u64> {
     use xc_core::browse::IndexCache;
-    let mut output = crate::stdout::stdout();
-    output.write_all(b"[\n")?;
+    let mut output = io::BufWriter::with_capacity(64 * 1024, crate::stdout::stdout());
+    let lines = form.jsonl;
     let mut count = 0;
-    for (i, path) in archives.iter().enumerate() {
+    // Before each archive in the array. One that fails ends the array, so that what was written is
+    // whole; with none before it nothing is written.
+    let mut before = &b"[\n"[..];
+    for path in archives {
         let mut options = OpenOptions::new().progress(progress.clone());
         if let Some(dir) = IndexCache::default_location() {
             options = options.cache(IndexCache::new(dir));
@@ -84,33 +141,72 @@ pub fn write_json(
         } else {
             open(path, &options)
         };
-        let index = match opened {
+        let index = opened.and_then(|index| {
+            let selected = Shown::new(&index, selection)?.selected;
+            Ok((index, selected))
+        });
+        let (index, selected) = match index {
             Ok(index) => index,
             Err(error) => {
-                if let Some(raw) = raw_stream(path, &error)? {
-                    if i != 0 {
-                        output.write_all(b",\n")?;
-                    }
-                    let object = serde_json::json!({"archive":path.to_string_lossy(),"format":raw.filter.name(),"entries":[
-                        {"name":raw.name,"kind":"file","size":raw.size,"packed_size":raw.packed}
-                    ]});
-                    serde_json::to_writer(&mut output, &object).map_err(io::Error::from)?;
+                let raw = raw_stream(path, &error);
+                if let Ok(Some(raw)) = raw {
                     count += 1;
+                    let entry = serde_json::json!({"name":raw.name,"kind":"file","size":raw.size,"packed_size":raw.packed});
+                    let (archive, format) = (&path.to_string_lossy(), raw.filter.name());
+                    if lines {
+                        let line = Line {
+                            archive,
+                            format,
+                            entry: &entry,
+                        };
+                        serde_json::to_writer(&mut output, &crate::report::versioned(line))
+                            .map_err(io::Error::from)?;
+                        output.write_all(b"\n")?;
+                        continue;
+                    }
+                    output.write_all(std::mem::replace(&mut before, b",\n"))?;
+                    let object = serde_json::json!({"schema_version":crate::report::VERSION,"archive":archive,"format":format,"entries":[entry]});
+                    serde_json::to_writer(&mut output, &object).map_err(io::Error::from)?;
                     continue;
                 }
+                if !lines && before == b",\n" {
+                    output.write_all(b"\n]\n")?;
+                    output.flush()?;
+                }
+                let error = raw.err().unwrap_or(error);
                 return Err(crate::diagnostics::archive_error(path, error));
             }
         };
-        count += index.len() as u64;
-        if i != 0 {
-            output.write_all(b",\n")?;
+        let shown = Shown {
+            index: &index,
+            selected,
+        };
+        count += shown.len();
+        if lines {
+            for entry in shown.entries() {
+                xc_core::check_interrupt()?;
+                let line = Line {
+                    archive: &path.to_string_lossy(),
+                    format: index.format().name(),
+                    entry: &entry,
+                };
+                serde_json::to_writer(&mut output, &crate::report::versioned(line))
+                    .map_err(io::Error::from)?;
+                output.write_all(b"\n")?;
+            }
+            continue;
         }
-        output.write_all(b"{\"archive\":")?;
+        output.write_all(std::mem::replace(&mut before, b",\n"))?;
+        write!(
+            output,
+            "{{\"schema_version\":{},\"archive\":",
+            crate::report::VERSION
+        )?;
         serde_json::to_writer(&mut output, &path.to_string_lossy()).map_err(io::Error::from)?;
         output.write_all(b",\"format\":")?;
         serde_json::to_writer(&mut output, &index.format().name()).map_err(io::Error::from)?;
         output.write_all(b",\"entries\":[")?;
-        for (at, entry) in index.entries().enumerate() {
+        for (at, entry) in shown.entries().enumerate() {
             xc_core::check_interrupt()?;
             if at != 0 {
                 output.write_all(b",")?;
@@ -119,9 +215,120 @@ pub fn write_json(
         }
         output.write_all(b"]}")?;
     }
-    output.write_all(b"\n]\n")?;
+    if !lines {
+        output.write_all(b"\n]\n")?;
+    }
     output.flush()?;
     Ok(count)
+}
+
+/// List `path` in full or as a view shows it. Returns the number of entries.
+pub fn run(
+    view: Option<&View>,
+    selection: Option<&Selection>,
+    path: &Path,
+    display: &progress::Display,
+    no_pager: bool,
+) -> Result<u64> {
+    let options = OpenOptions::new().progress(display.progress().clone());
+    let index = match open(path, &options) {
+        Ok(index) => index,
+        Err(error)
+            if selection.is_none()
+                && view.is_none_or(|view| view.lines.is_none())
+                && show_raw(path, &error, no_pager)? =>
+        {
+            return Ok(1);
+        }
+        Err(error) => return Err(error),
+    };
+    let shown = Shown::new(&index, selection)?;
+    if io::stdout().is_terminal() {
+        display.clear_live_rows();
+    }
+    crate::pager::automatic(no_pager, |out| match view {
+        Some(view) => view.write(&shown, out),
+        None => shown.write_names(out),
+    })?;
+    Ok(shown.len())
+}
+
+/// The part of an archive that a listing shows.
+pub struct Shown<'a> {
+    index: &'a ArchiveIndex,
+    /// The entries, in archive order. None for all of them.
+    selected: Option<Vec<EntryId>>,
+}
+
+impl<'a> Shown<'a> {
+    pub fn new(index: &'a ArchiveIndex, selection: Option<&Selection>) -> Result<Self> {
+        let selected = selection
+            .map(|selection| index.select(&selection.selectors, &selection.matching))
+            .transpose()?;
+        Ok(Self { index, selected })
+    }
+
+    pub fn len(&self) -> u64 {
+        self.selected.as_ref().map_or(self.index.len(), Vec::len) as u64
+    }
+
+    fn has(&self, id: EntryId) -> bool {
+        self.selected
+            .as_ref()
+            .is_none_or(|selected| selected.binary_search(&id).is_ok())
+    }
+
+    fn entries(&self) -> impl Iterator<Item = EntryInfo> {
+        self.index.entries().filter(|entry| self.has(entry.id))
+    }
+
+    /// The tree's nodes that hold a shown entry or lead to one. None for all of them.
+    fn nodes(&self, tree: &TreeView) -> Option<HashSet<NodeId>> {
+        let mut nodes = HashSet::new();
+        for id in self.selected.as_ref()? {
+            let mut at = tree.node_of(*id);
+            while let Some(node) = at
+                && nodes.insert(node)
+            {
+                at = tree.parent(node);
+            }
+        }
+        Some(nodes)
+    }
+
+    /// The names alone, as bytes.
+    pub fn write_names(&self, out: &mut dyn Write) -> Result<()> {
+        for member in self.entries() {
+            xc_core::check_interrupt()?;
+            let directory = member.kind == EntryKind::Directory;
+            let path = self.index.path_on_disk(&member);
+            xc_core::entry::write_name(out, &path, directory)?;
+        }
+        Ok(())
+    }
+
+    /// The facts about the archive, counting only what is shown.
+    fn totals(&self) -> ArchiveInfo {
+        let mut info = self.index.info();
+        if self.selected.is_none() {
+            return info;
+        }
+        (info.entries, info.files, info.directories) = (0, 0, 0);
+        (info.unpacked_size, info.packed_size, info.ratio) = (0, Some(0), None);
+        for entry in self.entries() {
+            info.entries += 1;
+            info.files += u64::from(entry.kind == EntryKind::File);
+            info.directories += u64::from(entry.kind == EntryKind::Directory);
+            info.unpacked_size = info.unpacked_size.saturating_add(entry.size);
+            if entry.kind == EntryKind::File {
+                info.packed_size = info
+                    .packed_size
+                    .zip(entry.packed_size)
+                    .map(|(total, size)| total.saturating_add(size));
+            }
+        }
+        info
+    }
 }
 
 impl View {
@@ -140,12 +347,15 @@ impl View {
             || options.human_readable
             || options.tree
             || options.sort.is_some()
+            || options.format.is_some()
+            || options.null
             || options.reverse
             || !colours.0.is_empty())
         .then(|| Self {
+            lines: (options.null || options.format.is_some())
+                .then(|| options.format.clone().unwrap_or_else(Template::names)),
             human: options.human_readable || (tty && !options.bytes),
             options,
-            tty,
             width: tty
                 .then(|| console::Term::stdout().size())
                 .map(|(_, width)| width as usize),
@@ -153,21 +363,8 @@ impl View {
         })
     }
 
-    pub fn run(&self, path: &Path, display: &progress::Display, no_pager: bool) -> Result<u64> {
-        let options = OpenOptions::new().progress(display.progress().clone());
-        let index = match open(path, &options) {
-            Ok(index) => index,
-            Err(error) if show_raw(path, &error, no_pager)? => return Ok(1),
-            Err(error) => return Err(error),
-        };
-        if self.tty {
-            display.clear_live_rows();
-        }
-        crate::pager::automatic(no_pager, |out| self.write(&index, out))?;
-        Ok(index.len() as u64)
-    }
-
-    pub fn write(&self, index: &ArchiveIndex, out: &mut dyn Write) -> Result<()> {
+    pub fn write(&self, shown: &Shown<'_>, out: &mut dyn Write) -> Result<()> {
+        let index = shown.index;
         let detail = self.options.long || self.options.human_readable;
         if detail {
             let (owner, size, date) = self.columns();
@@ -194,6 +391,7 @@ impl View {
         }
         if self.options.tree {
             let tree = index.tree();
+            let nodes_shown = shown.nodes(&tree);
             let sort = match self.options.sort {
                 None | Some(Sort::Name) => SortBy::Name,
                 Some(Sort::Size) => SortBy::Size,
@@ -205,6 +403,12 @@ impl View {
             while let Some(nodes) = stack.last_mut() {
                 xc_core::check_interrupt()?;
                 if let Some(node) = nodes.next() {
+                    if nodes_shown
+                        .as_ref()
+                        .is_some_and(|shown| !shown.contains(&node.id))
+                    {
+                        continue;
+                    }
                     let name = label(&node.name, node.kind);
                     let indent = "  ".repeat(stack.len() - 1);
                     let entry = node.entry.and_then(|id| index.entry(id));
@@ -217,11 +421,11 @@ impl View {
                 }
             }
         } else if self.options.sort.is_none() && !self.options.reverse {
-            for entry in index.entries() {
-                self.flat(out, &entry, detail)?;
+            for entry in shown.entries() {
+                self.line(out, index, &entry, detail)?;
             }
         } else {
-            let mut entries: Vec<_> = index.entries().collect();
+            let mut entries: Vec<_> = shown.entries().collect();
             let order = |a: &EntryInfo, b: &EntryInfo| -> Ordering {
                 match self.options.sort {
                     Some(Sort::Name) => a.name.cmp(&b.name),
@@ -242,11 +446,11 @@ impl View {
                 }
             });
             for entry in &entries {
-                self.flat(out, entry, detail)?;
+                self.line(out, index, entry, detail)?;
             }
         }
         if detail {
-            let info = index.info();
+            let info = shown.totals();
             let bytes = self.amount(info.unpacked_size);
             let ratio = info
                 .packed_size
@@ -266,6 +470,23 @@ impl View {
             )?;
         }
         Ok(())
+    }
+
+    fn line(
+        &self,
+        out: &mut dyn Write,
+        index: &ArchiveIndex,
+        entry: &EntryInfo,
+        detail: bool,
+    ) -> Result<()> {
+        let Some(template) = &self.lines else {
+            return self.flat(out, entry, detail);
+        };
+        xc_core::check_interrupt()?;
+        // As `write_names` gives them.
+        let name = index.path_on_disk(entry);
+        let name = name.as_os_str().as_encoded_bytes();
+        Ok(template.write(out, entry, name, self.options.null)?)
     }
 
     fn flat(&self, out: &mut dyn Write, entry: &EntryInfo, detail: bool) -> Result<()> {
@@ -314,7 +535,7 @@ impl View {
                 .unwrap_or_else(|| "-".into());
             let date = entry
                 .and_then(|e| e.modified)
-                .and_then(date)
+                .and_then(|time| date(time, false))
                 .unwrap_or_else(|| "-".into());
             let date = &date[..date.len().min(date_width)];
             let padding = owner_width.saturating_sub(console::measure_text_width(&owner));
@@ -457,7 +678,8 @@ fn permissions(kind: EntryKind, mode: Option<u32>) -> String {
     }
     result
 }
-fn date(time: Timestamp) -> Option<String> {
+/// A time in UTC, to the minute as `YYYY-MM-DD HH:MM`, or to the second as RFC 3339.
+pub fn date(time: Timestamp, exact: bool) -> Option<String> {
     #[allow(clippy::useless_conversion)] // time_t can be narrower than i64 on 32-bit targets.
     let seconds: libc::time_t = time.seconds.try_into().ok()?;
     let mut tm = std::mem::MaybeUninit::uninit();
@@ -468,6 +690,16 @@ fn date(time: Timestamp) -> Option<String> {
     let tm = unsafe { tm.assume_init() };
     let year = tm.tm_year.checked_add(1900)?;
     (0..=9999).contains(&year).then(|| {
+        if exact {
+            return format!(
+                "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
         format!(
             "{year:04}-{:02}-{:02} {:02}:{:02}",
             tm.tm_mon + 1,

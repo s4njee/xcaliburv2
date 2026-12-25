@@ -99,8 +99,11 @@ impl Index {
     fn best(&self, rel: &[u8], name: &[u8], size: i64, time: i64) -> Option<PathBuf> {
         /// Files that share a size and a time, as unpacked ones may, are looked through only so far.
         const LOOKED_AT: usize = 1000;
-        let shared_end = |folder: &Path| folder.as_os_str().as_bytes().iter().rev().zip(rel.iter().rev()).take_while(|(a, b)| a == b).count();
-        let alike = |(at, other): &&(usize, OsString)| (other.as_bytes() == name, likeness(name, other.as_bytes()), shared_end(&self.folders[*at]));
+        let shared_end =
+            |folder: &Path| folder.as_os_str().as_bytes().iter().rev().zip(rel.iter().rev()).take_while(|(a, b)| a == b).count();
+        let alike = |(at, other): &&(usize, OsString)| {
+            (other.as_bytes() == name, likeness(name, other.as_bytes()), shared_end(&self.folders[*at]))
+        };
         let (at, other) = self.files.get(&(size, time))?.iter().take(LOOKED_AT).max_by_key(alike)?;
         Some(self.folders[*at].join(other))
     }

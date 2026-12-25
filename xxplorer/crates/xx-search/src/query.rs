@@ -9,16 +9,18 @@
 //! | `*.rs`, `IMG_????.jpg` | the name matches the glob (case-insensitive) |
 //! | `ext:pdf`, `ext:jpg,png` | the extension is one of them |
 //! | `kind:image` | `folder`, `file`, `link`, or a file class: `image`, `video`, `audio`, `document`, `archive`, `code`, `diskimage`, `program`, `database` |
-//! | `size:>1GB`, `size:<=500KB`, `size:large` | size compared (`B`, `KB`, `MB`, `GB`, `TB` are decimal, `KiB`… binary; no operator means at least); Explorer's buckets `empty`, `tiny`, `small`, `medium`, `large`, `huge`, `gigantic` |
+//! | `type:image`, `type:pdf` | a kind as above, or else an extension |
+//! | `size:>1GB`, `size:<=500KB`, `size:1MB..5MB`, `size:large` | size compared (`B`, `KB`, `MB`, `GB`, `TB` are decimal, `KiB`… binary; no operator means at least); Explorer's buckets `empty`, `tiny`, `small`, `medium`, `large`, `huge`, `gigantic` |
 //! | `modified:today`, `modified:2026-11`, `modified:<7d`, `modified:>2025-01-01` | modification time: `today`, `yesterday`, `this-week`, `last-week`, `this-month`, `last-month`, `this-year`, `last-year`; a date or month or year (that period); `<`/`>` with a date; `<7d` within the last 7 days, `>7d` older (`d`, `w`, `m`, `y`) |
 //! | `path:photos` | the full path contains it |
+//! | `in:Photos`, `in:~/Pictures` | it is somewhere below a folder of that name (case-insensitive), or below that folder |
 //! | `tag:invoice` | the file has that tag (`user.xdg.tags`) |
 //! | `content:"total due"` | the file's text contains it (case-insensitive) |
 //! | `hidden:yes` / `hidden:no` | dot names |
 //! | `comment:holiday`, `author:smith`, `camera:canon` | the Finder comment, the authors, the camera's make or model contain it (case-insensitive): Spotlight's on a Mac (MAC-X4); on Linux only `comment:`, from `user.xdg.comment` |
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
@@ -63,6 +65,10 @@ pub enum Test {
     },
     /// The full path contains this, lowercased.
     Path(String),
+    /// A folder it is in, at any level, has this name, lowercased (V12).
+    InNamed(String),
+    /// It is below this folder (V12).
+    Below(PathBuf),
     /// The file carries this tag (compared case-insensitively).
     Tag(String),
     /// The file's text contains this (case-insensitive).
@@ -136,6 +142,14 @@ impl Query {
         Ok(Self { terms })
     }
 
+    /// The folder that `in:` with a path names: the search can start there.
+    pub fn below(&self) -> Option<&Path> {
+        self.terms.iter().find_map(|term| match &term.test {
+            Test::Below(folder) if !term.negated => Some(folder.as_path()),
+            _ => None,
+        })
+    }
+
     /// Whether an index must know file contents to answer.
     pub fn asks_contents(&self) -> bool {
         (self.terms.iter()).any(|term| matches!(term.test, Test::Content(_) | Test::Text(_)))
@@ -190,8 +204,7 @@ impl Test {
             Test::Kind(Kind::File) => !c.is_dir,
             Test::Kind(Kind::Link) => c.is_symlink,
             Test::Kind(Kind::Class(class)) => {
-                !c.is_dir
-                    && Class::of_file(std::os::unix::ffi::OsStrExt::as_bytes(c.name)) == *class
+                !c.is_dir && Class::of_file(c.name.as_encoded_bytes()) == *class
             }
             Test::Size { min, max } => !c.is_dir && (*min..=*max).contains(&c.size),
             Test::Modified { from, to } => c
@@ -201,11 +214,16 @@ impl Test {
                     from.is_none_or(|from| time >= from) && to.is_none_or(|to| time < to)
                 }),
             Test::Path(part) => matching(&c.path.to_string_lossy()).contains(part.as_str()),
+            Test::InNamed(folder) => c.path.parent().is_some_and(|parent| {
+                (parent.components()).any(|part| {
+                    matches!(part, std::path::Component::Normal(name)
+                        if matching(&name.to_string_lossy()) == *folder)
+                })
+            }),
+            Test::Below(folder) => c.path != folder && c.path.starts_with(folder),
             Test::Tag(tag) => probe.tags(c.path).iter().any(|have| matching(have) == *tag),
             Test::Content(needle) => !c.is_dir && probe.contains(c.path, needle),
-            Test::Hidden(hidden) => {
-                std::os::unix::ffi::OsStrExt::as_bytes(c.name).starts_with(b".") == *hidden
-            }
+            Test::Hidden(hidden) => c.name.as_encoded_bytes().starts_with(b".") == *hidden,
             Test::Meta(field, part) => probe
                 .meta(c.path, *field)
                 .is_some_and(|value| matching(&value).contains(part.as_str())),
@@ -254,7 +272,7 @@ pub fn with_token(text: &str, keys: &[&str], value: Option<&str>) -> String {
 }
 
 /// A token as it would be typed: `key:"a b"`, `"a b"`, or as it is.
-fn requote(token: &str) -> String {
+pub(crate) fn requote(token: &str) -> String {
     if !token.contains(char::is_whitespace) {
         return token.to_owned();
     }
@@ -268,7 +286,7 @@ fn requote(token: &str) -> String {
 }
 
 /// Split on spaces outside double quotes. `key:"a b"` stays one token, quotes removed.
-fn tokens(text: &str) -> anyhow::Result<Vec<String>> {
+pub(crate) fn tokens(text: &str) -> anyhow::Result<Vec<String>> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
@@ -326,7 +344,7 @@ const KEYS: [&str; 15] = [
     "hidden", "comment", "author", "camera",
 ];
 
-fn is_key(key: &str) -> bool {
+pub(crate) fn is_key(key: &str) -> bool {
     KEYS.contains(&key.to_lowercase().as_str()) || key.eq_ignore_ascii_case("contains")
 }
 
@@ -353,7 +371,12 @@ fn filter(key: &str, value: &str, now: &Zoned) -> anyhow::Result<Test> {
                 .filter(|ext| !ext.is_empty())
                 .collect(),
         ),
-        "kind" | "type" => Test::Kind(kind(value)?),
+        "kind" => Test::Kind(kind(value)?),
+        // A kind, or an extension: `type:pdf`.
+        "type" => match kind(value) {
+            Ok(kind) => Test::Kind(kind),
+            Err(_) => return filter("ext", value, now),
+        },
         "size" => {
             let (min, max) = size(value)?;
             Test::Size { min, max }
@@ -362,7 +385,8 @@ fn filter(key: &str, value: &str, now: &Zoned) -> anyhow::Result<Test> {
             let (from, to) = date(value, now)?;
             Test::Modified { from, to }
         }
-        "path" | "in" => Test::Path(matching(value)),
+        "path" => Test::Path(matching(value)),
+        "in" => folder(value),
         "tag" => Test::Tag(matching(value)),
         "content" | "contains" => Test::Content(value.to_owned()),
         "comment" => Test::Meta(Field::Comment, matching(value)),
@@ -375,6 +399,19 @@ fn filter(key: &str, value: &str, now: &Zoned) -> anyhow::Result<Test> {
         }),
         _ => unreachable!("is_key admitted {key}"),
     })
+}
+
+fn folder(value: &str) -> Test {
+    let home = || std::env::home_dir().unwrap_or_else(|| "/".into());
+    if value.starts_with('/') || std::path::Path::new(value).is_absolute() {
+        Test::Below(value.into())
+    } else if value == "~" {
+        Test::Below(home())
+    } else if let Some(rest) = value.strip_prefix("~/") {
+        Test::Below(home().join(rest))
+    } else {
+        Test::InNamed(matching(value.trim_end_matches(std::path::is_separator)))
+    }
 }
 
 fn kind(value: &str) -> anyhow::Result<Kind> {
@@ -414,6 +451,11 @@ fn size(value: &str) -> anyhow::Result<(u64, u64)> {
     };
     if let Some(range) = bucket {
         return Ok(range);
+    }
+    if let Some((from, to)) = value.split_once("..")
+        && let (Some(from), Some(to)) = (bytes(from), bytes(to))
+    {
+        return Ok((from.min(to), from.max(to)));
     }
     let (op, number) = operator(value);
     let bytes = bytes(number).with_context(|| {
@@ -766,6 +808,23 @@ mod tests {
         let f = file("/home/u/Photos/a.txt", 1, "2026-12-02T08:00:00Z");
         assert!(hit(&q("path:photos"), &f));
         assert!(hit(&q("in:Photos"), &f));
+        assert!(hit(&q("in:photos/"), &f));
+        assert!(!hit(&q("in:Phot"), &f), "a whole name");
+        assert!(!hit(&q("in:a.txt"), &f), "not the file's own");
+        assert!(hit(&q("in:/home/u"), &f));
+        assert!(!hit(&q("in:/home/u/Photos/a.txt"), &f));
+        assert!(!hit(&q("in:/home/u/Pho"), &f));
+        assert!(!hit(&q("-in:/home/u/"), &f));
+        assert_eq!(q("x in:/home/u").below(), Some(Path::new("/home/u")));
+        assert_eq!(q("-in:/home/u").below(), None);
+        #[cfg(windows)]
+        {
+            let f = file(r"C:\Users\u\a.txt", 1, "2026-12-02T08:00:00Z");
+            assert!(hit(&q(r"in:C:\Users\u"), &f) && hit(&q(r"in:users\"), &f));
+            assert!(!hit(&q(r"in:D:\Users"), &f));
+        }
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(q("in:~/a").below(), Some(&*home.join("a")));
         assert!(hit(&q("tag:invoice"), &f));
         assert!(!hit(&q("tag:receipt"), &f));
         assert!(hit(&q("content:total"), &f));
@@ -808,6 +867,22 @@ mod tests {
         assert!(Query::parse("\"unclosed", &now()).is_err());
         assert!(Query::parse("kind:spaceship", &now()).is_err());
         assert!(Query::parse("size:", &now()).is_err());
+        for (range, size, is_in) in [
+            ("1KB..2KB", 1500, true),
+            ("2KB..1KB", 2000, true),
+            ("1KB..2KB", 2001, false),
+        ] {
+            let f = file("/p/a.txt", size, "2026-12-02T08:00:00Z");
+            assert_eq!(
+                hit(&q(&format!("size:{range}")), &f),
+                is_in,
+                "{range} {size}"
+            );
+        }
+        assert!(Query::parse("size:1KB..", &now()).is_err());
+        let pdf = file("/p/a.PDF", 1, "2026-12-02T08:00:00Z");
+        assert!(hit(&q("type:pdf"), &pdf) && hit(&q("type:document"), &pdf));
+        assert!(!hit(&q("type:image"), &pdf));
         // An unknown key is just part of a name.
         let colon = file("/p/a:b.txt", 1, "2026-12-02T08:00:00Z");
         assert!(hit(&q("a:b"), &colon));

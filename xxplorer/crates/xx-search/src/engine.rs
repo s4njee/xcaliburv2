@@ -1,7 +1,6 @@
 //! The recursive walk (plan §6.8): `ignore`'s parallel walker, the query's cheap tests on every
 //! entry, then tags and content only where those pass. Hits stream to the caller in batches.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,6 @@ use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
 use xx_core::cloud;
-use xx_du::mounts::MountTable;
 
 use crate::query::{Candidate, Probe, Query};
 
@@ -24,6 +22,8 @@ pub struct Options {
     pub gitignore: bool,
     /// Items with these names are passed over, with all that is in them (S35).
     pub exclude: xx_core::hidden::NameGlobs,
+    /// Look at the names inside archives too, when the query suits them (S35).
+    pub archives: Option<crate::Archives>,
     /// Files larger than this are not read for `content:`.
     pub content_limit: u64,
     pub threads: usize,
@@ -39,6 +39,7 @@ impl Default for Options {
             hidden: false,
             gitignore: false,
             exclude: Default::default(),
+            archives: None,
             content_limit: 64 * 1024 * 1024,
             threads: std::thread::available_parallelism().map_or(4, |n| n.get().min(8)),
             batch: 64,
@@ -54,6 +55,8 @@ pub struct Hit {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// For an archive found for what is in it.
+    pub inside: Option<crate::Inside>,
 }
 
 /// What a finished (or cancelled) search saw.
@@ -66,8 +69,52 @@ pub struct Stats {
     pub cancelled: bool,
 }
 
+/// Which folders below the search root are walked, by what is mounted there.
+#[cfg(unix)]
+struct Mounts {
+    table: xx_du::mounts::MountTable,
+    root: u64,
+    root_remote: bool,
+}
+
+#[cfg(unix)]
+impl Mounts {
+    fn below(root: &std::fs::Metadata) -> Self {
+        let table = xx_du::mounts::MountTable::current();
+        let root = std::os::unix::fs::MetadataExt::dev(root);
+        Self {
+            root_remote: table.get(root).is_some_and(|m| remote(&m.fstype)),
+            table,
+            root,
+        }
+    }
+
+    fn walked(&self, folder: &std::fs::Metadata) -> bool {
+        let dev = std::os::unix::fs::MetadataExt::dev(folder);
+        dev == self.root
+            || !self.table.is_kernel_fs(dev)
+                && (self.root_remote || !self.table.get(dev).is_some_and(|m| remote(&m.fstype)))
+    }
+}
+
+/// Windows mounts a volume at a junction, which the walk doesn't follow.
+#[cfg(not(unix))]
+struct Mounts;
+
+#[cfg(not(unix))]
+impl Mounts {
+    fn below(_: &std::fs::Metadata) -> Self {
+        Self
+    }
+
+    fn walked(&self, _: &std::fs::Metadata) -> bool {
+        true
+    }
+}
+
 /// Network and FUSE filesystems. Mounts of these below the search root are skipped: a dead
 /// server would hang the walk (share backlog N0). Searching from inside one still works.
+#[cfg(unix)]
 fn remote(fstype: &str) -> bool {
     matches!(
         fstype,
@@ -84,9 +131,7 @@ pub fn search(
     cancel: &AtomicBool,
     sink: &(dyn Fn(Vec<Hit>) + Sync),
 ) -> anyhow::Result<Stats> {
-    let root_dev = std::fs::metadata(root)?.dev();
-    let mounts = Arc::new(MountTable::current());
-    let root_remote = mounts.get(root_dev).is_some_and(|m| remote(&m.fstype));
+    let mounts = Mounts::below(&std::fs::metadata(root)?);
     // Rules that aren't on this computer can't apply.
     let gitignore = options.gitignore && !root.ancestors().any(online_only_rules);
     // The walker's threads read a folder before any code of ours can guard them, so what they
@@ -121,10 +166,7 @@ pub fn search(
             {
                 return false;
             }
-            let dev = meta.dev();
-            let walked = dev == root_dev
-                || !mounts.is_kernel_fs(dev)
-                    && (root_remote || !mounts.get(dev).is_some_and(|m| remote(&m.fstype)));
+            let walked = mounts.walked(&meta);
             if walked
                 && (cloud::is_online_only(entry.path(), &meta)
                     || gitignore && online_only_rules(entry.path()))
@@ -141,6 +183,7 @@ pub fn search(
         cancel,
         sink,
         reads_content: query.reads_content(),
+        archives: options.archives.as_ref().filter(|_| query.suits_archives()),
         visited: AtomicU64::new(0),
         matched: AtomicU64::new(0),
         errors: AtomicU64::new(0),
@@ -192,6 +235,7 @@ struct Shared<'a> {
     cancel: &'a AtomicBool,
     sink: &'a (dyn Fn(Vec<Hit>) + Sync),
     reads_content: bool,
+    archives: Option<&'a crate::Archives>,
     visited: AtomicU64,
     matched: AtomicU64,
     errors: AtomicU64,
@@ -273,7 +317,25 @@ impl ParallelVisitor for Visitor<'_, '_> {
             size: meta.len(),
             modified: meta.modified().ok(),
         };
-        if shared.query.matches(&candidate, &mut self.probe) {
+        let mut inside = None;
+        let matched = shared.query.matches(&candidate, &mut self.probe) || {
+            let archive = shared.archives.filter(|archives| {
+                meta.is_file()
+                    && (archives.named)(entry.path())
+                    && !cloud::is_online_only(entry.path(), &meta)
+            });
+            if let Some(archives) = archive {
+                let (query, options) = (shared.query, shared.options);
+                match crate::archives::look(entry.path(), archives, query, options, shared.cancel) {
+                    Ok(found) => inside = found,
+                    Err(_) => {
+                        shared.errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            inside.is_some()
+        };
+        if matched {
             shared.matched.fetch_add(1, Ordering::Relaxed);
             if self.found.is_empty() {
                 self.since = std::time::Instant::now();
@@ -283,6 +345,7 @@ impl ParallelVisitor for Visitor<'_, '_> {
                 is_dir: candidate.is_dir,
                 size: candidate.size,
                 modified: candidate.modified,
+                inside,
             });
             if self.found.len() >= shared.options.batch.max(1) {
                 self.flush();
@@ -361,7 +424,12 @@ impl Probe for FileProbe {
                 .collect();
             (!parts.is_empty()).then(|| parts.join(" "))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let _ = (path, field);
+            None
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             if field != crate::query::Field::Comment {
                 return None;

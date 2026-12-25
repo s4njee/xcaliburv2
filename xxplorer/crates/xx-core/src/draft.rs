@@ -18,8 +18,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -331,9 +329,8 @@ impl Draft {
         if let Key::Real(path) = key
             && !self.ids.contains_key(path)
         {
-            let meta =
-                std::fs::symlink_metadata(path).map_err(|_| Refused::Missing(path.clone()))?;
-            self.ids.insert(path.clone(), (meta.dev(), meta.ino()));
+            let id = identity(path).map_err(|_| Refused::Missing(path.clone()))?;
+            self.ids.insert(path.clone(), id);
         }
         Ok(())
     }
@@ -383,10 +380,7 @@ impl Draft {
 
     /// Rename the drafted `item` to `name` where it is.
     pub fn rename(&mut self, item: &Path, name: &OsStr) -> Result<(), Refused> {
-        if name.is_empty()
-            || name.as_bytes().contains(&b'/')
-            || name == OsStr::new(".")
-            || name == OsStr::new("..")
+        if name.is_empty() || bad_name(name) || name == OsStr::new(".") || name == OsStr::new("..")
         {
             return Err(Refused::BadName);
         }
@@ -427,7 +421,7 @@ impl Draft {
 
     /// A new folder named `name` in the drafted folder `folder`. Returns its drafted path.
     pub fn new_folder(&mut self, folder: &Path, name: &OsStr) -> Result<PathBuf, Refused> {
-        if name.is_empty() || name.as_bytes().contains(&b'/') {
+        if name.is_empty() || bad_name(name) {
             return Err(Refused::BadName);
         }
         let parent = self.key_of(folder)?;
@@ -504,7 +498,7 @@ impl Draft {
 
     fn device_of(&self, key: &Key) -> Option<u64> {
         match key {
-            Key::Real(path) => std::fs::metadata(path).ok().map(|m| m.dev()),
+            Key::Real(path) => device(path),
             Key::New(_) => {
                 let node = self.overlay.items.get(key)?;
                 self.device_of(&node.parent)
@@ -716,18 +710,82 @@ fn retarget(entry: &mut Entry, drafted: PathBuf) {
     entry.path = drafted;
 }
 
+/// Which item is at `path`, not following a link: its disk and its number there.
+#[cfg(unix)]
+pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Which item is at `path`, not following a link: its disk and its number there. ReFS has
+/// numbers twice as long: their halves are put together.
+#[cfg(windows)]
+pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    use xx_winapi::file_identity::FileId;
+    let stamp = crate::windows_identity::open_entry(path)?.stamp()?;
+    Ok(match stamp.file_id {
+        FileId::Full { serial, id } => {
+            let id = u128::from_le_bytes(id);
+            (serial, (id >> 64) as u64 ^ id as u64)
+        }
+        FileId::Legacy { serial, id } => (serial.into(), id),
+    })
+}
+
+/// Whether nothing on this system may have the name.
+fn bad_name(name: &OsStr) -> bool {
+    #[cfg(windows)]
+    if crate::windows_path::validate_new_name(name).is_err() {
+        return true;
+    }
+    name.as_encoded_bytes().contains(&b'/')
+}
+
+/// The disk that a folder's contents are on.
+fn device(folder: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    return std::fs::metadata(folder)
+        .ok()
+        .map(|meta| std::os::unix::fs::MetadataExt::dev(&meta));
+    #[cfg(windows)]
+    identity(folder).ok().map(|(device, _)| device)
+}
+
+#[cfg(unix)]
+fn to_bytes(name: &OsStr) -> io::Result<Vec<u8>> {
+    Ok(std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec())
+}
+
+#[cfg(unix)]
+fn from_bytes(bytes: Vec<u8>) -> io::Result<OsString> {
+    Ok(std::os::unix::ffi::OsStringExt::from_vec(bytes))
+}
+
+#[cfg(windows)]
+fn to_bytes(name: &OsStr) -> io::Result<Vec<u8>> {
+    crate::path_codec::encode(name).map_err(io::Error::other)
+}
+
+#[cfg(windows)]
+fn from_bytes(bytes: Vec<u8>) -> io::Result<OsString> {
+    crate::path_codec::decode(&bytes).map_err(io::Error::other)
+}
+
 /// Paths and names as their bytes: they needn't be UTF-8.
 mod bytes {
     use super::*;
     use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer, T: AsRef<OsStr>>(value: &T, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_bytes(value.as_ref().as_bytes())
+        let bytes = to_bytes(value.as_ref()).map_err(serde::ser::Error::custom)?;
+        s.serialize_bytes(&bytes)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>, T: From<OsString>>(d: D) -> Result<T, D::Error> {
         let bytes: Vec<u8> = Vec::deserialize(d)?;
-        Ok(T::from(OsString::from_vec(bytes)))
+        from_bytes(bytes)
+            .map(T::from)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -741,8 +799,9 @@ mod id_map {
     ) -> Result<S::Ok, S::Error> {
         let list: Vec<(Vec<u8>, (u64, u64))> = map
             .iter()
-            .map(|(path, id)| (path.as_os_str().as_bytes().to_vec(), *id))
-            .collect();
+            .map(|(path, id)| Ok((to_bytes(path.as_os_str())?, *id)))
+            .collect::<io::Result<_>>()
+            .map_err(serde::ser::Error::custom)?;
         list.serialize(s)
     }
 
@@ -750,17 +809,18 @@ mod id_map {
         d: D,
     ) -> Result<BTreeMap<PathBuf, (u64, u64)>, D::Error> {
         let list: Vec<(Vec<u8>, (u64, u64))> = Vec::deserialize(d)?;
-        Ok(list
-            .into_iter()
-            .map(|(path, id)| (PathBuf::from(OsString::from_vec(path)), id))
-            .collect())
+        list.into_iter()
+            .map(|(path, id)| Ok((PathBuf::from(from_bytes(path)?), id)))
+            .collect::<io::Result<_>>()
+            .map_err(serde::de::Error::custom)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::ffi::OsStringExt;
 
     fn tree() -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::tempdir().unwrap();

@@ -7,12 +7,13 @@
 //! hidden_sections = ["drives"]
 //! ```
 //!
-//! Paths are stored as bytes where they are valid UTF-8 and skipped otherwise (TOML strings
-//! are UTF-8); a file pinned under a name that isn't is refused by [`Pinned::pin`].
+//! Legacy Unix files keep UTF-8 paths. Windows uses tagged native paths instead.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use crate::windows_state;
 use toml_edit::{Array, DocumentMut, value};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct Pinned {
 
 impl Pinned {
     /// Read `file`; a missing or unreadable file is an empty list.
+    #[cfg(unix)]
     pub fn load(file: PathBuf) -> Self {
         let doc = std::fs::read_to_string(&file)
             .ok()
@@ -54,13 +56,64 @@ impl Pinned {
         }
     }
 
+    #[cfg(windows)]
+    pub fn open_in(data_dir: &Path) -> io::Result<Self> {
+        Self::open_windows(data_dir.join("pinned.windows-v1.toml"))
+    }
+
+    #[cfg(windows)]
+    pub fn open_default() -> io::Result<Self> {
+        Self::open_in(&crate::dirs::windows::roaming_app_dir()?)
+    }
+
+    /// Read `file`, which is [`default_file`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    #[cfg(windows)]
+    pub fn load(file: PathBuf) -> Self {
+        Self::open_windows(file.clone()).unwrap_or_else(|_| Self {
+            file,
+            ..Self::default()
+        })
+    }
+
+    #[cfg(windows)]
+    fn open_windows(file: PathBuf) -> io::Result<Self> {
+        let Some(doc) = windows_state::read_toml(&file)? else {
+            return Ok(Self {
+                file,
+                ..Self::default()
+            });
+        };
+        let mut files = Vec::new();
+        for text in windows_array(&doc, "files")? {
+            let path = windows_state::decode_path(text)?;
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+        let hidden_sections = windows_array(&doc, "hidden_sections")?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        Ok(Self {
+            file,
+            files,
+            hidden_sections,
+        })
+    }
+
     pub fn is_pinned(&self, path: &Path) -> bool {
         self.files.iter().any(|p| p == path)
     }
 
-    /// Pin `path` at the top. False if it can't be stored (relative, or not UTF-8).
+    /// Pin `path` at the top. False if it cannot be stored on this platform.
     pub fn pin(&mut self, path: &Path) -> bool {
+        #[cfg(unix)]
         if !path.is_absolute() || path.to_str().is_none() {
+            return false;
+        }
+        #[cfg(windows)]
+        if windows_state::encode_path(path).is_err() {
             return false;
         }
         self.unpin(path);
@@ -74,7 +127,12 @@ impl Pinned {
 
     /// A pinned file moved or was renamed: keep its place in the list.
     pub fn moved(&mut self, from: &Path, to: &Path) {
+        #[cfg(unix)]
         if to.to_str().is_none() {
+            return;
+        }
+        #[cfg(windows)]
+        if windows_state::encode_path(to).is_err() {
             return;
         }
         for p in &mut self.files {
@@ -97,32 +155,68 @@ impl Pinned {
 
     /// Write the file atomically (a temporary next to it, then rename).
     pub fn save(&self) -> io::Result<()> {
-        if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            if let Some(dir) = self.file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut doc = DocumentMut::new();
+            let mut files = Array::new();
+            for path in self.files.iter().filter_map(|p| p.to_str()) {
+                files.push(path);
+            }
+            doc.insert("files", value(files));
+            let mut hidden = Array::new();
+            for token in &self.hidden_sections {
+                hidden.push(token.as_str());
+            }
+            doc.insert("hidden_sections", value(hidden));
+            let tmp = self.file.with_extension("toml.tmp");
+            std::fs::write(&tmp, doc.to_string())?;
+            std::fs::rename(&tmp, &self.file)
         }
-        let mut doc = DocumentMut::new();
-        let mut files = Array::new();
-        for path in self.files.iter().filter_map(|p| p.to_str()) {
-            files.push(path);
+        #[cfg(windows)]
+        {
+            Self::open_windows(self.file.clone())?;
+            let mut doc = windows_state::new_toml();
+            let mut files = Array::new();
+            for path in &self.files {
+                files.push(windows_state::encode_path(path)?);
+            }
+            let mut hidden = Array::new();
+            for section in &self.hidden_sections {
+                hidden.push(section.as_str());
+            }
+            doc.insert("files", value(files));
+            doc.insert("hidden_sections", value(hidden));
+            windows_state::replace(&self.file, &doc.to_string())
         }
-        doc.insert("files", value(files));
-        let mut hidden = Array::new();
-        for token in &self.hidden_sections {
-            hidden.push(token.as_str());
-        }
-        doc.insert("hidden_sections", value(hidden));
-        let tmp = self.file.with_extension("toml.tmp");
-        std::fs::write(&tmp, doc.to_string())?;
-        std::fs::rename(&tmp, &self.file)
     }
+}
+
+#[cfg(windows)]
+fn windows_array<'doc>(doc: &'doc DocumentMut, key: &str) -> io::Result<Vec<&'doc str>> {
+    let bad_array = || windows_state::invalid("Invalid Windows pinned file array");
+    doc.get(key)
+        .and_then(toml_edit::Item::as_array)
+        .ok_or_else(bad_array)?
+        .iter()
+        .map(|item| item.as_str().ok_or_else(bad_array))
+        .collect()
 }
 
 /// The default file: `$XDG_DATA_HOME/xxplorer/pinned.toml`.
 pub fn default_file() -> PathBuf {
-    crate::paths::data_home().join("xxplorer/pinned.toml")
+    crate::paths::data_home()
+        .join("xxplorer")
+        .join(if cfg!(windows) {
+            "pinned.windows-v1.toml"
+        } else {
+            "pinned.toml"
+        })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

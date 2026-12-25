@@ -228,3 +228,27 @@ fn g_cycles_between_multiple_gpus_and_survives_new_samples() {
     key(&mut app, KeyCode::Char('g'));
     assert_eq!(app.snapshot.gpu.name, "Apple GPU", "single GPU ignores g");
 }
+
+#[test]
+fn the_chosen_gpu_is_followed_when_others_come_and_go() {
+    let mut app = app();
+    let mut snapshot = xtop::model::Snapshot::fixture();
+    let card = |name: &str| xtop::model::Gpu {
+        device_key: name.into(),
+        name: name.into(),
+        ..Default::default()
+    };
+    snapshot.gpus = vec![card("internal"), card("external")];
+    app.update_snapshot(snapshot.clone());
+    key(&mut app, KeyCode::Char('g'));
+    assert_eq!(app.snapshot.gpu.name, "external");
+    for (cards, shown) in [
+        (vec!["new", "internal", "external"], "external"),
+        (vec!["new", "internal"], "new"),
+        (vec!["external", "new", "internal"], "external"),
+    ] {
+        snapshot.gpus = cards.into_iter().map(card).collect();
+        app.update_snapshot(snapshot.clone());
+        assert_eq!(app.snapshot.gpu.name, shown);
+    }
+}

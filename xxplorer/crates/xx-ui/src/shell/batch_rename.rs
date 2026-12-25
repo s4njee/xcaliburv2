@@ -15,7 +15,8 @@ use mkit::text_field::TextField;
 use xx_core::rename::batch::{Batch, Counting, Item, Place};
 
 use super::Shell;
-use super::mutations::{AcceptFileOperation, CONTEXT, parse_name};
+use super::mutations::{AcceptFileOperation, CONTEXT};
+use super::typed_name::parse_name;
 use crate::scale::px;
 use crate::theme::palette;
 
@@ -256,7 +257,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let folder = self.location.clone();
+        let folder = self.folder_of(paths.iter().map(PathBuf::as_path));
         let count = paths.len();
         let form = cx.new(|cx| BatchRename::new(folder, paths, cx));
         let first = form.read(cx).find.clone();

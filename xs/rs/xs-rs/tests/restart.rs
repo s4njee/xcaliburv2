@@ -75,13 +75,18 @@ impl Trees {
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(output.status.success(), "{way}: {output:?}");
         for name in ["sub/large", "small"] {
-            assert!(fs::read(self.path("source").join(name)).unwrap() == fs::read(self.path("dest").join(name)).unwrap(), "{name}");
+            assert!(
+                fs::read(self.path("source").join(name)).unwrap() == fs::read(self.path("dest").join(name)).unwrap(),
+                "{name}"
+            );
         }
         assert_eq!(names(&self.path("dest")), ["small", "sub"], "{way}");
         assert_eq!(names(&self.path("dest/sub")), ["large"], "{way}: something is left behind");
         let times = |tree: &str| fs::metadata(self.path(tree).join("sub")).unwrap().modified().unwrap();
         assert_eq!(times("source"), times("dest"), "{way}: the directory's time");
-        let line = text.lines().find(|line| line.starts_with("Total bytes ") && line.contains(if way == "pull" { "received" } else { "sent" }));
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("Total bytes ") && line.contains(if way == "pull" { "received" } else { "sent" }));
         let number: String = line.unwrap_or_else(|| panic!("{text}")).chars().filter(char::is_ascii_digit).collect();
         number.parse().unwrap()
     }

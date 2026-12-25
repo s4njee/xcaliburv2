@@ -1,0 +1,41 @@
+# cell styles: 094783edefca5e59
+ xtop  t:xtop   / filter  ? help  enter inspect  q quit                                                    FIXTURE DATA
+╭ drive users ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ tank  3 drives: sda sdb sdc                                                                                          │
+│ busy 97.0%  read 6.3 MiB/s  write 23.4 MiB/s  wait 48 ms                                                             │
+│                                                                                                                      │
+│ measured  app-terminal.scope                                                     read       0 B/s  write  23.4 MiB/s │
+│ > likely    cargo                                                        4281     2 files    4.7 MiB/s on all drives │
+│ likely    photolibraryd.service                                                                                      │
+│   likely    photolibraryd                                                1138    14 files  716.8 KiB/s on all drives │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ measured: counted by the kernel on this drive. likely: has files open there, and reads or writes somewhere.          │
+│ 3 processes of other users cannot be looked into                                                                     │
+│ The drive's own rate differs while writes wait in memory                                                             │
+╰ up/down select / enter files / esc back ─────────────────────────────────────────────────────────────────────────────╯
+ 28 fixture processes  |  static sample  |  60s histories  |  tab focus  1-5 panels  c/m/d sort

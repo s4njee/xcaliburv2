@@ -1,0 +1,36 @@
+//! Headless Win32 boundary. Native handles and C layouts are managed here, not in the UI.
+
+#![cfg(windows)]
+
+pub mod apartment;
+pub mod awake;
+pub mod clipboard;
+pub mod cloud;
+pub mod console;
+pub mod directory;
+pub mod drag_out;
+pub mod eject;
+pub mod errors;
+pub mod file_identity;
+pub mod folder_watch;
+pub mod instance_pipe;
+mod journal_lock;
+pub mod known_folders;
+pub mod limits;
+pub mod names;
+pub mod owner;
+mod private_directory;
+pub mod processes;
+mod restart_manager;
+pub mod shares;
+pub mod shell_item;
+pub mod shell_new;
+mod shell_recycle;
+pub mod shortcut;
+pub mod taskbar;
+#[cfg(feature = "test-cloud")]
+pub mod test_cloud;
+pub mod ui_preferences;
+pub mod volumes;
+pub mod wake;
+pub mod window_chrome;

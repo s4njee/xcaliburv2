@@ -4,18 +4,25 @@
 //! A program is a regular file with an executable bit that is an ELF binary or starts with
 //! `#!`. Anything else opens in its app, executable bit or not. A program on a removable or
 //! network mount always asks, whatever the setting (plan §11).
+//!
+//! On Windows the name's extension says it, and the system starts the program, so its own warnings
+//! about files from the internet still come.
 
 use std::ffi::OsString;
-use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::io;
+#[cfg(unix)]
+use std::io::Read;
 use std::path::Path;
 
 use xx_core::config::RunExecutables;
 
-use crate::launch::{Launch, command, spawn_detached, terminal_command};
+use crate::launch::terminal_command;
+#[cfg(unix)]
+use crate::launch::{Launch, command, spawn_detached};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
+    /// A binary: ELF, or `.exe` and its like on Windows.
     Elf,
     Script,
 }
@@ -28,10 +35,29 @@ pub enum Decision {
     Ask,
 }
 
+/// Whether opening `path` would run it. An installer package counts: it runs its own steps. So
+/// does a shortcut, which can hold any command.
+#[cfg(windows)]
+pub fn program(path: &Path) -> Option<Program> {
+    // Windows drops dots and spaces at the end of a name when it opens it.
+    let name = path.file_name()?.to_string_lossy();
+    let extension = name.trim_end_matches(['.', ' ']).rsplit_once('.')?.1;
+    let found = match &*extension.to_ascii_lowercase() {
+        "exe" | "com" | "scr" | "pif" | "cpl" | "msi" | "msp" | "appref-ms" => Program::Elf,
+        "bat" | "cmd" | "js" | "jse" | "vbs" | "vbe" | "wsf" | "wsh" | "hta" | "msc" | "reg"
+        | "ps1" | "lnk" | "url" => Program::Script,
+        _ => return None,
+    };
+    std::fs::metadata(path)
+        .is_ok_and(|meta| crate::runnable(&meta))
+        .then_some(found)
+}
+
 /// Whether `path` is a program (see the module docs). Reads at most four bytes.
+#[cfg(unix)]
 pub fn program(path: &Path) -> Option<Program> {
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+    if !crate::runnable(&meta) {
         return None;
     }
     let mut magic = [0u8; 4];
@@ -67,7 +93,20 @@ pub fn argv(path: &Path, terminal: bool) -> Vec<OsString> {
     argv
 }
 
+/// Run `path` in its own folder. A script brings its own console.
+#[cfg(windows)]
+pub fn run(path: &Path, _terminal: bool, _activation_token: Option<String>) -> io::Result<()> {
+    xx_winapi::shell_item::open(path)
+}
+
+/// Let the user pick an app for `path` in the system's own window, and open it with that.
+#[cfg(windows)]
+pub fn choose_app(path: &Path) -> io::Result<()> {
+    xx_winapi::shell_item::choose_app(path)
+}
+
 /// Run `path` in its own folder.
+#[cfg(unix)]
 pub fn run(path: &Path, terminal: bool, activation_token: Option<String>) -> io::Result<()> {
     let opts = Launch {
         cwd: path.parent().map(Path::to_path_buf),
@@ -84,13 +123,36 @@ pub fn run(path: &Path, terminal: bool, activation_token: Option<String>) -> io:
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn the_extension_says_what_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "MZ").unwrap();
+            program(&path)
+        };
+        assert_eq!(of("Setup.EXE"), Some(Program::Elf));
+        assert_eq!(of("invoice.pdf.scr"), Some(Program::Elf));
+        assert_eq!(of("build.cmd"), Some(Program::Script));
+        assert_eq!(of("page.hta"), Some(Program::Script));
+        assert_eq!(of("notes.txt"), None);
+        assert_eq!(of("exe"), None);
+        assert_eq!(program(&dir.path().join("missing.exe")), None);
+        std::fs::create_dir(dir.path().join("folder.exe")).unwrap();
+        assert_eq!(program(&dir.path().join("folder.exe")), None);
+    }
+
+    #[cfg(unix)]
     fn file(dir: &Path, name: &str, body: &[u8], mode: u32) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .unwrap();
         path
     }
 
+    #[cfg(unix)]
     #[test]
     fn programs_need_the_bit_and_a_program_header() {
         let dir = tempfile::tempdir().unwrap();

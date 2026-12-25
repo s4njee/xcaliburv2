@@ -16,7 +16,8 @@ impl Shell {
         let targets = self.selected_paths();
         // Search results and Recent come from many folders, and have no "next to it" on screen.
         if !self.is_trash() && !self.is_searching() && !self.covered() {
-            self.make_aliases(targets, self.location.clone(), cx);
+            let folder = self.folder_of(targets.iter().map(PathBuf::as_path));
+            self.make_aliases(targets, folder, cx);
         }
     }
 
@@ -27,7 +28,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let possible = !targets.is_empty() && !self.refused(&folder, Need::Create, cx);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = possible;
         #[cfg(target_os = "macos")]
         if possible {
@@ -164,7 +165,7 @@ impl Shell {
             });
         })
         .detach();
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = (pick, alias);
     }
 }

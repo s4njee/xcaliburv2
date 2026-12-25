@@ -47,7 +47,8 @@ mod tests {
 
     #[test]
     fn records_have_the_bytes_describe_writes() {
-        let entries = [Entry { kind: USER, id: 1000, name: b"alice".to_vec() }, Entry { kind: GROUP, id: 20, name: b"staff".to_vec() }];
+        let entries =
+            [Entry { kind: USER, id: 1000, name: b"alice".to_vec() }, Entry { kind: GROUP, id: 20, name: b"staff".to_vec() }];
         let frame = encode(&entries);
         assert_eq!(
             frame.to_bytes(),

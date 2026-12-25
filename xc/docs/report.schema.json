@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc report of a job, version 1",
+  "oneOf": [
+    {"$ref": "#/$defs/document"},
+    {"$ref": "#/$defs/summary"},
+    {"$ref": "#/$defs/entry"},
+    {"$ref": "#/$defs/warning"}
+  ],
+  "$defs": {
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "command",
+        "success",
+        "exit_code",
+        "dry_run",
+        "archive",
+        "output",
+        "entries",
+        "input_bytes",
+        "output_bytes",
+        "elapsed_ms",
+        "warning_count",
+        "error",
+        "warnings"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "command": {"enum": ["create", "extract", "test", "convert", "recompress", "append", "add", "rm", "mv"]},
+        "success": {"type": "boolean"},
+        "exit_code": {"type": "integer", "minimum": 0},
+        "dry_run": {"type": "boolean"},
+        "archive": {"type": "string"},
+        "output": {"type": ["string", "null"]},
+        "entries": {"type": "integer", "minimum": 0},
+        "input_bytes": {"type": "integer", "minimum": 0},
+        "output_bytes": {"type": "integer", "minimum": 0},
+        "elapsed_ms": {"type": "integer", "minimum": 0},
+        "changes": {"$ref": "#/$defs/changes"},
+        "damaged": {"type": "array", "items": {"$ref": "#/$defs/damaged"}},
+        "warning_count": {"type": "integer", "minimum": 0},
+        "error": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/error"}]},
+        "plan": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "outcome", "size"],
+            "properties": {
+              "path": {"type": "string"},
+              "raw_path": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+              "outcome": {
+                "enum": [
+                  "done",
+                  "failed",
+                  "skipped",
+                  "other",
+                  "add",
+                  "write",
+                  "replace",
+                  "replace_if_newer",
+                  "back_up",
+                  "rename",
+                  "ask",
+                  "skip",
+                  "refuse",
+                  "remove",
+                  "removed"
+                ]
+              },
+              "size": {"type": ["integer", "null"], "minimum": 0},
+              "destination": {"type": "string"},
+              "reason": {"type": "string"}
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "message"],
+            "properties": {"kind": {"type": "string"}, "message": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "type",
+        "command",
+        "success",
+        "exit_code",
+        "dry_run",
+        "archive",
+        "output",
+        "entries",
+        "input_bytes",
+        "output_bytes",
+        "elapsed_ms",
+        "warning_count",
+        "error"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "type": {"const": "summary"},
+        "command": {"enum": ["create", "extract", "test", "convert", "recompress", "append", "add", "rm", "mv"]},
+        "success": {"type": "boolean"},
+        "exit_code": {"type": "integer", "minimum": 0},
+        "dry_run": {"type": "boolean"},
+        "archive": {"type": "string"},
+        "output": {"type": ["string", "null"]},
+        "entries": {"type": "integer", "minimum": 0},
+        "input_bytes": {"type": "integer", "minimum": 0},
+        "output_bytes": {"type": "integer", "minimum": 0},
+        "elapsed_ms": {"type": "integer", "minimum": 0},
+        "changes": {"$ref": "#/$defs/changes"},
+        "damaged": {"type": "array", "items": {"$ref": "#/$defs/damaged"}},
+        "warning_count": {"type": "integer", "minimum": 0},
+        "error": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "path", "outcome", "size"],
+      "properties": {
+        "type": {"const": "entry"},
+        "path": {"type": "string"},
+        "raw_path": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "outcome": {
+          "enum": [
+            "done",
+            "failed",
+            "skipped",
+            "other",
+            "add",
+            "write",
+            "replace",
+            "replace_if_newer",
+            "back_up",
+            "rename",
+            "ask",
+            "skip",
+            "refuse",
+            "remove",
+            "removed"
+          ]
+        },
+        "size": {"type": ["integer", "null"], "minimum": 0},
+        "destination": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
+    "warning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "kind", "message"],
+      "properties": {"type": {"const": "warning"}, "kind": {"type": "string"}, "message": {"type": "string"}}
+    },
+    "changes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["written", "unchanged", "skipped", "renamed", "backed_up", "removed"],
+      "properties": {
+        "written": {"type": "integer", "minimum": 0},
+        "unchanged": {"type": "integer", "minimum": 0},
+        "skipped": {"type": "integer", "minimum": 0},
+        "renamed": {"type": "integer", "minimum": 0},
+        "backed_up": {"type": "integer", "minimum": 0},
+        "removed": {"type": "integer", "minimum": 0}
+      }
+    },
+    "damaged": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "code", "message"],
+      "properties": {
+        "path": {"type": "string"},
+        "raw_path": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "code": {"type": "string"},
+        "message": {"type": "string"}
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "causes", "hint", "undone"],
+      "properties": {
+        "code": {"type": "string"},
+        "message": {"type": "string"},
+        "causes": {"type": "array", "items": {"type": "string"}},
+        "hint": {"type": ["string", "null"]},
+        "undone": {"type": "boolean"}
+      }
+    }
+  }
+}

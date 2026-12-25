@@ -91,6 +91,11 @@ pub fn is_archive_output_broken_pipe(error: &anyhow::Error) -> bool {
     error.is::<stdout::BrokenPipe>()
 }
 
+fn invalid_argument(value: &str, option: &str, valid: &[&str]) -> anyhow::Error {
+    let valid: String = valid.iter().map(|name| format!("\n  - '{name}'")).collect();
+    anyhow::anyhow!("invalid argument '{value}' for '--{option}'\nValid arguments are:{valid}")
+}
+
 fn fatal(message: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{message}\nxct: Error is not recoverable: exiting now")
 }
@@ -121,6 +126,21 @@ impl Action {
             Action::Delete => "delete",
             Action::Concatenate => "concatenate",
             Action::TestLabel => "test-label",
+        }
+    }
+
+    /// The operation's option, as GNU tar names it in its messages.
+    fn flag(self) -> &'static str {
+        match self {
+            Action::Create => "-c",
+            Action::List => "-t",
+            Action::Extract => "-x",
+            Action::Compare => "-d",
+            Action::Append => "-r",
+            Action::Update => "-u",
+            Action::Delete => "--delete",
+            Action::Concatenate => "-A",
+            Action::TestLabel => "--test-label",
         }
     }
 }
@@ -679,18 +699,12 @@ impl Options {
     }
 
     fn action(&mut self, action: Action) -> Result<()> {
-        if self.action.is_some_and(|current| {
-            current != action && (current == Action::TestLabel || action == Action::TestLabel)
-        }) {
+        if self.action.is_some_and(|current| current != action) {
             return Err(usage(
                 2,
                 "You may not specify more than one '-Acdtrux', '--delete' or  '--test-label' option",
             ));
         }
-        ensure!(
-            self.action.is_none_or(|current| current == action),
-            "conflicting operation modes"
-        );
         self.action = Some(action);
         if action == Action::List {
             self.verbose = self.verbose.saturating_add(1);
@@ -810,7 +824,13 @@ impl Options {
             'a' => self.auto_compress = true,
             'b' => self.record_size = record::blocking_factor(arg.as_deref().unwrap())?,
             'c' => self.action(Action::Create)?,
-            'C' => self.directory.push(arg.unwrap()),
+            'C' => {
+                let name = arg.unwrap();
+                if name.is_empty() {
+                    return Err(fatal(": Cannot open: No such file or directory"));
+                }
+                self.directory.push(name);
+            }
             'd' => self.action(Action::Compare)?,
             'f' => self.add_archive(PathBuf::from(arg.unwrap())),
             'F' => {
@@ -834,7 +854,10 @@ impl Options {
                     Some("ustar") => Style::Ustar,
                     Some("posix" | "pax") => Style::Pax,
                     Some("v7") => Style::V7,
-                    _ => bail!("unknown archive format"),
+                    name => {
+                        let name = name.unwrap_or_default();
+                        return Err(usage(2, format!("{name}: Invalid archive format")));
+                    }
                 }
             }
             'i' => self.ignore_zeros = true,
@@ -932,7 +955,11 @@ impl Options {
             "progress" => self.checkpoint.progress(value.as_deref().unwrap())?,
             "check-device" => self.check_device = true,
             "no-check-device" => self.check_device = false,
-            "level" => self.level = Some(number(value.as_deref())?),
+            "level" => {
+                let level = number(value.as_deref());
+                self.level =
+                    Some(level.ok_or_else(|| usage(2, "Invalid incremental level value"))?);
+            }
             "volno-file" => self.volumes.number_file = value.map(PathBuf::from),
             "totals" => self.checkpoint.totals(value.as_deref())?,
             "clamp-mtime" => self.metadata.clamp = true,
@@ -979,9 +1006,7 @@ impl Options {
                     "none" => DirectoryOrder::Native,
                     "name" => DirectoryOrder::Name,
                     "inode" => DirectoryOrder::Inode,
-                    _ => bail!(
-                        "invalid directory sort order '{value}' (expected none, name or inode)"
-                    ),
+                    _ => return Err(invalid_argument(value, "sort", &["none", "name", "inode"])),
                 }
             }
             "force-local" => self.force_local = true,
@@ -1007,10 +1032,11 @@ impl Options {
                 .map_err(fatal)?,
             "hole-detection" => {
                 self.metadata.sparse.enabled = true;
-                self.metadata.sparse.detection = match value.as_deref().and_then(OsStr::to_str) {
-                    Some("raw") => HoleDetection::Raw,
-                    Some("seek") => HoleDetection::Seek,
-                    _ => bail!("invalid hole detection method; use seek or raw"),
+                let value = value.as_deref().and_then(OsStr::to_str).unwrap_or("");
+                self.metadata.sparse.detection = match value {
+                    "raw" => HoleDetection::Raw,
+                    "seek" => HoleDetection::Seek,
+                    _ => return Err(invalid_argument(value, "hole-detection", &["raw", "seek"])),
                 };
             }
             "ignore-command-error" => self.ignore_command_error = true,
@@ -1056,10 +1082,11 @@ impl Options {
             "no-xattrs" => self.metadata.attributes.xattrs = false,
             "numeric-owner" => self.metadata.numeric_owner = true,
             "occurrence" => {
-                self.occurrence = if value.is_some() {
-                    number(value.as_deref())?
-                } else {
-                    1
+                self.occurrence = match &value {
+                    Some(text) => number(Some(text)).ok_or_else(|| {
+                        fatal(format!("{}: Invalid number", text.to_string_lossy()))
+                    })?,
+                    None => 1,
                 };
             }
             "old-archive" => {
@@ -1134,12 +1161,12 @@ impl Options {
             "show-defaults" => self.show = Some("defaults"),
             "show-snapshot-field-ranges" => self.show = Some("snapshot-ranges"),
             "sparse-version" => {
-                let value = value
-                    .as_deref()
-                    .and_then(OsStr::to_str)
-                    .context("invalid sparse version")?;
-                let (major, minor) = value.split_once('.').unwrap_or((value, "0"));
-                self.metadata.sparse.version = Some((major.parse()?, minor.parse()?));
+                let version = value.as_deref().and_then(OsStr::to_str).and_then(|value| {
+                    let (major, minor) = value.split_once('.').unwrap_or((value, "0"));
+                    Some((major.parse().ok()?, minor.parse().ok()?))
+                });
+                let version = version.ok_or_else(|| usage(2, "Invalid sparse version value"))?;
+                self.metadata.sparse.version = Some(version);
                 self.metadata.sparse.enabled = true;
             }
             "strip-components" => self.strip = strip_count(value.as_deref().unwrap())?,
@@ -1674,11 +1701,8 @@ impl SplitByte for [u8] {
     }
 }
 
-fn number(arg: Option<&OsStr>) -> Result<usize> {
-    arg.and_then(OsStr::to_str)
-        .context("invalid number")?
-        .parse()
-        .context("invalid number")
+fn number(arg: Option<&OsStr>) -> Option<usize> {
+    arg?.to_str()?.parse().ok()
 }
 
 fn strip_count(arg: &OsStr) -> Result<usize> {
@@ -1787,9 +1811,12 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
         }
         return Ok(0);
     }
-    let action = options
-        .action
-        .context("you must specify one of -c, -t, -x, or -d (try --help)")?;
+    let action = options.action.ok_or_else(|| {
+        usage(
+            2,
+            "You must specify one of the '-Acdtrux', '--delete' or '--test-label' options",
+        )
+    })?;
     if options.checkpoint.json() {
         events::start(action.name()).context("starting --progress=json")?;
     }
@@ -1861,6 +1888,10 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
             });
         }
     }
+    if action == Action::Delete {
+        // It has nothing to delete by, and a snapshot isn't read or written.
+        options.incremental = None;
+    }
     if options.incremental.is_some() {
         ensure!(
             matches!(
@@ -1887,7 +1918,7 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
         ) {
             return Err(usage(
                 2,
-                "--occurrence requires compare, delete, extract, or list",
+                format!("'--occurrence' cannot be used with '{}'", action.flag()),
             ));
         }
         if options.members.is_empty()
@@ -1911,7 +1942,7 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
         if !matches!(action, Action::Compare | Action::Extract | Action::List) {
             return Err(usage(
                 2,
-                "--starting-file requires compare, extract, or list",
+                format!("'--starting-file' cannot be used with '{}'", action.flag()),
             ));
         }
         if options.same_order_in_env.is_none() {
@@ -1970,12 +2001,12 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
                 "unsupported PAX sparse version {major}.{minor}"
             );
         }
-        if options.metadata.clamp && options.metadata.time.is_none() {
-            return Err(usage(
-                2,
-                "--clamp-mtime needs a date specified using --mtime",
-            ));
-        }
+    }
+    if options.metadata.clamp && options.metadata.time.is_none() {
+        return Err(usage(
+            2,
+            "--clamp-mtime needs a date specified using --mtime",
+        ));
     }
     let archive = options
         .archive
@@ -2010,17 +2041,9 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
                 !top.as_os_str().is_empty(),
                 "--one-top-level requires a nonempty relative directory"
             );
-            ensure!(
-                action != Action::Extract || options.incremental.is_none(),
-                "--one-top-level with incremental extraction is not implemented"
-            );
             options.top_level = Some(top);
         }
     }
-    ensure!(
-        !options.transforms.active() || options.incremental.is_none(),
-        "name transformations with incremental archives are not implemented"
-    );
     if let Some(method) = &options.backup_option {
         let policy = backup::Policy::parse(method.as_deref(), options.backup_suffix.take())?;
         if !(action == Action::Extract && (options.to_stdout || options.to_command.is_some())) {
@@ -2300,10 +2323,19 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     } else {
         std::collections::HashSet::new()
     };
-    let plan = backup
+    let mut plan = backup
         .as_ref()
         .map(|run| run.plan(candidates))
         .transpose()?;
+    if options.transforms.active()
+        && let Some(plan) = &mut plan
+    {
+        let map = |path: &Path| write_name(options, path, ArchiveName::Member).map(Some);
+        let mut renamed = incremental::Renamed::default();
+        for (folder, data) in &mut plan.dumpdirs {
+            *data = renamed.records(folder, data, &map)?;
+        }
+    }
     let sources = plan
         .as_ref()
         .map_or(sources.as_slice(), |plan| plan.sources.as_slice());
@@ -3702,6 +3734,8 @@ fn read_archive(
     let mut restore_errors = false;
     let mut warned_contiguous = false;
     let mut decoder = transform::Decoder::default();
+    let renames = options.transforms.active() || options.strip != 0 || options.top_level.is_some();
+    let mut renamed = HashMap::<PathBuf, incremental::Renamed>::new();
     let mut pending_pax_label = None;
     let tracking = options
         .volumes
@@ -3864,10 +3898,46 @@ fn read_archive(
             stop.set(selector.occurrence_complete_at(occurrence_entry, trailing_slash));
             return Ok(());
         }
+        let to_disk = !options.to_stdout && options.to_command.is_none();
+        let dumpdir = if matches!(entry.kind, Kind::Directory)
+            && (action == Action::Compare
+                || action == Action::Extract && options.incremental.is_some() && to_disk)
+        {
+            pax.get(b"GNU.dumpdir")
+        } else {
+            None
+        };
+        let dumpdir = match dumpdir {
+            Some(data) if renames => {
+                let map = |path: &Path| {
+                    let name = transform::Decoder::restored(path, options)?;
+                    Ok(name.map(|name| match &options.top_level {
+                        // The extractor works in that directory.
+                        Some(top) if action == Action::Extract => {
+                            name.strip_prefix(top).unwrap_or(&name).to_owned()
+                        }
+                        _ => name,
+                    }))
+                };
+                let stored = without_trailing_slash(&original.path);
+                let renamed = renamed.entry(directory.to_owned()).or_default();
+                Some(Cow::Owned(renamed.records(stored, data, &map)?))
+            }
+            data => data.map(Cow::Borrowed),
+        };
         if action == Action::Extract
             && entry.path.as_os_str().is_empty()
             && options.top_level.is_none()
         {
+            if let Some(data) = &dumpdir {
+                let extractor = match extractors.entry(directory.to_owned()) {
+                    std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(Extractor::with_policy(directory, options.extract_policy())?)
+                    }
+                };
+                incremental::restore(extractor.destination().0, None, data)?;
+            }
             stop.set(selector.occurrence_complete_at(occurrence_entry, trailing_slash));
             return Ok(());
         }
@@ -4008,12 +4078,13 @@ fn read_archive(
                         options.preserve_owner,
                         options.metadata.numeric_owner,
                     )?;
-                    if options.incremental.is_some()
-                        && matches!(entry.kind, Kind::Directory)
-                        && let Some(data) = pax.get(b"GNU.dumpdir")
-                    {
-                        let (root, strip) = extractor.destination();
-                        incremental::restore(root, &entry.path, strip, data)?;
+                    if let Some(data) = &dumpdir {
+                        let top = options.top_level.as_deref();
+                        let name = with_top_level(&entry.path, top);
+                        let name = top
+                            .and_then(|top| name.strip_prefix(top).ok())
+                            .unwrap_or(&name);
+                        incremental::restore(extractor.destination().0, Some(name), data)?;
                     }
                     match extractor.restore_entry(entry, data, restore) {
                         Ok(outcome) => {
@@ -4064,7 +4135,10 @@ fn read_archive(
                     &display_with_top(entry, options),
                     directory,
                     None,
-                    CompareMetadata::new(entry, header, pax, options)?,
+                    CompareMetadata {
+                        dumpdir: dumpdir.as_deref(),
+                        ..CompareMetadata::new(entry, header, pax, options)?
+                    },
                     data,
                     &mut out,
                 )?;
@@ -4099,6 +4173,7 @@ fn read_archive(
         filters::with_reader(options, archive, options.filter.as_ref(), seek, |input| {
             labels::guard_read(options, input, |input| {
                 let settings = tarball::ReadOptions {
+                    resync: None,
                     ignore_zeros: options.ignore_zeros,
                     pax: Some(&options.metadata.pax),
                     guard_label: options.label.is_some(),

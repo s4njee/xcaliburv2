@@ -18,6 +18,7 @@ pub mod media;
 pub mod paths;
 pub mod remote;
 pub mod session;
+mod share;
 pub mod tui;
 mod video;
 pub mod view;

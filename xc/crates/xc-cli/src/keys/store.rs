@@ -1,3 +1,4 @@
+use super::protection::Guard;
 use super::{Kind, keyring, paper, protection, validate_name};
 use crate::signing::{PrivateKeys, PublicKeys};
 use age::secrecy::SecretString;
@@ -6,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+use xc_core::envelope::PluginKey;
 use xc_core::{Error, ErrorKind, Result};
 use zeroize::Zeroizing;
 
@@ -58,6 +60,8 @@ pub(crate) struct KeyFiles {
     name: String,
     public: PathBuf,
     private: PathBuf,
+    /// The identity of the hardware key that protects the private half.
+    plugin: PathBuf,
 }
 
 pub(super) struct Stored {
@@ -78,6 +82,7 @@ impl KeyFiles {
             name: name.to_owned(),
             public: dir.join(format!("{name}.pub")),
             private: dir.join(format!("{name}.key")),
+            plugin: dir.join(format!("{name}.plugin")),
         }
     }
 
@@ -198,6 +203,26 @@ impl KeyFiles {
         }
     }
 
+    /// The hardware key that protects the private half.
+    fn plugin_key(&self) -> Result<PluginKey> {
+        let mut text = Zeroizing::new(String::new());
+        self.open(&self.plugin, true)?
+            .take(paper::LIMIT as u64)
+            .read_to_string(&mut text)?;
+        PluginKey::parse(&text)
+            .map_err(|error| error.context(format!("reading what protects the key {}", self.name)))
+    }
+
+    /// The age plugin that protects the private half, if one does.
+    pub(super) fn plugin_name(&self) -> Result<Option<String>> {
+        if !protection::needs_plugin(&self.read()?.bytes) {
+            return Ok(None);
+        }
+        // Without its file the key is useless, and the list says so instead of failing.
+        let name = self.plugin_key().map(|key| key.plugin().to_owned());
+        Ok(Some(name.unwrap_or_else(|_| "unknown".to_owned())))
+    }
+
     /// The signing key, unlocked.
     pub(crate) fn private(&self, password: Option<SecretString>) -> Result<PrivateKeys> {
         let plain = self.unlock(&self.read()?, password)?.plain;
@@ -230,7 +255,12 @@ impl KeyFiles {
 
     fn unlock(&self, stored: &Stored, password: Option<SecretString>) -> Result<Unlocked> {
         xc_core::archive_secret::no_core_dumps();
-        let unlocked = if protection::protected(&stored.bytes) {
+        let unlocked = if protection::needs_plugin(&stored.bytes) {
+            Unlocked {
+                plain: protection::open(&self.plugin_key()?, &stored.bytes)?,
+                passphrase: None,
+            }
+        } else if protection::protected(&stored.bytes) {
             let (plain, passphrase) = protection::unlock(self.kind, &stored.bytes, password)?;
             Unlocked {
                 plain,
@@ -253,38 +283,65 @@ impl KeyFiles {
         Ok(unlocked)
     }
 
-    pub(super) fn create(&self, keys: &PrivateKeys, password: Option<SecretString>) -> Result<()> {
+    pub(super) fn create(&self, keys: &PrivateKeys, guard: Option<Guard>) -> Result<()> {
         let record = paper::encode(Kind::Signing, &self.name, &keys.encode()?);
-        self.publish(
-            record.as_bytes(),
-            keys.public()?.bundle().as_bytes(),
-            password,
-        )
+        self.publish(record.as_bytes(), keys.public()?.bundle().as_bytes(), guard)
     }
 
     /// Write a new pair of files, never over existing ones.
-    pub(super) fn publish(
-        &self,
-        plain: &[u8],
-        public: &[u8],
-        password: Option<SecretString>,
-    ) -> Result<()> {
+    pub(super) fn publish(&self, plain: &[u8], public: &[u8], guard: Option<Guard>) -> Result<()> {
         let dir = xc_core::parent_of(&self.private);
         private_directory(dir)?;
         let encrypted;
-        let bytes = if let Some(password) = &password {
-            encrypted = protection::encrypt(plain, password)?;
+        let bytes = if let Some(guard) = &guard {
+            encrypted = guard.encrypt(plain)?;
             encrypted.as_slice()
         } else {
             plain
         };
         let private = stage(dir, bytes)?;
-        let public = stage(dir, public)?;
-        crate::rewrite::publish_new_bundle(
-            (self.private.clone(), private),
-            vec![(self.public.clone(), public)],
-            || Ok(()),
-        )
+        let mut sides = vec![(self.public.clone(), stage(dir, public)?)];
+        if let Some(Guard::Plugin(key)) = &guard {
+            sides.push((
+                self.plugin.clone(),
+                stage(dir, plugin_text(key).as_bytes())?,
+            ));
+        }
+        crate::rewrite::publish_new_bundle((self.private.clone(), private), sides, || Ok(()))
+    }
+
+    /// Encrypt the private half to a hardware key instead of a passphrase, or of nothing.
+    pub(super) fn protect_with(
+        &self,
+        key: &PluginKey,
+        password: Option<SecretString>,
+    ) -> Result<()> {
+        let current = self.read()?;
+        if protection::needs_plugin(&current.bytes) {
+            return Err(Error::invalid_request(format!(
+                "{} is protected by a hardware key already; to change it, print the key with \
+                 xc key export --paper and import it under another name",
+                self.name
+            )));
+        }
+        let plain = self.unlock(&current, password)?.plain;
+        let cipher = Guard::Plugin(PluginKey::parse(&key.text())?).encrypt(&plain)?;
+        let dir = xc_core::parent_of(&self.private);
+        let beside = stage(dir, plugin_text(key).as_bytes())?;
+        let temp = stage(dir, &cipher)?;
+        let _lock = self.lock_unchanged(&current)?;
+        // What finds the hardware key has to be there before the private key needs it. A file from an
+        // earlier try that was stopped here protects nothing.
+        beside
+            .persist(&self.plugin)
+            .map_err(|error| Error::io(error.error, "protecting", &self.plugin))?;
+        File::open(dir)?.sync_all()?;
+        temp.persist(&self.private)
+            .map_err(|error| Error::io(error.error, "protecting", &self.private))?;
+        if protection::protected(&current.bytes) {
+            keyring::discard(&current.bytes);
+        }
+        Ok(())
     }
 
     pub(super) fn protect(
@@ -296,6 +353,11 @@ impl KeyFiles {
         let current = self.read()?;
         if protection::protected(&current.bytes) && !enroll {
             return Ok(());
+        }
+        if protection::needs_plugin(&current.bytes) {
+            return Err(Error::invalid_request(
+                "a hardware key protects this key, so there is no passphrase to remember",
+            ));
         }
         if protection::protected(&current.bytes) {
             let unlocked = self.unlock(&current, explicit)?;
@@ -335,6 +397,14 @@ impl KeyFiles {
         xc_core::check_interrupt()?;
         Ok(lock)
     }
+}
+
+/// The file beside a private key that says which hardware key protects it.
+fn plugin_text(key: &PluginKey) -> Zeroizing<String> {
+    Zeroizing::new(format!(
+        "# The hardware key that opens the .key file beside this one, for age -d -i\n{}\n",
+        key.text()
+    ))
 }
 
 /// Make `dir` for its owner alone, or check that it is.

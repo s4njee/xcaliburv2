@@ -16,9 +16,8 @@
 //!   `~/Library/Caches`, volumes with indexing off or network shares, which are walked. Folders
 //!   excluded below an indexed one (Spotlight's Privacy list) are missed; Search Live walks.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,15 +144,31 @@ impl Indexes {
     }
 }
 
+/// A name or path as an index stores it: bytes, which are text on Windows.
+fn native(bytes: Vec<u8>) -> OsString {
+    #[cfg(unix)]
+    {
+        std::os::unix::ffi::OsStringExt::from_vec(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(&bytes).into_owned().into()
+    }
+}
+
 /// `name` found on `PATH`.
 fn program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(name))
         .find(|candidate| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(candidate)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            std::fs::metadata(candidate).is_ok_and(|meta| {
+                #[cfg(unix)]
+                if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 == 0 {
+                    return false;
+                }
+                meta.is_file()
+            })
         })
 }
 
@@ -243,16 +258,16 @@ fn kconfig_paths(value: &str, home: &Path) -> Vec<PathBuf> {
             let home_text = home.as_os_str();
             let mut bytes = Vec::new();
             let rest = if let Some(rest) = item.strip_prefix("$HOME") {
-                bytes.extend_from_slice(home_text.as_bytes());
+                bytes.extend_from_slice(home_text.as_encoded_bytes());
                 rest
             } else if let Some(rest) = item.strip_prefix('~') {
-                bytes.extend_from_slice(home_text.as_bytes());
+                bytes.extend_from_slice(home_text.as_encoded_bytes());
                 rest
             } else {
                 item.as_str()
             };
             bytes.extend_from_slice(rest.as_bytes());
-            normalise(PathBuf::from(OsString::from_vec(bytes)))
+            normalise(PathBuf::from(native(bytes)))
         })
         .collect()
 }
@@ -286,12 +301,10 @@ impl Prune {
             match key {
                 b"PRUNEPATHS" => {
                     prune.paths = words
-                        .map(|w| normalise(PathBuf::from(OsStr::from_bytes(w))))
+                        .map(|w| normalise(PathBuf::from(native(w.to_vec()))))
                         .collect()
                 }
-                b"PRUNENAMES" => {
-                    prune.names = words.map(|w| OsStr::from_bytes(w).to_owned()).collect()
-                }
+                b"PRUNENAMES" => prune.names = words.map(|w| native(w.to_vec())).collect(),
                 b"PRUNEFS" => {
                     prune.filesystems = words
                         .map(|w| String::from_utf8_lossy(w).to_lowercase())
@@ -379,9 +392,19 @@ pub fn plan(
     if setting == SearchIndex::Walk {
         return Plan::Walk { why: None };
     }
+    if options.archives.is_some() && query.suits_archives() {
+        // Not worth a word unless that index was asked for.
+        let why = "indexes don't know what is in archives".to_owned();
+        return Plan::Walk {
+            why: (setting != SearchIndex::Auto).then_some(why),
+        };
+    }
     let Ok(real_root) = std::fs::canonicalize(root) else {
         return Plan::Walk { why: None };
     };
+    #[cfg(not(unix))]
+    let fstype: Option<String> = None;
+    #[cfg(unix)]
     let fstype = {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(&real_root).ok().and_then(|meta| {
@@ -464,11 +487,11 @@ pub fn choose(
         if patterns.is_empty() {
             return Err("plocate needs part of a name to look up".into());
         }
-        let root_bytes = folder.real_root.as_os_str().as_bytes();
+        let root_bytes = folder.real_root.as_os_str().as_encoded_bytes();
         if root_bytes != b"/" && !root_bytes.iter().any(|b| b"*?[]\\".contains(b)) {
             let mut root = root_bytes.to_vec();
             root.push(b'/');
-            patterns.insert(0, OsString::from_vec(root));
+            patterns.insert(0, native(root));
         }
         let mut args: Vec<OsString> = vec!["-0".into(), "-i".into(), "--".into()];
         args.extend(patterns);
@@ -539,7 +562,7 @@ pub fn plocate_patterns(query: &Query) -> Vec<OsString> {
     let mut out: Vec<String> = Vec::new();
     for term in query.terms.iter().filter(|term| !term.negated) {
         match &term.test {
-            Test::Name(text) | Test::Path(text) => out.push(text.clone()),
+            Test::Name(text) | Test::Path(text) | Test::InNamed(text) => out.push(text.clone()),
             Test::Glob(glob) => out.extend(literal_runs(glob.glob().glob())),
             Test::Ext(list) if list.len() == 1 => out.push(format!(".{}", list[0])),
             _ => {}
@@ -704,7 +727,7 @@ pub fn spotlight_query(query: &Query) -> Option<String> {
                     parts.push(any.join(" || "));
                 }
             }
-            Test::Path(_) | Test::Hidden(_) => {}
+            Test::Path(_) | Test::InNamed(_) | Test::Below(_) | Test::Hidden(_) => {}
         }
     }
     (!parts.is_empty()).then(|| {
@@ -926,7 +949,7 @@ fn search_spotlight(
         let scope = (run.real_root != Path::new("/")).then_some(run.real_root.as_path());
         xx_sys::spotlight::stream(&words, scope, cancel, &mut |paths| {
             for path in paths {
-                keep.offer(path.as_os_str().as_bytes());
+                keep.offer(path.as_os_str().as_encoded_bytes());
             }
             // Spotlight's batches come in their own time: show each as it comes.
             keep.flush();
@@ -1012,7 +1035,7 @@ impl<'a> Keep<'a> {
         if !record.starts_with(b"/") {
             return;
         }
-        let real = Path::new(OsStr::from_bytes(record));
+        let real = PathBuf::from(native(record.to_vec()));
         let Ok(below) = real.strip_prefix(&self.run.real_root) else {
             return;
         };
@@ -1022,7 +1045,7 @@ impl<'a> Keep<'a> {
         if !self.options.hidden
             && below
                 .components()
-                .any(|part| part.as_os_str().as_bytes().starts_with(b"."))
+                .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
         {
             return;
         }
@@ -1060,6 +1083,7 @@ impl<'a> Keep<'a> {
             size: candidate.size,
             modified: candidate.modified,
             path,
+            inside: None,
         };
         self.found.push(hit);
         if self.found.len() >= self.options.batch.max(1)
@@ -1081,9 +1105,12 @@ impl<'a> Keep<'a> {
     }
 }
 
-#[cfg(test)]
+// The indexes are Linux's and the Mac's, and so are their paths.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
     fn query(text: &str) -> Query {
         Query::parse(text, &crate::now()).unwrap()

@@ -5,6 +5,7 @@ resolver = "3"
 members = [
     "crates/gui/blackbird",
     "crates/gui/blackbird-tokens",
+    "crates/common/x-block",
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
@@ -36,6 +37,7 @@ members = [
     "xs/benchmarks/crypto-primitives",
     "xs/proto/xsv5-noop",
     "xs/rs",
+    "xs/rs/xs-access",
     "xs/rs/xs-blast",
     "xs/rs/xs-browse",
     "xs/rs/xs-download",
@@ -85,9 +87,11 @@ members = [
     "xxplorer/crates/xx-preview",
     "xxplorer/crates/xx-search",
     "xxplorer/crates/xx-sys",
+    "xxplorer/crates/xx-term",
     "xxplorer/crates/xx-thumb",
     "xxplorer/crates/xx-ui",
     "xxplorer/crates/xx-watch",
+    "xxplorer/crates/xx-winapi",
     "xxplorer/crates/xxplorer",
     "xxplorer/spikes",
     "apps/xxtract/crates/xt-core",
@@ -103,6 +107,7 @@ members = [
 default-members = [
     "crates/gui/blackbird",
     "crates/gui/blackbird-tokens",
+    "crates/common/x-block",
     "crates/common/x-config",
     "crates/common/x-docs",
     "crates/common/x-hosts",
@@ -176,9 +181,11 @@ default-members = [
     "xxplorer/crates/xx-preview",
     "xxplorer/crates/xx-search",
     "xxplorer/crates/xx-sys",
+    "xxplorer/crates/xx-term",
     "xxplorer/crates/xx-thumb",
     "xxplorer/crates/xx-ui",
     "xxplorer/crates/xx-watch",
+    "xxplorer/crates/xx-winapi",
     "xxplorer/crates/xxplorer",
     "apps/xxtract/crates/xt-core",
     "apps/xxtract/crates/xt-ui",
@@ -200,6 +207,7 @@ exclude = [
 # something else says so in its own manifest (plan.md, MONO-2).
 [workspace.dependencies]
 ab_glyph = { version = "0.2.33" }
+alacritty_terminal = { version = "0.26.0" }
 aes = { version = "0.8" }
 age = { version = "=0.13.0", default-features = false }
 age-core = { version = "=0.13.0" }
@@ -227,16 +235,18 @@ cpal = { version = "0.16" }
 crc32fast = { version = "1.5" }
 crossterm = { version = "0.29.0", default-features = false }
 ctrlc = { version = "3" }
+deflate64 = { version = "0.1.12" }
 directories = { version = "6" }
 dispatch2 = { version = "0.3" }
 encoding_rs = { version = "0.8" }
-ffmpeg-sys-next = { version = "9", default-features = false }
 fastcdc = { version = "5.0.0" }
+ffmpeg-sys-next = { version = "9", default-features = false }
 filetime = { version = "0.2" }
 flate2 = { version = "1" }
 fuser = { version = "0.19" }
 futures-core = { version = "0.3.31", default-features = false }
 futures-lite = { version = "2" }
+futures-util = { version = "0.3.31", default-features = false }
 gethostname = { version = "1" }
 getrandom = { version = "0.3" }
 gio = { version = "0.22" }
@@ -250,6 +260,7 @@ grep-searcher = { version = "0.1" }
 if-addrs = { version = "0.15" }
 ignore = { version = "0.4" }
 hex = { version = "0.4" }
+http = { version = "1.6" }
 image = { version = "0.25.10", default-features = false }
 imagesize = { version = "0.14" }
 insta = { version = "1", default-features = false }
@@ -261,8 +272,10 @@ libc = { version = "0.2" }
 libloading = { version = "0.8.9" }
 lofty = { version = "0.25" }
 lopdf = { version = "0.46", default-features = false }
+lz4_flex = { version = "0.14.2", default-features = false }
 lzma-rust2 = { version = "0.23", default-features = false }
 lzma-sys = { version = "0.1" }
+memchr = { version = "2" }
 md-5 = { version = "0.10" }
 minisign = { version = "=0.10.0" }
 mkit = { git = "https://github.com/s4njee/mkit", rev = "7843ec5964d357328c94771c454a4423a7ebf85f", default-features = false }
@@ -284,6 +297,7 @@ objc2-metal = { version = "0.3.2", default-features = false }
 objc2-screen-capture-kit = { version = "0.3" }
 objc2-video-toolbox = { version = "0.3" }
 oo7 = { version = "0.6.0", default-features = false }
+opendal = { version = "0.60.0", default-features = false }
 opus = { version = "0.4" }
 parse_datetime = { version = "0.18" }
 pbkdf2 = { version = "0.12" }
@@ -316,6 +330,7 @@ serde_yaml_ng = { version = "0.10.0" }
 sevenz-rust2 = { version = "0.21.1", default-features = false }
 sha1 = { version = "0.10" }
 sha2 = { version = "0.10" }
+similar = "2.7"
 sha3 = { version = "0.12" }
 shake = { version = "0.1" }
 shlex = { version = "2" }
@@ -357,6 +372,7 @@ xc-core = { version = "0.1.0", path = "xc/crates/xc-core", default-features = fa
 xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
 blackbird = { version = "0.1.0", path = "crates/gui/blackbird" }
 blackbird-tokens = { path = "crates/gui/blackbird-tokens" }
+x-block = { version = "0.1.0", path = "crates/common/x-block" }
 x-config = { version = "0.1.0", path = "crates/common/x-config" }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
 x-link = { version = "0.1.0", path = "crates/common/x-link" }
@@ -393,9 +409,11 @@ xx-ops = { path = "xxplorer/crates/xx-ops" }
 xx-preview = { path = "xxplorer/crates/xx-preview" }
 xx-search = { path = "xxplorer/crates/xx-search" }
 xx-sys = { path = "xxplorer/crates/xx-sys" }
+xx-term = { path = "xxplorer/crates/xx-term" }
 xx-thumb = { path = "xxplorer/crates/xx-thumb" }
 xx-ui = { path = "xxplorer/crates/xx-ui" }
 xx-watch = { path = "xxplorer/crates/xx-watch" }
+xx-winapi = { path = "xxplorer/crates/xx-winapi" }
 xxhash-rust = { version = "0.8.21" }
 xz2 = { version = "0.1" }
 yaml-rust2 = { version = "0.10" }

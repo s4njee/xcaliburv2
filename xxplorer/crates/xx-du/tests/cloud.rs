@@ -1,5 +1,6 @@
 //! Scans and totals turn downloads off on every thread that reads (MAC-C1): the setting isn't
 //! passed on to threads, so each worker needs its own.
+#![cfg(unix)]
 
 use std::io;
 use std::path::Path;

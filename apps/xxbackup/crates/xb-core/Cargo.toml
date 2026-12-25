@@ -7,24 +7,41 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# ZIP and 7z in `dump`. xc writes them with the system's libarchive.
+zip = ["xc-core/libarchive"]
+
 [dependencies]
-blake3.workspace = true
+base64.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
+cap-std.workspace = true
 fastcdc.workspace = true
+gethostname.workspace = true
+glob.workspace = true
 hex.workspace = true
+ignore.workspace = true
+jiff.workspace = true
+nix = { workspace = true, features = ["user", "fs"] }
+rayon.workspace = true
+regex.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true
 xc-core.workspace = true
 xb-format.workspace = true
 xb-store.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+opendal = { workspace = true, features = ["layers-chaos", "layers-retry"] }
+proptest.workspace = true
+zstd.workspace = true
 tar.workspace = true
 insta.workspace = true
-tempfile.workspace = true
 libc.workspace = true
 
 [lints.rust]

@@ -38,7 +38,7 @@ pub(super) enum Written {
 }
 
 pub(super) enum Encoder<W: Write> {
-    Native(codec::Encoder<W>, Padding),
+    Native(Box<codec::Encoder<W>>, Padding),
     External(pipeline::Encoder<W>, Running, Padding),
 }
 
@@ -119,6 +119,7 @@ impl Compression {
             Self::Native(Filter::Bzip3) => OsStr::new("bzip3"),
             Self::Native(Filter::Xz) => OsStr::new("xz"),
             Self::Native(Filter::Zstd) => OsStr::new("zstd"),
+            Self::Native(Filter::Lz4) => OsStr::new("lz4"),
             Self::Legacy(Legacy::Compress) => OsStr::new("compress"),
             Self::Legacy(Legacy::Lzip) => OsStr::new("lzip"),
             Self::Legacy(Legacy::Lzma) => OsStr::new("lzma"),
@@ -169,6 +170,7 @@ impl Compression {
             Self::Native(Filter::Gzip) => "-z",
             Self::Native(Filter::Bzip2) => "-j",
             Self::Native(Filter::Bzip3) => "-I bzip3",
+            Self::Native(Filter::Lz4) => "-I lz4",
             Self::Native(Filter::Xz) => "-J",
             Self::Native(Filter::Zstd) => "--zstd",
             Self::Legacy(Legacy::Compress) => "-Z",
@@ -302,7 +304,7 @@ impl Compression {
     pub fn encoder<W: Write>(&self, records: W) -> Result<Encoder<W>> {
         if let Self::Native(filter) = self {
             return Ok(Encoder::Native(
-                filter.encoder(records, None)?,
+                Box::new(filter.encoder(records, None)?),
                 (*filter).into(),
             ));
         }

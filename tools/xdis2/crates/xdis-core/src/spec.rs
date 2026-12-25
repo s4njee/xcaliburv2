@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Tools;
 use crate::decide::Decision;
 use crate::path_serde::PathBytes;
-use crate::settings::Settings;
+use crate::settings::{Denoise, Settings};
 
 /// A source file's identity, as legacy's `file_identity`: the same device, inode, size and
 /// modification time mean the same bytes.
@@ -39,6 +39,22 @@ pub struct Spec {
     /// The title's own `[tools]`, over the settings file's. Not part of the identity.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tools: Tools,
+    /// Streams that are taken from the published file instead of made again. Not part of the
+    /// identity either: they are what would be made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse: Option<Reuse>,
+}
+
+/// The published file whose picture goes into a new one (G20).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reuse {
+    #[serde(with = "crate::path_serde")]
+    pub file: PathBuf,
+    /// Its sound too.
+    pub audio: bool,
+    /// Its subtitles are read again, so the new text must have a line wherever the old one has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_text: bool,
 }
 
 fn is_default(t: &Tools) -> bool {
@@ -48,7 +64,16 @@ fn is_default(t: &Tools) -> bool {
 impl Spec {
     /// The per-chunk admission charge before FFmpeg's usage appears in host telemetry.
     pub fn encode_memory_mib(&self) -> u64 {
-        if self.decision.qtgmc { 3500 } else { 1600 }
+        if self.decision.qtgmc || self.decision.script.is_some() {
+            3500
+        } else {
+            1600
+        }
+    }
+
+    /// The size of the made picture.
+    pub fn picture(&self) -> (u32, u32) {
+        self.decision.picture(self.settings.video.height)
     }
 
     /// What the encoded video depends on: the source, the picture settings, the FFmpeg version
@@ -62,7 +87,8 @@ impl Spec {
             self.source_id,
             v.crf,
             v.preset,
-            v.lp,
+            // The place of `lp`, which does not change the video: chunks with the usual 3 stay valid.
+            3,
             d.qtgmc,
             d.video_index,
             d.rate,
@@ -79,6 +105,18 @@ impl Spec {
         }
         if d.assume_rate {
             list.push(serde_json::json!("assume_rate"));
+        }
+        if let Some(crop) = &d.crop {
+            list.push(serde_json::json!({ "crop": crop }));
+        }
+        if let Some(script) = &d.script {
+            list.push(serde_json::json!({ "script": script }));
+        }
+        if v.denoise != Denoise::None {
+            list.push(serde_json::json!({ "denoise": v.denoise }));
+        }
+        if self.picture() != d.part() {
+            list.push(serde_json::json!({ "scale": self.picture() }));
         }
         if let Some(hdr) = &d.hdr {
             // Tagged, with its metadata in every chunk: never an SDR chunk's.
@@ -97,6 +135,13 @@ impl Spec {
             self.decision.subtitles,
             self.output.parent().map(PathBytes),
         ]);
+        crate::hash_hex(parts.to_string().as_bytes())
+    }
+
+    /// The key of what the user and the readers said about the source's subtitles. It stays the
+    /// same when the source moves or its disk is mounted again.
+    pub fn reading_key(&self) -> String {
+        let parts = serde_json::json!(["reading/1", self.source_id.size, self.source_id.mtime_ns]);
         crate::hash_hex(parts.to_string().as_bytes())
     }
 

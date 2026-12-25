@@ -1,4 +1,7 @@
 //! Plan member selections before atomically rewriting a named archive.
+
+pub(crate) mod sealed;
+
 use crate::{
     backup,
     diagnostics::{self, Result},
@@ -6,15 +9,15 @@ use crate::{
     rewrite,
 };
 use globset::{GlobBuilder, GlobMatcher};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use xc_core::archive::{self, Format};
+use xc_core::archive;
 use xc_core::browse::ArchiveIndex;
-use xc_core::entry::{self, Kind as EntryKind, WalkDecision, WalkSettings};
-use xc_core::{Error, Result as CoreResult};
+use xc_core::entry::{self, WalkDecision, WalkSettings};
+use xc_core::job::{Changes, clean_name, clean_names, kept_comment};
+use xc_core::{Error, Result as CoreResult, zip_comment};
 
 #[derive(Default, clap::Args)]
 pub(crate) struct Options {
@@ -24,12 +27,14 @@ pub(crate) struct Options {
     /// Ignore case when matching member names.
     #[arg(short = 'i', long)]
     ignore_case: bool,
-    /// Exclude members matching this glob (repeatable).
-    #[arg(long, value_name = "GLOB")]
-    exclude: Vec<String>,
-    /// Read excludes from a newline-delimited file.
-    #[arg(long, value_name = "FILE")]
-    exclude_from: Vec<PathBuf>,
+    #[command(flatten)]
+    exclude: crate::select::Exclude,
+    #[command(flatten)]
+    password: crate::passwd::Input,
+    #[command(flatten)]
+    open: crate::age_args::Open,
+    #[command(flatten)]
+    pub report: crate::report::Options,
 }
 pub enum Edit {
     Add(Vec<PathBuf>),
@@ -37,9 +42,6 @@ pub enum Edit {
     Move(String, PathBuf),
 }
 
-fn clean(path: &Path) -> CoreResult<PathBuf> {
-    Ok(entry::stripped(path, 0)?.expect("zero components stripped"))
-}
 struct Pattern {
     literal: Option<String>,
     glob: Option<GlobMatcher>,
@@ -90,22 +92,6 @@ impl Pattern {
         path.ancestors().any(|prefix| self.matches(prefix))
     }
 }
-fn excluded(excludes: &[Pattern], path: &Path) -> bool {
-    excludes.iter().any(|p| p.includes(path))
-}
-fn moved(path: &Path, map: &HashMap<PathBuf, PathBuf>) -> Option<PathBuf> {
-    for prefix in path.ancestors() {
-        if let Some(to) = map.get(prefix) {
-            let tail = path.strip_prefix(prefix).expect("ancestor");
-            return Some(if tail.as_os_str().is_empty() {
-                to.clone()
-            } else {
-                to.join(tail)
-            });
-        }
-    }
-    None
-}
 fn shown(path: &Path) -> String {
     crate::listing::safe(&path.to_string_lossy())
 }
@@ -117,46 +103,27 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     if !before.is_file() {
         return Err(Error::invalid_request("editing needs a regular archive file").into());
     }
-    let index = ArchiveIndex::open(&dest).map_err(|e| diagnostics::archive_error(&path, e))?;
+    let sealed = sealed::Sealed::new(&dest, &opts.open, &opts.password)?;
+    let index = ArchiveIndex::open(&dest).map_err(|error| {
+        // A 7z with hidden names; the others are refused below.
+        let error = if matches!(error.kind(), xc_core::ErrorKind::PasswordRequired) {
+            xc_core::job::encrypted()
+        } else {
+            error
+        };
+        diagnostics::archive_error(&path, error)
+    })?;
     let target = index.format();
-    if !matches!(target, Format::Tar(_) | Format::Zip | Format::SevenZip) {
-        return Err(Error::unsupported_format("editing supports tar, ZIP and 7z").into());
-    }
-    target.check_create(None)?;
-    let mut excludes = opts.exclude;
-    for exclusions in opts.exclude_from {
-        excludes.extend(
-            fs::read_to_string(exclusions)?
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned),
-        );
-    }
-    let excludes = excludes
-        .iter()
-        .map(|s| Pattern::new(s, opts.ignore_case))
-        .collect::<CoreResult<Vec<_>>>()?;
-    let paths = index
-        .entries()
-        .map(|item| {
-            if target == Format::Zip {
-                clean(Path::new(&item.name))
-            } else {
-                clean(&PathBuf::from(std::ffi::OsString::from_vec(item.raw_name)))
-            }
-        })
-        .collect::<CoreResult<BTreeSet<_>>>()?;
-    let mut replace = HashSet::new();
-    let mut remove = HashSet::new();
-    let mut renames = HashMap::new();
-    let mut mapping = HashMap::new();
-    let mut sources = Vec::new();
+    xc_core::job::check_editable(&index)?;
+    let excludes = opts.exclude.resolve(opts.ignore_case)?;
+    let paths = clean_names(&index)?;
+    let mut changes = Changes::default();
     match edit {
         Edit::Add(files) => {
             let roots = xc_core::tarball::source_roots(files)?;
             let manifest = backup::manifest_path(&dest);
             let checksum = backup::checksum_path(&dest);
-            sources = backup::collect(
+            let sources = backup::collect(
                 roots,
                 &[&dest, &manifest, &checksum],
                 WalkSettings {
@@ -168,38 +135,21 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     progress: &Default::default(),
                 },
                 |member| {
-                    Ok(if excluded(&excludes, member.path) {
+                    Ok(if excludes.has(member.path) {
                         WalkDecision::Skip
                     } else {
                         WalkDecision::Include
                     })
                 },
             )?;
-            for source in &sources {
-                let source_path = clean(&source.entry.path)?;
-                if !replace.insert(source_path.clone()) {
-                    return Err(Error::invalid_request(format!(
-                        "two files would write {}",
-                        shown(&source_path)
-                    ))
-                    .into());
-                }
-                if !matches!(source.entry.kind, EntryKind::Directory) {
-                    remove.extend(
-                        paths
-                            .iter()
-                            .filter(|path| path.starts_with(&source_path) && **path != source_path)
-                            .cloned(),
-                    );
-                }
-            }
+            changes.add(sources, &paths)?;
         }
         Edit::Remove(selectors) => {
             for selector in &selectors {
                 let pattern = Pattern::new(selector, opts.ignore_case)?;
                 let matching: Vec<_> = paths
                     .iter()
-                    .filter(|path| pattern.includes(path) && !excluded(&excludes, path))
+                    .filter(|path| pattern.includes(path) && !excludes.has(path))
                     .cloned()
                     .collect();
                 if matching.is_empty() {
@@ -208,21 +158,22 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     ))
                     .into());
                 }
-                remove.extend(matching);
+                changes.remove.extend(matching);
             }
         }
         Edit::Move(selector, to) => {
             let pattern = Pattern::new(&selector, opts.ignore_case)?;
             let directory = to.as_os_str().as_encoded_bytes().ends_with(b"/");
-            let to = clean(&to)?;
+            let to = clean_name(&to)?;
             if to.as_os_str().is_empty() {
                 return Err(
                     Error::invalid_request("rename destination needs a member name").into(),
                 );
             }
+            let mut renames = HashMap::new();
             let roots: BTreeSet<_> = paths
                 .iter()
-                .filter(|path| !excluded(&excludes, path))
+                .filter(|path| !excludes.has(path))
                 .filter_map(|path| {
                     path.ancestors()
                         .filter(|part| pattern.matches(part))
@@ -256,34 +207,43 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     };
                 renames.insert(root, new);
             }
-            let mut used = HashSet::new();
-            for path in &paths {
-                let new = (!excluded(&excludes, path))
-                    .then(|| moved(path, &renames))
-                    .flatten();
-                if !used.insert(new.as_ref().unwrap_or(path).clone()) {
-                    return Err(Error::invalid_request(format!(
-                        "rename would collide at {}",
-                        shown(new.as_ref().unwrap_or(path))
-                    ))
-                    .into());
-                }
-                if let Some(new) = new {
-                    mapping.insert(path.clone(), new);
-                }
-            }
+            changes.rename(&renames, &paths, |path| excludes.has(path))?;
         }
     }
+    let Changes {
+        remove,
+        replace,
+        moved: mapping,
+        sources,
+        ..
+    } = &changes;
     let added = replace.iter().filter(|path| !paths.contains(*path)).count();
+    let done = (replace.len(), mapping.len(), remove.len());
     let summary = format!(
         "added {added}, replaced {}, removed {}, moved {}",
         replace.len() - added,
         remove.len(),
         mapping.len()
     );
+    if opts.dry_run && crate::report::on() {
+        crate::report::dry_run();
+        for source in sources {
+            let size = matches!(source.entry.kind, entry::Kind::File).then_some(source.entry.size);
+            crate::report::planned(&source.entry.path, "add", size, None, None);
+        }
+        for member in remove.iter().collect::<BTreeSet<_>>() {
+            crate::report::planned(member, "remove", None, None, None);
+        }
+        for member in &paths {
+            if let Some(new) = mapping.get(member) {
+                crate::report::planned(member, "rename", None, Some(new), None);
+            }
+        }
+        return Ok(());
+    }
     if opts.dry_run {
         let mut out = crate::stdout::stdout();
-        for source in &sources {
+        for source in sources {
             writeln!(out, "Would write {}", shown(&source.entry.path))?;
         }
         let removed: BTreeSet<_> = remove.iter().collect();
@@ -308,66 +268,56 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
             kind: Kind::Compression,
         },
     );
-    let embedded = rewrite::embedded_header(&dest, target)?;
-    let targets = rewrite::Targets::new(&dest, true, embedded.is_some())?;
-    let header = targets.existing_manifest_header()?.or(embedded);
-    let stage = rewrite::StagedRewrite::build(
-        &dest,
-        &before,
-        target,
-        None,
-        header
-            .as_ref()
-            .map(xc_core::manifest::Header::member_options),
-        |writer| {
-            archive::encode_members_with_index(
-                target,
-                &mut display.progress().writer(writer),
-                None,
-                display.progress(),
-                |emit| {
-                    rewrite::visit_index(&dest, &index, target, None, emit, |original| {
-                        let member = clean(&original.path)?;
-                        if remove.contains(&member) || replace.contains(&member) {
-                            return Ok(None);
-                        }
-                        let mut entry = original.clone();
-                        if let Some(new) = mapping.get(&member) {
-                            entry.path = new.clone();
-                        }
-                        if let EntryKind::Hardlink(target) = &entry.kind {
-                            let target = clean(target)?;
-                            if let Some(new) = mapping.get(&target) {
-                                entry.kind = EntryKind::Hardlink(new.clone());
-                            } else if remove.contains(&target) || replace.contains(&target) {
-                                entry.kind = EntryKind::File;
-                            }
-                        }
-                        Ok(Some(entry))
-                    })?;
-                    for source in &sources {
-                        if matches!(source.entry.kind, EntryKind::File) {
-                            let mut file = source.open()?;
-                            emit(&source.entry, None, &mut file)?;
-                            source.check_file(&file)?;
-                        } else {
-                            emit(&source.entry, None, &mut io::empty())?;
-                        }
-                    }
-                    Ok(())
-                },
-            )
-        },
-    )?;
-    stage
-        .archive
-        .as_file()
-        .set_permissions(before.permissions())?;
-    if !entry::unchanged_file(&before, &fs::symlink_metadata(&dest)?) {
-        return Err(Error::source_changed("archive changed while preparing the edit").into());
+    rewrite::warn_of_losses(&index, target);
+    crate::warnings::check()?;
+    let encode = |writer: &mut dyn Write| {
+        let progress = display.progress();
+        let comment = kept_comment(&index, target);
+        let mut writer = progress.writer(writer);
+        zip_comment::write(&mut writer, comment.as_deref(), |writer| {
+            archive::encode_members_with_index(target, writer, None, progress, |emit| {
+                rewrite::visit_index(&dest, &index, target, None, emit, |original| {
+                    changes.apply(original)
+                })?;
+                changes.append(emit)
+            })
+        })
+    };
+    let unchanged = || {
+        if entry::unchanged_file(&before, &fs::symlink_metadata(&dest)?) {
+            Ok(())
+        } else {
+            Err(Error::source_changed(
+                "archive changed while preparing the edit",
+            ))
+        }
+    };
+    if let Some(sealed) = sealed {
+        sealed.replace(&dest, &before, target, encode, unchanged)?;
+    } else {
+        let embedded = rewrite::embedded_header(&dest, target)?;
+        let targets = rewrite::Targets::new(&dest, true, embedded.is_some())?;
+        let header = targets.existing_manifest_header()?.or(embedded);
+        let stage = rewrite::StagedRewrite::build(
+            &dest,
+            &before,
+            target,
+            None,
+            header
+                .as_ref()
+                .map(xc_core::manifest::Header::member_options),
+            None,
+            encode,
+        )?;
+        stage
+            .archive
+            .as_file()
+            .set_permissions(before.permissions())?;
+        unchanged()?;
+        targets.publish(stage)?;
     }
-    targets.publish(stage)?;
     display.progress().finish();
+    crate::report::edited(done.0, done.1, done.2);
     display.finish_named(&format!("Edited {} ({summary})", shown(&path)));
     Ok(())
 }

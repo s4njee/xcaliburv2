@@ -13,10 +13,25 @@ use xc_core::{Error, ErrorKind};
 
 pub type Result<T> = xc_core::Result<T, Diagnostic>;
 
+/// An error for a program, in `--json` reports and with `--error-format=json`.
+#[derive(serde::Serialize)]
+pub struct ErrorReport {
+    /// The stable name of the kind of error.
+    code: &'static str,
+    message: String,
+    /// What led to it, the nearest first.
+    causes: Vec<String>,
+    hint: Option<String>,
+    /// Whether what the command had written is gone again.
+    pub undone: bool,
+}
+
 pub struct Diagnostic {
     pub error: Error,
     hint: Option<String>,
     interruption: Option<String>,
+    /// What the command had written is gone again.
+    pub undone: bool,
 }
 
 impl From<Error> for Diagnostic {
@@ -25,6 +40,7 @@ impl From<Error> for Diagnostic {
             error,
             hint: None,
             interruption: None,
+            undone: false,
         }
     }
 }
@@ -41,6 +57,7 @@ impl Diagnostic {
             error,
             hint: Some(hint.into()),
             interruption: None,
+            undone: false,
         }
     }
 
@@ -49,10 +66,23 @@ impl Diagnostic {
             error,
             hint: None,
             interruption: Some(message),
+            undone: false,
         }
     }
 
+    /// Say after the hint, if there is one, that the command left nothing behind.
+    pub fn after_undo(mut self, note: &str) -> Self {
+        let hint = self.hint.take();
+        let hint = hint.or_else(|| self.error.suggestion().map(str::to_owned));
+        self.hint = Some(hint.map_or_else(|| note.to_owned(), |hint| format!("{hint} {note}")));
+        self
+    }
+
     pub fn report_interruption(&self) {
+        if crate::report::json_errors() {
+            write_error(&self.report_of());
+            return;
+        }
         let stderr = io::stderr();
         let theme = crate::theme::detect(stderr.is_terminal());
         let _ = writeln!(
@@ -61,6 +91,30 @@ impl Diagnostic {
             theme.paint(crate::theme::Role::Accent, theme.failed()),
             self.interruption.as_deref().unwrap_or("Interrupted.")
         );
+    }
+
+    pub fn report_of(&self) -> ErrorReport {
+        let (code, _, hint) = self.parts();
+        let mut causes = self.layers();
+        ErrorReport {
+            code,
+            message: causes.remove(0),
+            causes,
+            hint: self.interruption.clone().or(hint),
+            undone: self.undone,
+        }
+    }
+
+    fn layers(&self) -> Vec<String> {
+        let shown = |layer: &String| {
+            // `read_exact`'s implementation detail doesn't tell a user what failed.
+            single_line(if layer == "failed to fill whole buffer" {
+                "unexpected end of input"
+            } else {
+                layer
+            })
+        };
+        self.error.layers().iter().map(shown).collect()
     }
 
     /// The error's stable code, its message (every layer, outermost first) and its hint.
@@ -90,19 +144,11 @@ impl Diagnostic {
             crate::events::error(code, &message, hint.as_deref(), fingerprint);
             return;
         }
-        let layers: Vec<_> = self
-            .error
-            .layers()
-            .iter()
-            .map(|layer| {
-                // `read_exact`'s implementation detail doesn't tell a user what failed.
-                single_line(if layer == "failed to fill whole buffer" {
-                    "unexpected end of input"
-                } else {
-                    layer
-                })
-            })
-            .collect();
+        if crate::report::json_errors() {
+            write_error(&self.report_of());
+            return;
+        }
+        let layers = self.layers();
         let hint = self
             .hint
             .as_deref()
@@ -128,6 +174,34 @@ impl Diagnostic {
             }
         }
     }
+}
+
+/// One line on stderr.
+fn write_error(error: &ErrorReport) {
+    if let Ok(line) = serde_json::to_string(&crate::report::versioned(error)) {
+        let _ = writeln!(io::stderr().lock(), "{line}");
+    }
+}
+
+/// A command line that could not be read.
+pub fn usage_error(error: &clap::Error) {
+    let text = error.render().to_string();
+    let mut parts = text.split("\n\n");
+    let line = |part: &str| part.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = line(parts.next().unwrap_or_default());
+    let hint = parts
+        .map(line)
+        .find_map(|part| part.strip_prefix("tip: ").map(str::to_owned));
+    write_error(&ErrorReport {
+        code: "invalid_request",
+        message: message
+            .strip_prefix("error: ")
+            .unwrap_or(&message)
+            .to_owned(),
+        causes: Vec::new(),
+        hint,
+        undone: false,
+    });
 }
 
 fn single_line(text: &str) -> String {
@@ -287,9 +361,11 @@ pub fn test_error(
         }
         return diagnostic;
     }
-    let mut stderr = io::stderr().lock();
-    for member in &damaged {
-        let _ = writeln!(stderr, "xc: {}", single_line(&member.reason.message));
+    if !crate::report::json_errors() {
+        let mut stderr = io::stderr().lock();
+        for member in &damaged {
+            let _ = writeln!(stderr, "xc: {}", single_line(&member.reason.message));
+        }
     }
     if error.kind() != &damaged[0].reason.kind {
         return job_error(request, error);
@@ -319,6 +395,17 @@ pub fn extract_error(path: &Path, error: Error) -> Diagnostic {
             "Use -C another/dir to extract elsewhere."
         };
         Diagnostic::with_hint(error, hint)
+    } else if matches!(
+        error.kind(),
+        ErrorKind::Truncated | ErrorKind::Corrupt { .. }
+    ) && path != Path::new("-")
+    {
+        let mut diagnostic = archive_error(path, error);
+        diagnostic.hint = Some(
+            "The archive is damaged. Get a fresh copy, or use --salvage to extract what can be read."
+                .to_owned(),
+        );
+        diagnostic
     } else {
         archive_error(path, error)
     }
@@ -329,11 +416,7 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         let hint = crate::limits_args::hint(limit);
         return Diagnostic::with_hint(error, hint);
     }
-    let name = if path == Path::new("-") {
-        "standard input".into()
-    } else {
-        path.display().to_string()
-    };
+    let name = crate::input_name(path);
     if *error.kind() != ErrorKind::NotAnArchive {
         return if matches!(
             error.kind(),
@@ -377,6 +460,12 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
                 "Use xc extract to unpack the archive.",
             );
         }
+        if !raw && info.format == Some(Format::ReadOnly) {
+            return diagnose(
+                format!("{name}: {error}"),
+                "If it is a single compressed file, unpack it with the program that made it, such as xz -d for .lzma.",
+            );
+        }
         if !raw && info.format.is_some() && !info.by_name {
             // A recognizable signature with missing archive structure (for
             // example a ZIP with no central directory) is archive damage.
@@ -394,10 +483,23 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         {
             return diagnose(
                 format!(
-                    "{name} is a {} file, which xc cannot open as an archive",
-                    info.name
+                    "{name} is {} {}, which xc cannot open as an archive",
+                    if info.name.starts_with('A') {
+                        "an"
+                    } else {
+                        "a"
+                    },
+                    if info.name.ends_with("image") {
+                        info.name
+                    } else {
+                        format!("{} file", info.name)
+                    }
                 ),
-                "Use a tool that supports this format, or choose a tar, ZIP, 7z, or RAR archive.",
+                if info.mime == "application/x-apple-diskimage" {
+                    "On a Mac, open it with hdiutil attach. Elsewhere, 7-Zip can unpack it."
+                } else {
+                    "Use a tool that supports this format, or choose a tar, ZIP, 7z, or RAR archive."
+                },
             );
         }
     }
@@ -412,7 +514,7 @@ fn read_error(path: &Path, error: Error, raw: bool) -> Diagnostic {
         _ => format!("{name} is not {expected} xc recognizes"),
     };
     let hint = if raw {
-        "Give xc decompress a gzip, bzip2, bzip3, xz, or zstd stream."
+        "Give xc decompress a gzip, bzip2, bzip3, xz, zstd, or LZ4 stream."
     } else {
         "Give xc a tar, ZIP, 7z, or RAR archive. For a raw compressed stream, use xc decompress INPUT."
     };

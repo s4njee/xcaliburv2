@@ -31,7 +31,10 @@ fn tree() -> tempfile::TempDir {
         b"fn main() { /* total due */ }",
     )
     .unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("docs", root.join("docs-link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir("docs", root.join("docs-link")).unwrap();
     dir
 }
 
@@ -51,7 +54,7 @@ fn run(root: &Path, query: &str, options: &Options) -> BTreeSet<String> {
                 .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         })
         .collect();
     assert_eq!(names.len(), hits.len(), "no hit twice");
@@ -161,6 +164,7 @@ fn content_is_case_insensitive_text_only() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn tags_come_from_the_xattr() {
     let dir = tree();
@@ -379,8 +383,8 @@ fn search_defaults_look_inside_files_and_pass_over_names() {
                 hit.path
                     .strip_prefix(dir.path())
                     .unwrap()
-                    .display()
-                    .to_string()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
             })
             .collect();
         names.sort();
@@ -419,4 +423,127 @@ fn items_the_mac_hides_are_skipped_like_dot_files() {
     };
     assert_eq!(run(dir.path(), "kind:image", &options).len(), 2);
     assert_eq!(run(dir.path(), "notes", &options), set(&["docs/notes.md"]));
+}
+
+/// S35: an archive is a result for the names in it, only when asked to look.
+#[cfg(unix)]
+#[test]
+fn names_inside_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in [
+        "in/deep/Q3 report.pdf",
+        "in/deep/old.txt",
+        "in/.hidden/report.txt",
+        "in/a.txt",
+    ] {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"words").unwrap();
+    }
+    let tar = |name: &str, how: &str, what: &[&str]| {
+        let done = std::process::Command::new("tar")
+            .arg("-C")
+            .arg(root.join("in"))
+            .arg(how)
+            .arg(root.join(name))
+            .args(what)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    // Without a member for the folder `deep`.
+    tar(
+        "plain.tar",
+        "-cf",
+        &["deep/Q3 report.pdf", "deep/old.txt", ".hidden/report.txt"],
+    );
+    tar("small.tar.gz", "-czf", &["a.txt", "deep/Q3 report.pdf"]);
+    tar("report.tar", "-cf", &["deep/Q3 report.pdf"]);
+    fs::remove_dir_all(root.join("in")).unwrap();
+    fs::write(
+        root.join("broken.tar.gz"),
+        &fs::read(root.join("small.tar.gz")).unwrap()[..60],
+    )
+    .unwrap();
+    fs::write(root.join("not.tar"), b"just some text").unwrap();
+    std::os::unix::fs::symlink("plain.tar", root.join("link.tar")).unwrap();
+
+    let options = Options {
+        archives: Some(xx_search::Archives::new(|path| {
+            let name = path.to_string_lossy();
+            name.ends_with(".tar") || name.ends_with(".tar.gz")
+        })),
+        ..Options::default()
+    };
+    let found = |text: &str, options: &Options| {
+        let query = Query::parse(text, &xx_search::now()).unwrap();
+        let hits = Mutex::new(BTreeSet::new());
+        let stats = search(root, &query, options, &AtomicBool::new(false), &|batch| {
+            hits.lock().unwrap().extend(batch.into_iter().map(|hit| {
+                let name = hit.path.file_name().unwrap().to_string_lossy().into_owned();
+                let inside = hit
+                    .inside
+                    .map(|i| format!("{}+{}", i.first.display(), i.more));
+                (name, inside.unwrap_or_default())
+            }))
+        })
+        .unwrap();
+        (hits.into_inner().unwrap(), stats.errors)
+    };
+    let rows = |rows: &[(&str, &str)]| -> BTreeSet<(String, String)> {
+        rows.iter()
+            .map(|(a, b)| ((*a).into(), (*b).into()))
+            .collect()
+    };
+    let (hits, errors) = found("report", &options);
+    let pdf = "deep/Q3 report.pdf+0";
+    assert_eq!(
+        hits,
+        rows(&[
+            ("plain.tar", pdf),
+            ("small.tar.gz", pdf),
+            ("report.tar", "")
+        ])
+    );
+    assert_eq!(errors, 1, "the cut one, not the one that is no archive");
+    // Not asked to look.
+    assert_eq!(
+        found("report", &Options::default()).0,
+        rows(&[("report.tar", "")])
+    );
+    // A folder that only its members name, and more than one match.
+    assert_eq!(found("kind:folder deep", &options).0.len(), 3);
+    let hidden = Options {
+        hidden: true,
+        ..options.clone()
+    };
+    let all = found("ext:pdf,txt", &hidden).0;
+    let expected = ("plain.tar".into(), "deep/Q3 report.pdf+2".into());
+    assert!(all.contains(&expected), "{all:?}");
+    // Passed-over names.
+    let without = Options {
+        exclude: xx_core::hidden::NameGlobs::new(&["deep".to_owned()]),
+        ..options.clone()
+    };
+    assert_eq!(found("report", &without).0, rows(&[("report.tar", "")]));
+    // Every archive would answer these, or none can.
+    for text in [
+        "size:>1",
+        "report tag:x",
+        "old content:words",
+        "-zzz modified:today",
+    ] {
+        assert!(
+            found(text, &options)
+                .0
+                .iter()
+                .all(|(_, inside)| inside.is_empty()),
+            "{text}"
+        );
+    }
+    // Too much to unpack: what was found stays, and the rest counts as unreadable.
+    let mut little = options.clone();
+    little.archives.as_mut().unwrap().unpacked_limit = 0;
+    assert_eq!(found("report small", &little).1, 2);
 }

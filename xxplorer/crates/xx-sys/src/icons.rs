@@ -14,6 +14,37 @@ pub fn draw(_: &Path, _: u32) -> Option<Vec<u8>> {
     None
 }
 
+/// Give the item at `path` the picture `icon` (a PNG or anything else macOS opens) as Finder's
+/// Get Info does, or take it back. Blocking.
+#[cfg(target_os = "macos")]
+pub fn set(path: &Path, icon: Option<&[u8]>) -> std::io::Result<()> {
+    use objc2::AnyThread;
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::{NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
+    use objc2_foundation::{NSData, NSString};
+    let name = (path.to_str())
+        .ok_or_else(|| std::io::Error::other("its name has characters macOS can't use"))?;
+    autoreleasepool(|_| {
+        let image = match icon {
+            Some(bytes) => Some(
+                NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
+                    .ok_or_else(|| std::io::Error::other("macOS can't open the picture"))?,
+            ),
+            None => None,
+        };
+        let set = NSWorkspace::sharedWorkspace().setIcon_forFile_options(
+            image.as_deref(),
+            &NSString::from_str(name),
+            NSWorkspaceIconCreationOptions(0),
+        );
+        if set {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("macOS refused it"))
+        }
+    })
+}
+
 /// Whether the folder at `path` has an icon apart from the usual one: an app or another bundle,
 /// a drive, or a folder someone gave one.
 pub fn has_own(path: &Path) -> bool {
@@ -70,6 +101,21 @@ mod tests {
         };
         assert_eq!(set, 0);
         assert!(has_own(folder.path()));
+    }
+
+    #[test]
+    fn a_folder_is_given_an_icon_and_loses_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let plain = draw(folder.path(), 64).unwrap();
+        let icon = draw(Path::new("/System/Applications/Calculator.app"), 256).unwrap();
+        set(folder.path(), Some(&icon)).unwrap();
+        assert!(has_own(folder.path()));
+        assert_ne!(draw(folder.path(), 64).unwrap(), plain);
+        assert!(set(folder.path(), Some(b"not a picture")).is_err());
+        assert!(has_own(folder.path()), "it keeps the one it had");
+        set(folder.path(), None).unwrap();
+        assert!(!has_own(folder.path()));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
     #[test]

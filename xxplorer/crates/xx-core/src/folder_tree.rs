@@ -13,7 +13,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::fs::ListOptions;
@@ -82,11 +81,11 @@ pub struct Subfolder {
     pub has_children: Option<bool>,
 }
 
-/// A tree root: Home, and Root (`/`).
+/// A tree root: Home, and Root (`/`) or, on Windows, each drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
     pub path: PathBuf,
-    pub label: &'static str,
+    pub label: String,
     /// The sidebar icon, as Places draws it.
     pub icon: &'static str,
 }
@@ -135,21 +134,24 @@ pub struct FolderTree {
 }
 
 impl FolderTree {
-    /// Home and Root, with Home expanded (Root alone when home is `/`).
+    /// Home and Root, with Home expanded (Root alone when home is `/`). On Windows the drives come
+    /// from [`set_drives`](Self::set_drives).
     pub fn new(home: PathBuf) -> Self {
         let mut roots = Vec::new();
         if home != Path::new("/") {
             roots.push(Root {
                 path: home.clone(),
-                label: "Home",
+                label: "Home".into(),
                 icon: "home",
             });
         }
-        roots.push(Root {
-            path: PathBuf::from("/"),
-            label: "Root",
-            icon: "drive",
-        });
+        if cfg!(not(windows)) {
+            roots.push(Root {
+                path: PathBuf::from("/"),
+                label: "Root".into(),
+                icon: "drive",
+            });
+        }
         let expanded = HashSet::from([roots[0].path.clone()]);
         Self {
             roots,
@@ -157,6 +159,27 @@ impl FolderTree {
             listed: HashMap::new(),
             loading: HashSet::new(),
         }
+    }
+
+    /// The roots after Home. Returns whether that changes anything.
+    pub fn set_drives(&mut self, drives: Vec<Root>) -> bool {
+        if self.roots[1..] == drives[..] {
+            return false;
+        }
+        for gone in &self.roots[1..] {
+            if !drives.iter().any(|drive| drive.path == gone.path) {
+                // Another disk can get the letter next.
+                self.expanded.retain(|dir| {
+                    !dir.starts_with(&gone.path) || dir.starts_with(&self.roots[0].path)
+                });
+                self.listed.retain(|dir, _| {
+                    !dir.starts_with(&gone.path) || dir.starts_with(&self.roots[0].path)
+                });
+            }
+        }
+        self.roots.truncate(1);
+        self.roots.extend(drives);
+        true
     }
 
     pub fn roots(&self) -> &[Root] {
@@ -300,7 +323,7 @@ impl FolderTree {
     pub fn rows(&self, location: &Path) -> Vec<Row> {
         let mut rows = Vec::new();
         for root in &self.roots {
-            let label = root.label.to_string();
+            let label = root.label.clone();
             self.push_row(
                 &mut rows,
                 &root.path,
@@ -507,12 +530,22 @@ fn next_in_chain(dir: &Path, location: &Path) -> Option<PathBuf> {
     Some(dir.join(first))
 }
 
+#[cfg(unix)]
+fn device(meta: &std::fs::Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::dev(meta))
+}
+
+/// Windows shows a mounted folder as a link.
+#[cfg(windows)]
+fn device(_: &std::fs::Metadata) -> Option<u64> {
+    None
+}
+
 /// `dir`'s subfolders as the tree shows them under `opts`, in natural name order. Symlinks to
 /// folders count as folders; mount points are marked. Opening `dir` is the only hard error.
 pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfolder>> {
-    use std::os::unix::fs::MetadataExt;
     let listed = crate::fs::hidden_names(dir, opts);
-    let dir_dev = std::fs::metadata(dir).ok().map(|m| m.dev());
+    let dir_dev = std::fs::metadata(dir).ok().and_then(|m| device(&m));
     let mut out = Vec::new();
     for item in std::fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
@@ -537,6 +570,13 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
         } else {
             continue;
         };
+        // Windows keeps "hidden" with the item, not in its name.
+        #[cfg(windows)]
+        let hidden = hidden || crate::fs::platform_hidden(&item.path(), &meta);
+        #[cfg(windows)]
+        if hidden && !opts.show_hidden {
+            continue;
+        }
         if !opts.shown(&shown_name, true, hidden) {
             continue;
         }
@@ -545,7 +585,7 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
             path: dir.join(&name),
             hidden,
             link,
-            mount_point: !link && dir_dev.is_some_and(|dev| dev != meta.dev()),
+            mount_point: !link && dir_dev.is_some() && dir_dev != device(&meta),
             has_children: None,
         });
     }
@@ -553,8 +593,8 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
         natural_cmp(&a.name, &b.name).then_with(|| {
             a.path
                 .as_os_str()
-                .as_bytes()
-                .cmp(b.path.as_os_str().as_bytes())
+                .as_encoded_bytes()
+                .cmp(b.path.as_os_str().as_encoded_bytes())
         })
     });
     Ok(out)
@@ -605,7 +645,7 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::hidden::{HiddenFolders, HiddenPrefs, HiddenRules};
@@ -882,5 +922,36 @@ mod tests {
         std::fs::write(&file, "bogus").unwrap();
         assert_eq!(SidebarMode::load(&file), SidebarMode::Places);
         assert_eq!(SidebarMode::Places.toggled(), SidebarMode::Folders);
+    }
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+
+    #[test]
+    fn drives_come_and_go_after_home() {
+        let home = PathBuf::from("/media/a/home");
+        let mut tree = FolderTree::new(home.clone());
+        let drive = |path: &str| Root {
+            path: path.into(),
+            label: path.to_uppercase(),
+            icon: "drive",
+        };
+        assert!(tree.set_drives(vec![drive("/media/a"), drive("/media/b")]));
+        assert!(!tree.set_drives(vec![drive("/media/a"), drive("/media/b")]));
+        let labels: Vec<_> = tree
+            .roots()
+            .iter()
+            .map(|root| root.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Home", "/MEDIA/A", "/MEDIA/B"]);
+        tree.reveal(Path::new("/media/b/x/y"));
+        tree.reveal(Path::new("/media/a/x/y"));
+        assert!(tree.set_drives(vec![drive("/media/a")]));
+        assert!(!tree.is_expanded(Path::new("/media/b")));
+        assert!(!tree.is_expanded(Path::new("/media/b/x")));
+        assert!(tree.is_expanded(Path::new("/media/a/x")) && tree.is_expanded(&home));
+        assert_eq!(tree.root_for(Path::new("/media/b/x")), None);
     }
 }

@@ -27,36 +27,9 @@ fn events(out: &Output) -> Vec<Event> {
 }
 
 #[test]
-fn help_lists_the_planned_commands_and_each_stub_fails_closed() {
+fn help_lists_the_commands_and_each_stub_fails_closed() {
     let help = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
-    for name in [
-        "init",
-        "key",
-        "backup",
-        "snapshots",
-        "ls",
-        "find",
-        "diff",
-        "restore",
-        "dump",
-        "mount",
-        "stats",
-        "forget",
-        "prune",
-        "check",
-        "repair",
-        "copy",
-        "replicate",
-        "rewrite",
-        "unlock",
-        "serve",
-        "import-tar",
-        "export",
-        "drill",
-        "daemon",
-        "plan",
-        "role",
-    ] {
+    for name in ["mount", "drill", "plan"] {
         let line = help
             .lines()
             .find(|line| line.split_whitespace().next() == Some(name))
@@ -65,6 +38,37 @@ fn help_lists_the_planned_commands_and_each_stub_fails_closed() {
         let out = run(&[name], 1);
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("not yet"));
+    }
+    for name in [
+        "init",
+        "daemon",
+        "backup",
+        "export",
+        "import-tar",
+        "copy",
+        "replicate",
+        "repair",
+        "rewrite",
+        "snapshots",
+        "ls",
+        "find",
+        "diff",
+        "dump",
+        "restore",
+        "check",
+        "forget",
+        "prune",
+        "key",
+        "role",
+        "serve",
+        "stats",
+        "unlock",
+    ] {
+        let line = help
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap_or_else(|| panic!("missing command {name}"));
+        assert!(!line.contains("not yet"), "{line}");
     }
     for option in [
         "--repo",
@@ -167,22 +171,6 @@ fn password_sources_are_exclusive_inert_and_absent_from_output() {
     assert!(!marker.exists());
     assert!(out.stderr.is_empty());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("canary"));
-    let out = run(
-        &[
-            "--repo",
-            "unused",
-            "backup",
-            "path",
-            "--json",
-            "--password-file",
-            "canary",
-        ],
-        1,
-    );
-    assert!(out.stdout.is_empty());
-    let diagnostic: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(diagnostic["error"], "not_implemented");
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("canary"));
     for args in [
         [
             "--password-command",

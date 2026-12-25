@@ -13,7 +13,6 @@ use xx_core::dates::{DateFormat, DateStyle, format_date};
 use xx_core::{Column, Entry, SortKey, format_size};
 
 use super::Shell;
-use super::column_layout::ResizeTarget;
 use super::gestures::up_and_down;
 use super::views::{LIST_PAD_X, LIST_PAD_Y, Line, Lines};
 use crate::theme::Palette;
@@ -46,7 +45,10 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
             }
         }
         Column::Kind => kind_text(e).to_owned(),
-        Column::Permissions => e.permissions(),
+        Column::Permissions => match e.permissions() {
+            none if none.is_empty() => "—".into(),
+            some => some,
+        },
         Column::Extension => e
             .path
             .extension()
@@ -54,7 +56,11 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
             .unwrap_or_default(),
         Column::Created => dates.text(e.created),
         Column::Accessed => dates.text(e.accessed),
-        Column::Owner => e.owner.map_or_else(|| "—".into(), |id| id.to_string()),
+        Column::Owner => match (&e.owner_name, e.owner) {
+            (Some(name), _) if !name.is_empty() => name.to_string(),
+            (_, Some(id)) => id.to_string(),
+            _ => "—".into(),
+        },
         Column::Group => e.group.map_or_else(|| "—".into(), |id| id.to_string()),
         Column::Path => e.path.to_string_lossy().into_owned(),
         Column::OriginalLocation => e
@@ -68,7 +74,7 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
                 }
                 match folder.strip_prefix(xx_desktop::xdg::home()) {
                     Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-                    Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+                    Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.to_string_lossy()),
                     Err(_) => folder.to_string_lossy().into_owned(),
                 }
             })
@@ -221,7 +227,11 @@ impl Shell {
     ) -> gpui::Stateful<gpui::Div> {
         let sort = self.settings.sort;
         let active = key == sort.key;
-        let label = key.label();
+        let label = match key {
+            // The folder an item is in, not its whole path (V18).
+            SortKey::Column(Column::Path) if self.library_name().is_some() => "Location",
+            _ => key.label(),
+        };
         let facets = match key {
             SortKey::Column(c) if c.has_facets() => Some(c),
             _ => None,
@@ -234,6 +244,7 @@ impl Shell {
         };
         div()
             .id(label)
+            .debug_selector(move || format!("header-{label}"))
             .role(Role::ColumnHeader)
             .aria_label(label)
             .when(active, |d| {
@@ -370,7 +381,13 @@ impl Shell {
 
     /// A List view column's width: the user's, else Kind fitted to its text (UI-4), else the
     /// column's default.
-    fn details_width(&self, c: Column) -> u16 {
+    pub(super) fn details_width(&self, c: Column) -> u16 {
+        if c == Column::Kind
+            && self.settings.chosen_column_width(c).is_none()
+            && let Some(held) = self.held_kind()
+        {
+            return held;
+        }
         if c == Column::Kind
             && self.settings.chosen_column_width(c).is_none()
             && let Some((_, fitted)) = self.kind_fit.get()
@@ -474,8 +491,10 @@ impl Shell {
         if badges {
             header = header.child(self.cloud_header(p, cx));
         }
+        let mut before = None;
         for &c in columns {
             let width = self.details_width(c);
+            let left = before.replace((c, width));
             header = header.child(
                 self.header_cell(SortKey::Column(c), p, cx)
                     .relative()
@@ -488,12 +507,7 @@ impl Shell {
                             this.save_settings(cx);
                         }
                     }))
-                    .child(Self::column_resize_handle(
-                        ResizeTarget::Details(c),
-                        width,
-                        p,
-                        cx,
-                    )),
+                    .child(Self::header_resize_handle(left, (c, width), 12., p, cx)),
             );
         }
 
@@ -673,6 +687,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .children(self.tree_arrow(e, selected, p, cx))
                     .child(glyph)
                     .child(
                         match self.is_renaming(&e.path) {
@@ -725,6 +740,10 @@ impl Shell {
             // In search results, Path is the folder the item is in, from where the search
             // started ("docs/2026", "." for the folder itself).
             let text = match (*c, self.is_searching()) {
+                (Column::Path, true) if self.library_name().is_some() => {
+                    let folder = e.path.parent().unwrap_or(&e.path);
+                    super::computer::tilde(folder).replace(['\n', '\r'], " ")
+                }
                 (Column::Path, true) => e
                     .path
                     .parent()
@@ -738,6 +757,11 @@ impl Shell {
                     })
                     .unwrap_or_else(|| cell_text(e, *c, &dates)),
                 _ => cell_text(e, *c, &dates),
+            };
+            // An archive found for what is in it (S35).
+            let text = match self.found_inside(&e.path).filter(|_| *c == Column::Path) {
+                Some(inside) => found_text(&text, inside),
+                None => text,
             };
             row = row.child(
                 div()
@@ -764,9 +788,37 @@ impl Shell {
     }
 }
 
+/// `docs/2026 · has q3.pdf and 2 more`: where it is in the archive shows on opening it.
+fn found_text(folder: &str, inside: &xx_search::Inside) -> String {
+    let first = inside.first.file_name().unwrap_or_default();
+    let first = first.to_string_lossy();
+    let more = match inside.more {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    match folder {
+        "." => format!("has {first}{more}"),
+        folder => format!("{folder} · has {first}{more}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_found_in_an_archive() {
+        let inside = |more| xx_search::Inside {
+            first: "a/q3.pdf".into(),
+            more,
+        };
+        assert_eq!(found_text(".", &inside(0)), "has q3.pdf");
+        assert_eq!(
+            found_text("docs", &inside(2)),
+            "docs · has q3.pdf and 2 more"
+        );
+    }
+
     use gpui::{Bounds, point, size};
 
     /// UI-4: Kind takes its fitted width while Name keeps room, never less than its default,
@@ -797,5 +849,121 @@ mod tests {
             s.settings.set_column_width(Column::Kind, 120);
             assert_eq!(s.details_width(Column::Kind), 120);
         });
+    }
+
+    /// The line between two headers follows the pointer, whichever two they are.
+    #[gpui::test]
+    fn dragging_between_headers_moves_that_line(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one.txt"), "1").unwrap();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+        });
+        let path = dir.path().to_path_buf();
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path, cx));
+        visual.simulate_resize(size(px(1300.), px(700.)));
+        visual.run_until_parked();
+        let columns = shell.read_with(visual, |s, _| s.settings.columns.clone());
+        let label = |c: Column| SortKey::Column(c).label();
+        for pair in 0..columns.len() {
+            for by in [-40., 25.] {
+                let right = label(columns[pair]);
+                let left = pair.checked_sub(1).map_or("Name", |i| label(columns[i]));
+                let at = |visual: &mut gpui::VisualTestContext, l: &str| {
+                    let name: &'static str = format!("header-{l}").leak();
+                    visual.debug_bounds(name).unwrap()
+                };
+                let (a, b) = (at(visual, left), at(visual, right));
+                let from = point((a.right() + b.left()) / 2., b.center().y);
+                visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+                let to = from + point(px(by), px(0.));
+                visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+                visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+                visual.run_until_parked();
+                for moved in [
+                    at(visual, left).right() - a.right(),
+                    at(visual, right).left() - b.left(),
+                ] {
+                    assert!(
+                        (moved - px(by)).abs() < px(1.),
+                        "{left} | {right}: {moved:?}"
+                    );
+                }
+                // Neither a sort nor a column moved.
+                shell.read_with(visual, |s, _| {
+                    assert_eq!(s.settings.columns, columns);
+                    assert_eq!(s.settings.sort.key, SortKey::Name);
+                });
+            }
+        }
+        // Kept for the next time.
+        let widths = shell.read_with(visual, |s, _| s.settings.clone());
+        visual.read(|cx| assert_eq!(cx.global::<crate::Views>().0.get(dir.path()), widths));
+    }
+
+    /// Each pane keeps its own sorting and view, also of one folder or of one that was never
+    /// given a view; what is meant for all folders reaches both.
+    #[gpui::test]
+    fn a_pane_keeps_its_view_when_another_changes(cx: &mut gpui::TestAppContext) {
+        use xx_core::ViewMode;
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+        });
+        let open = |cx: &mut gpui::TestAppContext, path: &std::path::Path| {
+            let path = path.to_path_buf();
+            let shell = cx.add_window_view(|_, cx| Shell::new(path, cx)).0;
+            cx.run_until_parked();
+            shell
+        };
+        let left = open(cx, dir.path());
+        let same = open(cx, dir.path());
+        let elsewhere = open(cx, other.path());
+        let view = |cx: &gpui::TestAppContext, shell: &gpui::Entity<Shell>| {
+            shell.read_with(cx, |s, _| (s.settings.sort.key, s.settings.mode))
+        };
+        let before = view(cx, &same);
+        left.update(cx, |s, cx| {
+            s.set_sort_key(SortKey::Column(Column::Size), cx);
+            s.settings.mode = ViewMode::Icons;
+            s.save_settings(cx);
+        });
+        cx.run_until_parked();
+        let changed = (SortKey::Column(Column::Size), ViewMode::Icons);
+        assert_ne!(before, changed);
+        assert_eq!(view(cx, &left), changed);
+        assert_eq!(view(cx, &same), before);
+        assert_eq!(view(cx, &elsewhere), before);
+        // It is the folder's saved view all the same.
+        let later = open(cx, dir.path());
+        assert_eq!(view(cx, &later), changed);
+
+        // "Apply to all sub-folders" reaches what is open below, and nothing else.
+        let settings = left.read_with(cx, |s, _| s.settings.clone());
+        cx.update(|cx| {
+            cx.update_global::<crate::Views, _>(|v, _| v.0.apply_below(dir.path(), &settings))
+        });
+        cx.run_until_parked();
+        assert_eq!(view(cx, &same), changed);
+        assert_eq!(view(cx, &elsewhere), before);
+        // "Use these settings for all folders" is shared, then and afterwards.
+        cx.update(|cx| cx.update_global::<crate::Views, _>(|v, _| v.0.toggle_global(settings)));
+        cx.run_until_parked();
+        assert_eq!(view(cx, &elsewhere), changed);
+        left.update(cx, |s, cx| s.set_sort_key(SortKey::Name, cx));
+        cx.run_until_parked();
+        assert_eq!(view(cx, &elsewhere), (SortKey::Name, ViewMode::Icons));
     }
 }

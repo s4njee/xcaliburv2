@@ -12,6 +12,9 @@ jiff.workspace = true
 ignore.workspace = true
 kamadak-exif.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

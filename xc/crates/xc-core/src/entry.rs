@@ -3,6 +3,7 @@ pub mod backup;
 mod extract;
 pub(crate) mod selinux;
 mod transaction;
+mod writers;
 #[doc(hidden)]
 pub use extract::check_symlink;
 pub use extract::{Destination, DestinationError, Existing};
@@ -38,6 +39,16 @@ pub struct Entry {
     pub mtime: Option<FileTime>,
 }
 
+/// Metadata of a member that an [`Entry`] has no field for.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// The stored owner's user id, unless the archive leaves it out.
+    pub uid: Option<u64>,
+    /// Extended attributes, ACLs or security labels are stored.
+    pub attributes: bool,
+}
+
 /// A member's logical byte stream, with optional sparse writes to regular files.
 pub trait EntryContent: Read {
     fn write_file(&mut self, file: &mut File) -> io::Result<u64> {
@@ -57,6 +68,17 @@ pub trait EntryContent: Read {
     #[doc(hidden)]
     fn write_to(&mut self, output: &mut FileOutput<'_>) -> io::Result<u64> {
         crate::copy(&mut &mut *self, output)
+    }
+
+    #[doc(hidden)]
+    fn extras(&self) -> Extras {
+        Extras::default()
+    }
+
+    /// The PAX records of its extended attributes and ACLs, once.
+    #[doc(hidden)]
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        crate::tarball::Pax::default()
     }
 
     #[doc(hidden)]

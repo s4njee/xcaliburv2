@@ -17,7 +17,8 @@ use anyhow::{Context, bail, ensure};
 use rustix::process::geteuid;
 
 use crate::control::Reservation;
-use crate::locked::{self, Locked};
+use crate::locked;
+use crate::report::{Locked, NoTrash};
 use crate::tree::{Dir, PinnedDir, Stamp};
 
 #[derive(Clone, Debug)]
@@ -34,33 +35,6 @@ enum Backend {
     #[cfg(target_os = "macos")]
     System(Option<Vec<PathBuf>>),
 }
-
-/// The disk `.0` is on has no Trash: a read-only disk, most network shares, or on Linux a disk
-/// where the user can't make one. The only way to
-/// remove something there is to delete it. Nothing was changed.
-#[derive(Clone, Debug)]
-pub struct NoTrash(pub PathBuf);
-
-impl std::fmt::Display for NoTrash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = self.0.file_name().unwrap_or(self.0.as_os_str());
-        write!(f, "There is no Trash for “{}”", name.to_string_lossy())
-    }
-}
-
-impl std::error::Error for NoTrash {}
-
-/// macOS hides the Trash from apps without Full Disk Access.
-#[derive(Clone, Debug)]
-pub struct TrashHidden;
-
-impl std::fmt::Display for TrashHidden {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("macOS shows the Trash only to apps with Full Disk Access")
-    }
-}
-
-impl std::error::Error for TrashHidden {}
 
 /// Which of `paths` can't go to a Trash, because their disk has none. Asked before trashing on a
 /// Mac; on Linux the attempt itself says so.
@@ -114,6 +88,16 @@ enum Place {
 }
 
 impl TrashEntry {
+    /// The freedesktop Trash folder it is in, which holds `files` and `info`. None in the
+    /// system's Trash on a Mac.
+    pub fn trash_folder(&self) -> Option<&Path> {
+        match &self.place {
+            Place::Folder { directory, .. } => Some(&directory.base),
+            #[cfg(target_os = "macos")]
+            Place::System => None,
+        }
+    }
+
     /// The folder the item is in, and the marker to remove once it has left.
     fn open(&self) -> anyhow::Result<(Dir, Option<(Dir, &OsStr)>)> {
         match &self.place {
@@ -785,7 +769,13 @@ impl Trash {
             files.stamp(name)?.is_some_and(|found| entry.is(found)),
             "Trash entry changed"
         );
-        crate::mutations::erase(&files, name, entry.path.clone(), self.unlock)?;
+        crate::mutations::erase(
+            &files,
+            name,
+            entry.path.clone(),
+            self.unlock,
+            &mut || Ok(()),
+        )?;
         files.sync()?;
         if let Some((info, marker)) = marker {
             info.unlink(marker)?;

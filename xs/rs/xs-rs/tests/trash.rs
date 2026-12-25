@@ -86,7 +86,13 @@ impl Place {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_in("UTC0", args)
+    }
+
+    /// In a time zone, as `TZ` has it.
+    fn run_in(&self, zone: &str, args: &[&str]) -> Output {
         let mut command = Command::new(support::xs_rs());
+        command.env("TZ", zone);
         command.args(args).current_dir(self.root.path()).env("XSYNC_CONFIG", "");
         command.env("XSYNC_RSH", support::fakessh()).env("XSYNC_REMOTE_PATH", support::xs_rs());
         command.env("PATH", "/usr/bin:/bin").env("HOME", self.root.path());
@@ -227,6 +233,25 @@ fn a_whole_restore_and_then_the_copy_are_undone() {
     let said = place.code(0, &["undo", "dst"]);
     assert!(said.contains("undid"), "{said}");
     assert_eq!(fs::read(place.path("dst/old/deep/g")).unwrap(), b"gone");
+}
+
+/// Runs are named in local time, which goes back in autumn and on the way west.
+#[test]
+fn the_last_run_is_undone_when_the_clock_went_back() {
+    let place = Place::new();
+    place.code(0, &["-a", "--trash", "src/", "dst/"]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(place.path("src/a"), "newest a").unwrap();
+    let output = place.run_in("XXX5", &["-a", "--trash", "src/", "dst/"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let names = place.runs();
+    assert_eq!(names.len(), 2);
+    let listed = place.code(0, &["trash", "list", "dst"]);
+    assert!(listed.find(&names[1]).unwrap() < listed.find(&names[0]).unwrap(), "oldest first: {listed}");
+    let said = place.code(0, &["undo", "dst"]);
+    assert!(said.contains(&format!("undid the copy of {}", names[0])), "{said}");
+    assert_eq!(fs::read(place.path("dst/a")).unwrap(), b"new a");
+    assert!(place.path("dst/new/deep/n").exists());
 }
 
 #[test]

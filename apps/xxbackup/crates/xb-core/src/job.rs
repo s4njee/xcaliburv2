@@ -15,10 +15,22 @@ pub use xc_core::questions::{
     FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
 };
 
+use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
+use crate::prune::{self, PruneOptions};
+use crate::repair::{self, RepairOptions};
+use crate::replicate;
+use crate::restore::RestoreOptions;
+use crate::retention::Policy;
+use crate::rewrite::{self, RewriteOptions};
+use crate::snapshots::{Filter, GroupBy};
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A repository is a local path or a configured name. Credentials are
-/// supplied separately. Operations gain more options in their own stories.
+/// supplied separately.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -31,6 +43,8 @@ pub enum Request {
         sources: Vec<JobPath>,
         #[serde(default)]
         dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<BackupOptions>,
     },
     Snapshots {
         repo: JobPath,
@@ -39,27 +53,94 @@ pub enum Request {
         repo: JobPath,
         snapshot: String,
         target: JobPath,
-        #[serde(default)]
-        conflicts: OnConflict,
-        #[serde(default)]
-        dry_run: bool,
+        /// Which snapshots `latest` can mean.
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<RestoreOptions>,
     },
     Check {
         repo: JobPath,
         #[serde(default)]
         read_data: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: CheckOptions,
     },
     Forget {
         repo: JobPath,
         snapshots: Vec<String>,
     },
+    /// Forget what a policy does not keep.
+    Retain {
+        repo: JobPath,
+        /// Only these snapshots. The policy sees no others.
+        filter: Box<Filter>,
+        group_by: GroupBy,
+        policy: Box<Policy>,
+        /// Then delete what nothing needs any more.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prune: Option<PruneOptions>,
+    },
     Prune {
         repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: PruneOptions,
     },
+    /// Make the lost indexes of parts again.
+    RepairIndex {
+        repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Replace snapshots that need lost data by some that do not.
+    RepairSnapshots {
+        repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: RepairOptions,
+    },
+    /// Take files out of snapshots. All that fit if none is named.
+    Rewrite {
+        repo: JobPath,
+        #[serde(default)]
+        snapshots: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default)]
+        dry_run: bool,
+        options: Box<RewriteOptions>,
+    },
+    /// Copy a snapshot into another repository as a standalone one.
+    Export {
+        repo: JobPath,
+        snapshot: String,
+        destination: JobPath,
+    },
+    ImportTar {
+        repo: JobPath,
+        /// `-` is standard input.
+        tar: JobPath,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<ImportOptions>,
+    },
+    /// Copy snapshots into another repository. All that fit if none is named.
     Copy {
         repo: JobPath,
         destination: JobPath,
         snapshots: Vec<String>,
+    },
+    /// Bring a second copy of the repository up to date.
+    Replicate {
+        repo: JobPath,
+        destination: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        /// Do it again and again, with this many seconds between.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every: Option<u64>,
     },
     Unlock {
         repo: JobPath,
@@ -70,10 +151,14 @@ impl Request {
     /// Check the request before spawning a thread or doing any I/O.
     pub fn validate(&self) -> Result<()> {
         let repo = match self {
-            Self::Backup { sources, .. }
-                if sources.is_empty() || sources.iter().any(JobPath::is_empty) =>
+            Self::Backup {
+                sources, options, ..
+            } if options.input.is_some() != sources.is_empty()
+                || sources.iter().any(JobPath::is_empty) =>
             {
-                return Err(Error::invalid_request("backup needs nonempty source paths"));
+                return Err(Error::invalid_request(
+                    "backup needs nonempty source paths or one input",
+                ));
             }
             Self::Restore {
                 snapshot, target, ..
@@ -82,13 +167,32 @@ impl Request {
                     "restore needs a snapshot and target",
                 ));
             }
-            Self::Copy { destination, .. } if destination.is_empty() => {
-                return Err(Error::invalid_request("copy needs a destination"));
+            Self::Export {
+                snapshot,
+                destination,
+                ..
+            } if snapshot.is_empty() || destination.is_empty() => {
+                return Err(Error::invalid_request(
+                    "export needs a snapshot and a destination",
+                ));
+            }
+            Self::ImportTar { tar, .. } if tar.is_empty() => {
+                return Err(Error::invalid_request("import-tar needs a tar"));
+            }
+            Self::Copy { destination, .. } | Self::Replicate { destination, .. }
+                if destination.is_empty() =>
+            {
+                return Err(Error::invalid_request("a copy needs a destination"));
+            }
+            Self::Retain { policy, .. } if policy.is_empty() => {
+                return Err(Error::invalid_request("the policy would keep nothing"));
             }
             Self::Forget { snapshots, .. } if snapshots.is_empty() => {
                 return Err(Error::invalid_request("forget needs at least one snapshot"));
             }
-            Self::Copy { snapshots, .. } | Self::Forget { snapshots, .. }
+            Self::Copy { snapshots, .. }
+            | Self::Forget { snapshots, .. }
+            | Self::Rewrite { snapshots, .. }
                 if snapshots.iter().any(String::is_empty) =>
             {
                 return Err(Error::invalid_request("empty snapshot identifier"));
@@ -99,8 +203,15 @@ impl Request {
             | Self::Restore { repo, .. }
             | Self::Check { repo, .. }
             | Self::Forget { repo, .. }
-            | Self::Prune { repo }
+            | Self::Prune { repo, .. }
+            | Self::Retain { repo, .. }
+            | Self::RepairIndex { repo, .. }
+            | Self::RepairSnapshots { repo, .. }
+            | Self::Rewrite { repo, .. }
+            | Self::Export { repo, .. }
+            | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
+            | Self::Replicate { repo, .. }
             | Self::Unlock { repo } => repo,
         };
         if repo.is_empty() {
@@ -162,7 +273,43 @@ pub enum Event {
     SnapshotCommitted {
         snapshot: String,
     },
+    /// What a policy did.
+    Forgotten {
+        kept: u64,
+        forgotten: u64,
+    },
+    Pruned(prune::Report),
+    /// A repair cannot bring back this file of a snapshot.
+    Lost {
+        snapshot: String,
+        path: JobPath,
+        size: u64,
+    },
+    /// A repair or a rewrite has written `new` in the place of `old`, without
+    /// these files. A dry run gives no new ID.
+    Replaced {
+        old: String,
+        new: Option<String>,
+        lost_files: u64,
+        lost_bytes: u64,
+    },
+    Repaired(repair::Report),
+    Rewritten(rewrite::Report),
+    Replicated(replicate::Report),
+    /// What a dry run of a backup found.
+    Estimated(Estimate),
     Finished(Summary),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Estimate {
+    pub files: u64,
+    pub bytes: u64,
+    /// What was not known from the files cache.
+    pub read_files: u64,
+    pub read_bytes: u64,
+    /// Content that the repository does not have, before compression.
+    pub new_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +390,40 @@ impl Answer {
             | (QuestionKind::Password { .. }, Self::Password { .. } | Self::Skip) => true,
             _ => false,
         }
+    }
+}
+
+/// Where an operation reports progress and learns that it should stop. A job
+/// has its [`JobContext`], and a caller without a job has [`Silent`].
+pub trait Reporter {
+    fn report(&mut self, event: Event) -> Result<()>;
+    fn cancelled(&self) -> Result<()>;
+    /// Something is missing from the result, which a warning tells of.
+    fn incomplete(&mut self) {}
+}
+
+impl Reporter for JobContext {
+    fn incomplete(&mut self) {
+        self.mark_partial();
+    }
+    fn report(&mut self, event: Event) -> Result<()> {
+        self.emit(event)
+    }
+    fn cancelled(&self) -> Result<()> {
+        self.check_cancelled()
+    }
+}
+
+/// Reports nothing and never stops.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Silent;
+
+impl Reporter for Silent {
+    fn report(&mut self, _: Event) -> Result<()> {
+        Ok(())
+    }
+    fn cancelled(&self) -> Result<()> {
+        Ok(())
     }
 }
 

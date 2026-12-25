@@ -1,4 +1,4 @@
-use super::{DaemonProcess, EPISODE, FleetFixture, await_child};
+use super::{DaemonProcess, EPISODE, FleetFixture, PATIENCE, await_child};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 #[cfg(target_os = "linux")]
@@ -110,6 +110,19 @@ except (FileNotFoundError, ProcessLookupError):
         .status()
         .unwrap()
         .success()
+}
+
+/// Signals a child that this test has not waited for, so the number is still its own.
+fn signal(pid: u32, name: &str) {
+    let status = Command::new("python3")
+        .args([
+            "-c",
+            "import os, signal, sys; os.kill(int(sys.argv[1]), signal.Signals[sys.argv[2]])",
+        ])
+        .args([&pid.to_string(), name])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name} to {pid}");
 }
 
 fn agent_pid(pids: &Path, host: &str) -> Option<i64> {
@@ -302,8 +315,15 @@ fn exercise(seed: u64) {
         }
         match fault {
             Fault::Coordinator => {
+                // xq tries a client again at once, and a client that finds no coordinator starts
+                // one, with settings of its own. Hold xq until ours is there.
+                let pid = xq.0.as_ref().unwrap().id();
+                signal(pid, "SIGSTOP");
+                // A client that xq has just started gets to the old one meanwhile.
+                std::thread::sleep(Duration::from_millis(500));
                 coordinator.crash();
                 coordinator = start_fleet();
+                signal(pid, "SIGCONT");
             }
             Fault::Queue => {
                 xq.crash();
@@ -382,8 +402,16 @@ fn exercise(seed: u64) {
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // How long all of it takes depends on the machine; standing still is what is wrong.
+    let (mut done, mut deadline) = (0, Instant::now() + PATIENCE);
     loop {
+        let now_done = tasks()
+            .iter()
+            .filter(|t| t.state == TaskState::Verified)
+            .count();
+        if now_done > done {
+            (done, deadline) = (now_done, Instant::now() + PATIENCE);
+        }
         let jobs = queue_jobs(&xq_socket).unwrap_or_default();
         assert!(
             !jobs

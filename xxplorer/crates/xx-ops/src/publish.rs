@@ -13,7 +13,7 @@ use rustix::fs::{FlockOperation, flock};
 use crate::tree::{Dir, Kind, Stamp, component, rename_flags_unsupported};
 
 /// In a stage: the name that its finished file is about to take.
-const NOTE: &str = "publishing";
+pub(crate) const NOTE: &str = "publishing";
 
 /// Publish a completed file as `name`, without ever replacing what is there.
 ///
@@ -44,8 +44,14 @@ pub fn publish_complete(
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let mut note = stage.create_file(OsStr::new(NOTE))?;
-    // Held until this returns, so that nobody finishes it for us.
-    flock(&note, FlockOperation::NonBlockingLockExclusive)?;
+    // Held until this returns, so that nobody finishes it for us. Where there are no locks, as on
+    // our own SFTP mounts, nobody can: finishing takes the lock too.
+    match flock(&note, FlockOperation::NonBlockingLockExclusive) {
+        Err(err) if err != rustix::io::Errno::NOLCK && !crate::tree::unsupported(err) => {
+            return Err(err.into());
+        }
+        _ => {}
+    }
     note.write_all(&[source.as_bytes(), b"\0", name.as_bytes()].concat())?;
     note.sync_all()?;
     stage.sync()?;
@@ -64,7 +70,7 @@ pub fn finish_publications(directory: &File) -> io::Result<usize> {
     for name in directory.names()? {
         // One that can't be read or finished stays as it is.
         if name.as_bytes().starts_with(b".xxpart-")
-            && finish(&directory, &name).is_ok_and(|done| done)
+            && finish(&directory, &name).is_ok_and(|done| done.is_some())
         {
             finished += 1;
         }
@@ -75,23 +81,25 @@ pub fn finish_publications(directory: &File) -> io::Result<usize> {
     Ok(finished)
 }
 
-fn finish(directory: &Dir, stage_name: &OsStr) -> io::Result<bool> {
+/// Finishes one stage's publication, and says which name its file has now. `None` when there was
+/// nothing to finish.
+pub(crate) fn finish(directory: &Dir, stage_name: &OsStr) -> io::Result<Option<OsString>> {
     if !matches!(directory.stamp(stage_name)?, Some(stamp) if stamp.kind == Kind::Directory) {
-        return Ok(false);
+        return Ok(None);
     }
     let stage = directory.open(stage_name)?;
     if stage.stamp(OsStr::new(NOTE))?.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let note = stage.open_file(OsStr::new(NOTE))?;
     if flock(&note, FlockOperation::NonBlockingLockExclusive).is_err() {
-        return Ok(false);
+        return Ok(None);
     }
     let mut text = Vec::new();
     (&note).take(4096).read_to_end(&mut text)?;
     let mut names = text.splitn(2, |byte| *byte == 0).map(<[u8]>::to_vec);
     let (Some(source), Some(name)) = (names.next(), names.next()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let (source, name) = (OsString::from_vec(source), OsString::from_vec(name));
     for name in [&source, &name] {
@@ -102,7 +110,7 @@ fn finish(directory: &Dir, stage_name: &OsStr) -> io::Result<bool> {
         file(stage.stamp(&source)?),
         file(directory.stamp(&name)?).filter(|claim| claim.len == 0),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
     // Someone else's empty file isn't a claim. Ours came right after the note. FAT counts
     // in steps of two seconds.
@@ -113,13 +121,13 @@ fn finish(directory: &Dir, stage_name: &OsStr) -> io::Result<bool> {
         Err(before) => before.duration() <= Duration::from_secs(2),
     };
     if complete.len == 0 || !close {
-        return Ok(false);
+        return Ok(None);
     }
     stage.replace_claim(&source, directory, &name, claim)?;
     stage.unlink(OsStr::new(NOTE))?;
     // What else the stage holds is left alone, as after any interrupted conversion.
     let _ = directory.remove_empty(stage_name);
-    Ok(true)
+    Ok(Some(name))
 }
 
 /// Publish a completed staged file where the filesystem can do it in one step.
@@ -219,7 +227,14 @@ mod tests {
         place.publish(crash).unwrap_err();
         // Another program is still at it.
         let note = File::open(place.stage().join(NOTE)).unwrap();
-        flock(&note, FlockOperation::NonBlockingLockExclusive).unwrap();
+        // Another test starting a program can hold a copy of the note's lock for a moment.
+        let locked = (0..200).any(|_| {
+            flock(&note, FlockOperation::NonBlockingLockExclusive).is_ok() || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(locked);
         assert_eq!(place.finish(), 0);
         drop(note);
         // An empty file from some other day.

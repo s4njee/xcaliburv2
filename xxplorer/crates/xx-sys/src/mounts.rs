@@ -3,7 +3,6 @@
 //! that udisks2 doesn't know about.
 
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +37,7 @@ pub struct Volume {
     /// (available, total) bytes; local volumes only, refreshed in the background.
     pub usage: Option<(u64, u64)>,
     /// udisks2 block object (`/org/freedesktop/UDisks2/block_devices/…`), if any. On the Mac,
-    /// the disk's name (`disk4s1`).
+    /// the disk's name (`disk4s1`); on Windows, the letter (`E:`) of a drive that can be ejected.
     pub block: Option<String>,
     pub removable: bool,
     pub can_unmount: bool,
@@ -217,7 +216,7 @@ pub fn parse_mountinfo(text: &[u8]) -> Vec<MountEntry> {
         if sep < 6 || fields.len() < sep + 3 {
             continue;
         }
-        let mount_point = PathBuf::from(OsString::from_vec(unescape(fields[4])));
+        let mount_point = PathBuf::from(crate::os_string(unescape(fields[4])));
         let lossy = |f: &[u8]| String::from_utf8_lossy(&unescape(f)).into_owned();
         out.push(MountEntry {
             mount_point,
@@ -475,7 +474,7 @@ pub fn user_unmountable(fstab: &[u8]) -> Vec<PathBuf> {
             options
                 .split(|&b| b == b',')
                 .any(|option| option == b"user" || option == b"users")
-                .then(|| PathBuf::from(OsString::from_vec(unescape(target))))
+                .then(|| PathBuf::from(crate::os_string(unescape(target))))
         })
         .collect()
 }
@@ -492,7 +491,32 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// Disconnect a mapped share, `Z:\\`.
+#[cfg(windows)]
+pub fn unmount_as_user(path: &Path) -> anyhow::Result<()> {
+    let letter = (path.to_str())
+        .and_then(|path| path.strip_suffix(":\\"))
+        .and_then(|letter| letter.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("It has no drive letter"))?;
+    // The window's own watch of the folder ends a moment after the window leaves it.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match xx_winapi::shares::disconnect(letter) {
+            Ok(()) => return Ok(()),
+            // ERROR_BUSY, ERROR_OPEN_FILES, ERROR_DEVICE_IN_USE
+            Err(error) if matches!(error.raw_os_error(), Some(170 | 2401 | 2404)) => {
+                if std::time::Instant::now() >= end {
+                    return Err(Busy.into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// Unmount an fstab `user`/`users` mount as this user, as `umount PATH` in a terminal would.
+#[cfg(unix)]
 pub fn unmount_as_user(path: &Path) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     let mut command = {
@@ -727,6 +751,97 @@ pub fn wait_for_change(timeout: std::time::Duration) -> bool {
 
 #[cfg(target_os = "macos")]
 pub use crate::drives::wait_for_change;
+
+/// The drives with a letter.
+#[cfg(windows)]
+pub fn current_volumes() -> Vec<Volume> {
+    use xx_winapi::eject::{Bus, hardware};
+    use xx_winapi::volumes::{DriveKind, drive_letters};
+    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    (drive_letters().into_iter())
+        .filter_map(|drive| {
+            let network = drive.kind == DriveKind::Remote;
+            // An empty card reader or disc drive has nothing to open.
+            if !network && drive.volume.is_none() {
+                return None;
+            }
+            let root = format!("{}:\\", drive.letter);
+            let info = drive.volume;
+            let entry = MountEntry {
+                mount_point: root.clone().into(),
+                fs_type: (info.as_ref()).map_or_else(String::new, |v| v.filesystem.clone()),
+                source: root.clone(),
+                options: String::new(),
+            };
+            let is_system = system.starts_with(drive.letter);
+            let kind = match drive.kind {
+                DriveKind::Remote => VolumeKind::Network,
+                _ if is_system => VolumeKind::Root,
+                _ => VolumeKind::Local,
+            };
+            // Another computer isn't asked, and the disk that Windows runs from stays.
+            let hardware = (!network && !is_system)
+                .then(|| hardware(drive.letter).ok())
+                .flatten();
+            let bus = hardware.as_ref().map(|hardware| hardware.bus);
+            let media = match (drive.kind, bus) {
+                (DriveKind::Optical, _) => Media::Disc,
+                (_, Some(Bus::Card)) => Media::Card,
+                (DriveKind::Removable, _) => Media::Stick,
+                (_, Some(Bus::Usb)) => Media::External,
+                _ => Media::Disk,
+            };
+            // As Explorer names one without a name of its own.
+            let name = (info.as_ref())
+                .map(|v| v.label.as_str())
+                .filter(|label| !label.is_empty())
+                .unwrap_or(match drive.kind {
+                    DriveKind::Remote => "Network Drive",
+                    DriveKind::Removable => "USB Drive",
+                    DriveKind::Optical => "Disc",
+                    _ => "Local Disk",
+                });
+            let mut volume = Volume::mounted(kind, format!("{name} ({}:)", drive.letter), &entry);
+            volume.removable = matches!(
+                media,
+                Media::Stick | Media::Card | Media::External | Media::Disc
+            );
+            volume.can_unmount = network;
+            volume.image = bus == Some(Bus::Image);
+            volume.can_eject = hardware.is_some() && (volume.removable || volume.image);
+            if volume.can_eject {
+                volume.block = Some(format!("{}:", drive.letter));
+                volume.drive = hardware.map(|hardware| hardware.id);
+            }
+            volume.media = media;
+            volume.read_only = info.as_ref().is_some_and(|v| v.read_only);
+            volume.uuid = info.and_then(|v| v.name);
+            Some(volume)
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn current_system_mounts(_listed: &[Volume]) -> Vec<Volume> {
+    Vec::new()
+}
+
+/// Wait until a drive letter comes or goes, or `timeout` passes. Returns whether one did.
+#[cfg(windows)]
+pub fn wait_for_change(timeout: std::time::Duration) -> bool {
+    use std::time::{Duration, Instant};
+    let (before, end) = (xx_winapi::volumes::letters(), Instant::now() + timeout);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(700)));
+        if xx_winapi::volumes::letters() != before {
+            return true;
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

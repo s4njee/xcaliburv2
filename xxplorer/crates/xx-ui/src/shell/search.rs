@@ -21,6 +21,8 @@ use crate::Desktop;
 pub(super) enum Recents {
     Files,
     Locations,
+    /// A library (V18): not recent, but many folders in one list just the same.
+    Library,
 }
 
 impl Recents {
@@ -29,6 +31,7 @@ impl Recents {
         match self {
             Recents::Files => "recent:files",
             Recents::Locations => "recent:locations",
+            Recents::Library => "library",
         }
     }
 }
@@ -60,6 +63,7 @@ pub(super) enum SearchScope {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Picks {
     contents: Option<bool>,
+    archives: Option<bool>,
     hidden: Option<SearchHidden>,
     /// Pass over the names in Settings.
     exclude: Option<bool>,
@@ -67,15 +71,16 @@ pub(super) struct Picks {
 
 /// What a search runs.
 enum Job {
-    /// A typed query, planned by the setting: an index or a walk of `root`.
+    /// A typed query, planned by the setting: an index or a walk of each of `roots`.
     Typed {
         setting: xx_core::config::SearchIndex,
-        root: std::path::PathBuf,
+        /// Several for a library (V18).
+        roots: Vec<std::path::PathBuf>,
         /// This Mac: Spotlight or nothing.
         mac_wide: bool,
     },
     /// A Smart Folder's Spotlight query, in each of its folders (`/` for the whole Mac).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Raw {
         raw: String,
         roots: Vec<std::path::PathBuf>,
@@ -93,6 +98,8 @@ pub(super) struct Smart {
 enum Found {
     Source(Source),
     Batch(Vec<Entry>),
+    /// Archives in the next batch, and what matched in them.
+    Inside(Vec<(std::path::PathBuf, xx_search::Inside)>),
 }
 
 /// A running or finished search of the current folder, or a Recent view.
@@ -105,6 +112,8 @@ pub(super) struct SearchRun {
     /// Set when the walk ends: what it saw and how long it took.
     pub finished: Option<(xx_search::Stats, Duration)>,
     pub source: Source,
+    /// What was found in the archives among the results (S35).
+    pub inside: std::collections::HashMap<std::path::PathBuf, xx_search::Inside>,
     /// The Smart Folder being shown, if it is one.
     pub smart: Option<Smart>,
 }
@@ -121,6 +130,25 @@ impl Shell {
 
     fn searches_contents(&self, cx: &gpui::App) -> bool {
         (self.search_picks.contents).unwrap_or(crate::settings::general(cx).search_contents)
+    }
+
+    /// Names inside archives too (S35). Spotlight, which looks on This Mac, doesn't know them.
+    fn searches_archives(&self, cx: &gpui::App) -> bool {
+        (self.search_picks.archives).unwrap_or(crate::settings::general(cx).search_archives)
+    }
+
+    /// Whether a search here looks through a library's folders.
+    pub(super) fn searches_library(&self, cx: &gpui::App) -> bool {
+        self.library.is_some() && self.scope(cx) == SearchScope::Folder
+    }
+
+    fn can_search_archives(&self, cx: &gpui::App) -> bool {
+        !crate::words::MAC || self.scope(cx) == SearchScope::Folder
+    }
+
+    /// What was found in the archive at `path`, if that is why it is a result.
+    pub(super) fn found_inside(&self, path: &std::path::Path) -> Option<&xx_search::Inside> {
+        self.searching.as_ref()?.inside.get(path)
     }
 
     fn hidden_choice(&self, cx: &gpui::App) -> SearchHidden {
@@ -144,6 +172,13 @@ impl Shell {
 
     /// The folder a search is saved with: `/` for This Mac.
     pub(super) fn saved_search_folder(&self, cx: &gpui::App) -> std::path::PathBuf {
+        // V12: where `in:` looks, or the saved search would look somewhere else.
+        if let Some(folder) = (self.searching.as_ref())
+            .and_then(|run| xx_search::Query::parse(&run.text, &xx_search::now()).ok())
+            .and_then(|query| query.below().map(std::path::Path::to_path_buf))
+        {
+            return folder;
+        }
         match self.scope(cx) {
             SearchScope::Folder => self.location.clone(),
             SearchScope::Mac if crate::words::MAC => std::path::PathBuf::from("/"),
@@ -168,6 +203,9 @@ impl Shell {
             "Look inside files too",
             self.searches_contents(cx),
         ));
+        let archives = self.can_search_archives(cx);
+        let on = archives && self.searches_archives(cx);
+        items.push(item("archives", "Look inside archives too", on).disabled(!archives));
         items.push(MenuItem::separator());
         let hidden = self.hidden_choice(cx);
         for (choice, label) in [
@@ -198,10 +236,12 @@ impl Shell {
     /// A pick from the options menu: it holds for this pane, and the search runs again.
     pub(super) fn pick_search_option(&mut self, pick: &str, cx: &mut Context<Self>) {
         let contents = !self.searches_contents(cx);
+        let archives = !self.searches_archives(cx);
         match pick {
             "here" => return self.set_search_scope(SearchScope::Folder, cx),
             "everywhere" => return self.set_search_scope(SearchScope::Mac, cx),
             "contents" => self.search_picks.contents = Some(contents),
+            "archives" => self.search_picks.archives = Some(archives),
             "exclude" => {
                 let on = self.search_picks.exclude != Some(false);
                 self.search_picks.exclude = Some(!on);
@@ -275,6 +315,7 @@ impl Shell {
         };
         self.search
             .update(cx, |field, cx| field.set_query(text.clone(), cx));
+        self.library = None;
         let seed = crate::tags::known_paths(tag, cx);
         self.of_tag = true;
         self.start_search_seeded(&text, seed, false, cx);
@@ -314,19 +355,22 @@ impl Shell {
         } else {
             crate::settings::general(cx).search_index
         };
-        let root = if mac_wide {
-            std::path::PathBuf::from("/")
+        let roots = if mac_wide {
+            vec![std::path::PathBuf::from("/")]
         } else if wide {
-            xx_desktop::xdg::home()
+            vec![xx_desktop::xdg::home()]
+        } else if let Some(folder) = query.below() {
+            // `in:` with a path looks there, wherever this folder is.
+            vec![folder.to_path_buf()]
         } else {
-            self.location.clone()
+            (self.library_roots()).unwrap_or_else(|| vec![self.location.clone()])
         };
         self.run_search(
             text,
             query,
             Job::Typed {
                 setting,
-                root,
+                roots,
                 mac_wide,
             },
             seed,
@@ -346,7 +390,7 @@ impl Shell {
         smart: Option<Smart>,
         cx: &mut Context<Self>,
     ) {
-        #[cfg_attr(target_os = "linux", allow(unused_variables))]
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
         let of_tag = std::mem::take(&mut self.of_tag);
         if self.is_trash() {
             self.status_notice("Search doesn't look inside the Trash".into(), cx);
@@ -360,6 +404,12 @@ impl Shell {
             // Spotlight doesn't know every hidden file, so This Mac is searched without them.
             hidden: self.searches_hidden(cx) && !matches!(job, Job::Typed { mac_wide: true, .. }),
             exclude: xx_core::hidden::NameGlobs::new(&self.search_excludes(cx)),
+            archives: (self.searches_archives(cx)
+                && !matches!(job, Job::Typed { mac_wide: true, .. }))
+            .then(|| xx_search::Archives {
+                zip_charset: crate::settings::archives(cx).zip_encoding,
+                ..xx_search::Archives::new(xx_ops::archive::is_extractable_name)
+            }),
             ..xx_search::Options::default()
         };
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
@@ -374,11 +424,17 @@ impl Shell {
             let (plans, mac_wide) = match job {
                 Job::Typed {
                     setting,
-                    root,
+                    roots,
                     mac_wide,
                 } => {
-                    let plan = xx_search::index::plan(setting, &root, &query, &options, &indexes);
-                    (vec![(root, plan)], mac_wide)
+                    let plans = (roots.into_iter())
+                        .map(|root| {
+                            let plan =
+                                xx_search::index::plan(setting, &root, &query, &options, &indexes);
+                            (root, plan)
+                        })
+                        .collect::<Vec<_>>();
+                    (plans, mac_wide)
                 }
                 Job::Raw { raw, roots } => {
                     let plans = roots
@@ -456,6 +512,13 @@ impl Shell {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .extend(hits.iter().map(|hit| hit.path.clone()));
+                let inside: Vec<_> = hits
+                    .iter()
+                    .filter_map(|hit| Some((hit.path.clone(), hit.inside.clone()?)))
+                    .collect();
+                if !inside.is_empty() {
+                    let _ = tx.send_blocking(Found::Inside(inside));
+                }
                 let batch: Vec<Entry> = hits
                     .iter()
                     .filter_map(|hit| xx_core::fs::stat_entry(&hit.path))
@@ -504,6 +567,11 @@ impl Shell {
                             Found::Source(source) => {
                                 if let Some(run) = &mut this.searching {
                                     run.source = source;
+                                }
+                            }
+                            Found::Inside(inside) => {
+                                if let Some(run) = &mut this.searching {
+                                    run.inside.extend(inside);
                                 }
                             }
                             Found::Batch(batch) => {
@@ -573,6 +641,7 @@ impl Shell {
             if self.location != root {
                 self.navigate(root, cx);
             }
+            self.library = None;
             self.search
                 .update(cx, |field, cx| field.set_query(ours.clone(), cx));
             self.start_search(&ours, cx);
@@ -610,6 +679,7 @@ impl Shell {
         } else {
             folder.raw_query.clone()
         };
+        self.library = None;
         let shown = if translation.text.is_empty() {
             folder.name.clone()
         } else {
@@ -636,7 +706,7 @@ impl Shell {
     /// Stop the folder listing (or an earlier search) and start a list of items from many
     /// folders in the same pane: a list view with their paths. The changed view is kept in
     /// memory only (`save_settings` doesn't write while searching).
-    fn begin_run(
+    pub(super) fn begin_run(
         &mut self,
         text: &str,
         recent: Option<Recents>,
@@ -674,6 +744,7 @@ impl Shell {
             started: Instant::now(),
             finished: None,
             source: Source::Pending,
+            inside: Default::default(),
             smart: None,
         });
         (self.generation, cancel)
@@ -688,6 +759,7 @@ impl Shell {
         }
         self.search
             .update(cx, |field, cx| field.set_query(String::new(), cx));
+        self.library = None;
         let (generation, _) = self.begin_run(kind.token(), Some(kind), cx);
         // Newest use first: the last-use time goes in the Accessed column.
         if !self.settings.columns.contains(&Column::Accessed) {
@@ -701,14 +773,20 @@ impl Shell {
         };
         self.listing.set_sort(self.settings.sort);
         let mime = cx.try_global::<Desktop>().map(|d| d.mime.clone());
+        let by_activity = crate::recents::by_activity(cx);
         let load = cx.background_spawn(async move {
-            let all = crate::recents::all();
+            let all = crate::recents::all(by_activity);
             // Files on a share that isn't mounted stay listed: opening one mounts it (N15).
-            let unmounted =
-                |path: &std::path::Path| super::network::unmounted_share(path).is_some();
+            let unmounted = |path: &std::path::Path| {
+                crate::recents::unread(path) || super::network::unmounted_share(path).is_some()
+            };
             let list = match kind {
                 Recents::Files => xx_desktop::recent::files_or(&all, 200, unmounted),
-                Recents::Locations => xx_desktop::recent::folders(&all, &home, 100),
+                Recents::Locations => {
+                    let all = crate::recents::readable(all);
+                    xx_desktop::recent::folders(&all, &home, 100)
+                }
+                Recents::Library => Vec::new(),
             };
             list.into_iter()
                 .filter_map(|recent| {
@@ -757,7 +835,7 @@ impl Shell {
                 .timer(Duration::from_millis(600))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.typed_search == ticket && !this.is_searching() {
+                if this.typed_search == ticket && !this.field_searches() {
                     this.start_search(&text, cx);
                 }
             });
@@ -778,6 +856,7 @@ impl Shell {
         let n = self.listing.len();
         if let Some(kind) = run.recent {
             let what = match kind {
+                Recents::Library => return self.library_status(),
                 Recents::Files => "recent files",
                 Recents::Locations => "recent locations",
             };
@@ -873,7 +952,7 @@ type TokenGroup = (
 );
 
 /// The token menus (MAC-X2): the keys a pick replaces, and the choices, `""` for any.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn token_group(key: &str) -> Option<TokenGroup> {
     Some(match key {
         "kind" => (

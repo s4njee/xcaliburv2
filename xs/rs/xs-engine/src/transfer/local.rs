@@ -15,6 +15,7 @@ use crate::protocol::{Attrs, Options};
 
 use super::file::{create_temp, drop_partial, keep_partial, partial_path, publish, set_temp_attrs, write_error, TempGuard};
 use super::restart::{note_path, Notes};
+use super::twin::Identity;
 
 /// How much is copied between looks at whether the transfer stopped.
 const STEP: u64 = 64 << 20;
@@ -39,13 +40,18 @@ pub(crate) fn suits(opts: &Options) -> bool {
         || opts.open_noatime
         || opts.copy_devices
         || opts.write_devices
-        || opts.bwlimit != 0)
+        // The paths that come are in the source's charset no more.
+        || opts.iconv.is_some()
+        || opts.bwlimit != 0
+        || opts.rates.is_some())
 }
 
 /// Put a copy of `source`, which the listing said holds `total` bytes, at `final_path`. `wrote`
-/// is told of bytes as they are in place, and answers whether to go on. Returns the file.
+/// is told of bytes as they are in place, and answers whether to go on. With `known`, the source
+/// must still be that file. Returns the copy.
 pub(super) fn copy(
     source: &Path,
+    known: Option<Identity>,
     total: u64,
     final_path: &Path,
     attrs: &Attrs,
@@ -57,8 +63,13 @@ pub(super) fn copy(
     if !metadata.is_file() {
         return Err(Failed::Source(io::Error::other("not a regular file any more")));
     }
+    // Asked of the open file: its name may lead elsewhere by now.
+    if known.is_some_and(|known| Identity::of(&metadata) != known) {
+        return Err(Failed::Source(io::Error::other("it was changed before another file was made from it")));
+    }
     let failed = |error| Failed::Write(write_error(final_path, error));
-    let dir = opts.temp_dir.as_deref().or(final_path.parent()).filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir =
+        opts.temp_dir.as_deref().or(final_path.parent()).filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = final_path.file_name().map_or(&b""[..], |name| name.as_bytes());
     let kept_at = partial_path(opts, final_path);
     let keep_at = kept_at.as_deref().unwrap_or(final_path);
@@ -148,17 +159,21 @@ fn shrank() -> io::Error {
 /// Share the source's blocks with the empty file `temp`, where the filesystem can. `None` when
 /// it cannot, with `temp` still empty.
 #[cfg(target_os = "linux")]
-fn clone(from: &File, _metadata: &fs::Metadata, _temp: &Path, file: &File) -> io::Result<Option<File>> {
+pub(super) fn clone(from: &File, _metadata: &fs::Metadata, _temp: &Path, file: &File) -> io::Result<Option<File>> {
     use std::os::fd::AsRawFd;
     // SAFETY: both descriptors are open, and FICLONE takes the source's as its argument.
     let code = unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) };
-    if code == 0 { file.try_clone().map(Some) } else { Ok(None) }
+    if code == 0 {
+        file.try_clone().map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 /// A clone on APFS is a new file, with the source's mode, flags and extended attributes: they
 /// come off, and the caller sets what the options ask for, as for any other file.
 #[cfg(target_os = "macos")]
-fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io::Result<Option<File>> {
+pub(super) fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io::Result<Option<File>> {
     use std::ffi::{CString, OsString};
     use std::os::fd::AsRawFd;
     use std::os::macos::fs::MetadataExt;
@@ -205,7 +220,7 @@ fn clone(from: &File, metadata: &fs::Metadata, temp: &Path, _file: &File) -> io:
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn clone(_from: &File, _metadata: &fs::Metadata, _temp: &Path, _file: &File) -> io::Result<Option<File>> {
+pub(super) fn clone(_from: &File, _metadata: &fs::Metadata, _temp: &Path, _file: &File) -> io::Result<Option<File>> {
     Ok(None)
 }
 

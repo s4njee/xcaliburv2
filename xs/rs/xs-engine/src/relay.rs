@@ -5,19 +5,22 @@
 //! takes for a client. The client keeps for itself what a server sends only to its client:
 //! the receiver's file events, progress and messages, printed here as a push prints them.
 //!
+//! An `s3://` address (F12) is such a host too: its server runs on this computer.
+//!
 //! With `--direct`, the receiver connects to the sender itself (F9's connections, opened by
 //! B instead of the client), and only the control frames pass through the client. When B
 //! cannot reach A, the file data goes through the client, said once.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::atomic::Ordering;
 
 use xs_wire::output::{OutputEvent, ProgressAck};
 use xs_wire::{Decoder, Frame};
 
 use crate::protocol::{feature, frame_type, msg_kind};
+use crate::rsync_options::Topic;
 use crate::{cli, direct, errors, output, progress, protocol, Peer, WireInput};
 
 /// Bits that only one end of a transfer acts on, so the two servers may differ in them:
@@ -72,9 +75,17 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
 
     // The receiver first: the sender then asks only for what it can keep, so the two agree
     // unless the sender has less. Then the receiver is asked again, for what the sender has.
-    let transport = |iroh| if iroh { crate::PeerTransport::Iroh } else { crate::PeerTransport::Ssh };
+    let transport = |spec: &cli::RemoteSpec| {
+        if cli::object_url(OsStr::from_bytes(&spec.path)) && spec.host.is_empty() {
+            crate::PeerTransport::Objects
+        } else if spec.iroh {
+            crate::PeerTransport::Iroh
+        } else {
+            crate::PeerTransport::Ssh
+        }
+    };
     let open_receiver = |cli: &cli::Cli, wanted: u64| {
-        crate::open_peer(cli, &dest.host, transport(dest.iroh), b'R', &dest_paths, wanted, files_content)
+        crate::open_peer(cli, &dest.host, transport(dest), b'R', &dest_paths, wanted, files_content)
     };
     let mut receiver = match open_receiver(cli, receiving)? {
         Ok(peer) => peer,
@@ -84,7 +95,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let mut sender = match crate::open_peer(
         cli,
         &source.host,
-        transport(source.iroh),
+        transport(source),
         b'S',
         &source_paths,
         sending & (receiver.features | ONE_SIDED),
@@ -127,8 +138,18 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let both = receiver.extended & sender.extended;
     cli.options.keep_large &= both & xs_wire::consts::extended::KEEP_LARGE != 0;
     cli.options.device_numbers &= both & xs_wire::consts::extended::DEVICE_NUMBERS != 0;
+    let mac = xs_wire::consts::extended::MAC_ACLS;
+    let (to_mac, from_mac) = (receiver.extended & mac != 0, sender.extended & mac != 0);
+    if to_mac != from_mac {
+        crate::warn_other_acls(cli);
+    }
+    // Each end hears which sort of ACL the other has.
+    cli.options.want_mac_acls = cli.options.acls && from_mac;
     let configured = match crate::configure_peer(&mut receiver, cli, b'R', files_content)? {
-        Ok(()) => crate::configure_peer(&mut sender, cli, b'S', files_content)?,
+        Ok(()) => {
+            cli.options.want_mac_acls = cli.options.acls && to_mac;
+            crate::configure_peer(&mut sender, cli, b'S', files_content)?
+        }
         refused => refused,
     };
     if let Err(code) = configured {
@@ -149,7 +170,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     receiver.input.get_mut().finish_setup();
     crate::transport::record_relay(source_transport, destination_transport);
 
-    if cli.verbose > 0 {
+    if cli.verbose >= 0 && cli.options.info.at(Topic::Flist, cli.verbose) > 0 {
         progress::ui_write(false, b"sending incremental file list\n");
     }
     progress::stats().acknowledged.store(receiver.features & feature::PROGRESS_ACK != 0, Ordering::Relaxed);
@@ -208,9 +229,9 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         progress::stop(finished, code);
     }
     if finished {
-        let text = progress::summary(cli.stats, cli.verbose, cli.options.dry_run, cli.human > 0);
+        let text = progress::summary(cli.summary_level(cli.verbose), cli.options.dry_run, cli.human > 0);
         progress::ui_write(false, text.as_bytes());
-        crate::logfile::totals(&progress::summary(cli.stats, cli.verbose_given, cli.options.dry_run, cli.human > 0));
+        crate::logfile::totals(&progress::summary(cli.summary_level(cli.verbose_given), cli.options.dry_run, cli.human > 0));
     }
     Ok(code)
 }

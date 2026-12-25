@@ -2,7 +2,7 @@
 
 Every public engine function returns `xc_core::Result`, whose error is an
 `xc_core::Error`. A frontend picks its dialog from the error's kind and shows
-the English message, or translates the kind's code. This page is the contract
+the English message, or translates it by its [message ID](messages.md). This page is the contract
 for consumers.
 
 ## What an error carries
@@ -69,9 +69,11 @@ Every `xc` command uses these. They come from the error's kind, so a script can 
 | 7 | Stopped by a warning under `--strict` |
 | 8 | The signer is unknown |
 | 9 | The signer is outside its configured archive-name scope |
+| 10 | The signature given with `--sig` is missing or not good |
 | 130 | Interrupted |
 
-`xc grep` also returns 1, without a message, when nothing matched.
+`xc grep` and `xc find` also return 1, without a message, when nothing matched, and `xc diff` when the
+two are not the same.
 
 With `--progress=json`, the `unknown_signer` and `signer_out_of_scope`
 error events also carry a `fingerprint` field.
@@ -138,3 +140,27 @@ through the engine, use `xc_core::error::causes`, or `Error::into_anyhow`
 and `xc_core::error::unwrapped`, which return the original `anyhow` chain.
 `xc_core::error::Context` adds context to an engine result without losing its
 kind.
+
+## Damaged archives
+
+`xc test` names what is damaged, and `xc extract --salvage` recovers the rest. How much that is
+depends on the format:
+
+| Format | What a damaged part costs | Is damage inside a file seen? |
+|---|---|---|
+| `.tar.zst` over 16 MiB | The files in that frame: 16 MiB of the tar, or up to 64 MiB at higher levels. | Yes |
+| ZIP | The file it is in. If the directory at the end is gone, permissions and links too. | Yes |
+| 7z, RAR | The files in that block. When solid, everything after it. | Yes |
+| age | Everything after it. | Yes |
+| Plain tar | The file, if it hits a header. | No |
+| `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.bz3`, `.tar.lz4`, small or other `.tar.zst` | Everything after it. | Only that there is some |
+
+Where damage can go unseen, xc says that the contents need a check. A [manifest](manifest.md) beside
+the archive removes that doubt for every format: a file that does not match it is not written, and
+files that are gone are named.
+
+An existing file is not replaced without `--overwrite`; the rest is recovered, and the exit status is
+6 if nothing was damaged.
+
+A tar has no checksum for long names, and a ZIP none for any name, so a name can come back changed.
+xc compares the two copies of each name in a ZIP and reports a difference.

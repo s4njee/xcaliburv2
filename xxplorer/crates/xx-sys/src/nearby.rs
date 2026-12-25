@@ -1,7 +1,8 @@
 //! Computers nearby, as Finder's Network shows them (MAC-N2): every machine that advertises
 //! file sharing over Bonjour (SMB, `_smb._tcp`, or AFP, `_afpovertcp._tcp`) or screen sharing
 //! (`_rfb._tcp`, MAC-N6), named as it names itself, with the kind of machine its
-//! `_device-info._tcp` record gives (a Mac laptop, another Mac, or a server).
+//! `_device-info._tcp` record gives (a Mac laptop, another Mac, or a server). Machines that take
+//! an SSH sign-in (SFTP, `_sftp-ssh._tcp`, or xs, `_xs._tcp`) are kept too, for Connect via SFTP.
 //!
 //! [`Neighbourhood`] keeps what Bonjour said and is the same everywhere; on a Mac, [`watch`]
 //! feeds it from `dns_sd` (mDNSResponder) on a thread of its own. On Linux (share backlog N13)
@@ -28,10 +29,25 @@ pub enum Service {
     Screen,
     /// NFS exports (Linux).
     Nfs,
+    /// SFTP over SSH: a Mac with Remote Login, or a server that says so.
+    Sftp,
+    /// xs through SSH, at SSH's port (`xs/scripts/avahi-xs.service`).
+    Xs,
+    /// `xs-helper serve`. The port is that server's own; xxplorer goes through SSH.
+    XsHelper,
 }
 
 impl Service {
-    pub const ALL: [Service; 3] = [Service::Smb, Service::Afp, Service::Screen];
+    pub const ALL: [Service; 6] = [
+        Service::Smb,
+        Service::Afp,
+        Service::Screen,
+        Service::Sftp,
+        Service::Xs,
+        Service::XsHelper,
+    ];
+    /// The ones reached through SSH, the ones that give SSH's port first.
+    pub const ALL_SSH: [Service; 3] = [Service::Xs, Service::Sftp, Service::XsHelper];
     /// The ones that share files, in the order Connect to Server prefers them.
     pub const ALL_FILES: [Service; 3] = [Service::Smb, Service::Afp, Service::Nfs];
 
@@ -42,6 +58,9 @@ impl Service {
             Service::Afp => "_afpovertcp._tcp",
             Service::Screen => "_rfb._tcp",
             Service::Nfs => "_nfs._tcp",
+            Service::Sftp => "_sftp-ssh._tcp",
+            Service::Xs => "_xs._tcp",
+            Service::XsHelper => "_xs._udp",
         }
     }
 
@@ -51,6 +70,8 @@ impl Service {
             Service::Afp => "afp",
             Service::Screen => "vnc",
             Service::Nfs => "nfs",
+            Service::Sftp => "sftp",
+            Service::Xs | Service::XsHelper => "xs",
         }
     }
 
@@ -61,6 +82,7 @@ impl Service {
             Service::Afp => 548,
             Service::Screen => 5900,
             Service::Nfs => 2049,
+            Service::Sftp | Service::Xs | Service::XsHelper => 22,
         }
     }
 }
@@ -77,6 +99,74 @@ pub struct Computer {
     pub address: Option<String>,
     /// It shares its screen.
     pub screen: bool,
+    /// It offers SFTP or xs.
+    pub remote: Option<Remote>,
+}
+
+impl Computer {
+    /// Whether it belongs under Network: it shares files or its screen.
+    pub fn shares(&self) -> bool {
+        self.address.is_some() || self.screen
+    }
+}
+
+/// How a computer nearby is reached through SSH.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    /// It announces xs.
+    pub xs: bool,
+    /// The announcement that says where it is.
+    pub through: Service,
+    /// Where it is, once resolved (Linux); [`remote_address`] finds it otherwise.
+    pub address: Option<String>,
+}
+
+/// `host` as `xs://` or `sftp://`, for Connect via SFTP. Anyone on the network can announce
+/// anything, so a name that isn't a plain host is refused.
+#[cfg_attr(windows, allow(dead_code, reason = "nothing looks for them there yet"))]
+fn ssh_address(xs: bool, host: &str, port: u16) -> Option<String> {
+    let host = host.trim_end_matches('.');
+    let plain = !host.is_empty()
+        && !host.starts_with('-')
+        && (host.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b));
+    let service = if xs { Service::Xs } else { Service::Sftp };
+    plain.then(|| resolved_address(service, host, port, None))
+}
+
+/// The host of a computer that only `xs-helper` announces: its own name, `freya.local`, if this
+/// computer can look that up. What the announcement gives (`xs-1a2b3c.local`) lasts only as long
+/// as the server runs, and isn't the name whose SSH key is known.
+#[cfg(unix)]
+fn xs_host(name: &str, announced: &str) -> String {
+    use std::net::ToSocketAddrs;
+    let own = format!("{name}.local");
+    let known = ssh_address(true, &own, 0).is_some()
+        && (own.as_str(), 22)
+            .to_socket_addrs()
+            .is_ok_and(|mut at| at.next().is_some());
+    if known { own } else { announced.to_owned() }
+}
+
+/// The address to connect to for a computer nearby. It may ask the network, for some seconds.
+pub fn remote_address(name: &str, remote: &Remote) -> std::io::Result<String> {
+    if let Some(address) = &remote.address {
+        return Ok(address.clone());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let timeout = std::time::Duration::from_secs(5);
+        let (mut host, mut port) = resolve(name, remote.through, timeout)?;
+        if remote.through == Service::XsHelper {
+            (host, port) = (xs_host(name, &host), 0);
+        }
+        if let Some(address) = ssh_address(remote.xs, &host, port) {
+            return Ok(address);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("{name} gave no address to connect to"),
+    ))
 }
 
 /// What Bonjour has said so far: each name with the services and network interfaces it was
@@ -91,24 +181,23 @@ pub struct Neighbourhood {
     /// List a machine only once a service of it is resolved (Linux): its Bonjour name isn't a
     /// host there.
     resolving: bool,
-    /// This computer's own name: it is under Locations already, not under Network.
-    own: Option<String>,
+    /// This computer's own names: it is under Locations already, not under Network.
+    own: Vec<String>,
 }
 
 impl Neighbourhood {
-    pub fn new(own: Option<String>) -> Self {
+    pub fn new(own: impl IntoIterator<Item = String>) -> Self {
         Self {
-            own,
+            own: own.into_iter().collect(),
             ..Self::default()
         }
     }
 
     /// As [`Neighbourhood::new`], listing machines only once resolved (Linux).
-    pub fn resolving(own: Option<String>) -> Self {
+    pub fn resolving(own: impl IntoIterator<Item = String>) -> Self {
         Self {
-            own,
             resolving: true,
-            ..Self::default()
+            ..Self::new(own)
         }
     }
 
@@ -180,12 +269,7 @@ impl Neighbourhood {
         let mut computers: Vec<_> = self
             .seen
             .iter()
-            .filter(|(name, _)| {
-                !self
-                    .own
-                    .as_deref()
-                    .is_some_and(|own| own.eq_ignore_ascii_case(name))
-            })
+            .filter(|(name, _)| !(self.own.iter()).any(|own| own.eq_ignore_ascii_case(name)))
             .filter_map(|(name, seen)| {
                 let offers = |service| seen.iter().any(|(s, _)| *s == service);
                 let at = |service| {
@@ -200,7 +284,22 @@ impl Neighbourhood {
                     .filter(|s| offers(*s))
                     .find_map(at);
                 let screen = offers(Service::Screen);
-                if self.resolving && files.is_none() && !screen {
+                let xs = offers(Service::Xs) || offers(Service::XsHelper);
+                let scheme = if xs { Service::Xs } else { Service::Sftp }.scheme();
+                let remote = (Service::ALL_SSH.into_iter())
+                    .filter(|service| offers(*service))
+                    .find_map(|through| {
+                        let at = self.addresses.get(&(name.clone(), through));
+                        let address = at
+                            .and_then(|at| at.split_once("://"))
+                            .map(|(_, at)| format!("{scheme}://{at}"));
+                        (address.is_some() || !self.resolving).then_some(Remote {
+                            xs,
+                            through,
+                            address,
+                        })
+                    });
+                if files.is_none() && !screen && remote.is_none() {
                     return None;
                 }
                 Some(Computer {
@@ -208,6 +307,7 @@ impl Neighbourhood {
                     kind: kind(self.models.get(name).map(String::as_str)),
                     address: files,
                     screen,
+                    remote,
                 })
             })
             .collect();
@@ -297,6 +397,12 @@ mod avahi;
 pub mod wsd;
 #[cfg(target_os = "linux")]
 pub use avahi::watch;
+
+/// Not looked for on Windows yet.
+#[cfg(windows)]
+pub fn watch(_: impl Fn(Vec<Computer>) + Send + 'static) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -395,15 +501,26 @@ mod macos {
         std::thread::Builder::new()
             .name("bonjour".into())
             .spawn(move || {
-                let own = crate::drives::computer_name();
+                // Bonjour's name for this Mac, and the one that xs-helper announces.
+                let own = [crate::drives::computer_name(), host_name()];
                 loop {
-                    let error = browse(Neighbourhood::new(own.clone()), &on_change);
+                    let own = own.iter().flatten().cloned();
+                    let error = browse(Neighbourhood::new(own), &on_change);
                     tracing::info!("Bonjour browsing stopped ({error}); starting again");
                     on_change(Vec::new());
                     std::thread::sleep(Duration::from_secs(5));
                 }
             })
             .map(drop)
+    }
+
+    /// This Mac's host name, without its domain.
+    fn host_name() -> Option<String> {
+        let mut buffer = [0u8; 256];
+        // SAFETY: the length leaves the last byte zero, which ends a name that was cut.
+        let error = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
+        let name = buffer.split(|&b| b == 0 || b == b'.').next()?;
+        (error == 0 && !name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
     }
 
     /// Where `name` offers `service`: its host (`mbp.local`) and port, as Bonjour resolves it
@@ -769,7 +886,7 @@ mod macos {
         fn wait_for(
             changes: &mpsc::Receiver<Vec<Computer>>,
             what: &str,
-            done: impl Fn(&[Computer]) -> bool,
+            mut done: impl FnMut(&[Computer]) -> bool,
         ) -> Duration {
             let start = Instant::now();
             loop {
@@ -818,6 +935,45 @@ mod macos {
             wait_for(&changes, "it goes away", |computers| {
                 !computers.iter().any(|c| c.name == name)
             });
+        }
+
+        /// A real announcement: found, told from SFTP alone, and resolved with SSH's port.
+        #[test]
+        fn a_machine_with_xs_or_sftp_is_found_with_its_address() {
+            let name = format!("xxplorer-ssh-test-{}", std::process::id());
+            let (tx, changes) = mpsc::channel();
+            watch(move |computers| {
+                let _ = tx.send(computers);
+            })
+            .unwrap();
+            let remote = |computers: &[Computer]| {
+                let found = computers.iter().find(|c| c.name == name)?;
+                assert!(!found.shares(), "not under Network");
+                found.remote.clone()
+            };
+            let find = |what: &str, xs, through| {
+                let mut found = None;
+                wait_for(&changes, what, |c| {
+                    found = remote(c).filter(|r| r.xs == xs && r.through == through);
+                    found.is_some()
+                });
+                super::super::remote_address(&name, &found.unwrap()).unwrap()
+            };
+            let helper = Advert::new(&name, c"_xs._udp", 47111, &[]);
+            let address = find("xs-helper", true, Service::XsHelper);
+            assert!(address.starts_with("xs://"), "{address}");
+            assert!(!address.contains("47111"), "xs-helper's port: {address}");
+            let sftp = Advert::new(&name, c"_sftp-ssh._tcp", 2222, &[]);
+            let address = find("SFTP too", true, Service::Sftp);
+            assert!(address.starts_with("xs://") && address.ends_with(":2222"));
+            drop(helper);
+            let address = find("SFTP alone", false, Service::Sftp);
+            assert!(address.starts_with("sftp://") && address.ends_with(":2222"));
+            let xs = Advert::new(&name, c"_xs._tcp", 2200, &[]);
+            let address = find("xs through SSH", true, Service::Xs);
+            assert!(address.starts_with("xs://") && address.ends_with(":2200"));
+            drop((xs, sftp));
+            wait_for(&changes, "it goes away", |c| remote(c).is_none());
         }
 
         /// XXPLORER_NEARBY=FREYA: a machine Finder shows on this network appears in time.
@@ -983,6 +1139,57 @@ mod tests {
             assert_eq!(kind(Some(server)), Kind::Server, "{server}");
         }
         assert_eq!(kind(None), Kind::Server);
+    }
+
+    #[test]
+    fn computers_with_xs_or_sftp_are_kept_apart_from_shares() {
+        use Service::{Sftp, Smb, XsHelper};
+        let mut place = Neighbourhood::resolving(["here".to_owned()]);
+        for (name, service) in [
+            ("freya", XsHelper),
+            ("freya", Sftp),
+            ("nas", Smb),
+            ("mbp", Sftp),
+            ("HERE", XsHelper),
+        ] {
+            place.found(name, service, 1);
+        }
+        assert!(place.computers().is_empty(), "none is resolved");
+        place.resolved("freya", XsHelper, "xs://freya.local".into());
+        place.resolved("freya", Sftp, "sftp://freya.local:2222".into());
+        place.resolved("nas", Smb, "smb://nas.local".into());
+        place.resolved("mbp", Sftp, "sftp://mbp.local".into());
+        place.resolved("HERE", XsHelper, "xs://here.local".into());
+        let seen: Vec<_> = (place.computers().into_iter())
+            .map(|c| (c.name.clone(), c.shares(), c.remote.and_then(|r| r.address)))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "freya".into(),
+                    false,
+                    Some("xs://freya.local:2222".to_owned())
+                ),
+                ("mbp".into(), false, Some("sftp://mbp.local".to_owned())),
+                ("nas".into(), true, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_announced_name_that_is_no_host_is_refused() {
+        assert_eq!(
+            ssh_address(true, "freya.local.", 0).as_deref(),
+            Some("xs://freya.local")
+        );
+        assert_eq!(
+            ssh_address(false, "fe80::1", 2222).as_deref(),
+            Some("sftp://[fe80::1]:2222")
+        );
+        for host in ["", "-oProxyCommand=x", "a b", "me@evil.com", "a/b", "a%b"] {
+            assert_eq!(ssh_address(true, host, 22), None, "{host}");
+        }
     }
 
     #[test]

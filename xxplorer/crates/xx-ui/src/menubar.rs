@@ -76,6 +76,7 @@ pub struct Files {
     pub grouped_by: Option<GroupBy>,
     /// The list and icon views can show groups.
     pub can_group: bool,
+    pub thumbnails: bool,
     pub descending: bool,
     /// `None`: this order has no folders to put first.
     pub folders_first: Option<bool>,
@@ -95,6 +96,7 @@ pub struct Front {
     pub typing: bool,
     pub sidebar: bool,
     pub folders: bool,
+    pub terminal: bool,
     pub split: bool,
     pub tabs: usize,
     /// The window has closed tabs to reopen.
@@ -142,6 +144,8 @@ pub fn undo_name(last: &LastOperation) -> String {
         OperationKind::Create => "New Item",
         OperationKind::Trash => "Move to Trash",
         OperationKind::Convert => "Convert",
+        OperationKind::Edit => "Change Details",
+        OperationKind::Permissions => "Change Permissions",
         OperationKind::Compress => "Compress",
         OperationKind::Extract => "Extract",
     };
@@ -245,6 +249,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
         item("Make Alias", MakeAlias, some_here),
         item("Show Original", ShowOriginal, link),
         item("Quick Look", ToggleQuickLook, some),
+        item("Slideshow", Slideshow, files.is_some()),
         command("Share…", "share-files", some_here),
         MenuItem::separator(),
     ];
@@ -372,6 +377,15 @@ pub fn menus(state: &State) -> Vec<Menu> {
             ToggleSidebar,
             window,
         ),
+        item(
+            on(
+                front.is_some_and(|front| front.terminal),
+                "Show Terminal",
+                "Hide Terminal",
+            ),
+            ToggleTerminal,
+            window,
+        ),
         item("Folder Tree in Sidebar", ToggleFolders, window)
             .checked(front.is_some_and(|front| front.folders)),
         item(
@@ -393,6 +407,12 @@ pub fn menus(state: &State) -> Vec<Menu> {
             any,
         ),
         item("Show Downloads", ShowDownloads, any),
+        command(
+            "Show Thumbnails",
+            "view:thumbnails",
+            files.is_some_and(|files| files.mode != ViewMode::Gallery),
+        )
+        .checked(files.is_some_and(|files| files.thumbnails)),
         item("Show Hidden Files", ToggleHidden, any)
             .checked(files.is_some_and(|files| files.hidden)),
         MenuItem::separator(),
@@ -486,7 +506,7 @@ pub fn menus(state: &State) -> Vec<Menu> {
 }
 
 /// Folders by name, with the parent's name where two are called the same.
-fn named(paths: &[PathBuf]) -> Vec<(String, PathBuf)> {
+pub(crate) fn named(paths: &[PathBuf]) -> Vec<(String, PathBuf)> {
     let name = |path: &PathBuf| {
         path.file_name()
             .unwrap_or(path.as_os_str())
@@ -587,7 +607,7 @@ fn in_front(cx: &mut App, act: impl FnOnce(&mut gpui::Window)) {
     }
 }
 
-fn open(folder: PathBuf, cx: &mut App) {
+pub(crate) fn open(folder: PathBuf, cx: &mut App) {
     match crate::open_window(folder, cx) {
         Ok(_) => cx.activate(true),
         Err(error) => tracing::warn!("opening a window: {error}"),
@@ -779,6 +799,7 @@ mod tests {
             sorted_by: "sort:size".into(),
             grouped_by: None,
             can_group: true,
+            thumbnails: true,
             descending: true,
             folders_first: None,
             hidden: true,
@@ -798,6 +819,7 @@ mod tests {
                 typing: false,
                 sidebar: true,
                 folders: false,
+                terminal: false,
                 split: true,
                 tabs: 2,
                 closed_tabs: true,
@@ -890,6 +912,8 @@ mod tests {
         let keyboard_only = [
             // Enter or Space on an item, and the pointer's own menu.
             "ShowItemMenu",
+            // A click in the terminal or the files.
+            "FocusTerminal",
         ];
         let missing: Vec<_> = crate::about::sections()
             .filter(|(name, section)| {
