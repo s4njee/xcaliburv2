@@ -1,13 +1,14 @@
 //! What a path's volume says about itself, asked without opening the item.
 
+use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Component, Path, Prefix};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-    GetVolumeNameForVolumeMountPointW, SetVolumeLabelW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, SetVolumeLabelW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
@@ -36,6 +37,23 @@ pub fn free_space(folder: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((free, total))
+}
+
+/// Where the volume that holds `path` begins: a drive, a share, or the folder that a drive is
+/// mounted in. Links on the way are followed, so `path` has to be there. Two paths on one volume
+/// get the same answer.
+pub fn root_of(path: &Path) -> io::Result<PathBuf> {
+    let real = wide(path.canonicalize()?.as_os_str())?;
+    // The root is no longer than the path, but for a last backslash.
+    let mut root = vec![0; real.len() + 2];
+    // SAFETY: `real` is NUL-terminated and `root` as long as it is said to be.
+    let found = unsafe { GetVolumePathNameW(real.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+    if found == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = root.iter().position(|&unit| unit == 0);
+    root.truncate(end.unwrap_or(root.len()));
+    Ok(OsString::from_wide(&root).into())
 }
 
 /// Name the volume of drive `letter`; empty for no name. Windows lets only an administrator name a
@@ -194,5 +212,7 @@ mod tests {
         assert!(is_remote(Path::new(r"\\?\UNC\server\share")));
         assert!(!is_remote(Path::new("relative")));
         assert!(free_space(&folder.join("not there")).is_err());
+        assert_eq!(root_of(&folder).unwrap().components().count(), 2);
+        assert!(root_of(&folder.join("not there")).is_err());
     }
 }
