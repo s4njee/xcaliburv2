@@ -398,6 +398,10 @@ fn the_reference_has_every_event_and_exit_code() {
     let events = read("docs/reference/events.md");
     for kind in kinds {
         assert!(events.contains(&format!("| `{kind}` |")), "event {kind}");
+        assert!(
+            events.contains(&format!("\"kind\":\"{kind}\"")),
+            "no record of {kind}"
+        );
     }
 
     let codes = read("../../crates/common/x-term/src/exit.rs");

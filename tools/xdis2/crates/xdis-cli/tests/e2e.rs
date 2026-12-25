@@ -1585,6 +1585,147 @@ command = ["/usr/bin/printf", "%s", '{"label":"Wall power","value":54.5,"unit":"
     assert_eq!(fresh.recent.len(), 24);
 }
 
+/// The blocks of `docs/reference/events.md` in one language.
+fn events_page(language: &str) -> Vec<String> {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/events.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    page.split(&format!("```{language}\n"))
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_scripts_of_the_events_page_follow_a_fleet() {
+    use std::os::unix::process::CommandExt;
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let [finished, notices] = &events_page("python")[..] else {
+        panic!("two scripts")
+    };
+    // `xdis2` on the PATH, with the test's own files.
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let plain = f.command(&[]);
+    let words = std::iter::once(plain.get_program()).chain(plain.get_args());
+    let words: Vec<_> = words
+        .map(|word| format!("'{}'", word.to_str().unwrap()))
+        .collect();
+    let program = bin.join("xdis2");
+    let text = format!("#!/bin/sh\nexec {} \"$@\"\n", words.join(" "));
+    std::fs::write(&program, text).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    await_executable(&program);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // In a group of its own, so that it can be stopped with the programs that it started.
+    let start = |shell: &str| {
+        let mut command = Command::new("sh");
+        for (name, value) in plain.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let child = command
+            .args(["-c", shell])
+            .env("PATH", &path)
+            .current_dir(root)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        ProcessGroup(child)
+    };
+    std::fs::write(root.join("finished.py"), finished).unwrap();
+    std::fs::write(root.join("notices.py"), notices).unwrap();
+
+    let mut fleet = f.daemon();
+    let daemon = fleet.0.as_mut().unwrap();
+    let _finished = start("xdis2 events --json | python3 finished.py > finished.txt");
+    let _all = start("xdis2 events --json > all.ndjson");
+    let first = start("python3 notices.py");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+    await_child(
+        daemon,
+        || read("notices.ndjson").contains("north") && read("all.ndjson").contains("snapshot"),
+        || f.diagnostics(),
+    );
+    // The second one is away while the episode is made.
+    drop(first);
+    let before = read("notices.ndjson");
+    let mut client = f.command(&["job", "run", "1"]).spawn().unwrap();
+    await_child(
+        daemon,
+        || read("finished.txt").contains("Finished: "),
+        || f.diagnostics(),
+    );
+    client.wait().unwrap();
+    let output = f.fixture.output().display().to_string();
+    assert_eq!(read("finished.txt"), format!("Finished: {output}\n"));
+    assert!(!before.contains("\"published\""));
+    let _second = start("python3 notices.py");
+    await_child(
+        daemon,
+        || read("notices.ndjson").contains("\"published\""),
+        || f.diagnostics(),
+    );
+    let after = read("notices.ndjson");
+    assert!(after.starts_with(&before));
+    let numbers: Vec<i64> = after
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["seq"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
+
+    // The page's shortened records have no field that a real one has not.
+    let kind = |record: &Value| {
+        let part = |name: &str| record[name].as_str().unwrap_or_default().to_owned();
+        (part("event"), part("kind"), part("category"))
+    };
+    let all = read("all.ndjson");
+    let real: Vec<Value> = all
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in events_page("json")[0].lines() {
+        let example: Value = serde_json::from_str(line).unwrap();
+        let mut same = real.iter().filter(|r| kind(r) == kind(&example)).peekable();
+        if same.peek().is_some() {
+            assert!(same.any(|real| has_fields_of(real, &example)), "{line}");
+            seen.insert(kind(&example));
+        }
+    }
+    assert!(seen.len() >= 9, "{seen:?}");
+}
+
+fn has_fields_of(real: &Value, example: &Value) -> bool {
+    match (real, example) {
+        (Value::Object(real), Value::Object(example)) => example.iter().all(|(name, value)| {
+            real.get(name)
+                .is_some_and(|real| has_fields_of(real, value))
+        }),
+        (Value::Array(real), Value::Array(example)) => {
+            let first = example.first();
+            first.is_none_or(|first| real.iter().any(|real| has_fields_of(real, first)))
+        }
+        _ => true,
+    }
+}
+
+struct ProcessGroup(std::process::Child);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        let group = format!("-{}", self.0.id());
+        let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn isolated_xq_daemon() {
     // The end-to-end queue test launches a separate process with its own xq state.

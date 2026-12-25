@@ -250,8 +250,9 @@ tools/xdis2/
 - AC: every key of a recipe, and every field of a name template with its format (`{season:02}`) and where its value
   comes from.
 
-**DOC5.5 Events.** P2 · M
-- Moved to `docs/reference/events.md` and split (2026-12-24). A real record for each kind and the example scripts are open.
+**DOC5.5 Events.** P2 · M · **done** 2026-12-25
+- `docs/reference/events.md`. Test: `the_scripts_of_the_events_page_follow_a_fleet`, which also compares the records with
+  real ones.
 - AC: docs/events.md without the monitor, sensors and notifications. One real, shortened record for each kind.
 - AC: what a script may rely on: which fields stay, and how to go on after an interruption. Two short example scripts
   that a test runs.
