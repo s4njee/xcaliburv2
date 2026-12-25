@@ -401,6 +401,87 @@ fn delete_cleans_only_what_the_backup_covered() {
 }
 
 #[test]
+fn delete_cleans_the_top_of_the_target_and_spares_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("src");
+    tree(&source);
+    let target = root.join("out");
+    let kept = target.join("backups/repo");
+    let repo = open(&kept, small_chunks());
+    let mut spec = spec(&source);
+    spec.sources = vec![Source::absolute(&source).unwrap()];
+    let ran = run_spec(&repo, &spec, &mut MemoryIndex::default(), None);
+    let options = |path: &Path, dry_run| RestoreOptions {
+        path: Some(path.into()),
+        overwrite: Overwrite::Always,
+        delete: true,
+        dry_run,
+        repository: Some(kept.clone()),
+        ..RestoreOptions::default()
+    };
+    fs::write(target.join("extra"), b"x").unwrap();
+
+    let (counters, log) = bring(&repo, &ran.snapshot, &target, &options(&source, true));
+    assert_eq!(counters.deleted, 1, "{log:?}");
+    let has = |line: &str| log.iter().any(|other| other.starts_with(line));
+    assert!(has("extra: would be removed"), "{log:?}");
+    assert!(has("backups: stays"), "{log:?}");
+    assert!(target.join("extra").exists());
+
+    bring(&repo, &ran.snapshot, &target, &options(&source, false));
+    assert!(!target.join("extra").exists());
+    assert_eq!(
+        bring(
+            &repo,
+            &ran.snapshot,
+            &root.join("again"),
+            &options(&source, false)
+        )
+        .0
+        .failed,
+        0
+    );
+
+    // Above the source nothing is known to be extra, nor for a single file.
+    fs::write(target.join("extra"), b"x").unwrap();
+    bring(&repo, &ran.snapshot, &target, &options(&root, false));
+    assert!(target.join("extra").exists());
+    let file = fs::read_dir(&source)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file())
+        .unwrap();
+    bring(&repo, &ran.snapshot, &target, &options(&file, false));
+    assert!(target.join("extra").exists());
+}
+
+#[test]
+fn a_dry_run_names_what_it_would_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("old"), b"new content").unwrap();
+    fs::write(source.join("new"), b"x").unwrap();
+    let repo = open(&dir.path().join("repo"), small_chunks());
+    let ran = run(&repo, &source, &mut MemoryIndex::default(), None);
+    let target = dir.path().join("out");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("old"), b"old").unwrap();
+    for (overwrite, count) in [(Overwrite::Never, 0), (Overwrite::Always, 1)] {
+        let options = RestoreOptions {
+            dry_run: true,
+            overwrite,
+            ..RestoreOptions::default()
+        };
+        let (_, log) = bring(&repo, &ran.snapshot, &target, &options);
+        assert_eq!(log.len(), count, "{log:?}");
+        assert!(log.iter().all(|line| line == "old: would be replaced"));
+    }
+    assert_eq!(fs::read(target.join("old")).unwrap(), b"old");
+}
+
+#[test]
 fn a_dry_run_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("src");

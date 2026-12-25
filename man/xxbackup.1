@@ -10,9 +10,14 @@ xxbackup \- Back up files and restore snapshots
 .SH SYNOPSIS
 \fBxxbackup\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
-The command line currently supports a simulated backup for testing progress reporting
-and scripts. Repository commands marked "not yet implemented" exit with an error.
-No command reads a password file, runs a password command or changes a repository.
+xxbackup keeps snapshots of files in a repository: a directory, an S3 bucket or a place on another
+computer that ssh reaches. Backups are encrypted unless
+.B init
+is told otherwise, and content that is there already is not stored again.
+Each snapshot is made of tar parts and text files, so that tar, zstd, b3sum and age can
+restore it without xxbackup.
+.PP
+Commands marked "not yet implemented" exit with an error. The repository format can still change.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -154,14 +159,18 @@ Fatal error, cancellation, invalid usage or an unimplemented command.
 .B 3
 Partial success. The job completed but some entries failed.
 .SH EXAMPLES
-Stream a simulated job as newline-delimited JSON.
+Make a repository, back up a folder to it and look at the snapshots.
 .PP
 .nf
-xxbackup \-\-json fake\-job
+export XXB_REPO=/mnt/backup/repo XXB_PASSWORD_FILE=~/.config/xxbackup/password
+xxbackup init
+xxbackup backup ~/Documents
+xxbackup snapshots
 .fi
 .PP
-Exercise partial success without opening the named file.
+See what a restore would do, then do it.
 .PP
 .nf
-xxbackup fake\-job example.txt \-\-outcome partial
+xxbackup restore latest \-\-target /tmp/restored \-n
+xxbackup restore latest \-\-target /tmp/restored
 .fi

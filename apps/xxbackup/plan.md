@@ -1464,6 +1464,9 @@ outside the target (fuzzed); restore throughput budget met; interrupted restore 
   this work.
 - **Open:** see the numbers under BAK-2. Many small files restore well below the
   budget.
+- 2026-12-25: `--delete` also cleans the top of the target when the path to restore is a directory that the
+  backup covered, before it only cleaned the folders below. It leaves a repository in the target alone. A dry
+  run says what would be replaced and removed.
 
 **RES-5 — Dump** · M2 · S · RES-4
 `dump SNAP PATH` streams one file; for directories `--archive tar|tar.zst|zip|7z` via xc

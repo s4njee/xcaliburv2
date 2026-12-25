@@ -629,6 +629,11 @@ fn run_restore(
     let snapshot = repo
         .snapshot(&id)?
         .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
-    restore::restore(&repo, &snapshot, target, options, ctx)?;
+    let options = RestoreOptions {
+        // An address is not a path that exists.
+        repository: path.0.canonicalize().ok(),
+        ..options.clone()
+    };
+    restore::restore(&repo, &snapshot, target, &options, ctx)?;
     Ok(())
 }

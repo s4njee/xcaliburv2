@@ -708,6 +708,7 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
             numeric_ids: args.numeric_ids,
             threads: args.threads,
             dry_run: args.dry_run,
+            repository: None,
         }),
     };
     let access = access(options, args.no_lock);
