@@ -120,9 +120,13 @@ jobs:
           make install
           echo "$RUNNER_TEMP/xc-gnu-tar/bin" >> "$GITHUB_PATH"
       - name: Build XC
-        run: cargo build --locked --target ${{ matrix.target }} -p xc-core -p xc-cli -p xct --all-targets
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: xc/scripts/ci.sh build
       - name: Test XC and archive interoperability
-        run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast --target ${{ matrix.target }} -p xc-core -p xc-cli -p xct
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: xc/scripts/ci.sh test
       - name: Cache pinned static libraries
         uses: actions/cache@v4
         with:

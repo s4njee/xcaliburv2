@@ -613,7 +613,7 @@ fn collect(
                 ensure_cache_directory(path)?;
             }
             File::open(&source)?.sync_all()?;
-            files::link_no_replace(&source, &target)?;
+            files::link_or_copy_no_replace(&source, &target, size, xxh3)?;
             File::open(&job)?.sync_all()?;
             File::open(jobs)?.sync_all()?;
             File::open(&layout.root)?.sync_all()?;
@@ -1125,25 +1125,11 @@ fn validate_assignment(
 }
 
 fn verify_source(assignment: &Assignment) -> Result<(), TaskError> {
-    let metadata = fs::metadata(&assignment.source).map_err(crate::process::io_failed)?;
-    let actual = probe::source_id(&metadata);
-    let expected = assignment.spec.source_id;
-    let same = if assignment.source == assignment.spec.source {
-        actual == expected
-    } else {
-        // A staged or shared mount can have a different device or inode. The transfer's full
-        // digest is verified by the coordinator; this check catches a subsequent replacement.
-        actual.size == expected.size && actual.mtime_ns == expected.mtime_ns
-    };
-    if metadata.is_file()
-        && same
-        && (match &assignment.spec.source_sample {
-            Some(expected) => {
-                files::source_sample(&assignment.source).map_err(crate::process::io_failed)?
-                    == *expected
-            }
-            None => true,
-        })
+    // A staged or shared source can have a different device or inode. The transfer's full
+    // digest is verified by the coordinator; this check catches a subsequent replacement.
+    let copied = assignment.source != assignment.spec.source;
+    if probe::is_source(&assignment.source, &assignment.spec, copied)
+        .map_err(crate::process::io_failed)?
     {
         return Ok(());
     }

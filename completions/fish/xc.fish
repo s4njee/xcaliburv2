@@ -605,6 +605,10 @@ complete -c xc -n "__fish_xc_using_subcommand recompress" -l strict -d 'Fail if 
 complete -c xc -n "__fish_xc_using_subcommand recompress" -l no-config -d 'Ignore the configuration file. XC_* variables still apply'
 complete -c xc -n "__fish_xc_using_subcommand recompress" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c xc -n "__fish_xc_using_subcommand append" -l level -d 'Zstandard level for the new frames' -r
+complete -c xc -n "__fish_xc_using_subcommand append" -l password-file -d 'Read one password from a file. A final newline is optional' -r -F
+complete -c xc -n "__fish_xc_using_subcommand append" -l password-fd -d 'Read the password from an already-open descriptor' -r
+complete -c xc -n "__fish_xc_using_subcommand append" -l identity -d 'Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys' -r -F
+complete -c xc -n "__fish_xc_using_subcommand append" -l identity-fd -d 'Read age identities from an already-open descriptor' -r
 complete -c xc -n "__fish_xc_using_subcommand append" -s T -l threads -d 'Use at most N compression and hashing workers (default: one per processor)' -r
 complete -c xc -n "__fish_xc_using_subcommand append" -l memory-limit -d 'Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)' -r
 complete -c xc -n "__fish_xc_using_subcommand append" -l progress -d 'Control progress on stderr (default: auto)' -r -f -a "auto\t'Show a live display when stderr is a terminal'

@@ -17,6 +17,7 @@ mod plugin;
 mod rekey;
 mod scratch;
 mod unsealer;
+mod write;
 
 pub use keep::{Kept, Readers, keep};
 pub(crate) use padding::zeros;
@@ -26,6 +27,8 @@ pub use plugin::{PluginKey, PluginPrompts, PluginScope};
 pub use rekey::{Change, Rekeyed, reseal, rewrap};
 pub(crate) use scratch::Scratch;
 pub use unsealer::{Unsealed, UnsealedFile, Unsealer};
+#[doc(hidden)]
+pub use write::{Encode, write_archive};
 
 use crate::browse::Source;
 use crate::error::{Error, ErrorKind, Result};
@@ -259,6 +262,26 @@ impl Drop for IdentityScope {
 
 fn identities() -> Option<Arc<Keys>> {
     IDENTITIES.with(|slot| slot.borrow().clone())
+}
+
+/// The keys of one thread, for a job that it starts on another.
+pub(crate) struct Inherited(Option<Arc<Keys>>);
+
+impl Inherited {
+    /// This thread's keys. Without any, `password` is the passphrase of the archives.
+    pub(crate) fn new(password: Option<&crate::questions::Secret>) -> Self {
+        Self(identities().or_else(|| {
+            let passphrase = std::str::from_utf8(password?.expose()).ok()?;
+            let passphrase = SecretString::from(passphrase.to_owned());
+            Some(Arc::new(Keys::new(vec![passphrase_identity(passphrase)])))
+        }))
+    }
+
+    /// Use them on this thread.
+    pub(crate) fn scope<T>(self, run: impl FnOnce() -> T) -> T {
+        let _scope = self.0.map(IdentityScope::enter);
+        run()
+    }
 }
 
 /// A key that has to be unlocked, or read, before it opens anything.

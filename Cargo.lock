@@ -16201,6 +16201,7 @@ name = "xview"
 version = "0.0.1"
 dependencies = [
  "gpui-pre-platform",
+ "image",
  "tempfile",
  "xview-core",
  "xview-ui",
@@ -16242,6 +16243,7 @@ version = "0.0.1"
 dependencies = [
  "cfb",
  "image",
+ "libloading",
  "pdfium-render",
  "rustix 1.1.6",
  "tempfile",
@@ -16327,7 +16329,7 @@ dependencies = [
 
 [[package]]
 name = "xx-du"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "glob",
  "image",
@@ -16562,7 +16564,7 @@ dependencies = [
 
 [[package]]
 name = "xx-ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -16697,7 +16699,7 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "xxplorer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "embed-resource",

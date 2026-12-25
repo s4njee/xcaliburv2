@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1120" role="img" aria-label="The page of xdis2 report">
+<rect width="100%" height="100%" fill="#fff"/>
+<foreignObject width="1000" height="1120">
+<body xmlns="http://www.w3.org/1999/xhtml">
+<style>
+:root { color-scheme: light }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 2rem auto; padding: 0 1rem }
+div { overflow-x: auto }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums }
+th, td { text-align: left; padding: .3rem 1rem .3rem 0; border-bottom: 1px solid #8884 }
+</style>
+<h1>My Show, season 1</h1>
+<p>3 of 3 episodes published</p>
+<p>25.2 GiB → 6.6 GiB (26%)</p>
+<p>2h, 27.0 frames a second</p>
+<p>energy: 1.85 kWh, costs 0.59</p>
+<h2>Episodes</h2>
+<div><table><tr><th>episode</th><th>size</th><th>time</th><th>fps per slot</th><th>energy</th></tr>
+<tr><td>My Show - S01E01.mkv</td><td>8.2 GiB → 2.1 GiB (26%)</td><td>51m</td><td>8.2</td><td>0.61 kWh, costs 0.20</td></tr>
+<tr><td>My Show - S01E02.mkv</td><td>7.9 GiB → 1.9 GiB (24%)</td><td>52m</td><td>8.2</td><td>0.58 kWh, costs 0.19</td></tr>
+<tr><td>My Show - S01E03.mkv</td><td>9.1 GiB → 2.6 GiB (29%)</td><td>53m</td><td>8.2</td><td>0.66 kWh, costs 0.21</td></tr>
+</table></div>
+<h2>Machines</h2>
+<div><table><tr><th>machine</th><th>share</th><th>chunks</th><th>fps per slot</th><th>energy</th></tr>
+<tr><td>workstation1</td><td>58%</td><td>47</td><td>8.5</td><td>1.02 kWh, costs 0.33</td></tr>
+<tr><td>main</td><td>25%</td><td>20</td><td>7.9</td><td>0.51 kWh, costs 0.16</td></tr>
+<tr><td>workstation2</td><td>17%</td><td>14</td><td>7.6</td><td>0.32 kWh, costs 0.10</td></tr>
+</table></div>
+<h2>Where the time went, added up over all slots</h2>
+<div><table><tr><th>machine</th><th>copying</th><th>indexing</th><th>encoding</th><th>joining</th><th>idle</th></tr>
+<tr><td>workstation1</td><td>5m33s</td><td>2m28s</td><td>3h42m</td><td>1m7s</td><td>7m24s</td></tr>
+<tr><td>main</td><td>2m33s</td><td>1m8s</td><td>1h42m</td><td>31s</td><td>3m24s</td></tr>
+<tr><td>workstation2</td><td>1m48s</td><td>48s</td><td>1h12m</td><td>22s</td><td>2m24s</td></tr>
+<tr><td>all</td><td>9m54s</td><td>4m24s</td><td>6h36m</td><td>1m59s</td><td>13m12s</td></tr>
+</table></div>
+<h2>Retries</h2>
+<div><table><tr><th>what</th><th>times</th><th>reason</th></tr>
+<tr><td>encode on workstation2</td><td>1</td><td>the machine went offline</td></tr>
+</table></div>
+</body>
+</foreignObject>
+</svg>

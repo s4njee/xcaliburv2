@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+use std::collections::HashMap;
 
 use pdfium_render::prelude::*;
 use xview_core::{
@@ -26,7 +26,7 @@ pub(super) fn assemble<'a>(
     let added = imports
         .iter()
         .map(|input| {
-            let path = PathBuf::from(OsString::from_vec(input.path.clone()));
+            let path = input.path();
             if !path.is_absolute() {
                 return Err("Choose an absolute path for the added PDF".into());
             }

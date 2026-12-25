@@ -266,13 +266,29 @@ _xc() {
             return 0
             ;;
         xc__subcmd__append)
-            opts="-T -q -v -h --level --fast --balanced --smallest --threads --memory-limit --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-T -q -v -h --level --password-file --password-fd --identity --identity-fd --fast --balanced --smallest --threads --memory-limit --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --level)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

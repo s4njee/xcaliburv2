@@ -93,6 +93,10 @@ jobs:
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
           fi
+          if [ "$PROJECT" = apps/xview ]; then
+            # The photo libraries it loads when they are installed.
+            pkgs="$pkgs libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libraw23t64"
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $pkgs
       # Ubuntu 24.04 ships libarchive 3.7.2. xc's ar and xxplorer's RAR tests fail on it and pass on
@@ -196,20 +200,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.project }}
+      # xc's steps are in xc/scripts/ci.sh, which `just ci` in xc/ runs too.
       - name: Check xc manifest exports with stock tools
         if: matrix.project == 'xc'
-        env:
-          XC_REQUIRE_MANIFEST_EXPORT_TOOLS: '1'
-        run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_export
+        run: xc/scripts/ci.sh exports
       - name: Check xc hybrid signatures with stock Minisign and NIST vectors
         if: matrix.project == 'xc'
-        env:
-          XC_REQUIRE_MINISIGN: '1'
-        run: env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli --test manifest_signatures
+        run: xc/scripts/ci.sh signatures
       - name: Check xc's encryption with Go age and rage
         if: matrix.project == 'xc'
-        env:
-          XC_REQUIRE_AGE: '1'
         run: |
           mkdir -p "$RUNNER_TEMP/age"
           scripts/fetch.sh \
@@ -221,53 +220,19 @@ jobs:
           for tool in age rage; do
             tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP/age" --strip-components=1
           done
-          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-cli --test age
-          PATH="$RUNNER_TEMP/age:$PATH" cargo test --locked -p xc-core --test envelope
+          PATH="$RUNNER_TEMP/age:$PATH" xc/scripts/ci.sh age
       - name: Check xc signing key unlock through Secret Service
         if: matrix.project == 'xc'
-        env:
-          XC_TEST_KEYRING: '1'
-        run: |
-          XC_KEYRING_FIXTURE=$(mktemp -d "$RUNNER_TEMP/xc-keyring.XXXXXX")
-          export XC_KEYRING_FIXTURE
-          export XDG_RUNTIME_DIR="$XC_KEYRING_FIXTURE/runtime"
-          export XDG_DATA_HOME="$XC_KEYRING_FIXTURE/data"
-          export XDG_CONFIG_HOME="$XC_KEYRING_FIXTURE/config"
-          install -d -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XC_KEYRING_FIXTURE/control"
-          env -u GNOME_KEYRING_CONTROL dbus-run-session --config-file=xxplorer/scripts/e2e/session.conf -- bash -ec '
-            printf xc-keyring-fixture |
-              gnome-keyring-daemon --foreground --unlock --components=secrets --control-directory="$XC_KEYRING_FIXTURE/control" >"$XC_KEYRING_FIXTURE/daemon.log" 2>&1 &
-            daemon=$!
-            trap "kill -- $daemon 2>/dev/null || true" EXIT
-            for _ in {1..50}; do
-              if busctl --user list 2>/dev/null | grep -q org.freedesktop.secrets; then break; fi
-              sleep .1
-            done
-            cargo test --locked -p xc-cli --test signing_keys secret_service_unlocks_the_key_in_the_next_process -- --exact
-          '
-      # The builds the main ones do not cover, and what the engine promises to other programs.
+        run: xc/scripts/ci.sh keyring
       - name: Check xc's smaller builds
         if: matrix.project == 'xc'
-        run: |
-          cargo clippy --locked -p xc-core --no-default-features --all-targets -- -D warnings
-          cargo clippy --locked -p xc-core --no-default-features --features libarchive --all-targets -- -D warnings
-          cargo clippy --locked -p xc-cli --no-default-features --all-targets -- -D warnings
-          # What xxbackup needs, without libarchive.
-          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-core --no-default-features
+        run: xc/scripts/ci.sh small
       - name: Check that xc's engine is headless
         if: matrix.project == 'xc'
-        run: |
-          cargo tree --locked -p xc-core -e normal --prefix none > xc-core-tree.txt
-          if grep -E '^(clap|indicatif|console|shlex) ' xc-core-tree.txt; then
-            echo "::error::xc-core depends on a command-line crate"
-            exit 1
-          fi
-          rm xc-core-tree.txt
+        run: xc/scripts/ci.sh headless
       - name: Check xc's API documentation
         if: matrix.project == 'xc'
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked -p xc-core --no-deps
+        run: xc/scripts/ci.sh docs
       - name: bzip3 1.5.5 (prepare)
         if: matrix.project == 'xc'
         run: sudo install -d -o "$USER" /opt/bzip3
@@ -298,12 +263,15 @@ jobs:
           export LD_LIBRARY_PATH="/opt/bzip3/lib:$LD_LIBRARY_PATH"
           export LIBRARY_PATH="/opt/bzip3/lib:$LIBRARY_PATH"
           export PATH="/opt/bzip3/bin:$PATH"
-          cargo clippy --locked -p xc-cli --features experimental-bzip3 --all-targets -- -D warnings
-          env -u CI -u GITHUB_ACTIONS cargo test --locked -p xc-cli -p xc-core --features xc-cli/experimental-bzip3,xc-core/experimental-bzip3 -- bzip3 codec:: own_programs
+          xc/scripts/ci.sh bzip3
+      - name: Format, Clippy, build and test xc
+        if: matrix.project == 'xc'
+        run: xc/scripts/ci.sh fmt clippy build test
       - name: Format
-        if: matrix.fmt
+        if: matrix.fmt && matrix.project != 'xc'
         run: cargo fmt ${{ matrix.packages }} --check
       - name: Clippy
+        if: matrix.project != 'xc'
         run: |
           if [ "${{ matrix.deny }}" = "true" ]; then
             cargo clippy --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets -- -D warnings
@@ -311,6 +279,7 @@ jobs:
             cargo clippy --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
           fi
       - name: Build
+        if: matrix.project != 'xc'
         run: cargo build --locked ${{ matrix.packages }} ${{ matrix.features }} --all-targets
       - name: Install xxbackup checksum tool
         if: matrix.project == 'apps/xxbackup'
@@ -327,7 +296,7 @@ jobs:
           cargo nextest run --locked ${{ matrix.packages }}
           cargo test --locked --doc ${{ matrix.packages }}
       - name: Test
-        if: matrix.project != 'apps/xxbackup'
+        if: matrix.project != 'apps/xxbackup' && matrix.project != 'xc'
         # Without CI and GITHUB_ACTIONS: xc switches to plain progress output under CI, and its tests
         # expect a plain environment (the ones about CI mode set the variables themselves).
         run: env -u CI -u GITHUB_ACTIONS cargo test --locked --no-fail-fast ${{ matrix.packages }} ${{ matrix.features }}
@@ -345,6 +314,9 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bus" ]; do sleep 1; done'
           cargo test --locked -p xq --test queue cgroups -- --ignored
+      - name: HEIC, AVIF and camera RAW photos
+        if: matrix.project == 'apps/xview'
+        run: cargo test --locked -p xview --test image_worker -- --ignored
       - name: rsync comparison
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's

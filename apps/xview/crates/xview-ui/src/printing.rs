@@ -28,7 +28,7 @@ impl Viewer {
         if self.printing {
             return;
         }
-        let Some(entry) = self.entries.get(self.active) else {
+        let Some(entry) = self.entries.get_mut(self.active) else {
             return;
         };
         let path = entry.path.clone();
@@ -38,7 +38,8 @@ impl Viewer {
             .pdf
             .as_ref()
             .map_or(0, |pdf| pdf.read(cx).position().page as u32);
-        let edit = entry.image_edit.current;
+        let edit = entry.edits().current;
+        let view = entry.view_index;
         let image = self.picture.is_some();
         if document.is_none() && !image {
             return;
@@ -73,7 +74,7 @@ impl Viewer {
                 let file = if let Some(document) = document {
                     document_output(document, spec, cx).await?
                 } else {
-                    image_output(path, edit, spec).await?
+                    image_output(path, edit, view, spec).await?
                 };
                 portal_request(&connection, &title, false, Some((&file, token))).await?;
                 Ok(())
@@ -227,9 +228,14 @@ async fn document_output(
     receive(response).await
 }
 
-async fn image_output(path: PathBuf, edit: ImageEdit, plan: PrintPlan) -> Result<File, String> {
+async fn image_output(
+    path: PathBuf,
+    edit: ImageEdit,
+    view: u32,
+    plan: PrintPlan,
+) -> Result<File, String> {
     let worker = PdfClient::new(&path).map_err(|error| error.to_string())?;
-    receive(worker.request(Request::PrintImage { plan, edit })).await
+    receive(worker.request(Request::PrintImage { plan, edit, view })).await
 }
 
 pub(super) async fn receive(
