@@ -2,7 +2,8 @@
 //!
 //! A [`Restorer`] writes members below one folder: in any order, under any names, and from anywhere,
 //! such as a [`MemberReader`](crate::stream::tar::MemberReader) or a file of the caller's own. Nothing
-//! gets out of that folder, whatever the names and links in an archive say.
+//! gets out of that folder, whatever the names and links in an archive say. A symlink that leads out of
+//! it is refused, unless [`RestorePolicy::links_out`] is set.
 //!
 //! ```
 //! use xc_core::restore::{RestorePolicy, Restorer};
@@ -80,6 +81,14 @@ pub struct RestorePolicy {
     pub times: bool,
     /// Which extended attributes, ACLs, flags and labels they get.
     pub keep: Keep,
+    /// Whether symlinks that are absolute or lead out of the folder are restored as they are stored,
+    /// as a backup of a whole system needs. If not, which is the default also in
+    /// [`everything`](Self::everything), they are refused with
+    /// [`ErrorKind::UnsafePath`](crate::ErrorKind::UnsafePath).
+    ///
+    /// The restorer itself never goes through such a link: a member below one is refused. Programs
+    /// that use the folder later do follow it, so set this only for archives whose maker is trusted.
+    pub links_out: bool,
 }
 
 impl Default for RestorePolicy {
@@ -90,6 +99,7 @@ impl Default for RestorePolicy {
             permissions: Permissions::Usual,
             times: true,
             keep: Keep::Everyday,
+            links_out: false,
         }
     }
 }
@@ -158,7 +168,7 @@ impl<'a> Restorer<'a> {
     /// Restore below `root`, which is created if it isn't there.
     pub fn new(root: &Path, policy: RestorePolicy) -> Result<Self> {
         std::fs::create_dir_all(root)?;
-        let extractor = Extractor::with_policy(
+        let mut extractor = Extractor::with_policy(
             root,
             ExtractPolicy {
                 existing: if policy.conflicts == OnConflict::Fail {
@@ -182,6 +192,7 @@ impl<'a> Restorer<'a> {
                 strip: 0,
             },
         )?;
+        extractor.allow_links_out(policy.links_out);
         let mut restorer = Self {
             extractor,
             resolver: None,
