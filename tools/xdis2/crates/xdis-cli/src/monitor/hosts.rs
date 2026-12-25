@@ -362,6 +362,10 @@ impl HostControls {
 }
 
 #[cfg(test)]
+#[path = "../../../xdis-monitor/src/svg.rs"]
+mod svg;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -380,6 +384,41 @@ mod tests {
             ..Default::default()
         }));
         host
+    }
+
+    /// The picture in docs/guides/monitor.md.
+    #[test]
+    fn the_picture_of_the_settings_is_the_screen_of_today() {
+        use ratatui::{Terminal, backend::TestBackend};
+        use x_term::theme::{Palette, Theme};
+        use xdis_monitor::{Screen, Selection};
+
+        let recording = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../xdis-monitor/tests/fixtures/monitor/demo.ndjson");
+        let file = std::fs::File::open(recording).unwrap();
+        let model = xdis_monitor::replay(&mut std::io::BufReader::new(file)).unwrap();
+        let mut controls = HostControls::default();
+        controls.open(&model.state.hosts["workstation1"]);
+        controls.arrow(&model, 0, 1);
+        let (title, lines) = controls.window(&model).unwrap();
+        let theme = Theme::new(x_term::color::Depth::TrueColor, true, Palette::Dark);
+        let screen = Screen {
+            model: &model,
+            selection: &Selection::default(),
+            theme: &theme,
+            gradient: false,
+            kiosk: false,
+            replay: false,
+            status: "",
+            overlay: Some((&title, &lines)),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| screen.render(frame)).unwrap();
+        svg::check(
+            terminal.backend().buffer(),
+            "The settings of a machine in the xdis2 monitor",
+            "monitor-settings.svg",
+        );
     }
 
     fn line(command: Option<Vec<OsString>>) -> String {
