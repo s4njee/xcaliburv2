@@ -9,8 +9,7 @@ publish = false
 
 [dependencies]
 ratatui = { workspace = true, features = ["crossterm_0_29", "layout-cache"] }
-crossterm = { workspace = true, features = ["default", "event-stream"] }
-futures-core.workspace = true
+crossterm = { workspace = true, features = ["default"] }
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
 libc.workspace = true
