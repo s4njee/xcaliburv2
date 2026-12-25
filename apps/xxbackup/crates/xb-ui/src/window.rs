@@ -13,6 +13,8 @@ use crate::{
     restore::{self, Restorer},
     say,
     snapshots::{Browser, Wanted},
+    storage::{Storage, Task},
+    storage_dialog::{self, StorageDialog},
     theme::{self, Palette},
 };
 use blackbird::{csd, scale::px, widgets};
@@ -95,6 +97,9 @@ pub(crate) struct MainWindow {
     /// Of snapshots, once somebody has looked at them.
     pub(crate) browser: Option<(Entity<Browser>, Subscription)>,
     pub(crate) restorer: Option<(Entity<Restorer>, Subscription)>,
+    /// Of repositories, once somebody has looked at them.
+    pub(crate) storage: Option<(Entity<Storage>, Subscription)>,
+    pub(crate) storage_dialog: Option<(Entity<StorageDialog>, [Subscription; 2])>,
     /// Of the dialog that is open.
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
@@ -128,6 +133,8 @@ impl MainWindow {
             editor: None,
             browser: None,
             restorer: None,
+            storage: None,
+            storage_dialog: None,
             dialog: cx.focus_handle(),
             refocus: false,
             _subscriptions,
@@ -144,6 +151,39 @@ impl MainWindow {
             });
             self.browser = Some((browser, wanted));
         }
+        if section == "Repositories" && self.storage.is_none() {
+            let model = self.model.clone();
+            let storage = cx.new(|cx| Storage::new(model, cx));
+            let task = cx.subscribe(&storage, |this, _, task: &Task, cx| {
+                this.manage(task.clone(), cx);
+            });
+            self.storage = Some((storage, task));
+        }
+        cx.notify();
+    }
+
+    /// Open the dialog for something that can be done with a repository.
+    pub(crate) fn manage(&mut self, task: Task, cx: &mut Context<Self>) {
+        if self.is_open() {
+            return;
+        }
+        let model = self.model.clone();
+        let dialog = cx.new(|cx| StorageDialog::new(model, task, cx));
+        let closed = cx.subscribe(&dialog, |this, _, closed: &storage_dialog::Closed, cx| {
+            this.storage_dialog = None;
+            this.refocus = true;
+            if let Some((storage, _)) = &this.storage {
+                let made = closed.0.clone();
+                storage.update(cx, |storage, cx| storage.changed(made, cx));
+            }
+            cx.notify();
+        });
+        let moved = cx.subscribe(&dialog, |this, _, _: &storage_dialog::Moved, cx| {
+            this.refocus = true;
+            cx.notify();
+        });
+        self.storage_dialog = Some((dialog, [closed, moved]));
+        self.refocus = true;
         cx.notify();
     }
 
@@ -175,7 +215,10 @@ impl MainWindow {
 
     /// Whether there is a dialog.
     fn is_open(&self) -> bool {
-        self.shown.is_some() || self.editor.is_some() || self.restorer.is_some()
+        self.shown.is_some()
+            || self.editor.is_some()
+            || self.restorer.is_some()
+            || self.storage_dialog.is_some()
     }
 
     /// To the next control. What is behind a dialog is not among them.
@@ -441,6 +484,10 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &FocusPrevious, w, cx| this.step(false, w, cx)))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
+                if let Some((dialog, _)) = &this.storage_dialog {
+                    dialog.update(cx, |dialog, cx| dialog.leave(cx));
+                    return;
+                }
                 match (&this.editor, &this.restorer) {
                     (Some((editor, _)), _) => editor.update(cx, |editor, cx| editor.leave(cx)),
                     (_, Some((restorer, _))) => restorer.update(cx, |it, cx| it.leave(cx)),
@@ -455,7 +502,8 @@ impl Render for MainWindow {
             .child(panel)
             .children(self.job_dialog(p, cx))
             .children(self.plan_dialog())
-            .children(self.restore_dialog());
+            .children(self.restore_dialog())
+            .children(self.storage_dialog());
         csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
@@ -698,10 +746,10 @@ impl MainWindow {
                     .child(row().mt(px(10.)).child(bb::activate(button, p, act)))
                     .into_any_element()
             }
-            "Repositories" => later(
-                Icon::Repositories,
-                "Until then use `xxbackup daemon add` and `xxbackup daemon repositories`.",
-            ),
+            "Repositories" => match &self.storage {
+                Some((storage, _)) => storage.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "Settings" => later(Icon::Settings, "Until then edit daemon.toml."),
             _ => later(Icon::Hosts, "It belongs to the console for many computers."),
         }
@@ -1036,6 +1084,102 @@ mod tests {
         until(cx, |cx| {
             cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
         });
+    }
+
+    #[gpui::test]
+    fn a_repository_is_made_and_its_kit_saved(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::Call;
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let calls = made.clone();
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Repositories => json!([
+                {"name": "nas", "url": "/nas"}, {"name": "far", "url": "s3://b"},
+            ]),
+            Call::AboutRepository { .. } => json!({"encrypted": true, "keys": [
+                {"id": "0123456789", "kind": "a passphrase"},
+                {"id": "abcdefghij", "kind": "1 X25519 key"},
+            ]}),
+            Call::ProbeRepository(it) => json!(it.url == "s3://old"),
+            Call::RecoveryKit { .. } => json!("the page"),
+            Call::Plans => json!({"plans": [], "broken": []}),
+            Call::CreateRepository { .. } | Call::RemoveKey { .. } => {
+                calls.lock().unwrap().push(call);
+                json!(null)
+            }
+            Call::Sizes => json!({}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        click(cx, "Repositories");
+        until(cx, |cx| cx.debug_bounds("remove-key-1").is_some());
+
+        click(cx, "remove-key-1");
+        assert!(made.lock().unwrap().is_empty());
+        click(cx, "storage-go");
+        until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
+        let call = made.lock().unwrap().pop();
+        assert!(matches!(call, Some(Call::RemoveKey { key, .. }) if key == "abcdefghij"));
+
+        click(cx, "add-repository");
+        let dialog = view.read_with(cx, |it, _| it.storage_dialog.as_ref().unwrap().0.clone());
+        let fill = |cx: &mut VisualTestContext, index, text: &str| {
+            dialog.update(cx, |dialog, cx| dialog.fill(index, text, cx));
+        };
+        click(cx, "Kind-S3");
+        fill(cx, 0, "new");
+        fill(cx, 1, "s3://new");
+        fill(cx, 3, "correct horse");
+        fill(cx, 4, "correct hearse");
+        // Nothing happens before the service has reached the place, or with
+        // two passwords.
+        click(cx, "storage-go");
+        click(cx, "test-place");
+        until(cx, |cx| dialog.read_with(cx, |it, _| it.is_tested()));
+        click(cx, "storage-go");
+        fill(cx, 4, "correct horse");
+        // Nobody can take back this lock, so it asks again.
+        click(cx, "Lock-Compliance");
+        click(cx, "storage-go");
+        assert!(made.lock().unwrap().is_empty());
+        click(cx, "storage-go");
+        until(cx, |_| !made.lock().unwrap().is_empty());
+        let Some(Call::CreateRepository {
+            repository,
+            password,
+            immutable,
+            existing,
+        }) = made.lock().unwrap().pop()
+        else {
+            panic!("not made");
+        };
+        assert_eq!((&*repository.url, existing), ("s3://new", false));
+        assert_eq!(password.unwrap().expose(), "correct horse");
+        assert_eq!(immutable.unwrap().days, 30);
+        // The recovery kit comes next.
+        let kit = dir.path().join("kit");
+        until(cx, |cx| {
+            cx.debug_bounds("storage-go").is_some() && cx.debug_bounds("test-place").is_none()
+        });
+        fill(cx, 0, kit.to_str().unwrap());
+        click(cx, "storage-go");
+        until(cx, |_| kit.exists());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
     }
 
     #[gpui::test]

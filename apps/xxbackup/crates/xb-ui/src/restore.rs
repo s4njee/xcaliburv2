@@ -19,7 +19,7 @@ use std::time::Duration;
 use xb_proto::{Call, Name, RestorePreview};
 
 /// What a click does.
-type Act = Box<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Act = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// After the last key, before the service looks at the target.
 const QUIET: Duration = Duration::from_millis(200);
@@ -289,7 +289,7 @@ impl Restorer {
     }
 }
 
-fn section(number: u8, title: &str, p: Palette) -> Div {
+pub(crate) fn section(number: u8, title: &str, p: Palette) -> Div {
     div().flex().flex_col().flex_none().gap(px(6.)).child(
         div()
             .text_size(px(10.5))
@@ -298,7 +298,7 @@ fn section(number: u8, title: &str, p: Palette) -> Div {
     )
 }
 
-fn segments(
+pub(crate) fn segments(
     label: &'static str,
     options: Vec<(SharedString, bool, Act)>,
     p: Palette,

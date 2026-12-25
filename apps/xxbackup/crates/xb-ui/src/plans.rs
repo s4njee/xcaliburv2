@@ -103,6 +103,11 @@ impl MainWindow {
         Some(self.over(restorer.clone()))
     }
 
+    pub(crate) fn storage_dialog(&self) -> Option<impl IntoElement> {
+        let (dialog, _) = self.storage_dialog.as_ref()?;
+        Some(self.over(dialog.clone()))
+    }
+
     /// A dialog over all of the window.
     fn over(&self, dialog: impl IntoElement) -> impl IntoElement {
         div()

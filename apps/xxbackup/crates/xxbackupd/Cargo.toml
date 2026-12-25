@@ -29,6 +29,7 @@ xb-core.workspace = true
 xb-format.workspace = true
 xb-plan.workspace = true
 xb-proto.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 x-docs.workspace = true

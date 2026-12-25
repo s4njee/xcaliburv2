@@ -10,12 +10,14 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::net::SocketAddr;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use xb_core::engine::Access;
 use xb_core::password::Source;
 use xb_plan::Ready;
 use xb_plan::file::{self, Located};
-use xb_proto::{Failure, FailureKind, Plan, Repository, valid_name};
+use xb_proto::{Failure, FailureKind, Hidden, Plan, Repository, valid_name};
+use zeroize::Zeroizing;
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
@@ -209,6 +211,34 @@ impl Config {
         write(&path, text.as_bytes()).map_err(|error| other(&path, error))
     }
 
+    /// Keep the password of a new repository in a file that only the user of
+    /// the daemon can read. Also says whether the file is new.
+    pub fn keep_password(&self, name: &str, password: &Hidden) -> Result<(PathBuf, bool)> {
+        // Checks the name too.
+        self.file(Kind::Repository, name)?;
+        let folder = self.root.join("passwords");
+        let failed = |error| other(&folder, error);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .map_err(failed)?;
+        let path = folder.join(name);
+        let line = Zeroizing::new(format!("{}\n", password.expose()));
+        if path.symlink_metadata().is_ok() {
+            if fs::read(&path).is_ok_and(|there| *Zeroizing::new(there) == *line.as_bytes()) {
+                return Ok((path, false));
+            }
+            // It can be the only way into a repository that was removed here.
+            return Err(invalid(format!(
+                "{} is there already. Move it away or choose another name",
+                path.display()
+            )));
+        }
+        write(&path, line.as_bytes()).map_err(|error| other(&path, error))?;
+        Ok((path, true))
+    }
+
     pub fn remove(&self, name: &str) -> Result<()> {
         let users: Vec<_> = self
             .plans()?
@@ -303,7 +333,7 @@ fn other(path: &Path, error: io::Error) -> Failure {
 }
 
 /// The daemon has no current directory that would mean something to a user.
-fn check(repository: &Repository) -> Result<()> {
+pub(crate) fn check(repository: &Repository) -> Result<()> {
     let url = &repository.url;
     if !url.contains("://") && !Path::new(url).is_absolute() {
         return Err(invalid(format!(

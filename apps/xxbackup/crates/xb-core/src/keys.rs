@@ -316,6 +316,41 @@ pub fn add_recipient(
     store_key(repo, &identity.wrap_for(recipient)?)
 }
 
+/// Whether the password or one of the identities opens this key.
+pub(crate) fn opens(
+    repo: &Repository,
+    id: &str,
+    password: Option<&Secret>,
+    identities: Option<Identities>,
+) -> Result<bool> {
+    let keys = wrapped_keys(&**repo.store())?;
+    let mut chosen = keys
+        .iter()
+        .filter(|(known, _)| !id.is_empty() && known.starts_with(id));
+    let unsealer = identities.map(|identities| Unsealer::new(identities.all));
+    let password = password.map(passphrase).transpose()?;
+    chosen.try_fold(false, |opens, (_, bytes)| {
+        Ok(opens
+            || if is_password(bytes)? {
+                match &password {
+                    Some(password) => RepositoryIdentity::unwrap(bytes, password)?.is_some(),
+                    None => false,
+                }
+            } else {
+                match unsealer
+                    .as_ref()
+                    .map(|unsealer| unsealer.stream(&bytes[..]))
+                {
+                    Some(Err(error)) if *error.kind() != ErrorKind::WrongPassword => {
+                        return Err(error);
+                    }
+                    Some(result) => result.is_ok(),
+                    None => false,
+                }
+            })
+    })
+}
+
 /// Remove a key, named by its ID or how that starts. The caller has the
 /// repository to itself. Whoever opened it before may have kept its identity.
 pub fn remove(repo: &Repository, name: &str) -> Result<String> {
@@ -459,9 +494,8 @@ pub fn rotate(
     Ok((ring.open(Arc::clone(store))?, ids))
 }
 
-/// Write the recovery kit, a page to print, to a new file.
-pub fn export(repo: &Repository, location: &Path, file: &Path) -> Result<()> {
-    let failed = |error: io::Error| Error::io(error, "create", file);
+/// The recovery kit, a page to print.
+pub fn recovery_kit(repo: &Repository, location: &Path) -> Result<Zeroizing<String>> {
     // Where the repository is, seen from anywhere.
     let place = match crate::repository::address(location) {
         Some(_) => location.to_owned(),
@@ -469,12 +503,18 @@ pub fn export(repo: &Repository, location: &Path, file: &Path) -> Result<()> {
     };
     let location = place.to_string_lossy();
     let earlier: Vec<_> = repo.earlier().collect();
-    let page = identity(repo)?.recovery_kit(
+    Ok(identity(repo)?.recovery_kit(
         &earlier,
         &repo.config().repo_id,
         &location,
         &crate::repository::timestamp(),
-    )?;
+    )?)
+}
+
+/// Write the recovery kit to a new file.
+pub fn export(repo: &Repository, location: &Path, file: &Path) -> Result<()> {
+    let failed = |error: io::Error| Error::io(error, "create", file);
+    let page = recovery_kit(repo, location)?;
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

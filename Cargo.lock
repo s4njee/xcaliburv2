@@ -15070,6 +15070,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -16644,6 +16645,7 @@ dependencies = [
  "xb-format",
  "xb-plan",
  "xb-proto",
+ "zeroize",
 ]
 
 [[package]]

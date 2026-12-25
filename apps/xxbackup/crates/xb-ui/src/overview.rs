@@ -76,7 +76,7 @@ pub(crate) fn page(id: &'static str) -> gpui::Stateful<Div> {
         .gap(px(16.))
 }
 
-fn card(p: Palette) -> Div {
+pub(crate) fn card(p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -86,7 +86,7 @@ fn card(p: Palette) -> Div {
         .overflow_hidden()
 }
 
-fn card_title(title: &'static str, side: impl IntoElement, p: Palette) -> Div {
+pub(crate) fn card_title(title: &'static str, side: impl IntoElement, p: Palette) -> Div {
     row()
         .flex_none()
         .justify_between()

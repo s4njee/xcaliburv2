@@ -7,6 +7,7 @@ mod config;
 mod edit;
 mod jobs;
 mod log;
+mod manage;
 mod metrics;
 mod notify;
 mod peer;

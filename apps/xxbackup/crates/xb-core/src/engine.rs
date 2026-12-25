@@ -14,7 +14,7 @@ use crate::job::{
     self, Answer, Error, Event, JobContext, JobHandle, JobPath, QuestionKind, Reporter, Request,
     Result, Secret, Warning, is_default,
 };
-use crate::keys::{Identities, Prompts};
+use crate::keys::{self, Identities, Prompts};
 use crate::ledger;
 use crate::lock::{Lease, Mode};
 use crate::password;
@@ -166,6 +166,17 @@ impl Access {
             Some(source) => source.read().map(Some),
             None => ask(attempt),
         })
+    }
+
+    /// Whether this is how it opens the repository, so that without the key
+    /// named `id` it could not any more.
+    pub fn uses(&self, repo: &Repository, id: &str) -> Result<bool> {
+        if let Some(file) = &self.identity {
+            let identities = Identities::read(file, self.prompts.as_ref())?;
+            return keys::opens(repo, id, None, Some(identities));
+        }
+        let password = self.password.as_ref().map(|source| source.read());
+        keys::opens(repo, id, password.transpose()?.as_ref(), None)
     }
 
     pub fn caches(&self, repo: &Repository) -> Result<Caches> {

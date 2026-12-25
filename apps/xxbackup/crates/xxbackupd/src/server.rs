@@ -4,6 +4,7 @@ use crate::browse::Browser;
 use crate::config::{Config, Result, access, failure};
 use crate::jobs::{Jobs, Subscriber, resolve};
 use crate::log::{Level, log};
+use crate::manage;
 use crate::metrics::Metrics;
 use crate::notify::Notifier;
 use crate::peer::{Peer, Right};
@@ -231,6 +232,13 @@ impl Connection<'_> {
             | Call::Subscribe => Right::Read,
             Call::PutRepository(_)
             | Call::RemoveRepository { .. }
+            | Call::ProbeRepository(_)
+            | Call::CreateRepository { .. }
+            | Call::AboutRepository { .. }
+            | Call::RecoveryKit { .. }
+            | Call::AddKey { .. }
+            | Call::RemoveKey { .. }
+            | Call::Unlock { .. }
             | Call::PutPlan(_)
             | Call::RemovePlan { .. }
             | Call::RunPlan { .. }
@@ -269,6 +277,40 @@ impl Connection<'_> {
                 })
             }
             Call::Plans => self.server.plans(),
+            Call::ProbeRepository(repository) => value(&manage::probe(&repository)?),
+            Call::CreateRepository {
+                repository,
+                password,
+                immutable,
+                existing,
+            } => {
+                let (password, lock) = (password.as_ref(), immutable.as_ref());
+                manage::create(config, repository, password, lock, existing)?;
+                Ok(Value::Null)
+            }
+            Call::AboutRepository { repository } => {
+                let repository = config.repository(&repository)?;
+                value(&self.server.browser.about(&repository)?)
+            }
+            Call::RecoveryKit { repository } => {
+                value(&manage::recovery_kit(&config.repository(&repository)?)?)
+            }
+            Call::AddKey {
+                repository,
+                password,
+                recipient,
+            } => {
+                let repository = config.repository(&repository)?;
+                let recipient = recipient.as_deref();
+                value(&manage::add_key(&repository, password.as_ref(), recipient)?)
+            }
+            Call::RemoveKey { repository, key } => {
+                manage::remove_key(&config.repository(&repository)?, &key)?;
+                Ok(Value::Null)
+            }
+            Call::Unlock { repository } => {
+                value(&manage::unlock(&config.repository(&repository)?)?)
+            }
             Call::Sizes => value(&self.server.store.sizes()),
             Call::PutPlan(plan) => {
                 config.put_plan(&plan)?;

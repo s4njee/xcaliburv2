@@ -9,11 +9,13 @@
 mod browse;
 mod client;
 mod line;
+mod manage;
 mod plan;
 
 pub use browse::*;
 pub use client::{Client, Error, Result, socket};
 pub use line::{MAX_LINE, read_line, write_line};
+pub use manage::*;
 pub use plan::*;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,47 @@ pub enum Call {
     /// Forget where the repository is. Nothing in it changes.
     RemoveRepository {
         name: String,
+    },
+    /// Whether there is a repository at this address, and so whether the daemon
+    /// can reach it. Answered with a truth value.
+    ProbeRepository(Repository),
+    /// Make a repository and add it, or with `existing` add one that is there.
+    /// Without a password it is not encrypted, unless `repository` names a file
+    /// or a command that has one.
+    CreateRepository {
+        repository: Repository,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Hidden>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        immutable: Option<Immutable>,
+        #[serde(default)]
+        existing: bool,
+    },
+    /// Open a repository and look. Answered with [`About`].
+    AboutRepository {
+        repository: String,
+    },
+    /// The page to print that opens the repository without a password.
+    /// Answered with its text.
+    RecoveryKit {
+        repository: String,
+    },
+    /// Let another password or the owner of an age recipient open a repository.
+    /// Answered with the ID of the key.
+    AddKey {
+        repository: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Hidden>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipient: Option<String>,
+    },
+    RemoveKey {
+        repository: String,
+        key: String,
+    },
+    /// End locks that nobody holds any more. Answered with a list of [`Ended`].
+    Unlock {
+        repository: String,
     },
     /// How big the repositories are, as far as the daemon has measured them.
     /// Answered with a map from names to [`Size`].
@@ -297,6 +340,9 @@ pub struct Size {
     pub content_bytes: u64,
     /// What the repository takes up.
     pub stored_bytes: u64,
+    pub parts: u64,
+    pub encrypted: Option<bool>,
+    pub immutable: Option<Immutable>,
     /// Times and what it took up then, the oldest first.
     pub growth: Vec<(String, u64)>,
 }

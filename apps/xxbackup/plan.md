@@ -2296,6 +2296,25 @@ wizard per backend with connection test; keys tab (add/remove, print recovery ki
 check, prune, unlock, replicate.
 **Done when:** matches `Repositories.dc.html`; init wizard creates S3 + object lock on MinIO.
 
+**Status report · 2026-12-25 · Implemented; differences from the artboard below**
+
+- [`storage.rs`](crates/xb-ui/src/storage.rs) is the page and [`storage_dialog.rs`](crates/xb-ui/src/storage_dialog.rs)
+  has its dialogs. The daemon opens a repository once to tell its keys and its lock. The commands to restore
+  without xxbackup are those that restored an encrypted test repository in a Debian container.
+- [`manage.rs`](crates/xxbackupd/src/manage.rs) of the daemon tests a place, makes or adds a repository, adds and
+  removes keys, gives out the recovery kit and ends locks that were left behind. `scripts/test-s3.sh` makes a
+  repository with Object Lock this way on Versity Gateway, which took the place of MinIO.
+- A new repository needs a connection test first. Compliance mode asks a second time. After an encrypted
+  repository is made the dialog goes on to its recovery kit, which it saves in a new file with mode 0600.
+- The daemon refuses to remove the key that it uses itself, and to replace a password file.
+- **Not as in the artboard:** keys have no names, since the format stores none. In place of the last full read and
+  unused space are the last check and the last restore drill, because the daemon measures neither. The location
+  of a tape is missing with the tape itself.
+- **Open:** key rotation is only in the command line. Settings of a repository, such as limits, cannot be edited.
+  Replication needs both ends in the list, and a new copy cannot be added there first. Credentials of storage
+  services stay in the environment of the daemon. The text field of mkit does not erase a typed password from
+  memory.
+
 **GUI-8 — Settings** · M4 · S · GUI-1
 Daemon, notifications, bandwidth, appearance (UI scale), about (versions of xc, xs, format).
 **Done when:** every setting persists and applies without restart where possible.
@@ -2598,3 +2617,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | RET-4: a repair changes and deletes nothing. `--sign` repairs only what the same key has signed, so nobody vouches for snapshots of others. `latest` prefers a successor to what it replaces. |
 | 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |
 | 2026-12-25 | GUI-6: a restore from the app names files with `only` and not with patterns, and confirms the counts of a fresh dry run. Archives are a job of the daemon, which writes a new file and never replaces one. |
+| 2026-12-25 | GUI-7: passwords of new repositories and keys, and the recovery kit, cross the socket of the daemon, which only its user, root and those whom polkit lets manage it can use. `Hidden` erases them and shows nothing of them in debug output. The daemon keeps the password of a repository that it makes in `passwords/NAME` beside its settings, with mode 0600. |

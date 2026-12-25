@@ -9,7 +9,8 @@ use std::time::Duration;
 
 /// Does what the lines of standard input say, and ends with them: `wait SECONDS`,
 /// `go SECTION`, `keys KEYS`, `job` for the newest job, `edit PLAN`, `tab TAB`, `save`,
-/// `restore`, `file ROW` of the snapshot browser, and `shot FILE`.
+/// `restore`, `file ROW` of the snapshot browser, `storage DIALOG` of the first repository,
+/// and `shot FILE`.
 pub(crate) fn follow(window: WindowHandle<MainWindow>, cx: &App) {
     let (sender, lines) = async_channel::unbounded();
     std::thread::spawn(move || {
@@ -36,7 +37,14 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
             cx.background_executor().timer(time).await;
         }
         "go" => window.update(cx, |this, _, cx| {
-            let sections = ["Overview", "Plans", "Jobs", "Snapshots", "Settings"];
+            let sections = [
+                "Overview",
+                "Plans",
+                "Jobs",
+                "Snapshots",
+                "Repositories",
+                "Settings",
+            ];
             if let Some(section) = sections.into_iter().find(|it| *it == rest) {
                 this.go(section, cx);
             }
@@ -57,6 +65,22 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
             if let Some((browser, _)) = &this.browser {
                 browser.update(cx, |browser, cx| browser.restore(rest == "archive", cx));
             }
+        })?,
+        "storage" => window.update(cx, |this, _, cx| {
+            use crate::storage::Task;
+            let model = this.model.read(cx);
+            let Some(name) = model.repositories.first().map(|it| it.name.clone()) else {
+                return;
+            };
+            let task = match rest {
+                "add" => Task::Add,
+                "key" => Task::AddKey(name),
+                "kit" => Task::Kit(name),
+                "prune" => Task::Prune(name),
+                "replicate" => Task::Replicate(Some(name)),
+                _ => return,
+            };
+            this.manage(task, cx);
         })?,
         "place" => window.update(cx, |this, _, cx| {
             if let Some((restorer, _)) = &this.restorer {

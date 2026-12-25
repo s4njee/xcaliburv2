@@ -5,6 +5,7 @@
 
 use crate::config::{Config, Result, access, failure};
 use crate::log::{Level as Severity, log, log_job};
+use crate::manage::immutable;
 use crate::metrics::Metrics;
 use crate::notify::{Notice, Notifier};
 use crate::store::Store;
@@ -24,6 +25,7 @@ use xb_core::job::{
     Status,
 };
 use xb_core::{snapshots, stats};
+use xb_format::snapshot::Encryption;
 use xb_plan::Ready;
 use xb_proto::{Drilled, FailureKind, Job, Level, Line, Progress, Push, Repository, Size, State};
 
@@ -725,6 +727,9 @@ fn size(what: &Measure) -> xb_core::job::Result<Size> {
         restore_bytes: stats.total.restore_bytes,
         content_bytes: stats.total.content_bytes,
         stored_bytes: stats.total.stored_bytes,
+        parts: stats.total.parts,
+        encrypted: Some(repo.config().encryption != Encryption::Off),
+        immutable: immutable(repo.config().object_lock),
         growth: growth
             .into_iter()
             .map(|it| (it.time.clone(), it.stored_bytes))

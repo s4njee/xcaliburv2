@@ -2,6 +2,7 @@
 //! second, because of its password, so they stay open for a while.
 
 use crate::config::{Result, access, failure};
+use crate::manage;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -15,8 +16,8 @@ use xb_core::restore::restore;
 use xb_core::snapshots::{self, GroupBy, Summary};
 use xb_format::snapshot::EntryType;
 use xb_proto::{
-    Change, Changes, EntryKind, FailureKind, FileEntry, Folder, Name, Repository, RestorePreview,
-    Snapshot, Version, Versions,
+    About, Change, Changes, EntryKind, FailureKind, FileEntry, Folder, Name, Repository,
+    RestorePreview, Snapshot, Version, Versions,
 };
 
 /// After this long without a question a repository is closed.
@@ -124,6 +125,10 @@ impl Browser {
         let result = work(opened);
         opened.used = Instant::now();
         result
+    }
+
+    pub fn about(&self, settings: &Repository) -> Result<About> {
+        self.with(settings, |opened| manage::about(&opened.repository))
     }
 
     /// What a restore or an archive would do.

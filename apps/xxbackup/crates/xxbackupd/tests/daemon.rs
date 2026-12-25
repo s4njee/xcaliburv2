@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
-    Call, Change, Changes, Client, Destination, Error, FailureKind, Folder, Job, Keep, Line, Name,
-    Plan, Plans, Preview, Push, Repository, RestorePreview, Retention, RetentionPreview, Role,
-    Schedule, Size, Snapshot, SourcesPreview, State, Status, Versions, read_line,
+    About, Call, Change, Changes, Client, Destination, Ended, Error, FailureKind, Folder, Hidden,
+    Immutable, Job, Keep, Line, Name, Plan, Plans, Preview, Push, Repository, RestorePreview,
+    Retention, RetentionPreview, Role, Schedule, Size, Snapshot, SourcesPreview, State, Status,
+    Versions, read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -1039,4 +1040,114 @@ fn snapshots_are_browsed() {
     let job = backup(&mut client, &source);
     assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
     assert_eq!(list(&mut client).len(), 3);
+}
+
+/// Make a repository as the app does, and go through its keys. With
+/// XXB_TEST_CREATE it is there, with objects that nobody can delete for a day.
+fn made_and_managed(url: &str, immutable: Option<Immutable>, dir: &Path) {
+    let daemon = Daemon::start(dir);
+    let mut client = daemon.client();
+    subscribe(&mut client);
+    let named = || "made".to_owned();
+    let repository = Repository {
+        name: named(),
+        url: url.into(),
+        cache_dir: Some(dir.join("cache").to_string_lossy().into_owned()),
+        ..Repository::default()
+    };
+    let hidden = |text: &str| Some(Hidden::new(text.into()));
+    let probe = Call::ProbeRepository(repository.clone());
+    assert!(!client.call::<bool>(probe.clone()).unwrap());
+    let create = |name: &str, password: &str, existing: bool| Call::CreateRepository {
+        repository: Repository {
+            name: name.into(),
+            ..repository.clone()
+        },
+        password: hidden(password),
+        immutable: immutable.clone().filter(|_| !existing),
+        existing,
+    };
+    client
+        .call::<Value>(create("made", "correct horse", false))
+        .unwrap();
+    assert!(client.call::<bool>(probe).unwrap());
+    // Neither a second one in the same place nor a wrong password leaves a file.
+    let file = |name: &str| dir.join("config/passwords").join(name);
+    for (password, existing) in [("other", false), ("wrong", true)] {
+        client
+            .call::<Value>(create("again", password, existing))
+            .unwrap_err();
+        assert!(!file("again").exists());
+    }
+    client
+        .call::<Value>(create("again", "correct horse", true))
+        .unwrap();
+    let mode = file("made").metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let about = |client: &mut Client| -> About {
+        let repository = named();
+        client.call(Call::AboutRepository { repository }).unwrap()
+    };
+    let first = about(&mut client);
+    assert_eq!((first.encrypted, first.keys.len()), (true, 1));
+    assert_eq!(first.immutable, immutable);
+    let kit: Hidden = client
+        .call(Call::RecoveryKit {
+            repository: named(),
+        })
+        .unwrap();
+    assert!(kit.expose().contains("AGE-SECRET-KEY-"));
+    let second: String = client
+        .call(Call::AddKey {
+            repository: named(),
+            password: hidden("battery staple"),
+            recipient: None,
+        })
+        .unwrap();
+    assert_eq!(about(&mut client).keys.len(), 2);
+    let mut remove = |key: &str| {
+        let (repository, key) = (named(), key.to_owned());
+        client.call::<Value>(Call::RemoveKey { repository, key })
+    };
+    // The daemon keeps its own way in.
+    assert!(format!("{:?}", remove(&first.keys[0].id)).contains("itself"));
+    // Objects that are locked stay. The server hides them, or refuses.
+    if immutable.is_none() {
+        remove(&second).unwrap();
+        assert_eq!(about(&mut client).keys.len(), 1);
+    }
+    let ended: Vec<Ended> = client
+        .call(Call::Unlock {
+            repository: named(),
+        })
+        .unwrap();
+    assert!(ended.is_empty());
+
+    fs::create_dir(dir.join("source")).unwrap();
+    fs::write(dir.join("source/file"), "content").unwrap();
+    let request = serde_json::json!({
+        "op": "backup", "repo": "made", "sources": [dir.join("source")],
+    });
+    let job = start(&mut client, request).unwrap();
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+}
+
+#[test]
+fn a_repository_is_made_and_its_keys_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = dir.path().join("made");
+    made_and_managed(url.to_str().unwrap(), None, dir.path());
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/test-s3.sh"]
+fn a_repository_with_locked_objects_is_made_in_s3() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = std::env::var("XXB_TEST_CREATE").unwrap();
+    let lock = Immutable {
+        mode: "governance".into(),
+        days: 1,
+    };
+    made_and_managed(&url, Some(lock), dir.path());
 }

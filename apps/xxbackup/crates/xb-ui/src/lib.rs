@@ -16,6 +16,8 @@ mod say;
 #[cfg(feature = "shots")]
 mod shots;
 mod snapshots;
+mod storage;
+mod storage_dialog;
 pub mod theme;
 mod window;
 
