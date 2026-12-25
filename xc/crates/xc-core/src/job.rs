@@ -210,6 +210,29 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Something for the engine to do.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{Compress, Request, Test};
+///
+/// let request = Request::Test(Test { archive: "a.tar.zst".into() });
+/// assert!(request.validate().is_ok());
+/// assert!(!request.asks_questions() && !request.writes_stdout());
+/// // Keep a queue across restarts.
+/// let text = serde_json::to_string(&request).unwrap();
+/// assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+///
+/// // Wrong options are found without touching a file.
+/// let request = Request::Compress(Compress {
+///     input: "a.log".into(),
+///     output: "a.log.gz".into(),
+///     format: None,
+///     level: Some(77),
+///     overwrite: false,
+/// });
+/// assert!(request.validate().is_err());
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -246,6 +269,27 @@ pub enum Request {
 }
 
 /// Identify an archive's format.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::archive::Format;
+/// use xc_core::codec::Filter;
+/// use xc_core::job::{Engine, Open, Outcome, Request};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a");
+/// std::fs::write(&archive, zstd::encode_all(&[0; 1024][..], 3)?)?;
+/// let result = Engine::new().run(Request::Open(Open { archive }));
+/// let Outcome::Opened { format, support, .. } = result.into_outcome()? else {
+///     unreachable!("opening gives the format");
+/// };
+/// assert_eq!(format, Format::Tar(Filter::Zstd));
+/// assert!(support.extract.is_available());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
     /// The archive, or `-` for standard input.
@@ -253,6 +297,28 @@ pub struct Open {
 }
 
 /// List an archive's members.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{Engine, List, MemberKind, Outcome, Request};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let request = Request::List(List { archive, print_names: false });
+/// let Outcome::Listed { members } = Engine::new().run(request).into_outcome()? else {
+///     unreachable!("a listing gives its members");
+/// };
+/// assert_eq!((members[0].size, &members[0].kind), (4, &MemberKind::File));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct List {
     /// The archive, or `-` for standard input.
@@ -317,6 +383,30 @@ pub struct Test {
 }
 
 /// Verify the payloads of an explicit member selection.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{Engine, Matching, MemberSelector, Outcome, Request, TestSelected};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+/// tar.append_bytes("docs/a.txt", b"text")?;
+/// tar.append_bytes("photo.jpg", b"pixels")?;
+/// tar.finish()?;
+///
+/// let result = Engine::new().run(Request::TestSelected(TestSelected {
+///     archive,
+///     selection: vec![MemberSelector::Tree("docs".into())],
+///     matching: Matching::default(),
+/// }));
+/// assert_eq!(result.into_outcome()?, Outcome::Tested { entries: 1 });
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestSelected {
     /// The archive to read. Tar supports standard input at `-`.
@@ -343,6 +433,37 @@ impl TestSelected {
 /// ([`with_identities`](crate::envelope::with_identities)) or the passphrase
 /// ([`Engine::start_with_password`]). A ZIP or 7z with a password of its own is refused. So is an
 /// archive with a manifest in or beside it, which `xc add`, `rm` and `mv` keep up to date.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::ArchiveIndex;
+/// use xc_core::job::{Edit, Engine, Renaming, Request};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+/// tar.append_bytes("old.txt", b"text")?;
+/// tar.append_bytes("unwanted.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let result = Engine::new().run(Request::Edit(Edit {
+///     archive: archive.clone(),
+///     add: vec![],
+///     add_as: vec![],
+///     remove: vec!["unwanted.txt".into()],
+///     rename: vec![Renaming { from: "old.txt".into(), to: "new.txt".into() }],
+///     comment: None,
+///     verify: true,
+/// }));
+/// result.into_outcome()?;
+/// let index = ArchiveIndex::open(&archive)?;
+/// assert_eq!(index.entries().map(|entry| entry.name).collect::<Vec<_>>(), ["new.txt"]);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     /// The archive to change.
@@ -368,6 +489,41 @@ pub struct Edit {
 }
 
 /// Rewrite an archive in another format.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::archive::Format;
+/// use xc_core::codec::Filter;
+/// use xc_core::job::{Convert, Engine, Limitation, Outcome, Request};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let result = Engine::new().run(Request::Convert(Convert {
+///     archive,
+///     output: folder.path().join("a.tar.gz"),
+///     format: None, // from the extension
+///     level: Some(9),
+///     overwrite: false,
+///     rar: None,
+/// }));
+/// // What the new format has no place for.
+/// for limitation in &result.limitations {
+///     if let Limitation::NotCopied { loss, entries } = limitation {
+///         println!("{} ({entries} entries)", loss.message());
+///     }
+/// }
+/// let format = Format::Tar(Filter::Gzip);
+/// assert_eq!(result.into_outcome()?, Outcome::Converted { format, entries: 1 });
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Convert {
     /// The archive to read.
@@ -389,6 +545,37 @@ pub struct Convert {
 }
 
 /// Compress one stream without wrapping it in an archive.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::codec::Filter;
+/// use xc_core::job::{Compress, Decompress, Engine, Outcome, Request};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let log = folder.path().join("a.log");
+/// std::fs::write(&log, "a line\n".repeat(1000))?;
+/// let engine = Engine::new();
+/// let compressed = folder.path().join("a.log.zst");
+/// let result = engine.run(Request::Compress(Compress {
+///     input: log.clone(),
+///     output: compressed.clone(),
+///     format: None, // from the extension
+///     level: None,
+///     overwrite: false,
+/// }));
+/// assert!(result.ratio.unwrap() < 0.1);
+///
+/// let result = engine.run(Request::Decompress(Decompress {
+///     input: compressed,
+///     output: folder.path().join("back.log"),
+///     overwrite: false,
+/// }));
+/// assert_eq!(result.into_outcome()?, Outcome::Decompressed { format: Filter::Zstd });
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compress {
     /// The file to compress, or `-` for standard input.
@@ -663,6 +850,31 @@ fn sink<'s>(stdout: &'s mut Option<&mut Stdout<'_>>, path: &'s Path) -> Result<S
 /// with the token current on this thread ([`cancel::scope`]). `stdout` is
 /// where the job writes for a path of `-`; without it such a request fails.
 /// `run` validates the request first.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{self, Create, Request, Stdout};
+/// use xc_core::progress::Progress;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// std::fs::write(folder.path().join("a.txt"), "text")?;
+/// // The archive goes to a stream of the caller's, such as a socket.
+/// let mut stream = Vec::new();
+/// let request = Request::Create(Create {
+///     archive: "-".into(),
+///     sources: vec![folder.path().join("a.txt")],
+///     format: None,
+///     level: None,
+///     overwrite: false,
+/// });
+/// let mut stdout = Stdout { writer: &mut stream, file: None };
+/// job::run(&request, Some(&mut stdout), &Progress::default())?;
+/// assert_eq!(stream.len() % 512, 0);
+/// # Ok(())
+/// # }
+/// ```
 pub fn run(
     request: &Request,
     stdout: Option<&mut Stdout<'_>>,
@@ -758,6 +970,33 @@ pub fn prepare_opened_selection(
 /// Limits count archive entries and the logical size of each regular file
 /// written, including copies of targets outside the selection. The caller
 /// owns the destination and cleans it up if staging fails or is cancelled.
+///
+/// # Example
+///
+/// ```
+/// use std::sync::Arc;
+/// use xc_core::browse::ArchiveIndex;
+/// use xc_core::job::stage_selection;
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// tar.append_bytes("docs/a.txt", b"text")?;
+/// tar.append_bytes("docs/b.txt", b"text")?;
+/// tar.finish()?;
+///
+/// // The files to drag from an archive's window to another program.
+/// let index = Arc::new(ArchiveIndex::open(&path)?);
+/// let dragged = vec![index.entries().last().unwrap().id];
+/// let staging = tempfile::tempdir()?;
+/// stage_selection(index, dragged, staging.path(), 1000, 1 << 30)?;
+/// assert!(staging.path().join("docs/b.txt").exists());
+/// assert!(!staging.path().join("docs/a.txt").exists());
+/// # Ok(())
+/// # }
+/// ```
 pub fn stage_selection(
     index: Arc<crate::browse::ArchiveIndex>,
     members: Vec<crate::browse::EntryId>,
@@ -2453,6 +2692,46 @@ fn decompress_stream(
 pub struct JobId(pub u64);
 
 /// Starts jobs, each on its own thread.
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+/// use xc_core::browse::TempArea;
+/// use xc_core::job::{Engine, Extract, Request, Status};
+/// use xc_core::questions::{OnConflict, Options, Secret};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let engine = Engine::with_temp_area(TempArea::new(folder.path().join("temp")));
+/// let request = |name: &str| Request::Extract(Extract {
+///     archive: archive.clone(),
+///     destination: folder.path().join(name),
+///     conflicts: OnConflict::Ask,
+///     strip_components: 0,
+///     members: vec![],
+///     keep_going: false,
+///     limits: Default::default(),
+/// });
+/// // Give up on questions that nobody answers within a minute.
+/// let options = Options { timeout: Some(Duration::from_secs(60)) };
+/// let job = engine.start_with(request("one"), options)?;
+/// assert_eq!(job.wait().status, Status::Succeeded);
+///
+/// // The password is not part of the request, so it is in no log or history. An archive that
+/// // needs none ignores it.
+/// let password = Secret::new("correct horse");
+/// let job = engine.start_with_password(request("two"), password.clone(), options)?;
+/// assert_eq!(job.wait().status, Status::Succeeded);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Default)]
 pub struct Engine {
     next_id: AtomicU64,
@@ -2478,6 +2757,14 @@ impl Engine {
 
     /// On macOS, store and restore extended metadata and ACLs as AppleDouble
     /// in whole ZIP archive jobs. This setting requires the libarchive backend.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use xc_core::job::Engine;
+    ///
+    /// let engine = Engine::new().with_appledouble_metadata(cfg!(target_os = "macos"));
+    /// ```
     pub fn with_appledouble_metadata(mut self, enabled: bool) -> Self {
         self.appledouble = enabled;
         self
@@ -2546,12 +2833,76 @@ impl Engine {
 
     /// Inspect an extraction request without creating or modifying its destination.
     /// The archive must be a local, regular file.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use xc_core::job::{DestinationChoice, Engine, Extract, ExtractPublication, PlannedAction, Request};
+    /// use xc_core::questions::OnConflict;
+    /// use xc_core::stream::tar::TarWriter;
+    ///
+    /// # fn main() -> xc_core::Result<()> {
+    /// let folder = tempfile::tempdir()?;
+    /// let archive = folder.path().join("a.tar");
+    /// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+    /// tar.append_bytes("one.txt", b"text")?;
+    /// tar.append_bytes("two.txt", b"text")?;
+    /// tar.finish()?;
+    /// std::fs::write(folder.path().join("one.txt"), "older")?;
+    ///
+    /// let engine = Engine::new();
+    /// let request = Request::Extract(Extract {
+    ///     archive,
+    ///     destination: folder.path().into(),
+    ///     conflicts: OnConflict::Skip,
+    ///     strip_components: 0,
+    ///     members: vec![],
+    ///     keep_going: false,
+    ///     limits: Default::default(),
+    /// });
+    /// // What would happen, before anything does.
+    /// let plan = engine.plan(request.clone())?;
+    /// let preview = plan.preview();
+    /// assert_eq!((preview.conflicts.len(), preview.write_entries), (1, 1));
+    /// assert!(matches!(preview.entries[0].action, PlannedAction::Skip(_)));
+    /// assert!(preview.required_bytes <= preview.available_bytes);
+    /// // The user agrees. If the archive or the folder changed since, the job fails.
+    /// assert!(engine.start_planned(plan)?.wait().succeeded());
+    ///
+    /// // "Extract here" makes a folder for an archive that has several things at its top.
+    /// let plan = engine.plan_here(request.clone())?;
+    /// assert_eq!(plan.preview().choice, DestinationChoice::Wrapper);
+    /// assert!(plan.preview().destination.ends_with("a"));
+    /// // Each file can appear as soon as it is done, rather than all at the end.
+    /// let plan = engine.plan_with(request, true, ExtractPublication::PerFile)?;
+    /// assert!(engine.start_planned_with(plan, Default::default())?.wait().succeeded());
+    /// assert!(folder.path().join("a/two.txt").exists());
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn plan(&self, request: Request) -> Result<ExtractPlan> {
         self.plan_with(request, false, ExtractPublication::Transactional)
     }
 
     /// Prepare an extraction from an encrypted archive with a password held
     /// by the plan until it is started or dropped.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # fn example(request: xc_core::job::Request) -> xc_core::Result<()> {
+    /// use xc_core::job::Engine;
+    /// use xc_core::questions::Secret;
+    ///
+    /// let engine = Engine::new();
+    /// let plan = engine.plan_with_password(request, Secret::new("correct horse"))?;
+    /// println!("{} entries", plan.preview().entries.len());
+    /// // The plan has the password, so this asks for none.
+    /// let job = engine.start_planned(plan)?;
+    /// # job.wait();
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn plan_with_password(
         &self,
         request: Request,
@@ -2673,6 +3024,17 @@ impl Engine {
     }
 
     /// Run a job with an in-memory password and no interactive questions.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use xc_core::job::{Engine, Request, Test};
+    /// use xc_core::questions::Secret;
+    ///
+    /// let request = Request::Test(Test { archive: "secret.zip".into() });
+    /// let result = Engine::new().run_with_password(request, Secret::new("correct horse"));
+    /// println!("{}", if result.succeeded() { "the archive is fine" } else { "something is wrong" });
+    /// ```
     pub fn run_with_password(&self, request: Request, password: questions::Secret) -> JobResult {
         if request.asks_questions() {
             return JobResult::failure(&Error::invalid_request(NO_ANSWERS));
@@ -2787,6 +3149,39 @@ impl JobControl {
 }
 
 /// A running job.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{Compress, Engine, Request, Status};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let log = folder.path().join("a.log");
+/// std::fs::write(&log, vec![b'x'; 1 << 20])?;
+/// let job = Engine::new().start(Request::Compress(Compress {
+///     input: log.clone(),
+///     output: folder.path().join("a.log.xz"),
+///     format: None,
+///     level: None,
+///     overwrite: false,
+/// }))?;
+/// println!("job {} has begun", job.id().0);
+///
+/// // Another thread can hold the buttons of a window.
+/// let control = job.control();
+/// control.pause();
+/// control.resume();
+/// // The handle has the same ones.
+/// job.pause();
+/// job.resume();
+/// while !job.is_finished() {
+///     std::thread::yield_now();
+/// }
+/// assert_eq!(job.wait().status, Status::Succeeded);
+/// # Ok(())
+/// # }
+/// ```
 pub struct JobHandle {
     id: JobId,
     events: progress::Receiver,
@@ -2928,6 +3323,24 @@ pub enum Limitation {
 /// Everything a job did, for a summary, a history list, "show in folder" or
 /// "retry failed". Serializable, so a worker can send it and a GUI can keep
 /// it.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::ErrorKind;
+/// use xc_core::job::{Engine, Request, Status, Test};
+///
+/// let request = Request::Test(Test { archive: "/no/such/archive.tar".into() });
+/// let result = Engine::new().run(request.clone());
+/// assert!(!result.succeeded());
+/// assert_eq!(result.status, Status::Failed);
+/// for entry in result.failed.iter().chain(&result.skipped) {
+///     println!("{}: {}", entry.path.display(), entry.reason.message);
+/// }
+/// // What a "Try again" button starts.
+/// assert_eq!(result.retry(&request), Some(request));
+/// assert!(matches!(result.into_outcome().unwrap_err().kind(), ErrorKind::Io { .. }));
+/// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobResult {
     /// How the job ended.

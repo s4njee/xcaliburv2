@@ -39,6 +39,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Whether something can be done, and if not, why not.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::capabilities::Availability;
+///
+/// /// Why an option is greyed out.
+/// fn reason(availability: &Availability) -> Option<String> {
+///     match availability {
+///         Availability::Available => None,
+///         Availability::HelperMissing { helper } => Some(format!("Install {helper} to use this.")),
+///         Availability::NotInBuild { .. } => Some("This version leaves it out.".into()),
+///         _ => Some("This format can't do it.".into()),
+///     }
+/// }
+/// let missing = Availability::HelperMissing { helper: "rar".into() };
+/// assert!(!missing.is_available());
+/// assert_eq!(reason(&missing).unwrap(), "Install rar to use this.");
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -115,6 +134,20 @@ pub enum LevelUnit {
 }
 
 /// A choice between speed and size, for those who don't know the levels of each format.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::archive::Format;
+/// use xc_core::capabilities::Preset;
+/// use xc_core::codec::Filter;
+///
+/// let format = Format::Tar(Filter::Zstd);
+/// let (fast, small) = (Preset::Fast.level(format), Preset::Smallest.level(format));
+/// assert!(fast < small);
+/// // A plain tar has no level to choose.
+/// assert_eq!(Preset::Balanced.level(Format::Tar(Filter::None)), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
@@ -215,6 +248,21 @@ pub struct Helper {
 }
 
 /// Everything a format can do here.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::archive::Format;
+/// use xc_core::codec::Filter;
+///
+/// let tar = Format::Tar(Filter::Zstd).support();
+/// println!("{}: written as {}", tar.format.name(), tar.write_to.label());
+/// println!("members are compressed together: {}", tar.solid.label());
+/// println!("read from {}", tar.read_from.label());
+/// for attribute in &tar.write_metadata {
+///     println!("keeps {}", attribute.label());
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Support {
     /// The format described.
@@ -257,6 +305,22 @@ pub struct Support {
 
 /// What the build contains and what is installed: the inputs to
 /// [`Format::support_with`].
+///
+/// # Example
+///
+/// ```
+/// use std::path::Path;
+/// use xc_core::archive::Format;
+/// use xc_core::capabilities::{Build, HelperState};
+///
+/// // What the program itself can do, without a look at the machine.
+/// let build = Build::compiled();
+/// assert_eq!(build.rar, HelperState::Unknown);
+///
+/// // What it can do with a `rar` that the user chose. This one doesn't exist.
+/// let build = build.with_rar(Path::new("/no/such/rar"));
+/// assert!(!Format::Rar.support_with(&build).create.is_available());
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Build {
     /// The `libarchive` feature: ZIP, 7z and RAR.
@@ -330,6 +394,21 @@ impl Build {
 }
 
 /// The formats xc knows, in the order the documentation lists them.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::capabilities;
+///
+/// // The choices of a "Save as" dialog.
+/// let mut choices = Vec::new();
+/// for format in capabilities::formats() {
+///     if format.support().create.is_available() {
+///         choices.push((format.name(), format.suffixes()));
+///     }
+/// }
+/// assert!(choices.iter().any(|(_, suffixes)| suffixes.contains(&".tar.zst")));
+/// ```
 pub fn formats() -> Vec<Format> {
     Format::ALL.to_vec()
 }
@@ -568,6 +647,28 @@ pub struct ArchiveSupport {
 /// Identify the archive at `path` from its contents and say what can be
 /// done with it. A format that needs a seekable file, read from a pipe,
 /// cannot be listed, extracted or tested.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::archive::Format;
+/// use xc_core::capabilities;
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let archive = capabilities::of_archive(&path)?;
+/// assert_eq!(archive.format, Format::Tar(Filter::None));
+/// assert!(archive.seekable && archive.support.edit.is_available());
+/// # Ok(())
+/// # }
+/// ```
 pub fn of_archive(path: &Path) -> Result<ArchiveSupport> {
     let seekable = path != Path::new("-")
         && fs::metadata(path)
@@ -599,6 +700,16 @@ pub fn of_archive(path: &Path) -> Result<ArchiveSupport> {
 }
 
 /// The version of libarchive in use, and of the libraries inside it. None in a build without it.
+///
+/// # Example
+///
+/// ```
+/// // For an About window.
+/// match xc_core::capabilities::libarchive_version() {
+///     Some(version) => println!("{version}"),
+///     None => println!("without libarchive"),
+/// }
+/// ```
 pub fn libarchive_version() -> Option<String> {
     #[cfg(feature = "libarchive")]
     return Some(crate::native::version());
@@ -686,6 +797,7 @@ fn rar_version(program: PathBuf) -> HelperState {
     })
 }
 
+#[doc(hidden)]
 /// The format matrix in `docs/formats.md`, as Markdown, generated from
 /// [`Build::full`].
 pub fn markdown_matrix() -> String {
@@ -751,6 +863,18 @@ pub fn markdown_matrix() -> String {
 }
 
 /// The formats that xc reads but never writes. [`Format::ReadOnly`] stands for all of them.
+///
+/// # Example
+///
+/// ```
+/// // The file types to offer in an "Open" dialog, besides those that xc writes.
+/// let more: Vec<&str> = xc_core::capabilities::read_only()
+///     .iter()
+///     .flat_map(|format| format.extensions)
+///     .copied()
+///     .collect();
+/// assert!(!more.is_empty());
+/// ```
 pub fn read_only() -> &'static [ReadOnly] {
     crate::read_only::ALL
 }

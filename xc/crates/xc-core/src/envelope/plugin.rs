@@ -17,6 +17,33 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 /// How a plugin talks to a person. Its texts have no control characters.
+///
+/// # Example
+///
+/// ```
+/// use std::sync::Arc;
+/// use xc_core::envelope::{PluginPrompts, PluginScope, SecretString};
+///
+/// struct Dialogs;
+///
+/// impl PluginPrompts for Dialogs {
+///     fn message(&self, plugin: &str, message: &str) {
+///         println!("{plugin}: {message}");
+///     }
+///     fn confirm(&self, _: &str, _: &str, _: &str, _: Option<&str>) -> Option<bool> {
+///         None // Nobody can be asked.
+///     }
+///     fn text(&self, _: &str, _: &str) -> Option<String> {
+///         None
+///     }
+///     fn secret(&self, _: &str, _: &str) -> Option<SecretString> {
+///         None
+///     }
+/// }
+///
+/// // Keys that this thread reads from here on may use plugins.
+/// let _plugins = PluginScope::new(Arc::new(Dialogs));
+/// ```
 pub trait PluginPrompts: Send + Sync {
     /// Show `message`, such as "Please touch the YubiKey".
     fn message(&self, plugin: &str, message: &str);
@@ -223,6 +250,25 @@ pub(super) fn identity(line: &str) -> Result<Option<Identity>> {
 /// let key = PluginKey::parse(&std::fs::read_to_string("yubikey.txt")?)?;
 /// let sealed = key.protect(b"secret")?;
 /// assert_eq!(key.open(&sealed, 100)?, b"secret");
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Example
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use xc_core::envelope::{PluginPrompts, PluginScope};
+/// # fn example(dialogs: Arc<dyn PluginPrompts>) -> xc_core::Result<()> {
+/// use xc_core::envelope::PluginKey;
+///
+/// let _plugins = PluginScope::new(dialogs);
+/// // What `age-plugin-yubikey --identity` prints.
+/// let key = PluginKey::parse(&std::fs::read_to_string("yubikey.txt")?)?;
+/// println!("held by {}", key.plugin());
+/// let sealed = key.protect(b"another key")?;
+/// // This one asks for a touch.
+/// assert_eq!(key.open(&sealed, 1024)?, b"another key");
 /// # Ok(())
 /// # }
 /// ```

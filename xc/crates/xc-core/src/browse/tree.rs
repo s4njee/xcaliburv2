@@ -381,6 +381,48 @@ impl Tree {
 }
 
 /// An archive's directory tree, with the index it describes.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::{ArchiveIndex, ListOptions, SortBy, UnsafeName};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// for name in ["docs/a.txt", "docs/images/b.png", "docs/c.txt", "../evil"] {
+///     tar.append_bytes(name, name.as_bytes())?;
+/// }
+/// tar.finish()?;
+///
+/// let index = ArchiveIndex::open(&path)?;
+/// let tree = index.tree();
+/// // No entry names the folder, but the paths of others do.
+/// let docs = tree.lookup("docs").unwrap();
+/// let node = tree.node(docs).unwrap();
+/// assert!(node.implicit);
+/// assert_eq!((node.children, node.entries), (3, 3));
+/// assert_eq!(tree.parent(docs), Some(tree.root()));
+///
+/// // One page of a listing: folders first, then the largest files.
+/// let options = ListOptions::new().sort(SortBy::Size, true).page(0, 2);
+/// let page = tree.list(docs, &options);
+/// assert_eq!(page.total, 3);
+/// assert_eq!(page.nodes[0].name, "images");
+/// let text = tree.list(docs, &ListOptions::new().filter(".txt"));
+/// assert_eq!(text.nodes.iter().map(|node| &node.name).collect::<Vec<_>>(), ["a.txt", "c.txt"]);
+/// // Within a job, these stop when it is cancelled.
+/// assert_eq!(tree.try_list(docs, &ListOptions::new())?.total, 3);
+/// assert_eq!(tree.try_list_directories(docs)?.len(), 1);
+///
+/// // Names that would lead out of the destination stay visible.
+/// let evil = tree.node_of(index.entries().last().unwrap().id).unwrap();
+/// assert_eq!(tree.node(evil).unwrap().unsafe_name, Some(UnsafeName::ParentDirectory));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Copy)]
 pub struct TreeView<'a> {
     pub(crate) tree: &'a Tree,
