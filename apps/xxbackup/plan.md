@@ -2523,6 +2523,24 @@ Static musl CLI/daemon, AUR (`-git` and release), AppImage for the desktop, deb/
 image for `serve` and the console, systemd units and polkit policy.
 **Done when:** fresh installs on Arch, Debian and Fedora VMs run a backup from the packaged files.
 
+**Status report · 2026-12-25 · Implemented for Debian and Fedora; Arch was not built yet, and there is no AppImage**
+
+- [packaging/](packaging/README.md): `xxbackup` with static programs, units, polkit policy, manuals and completions,
+  and `xxbackup-desktop` with the app and the tray icon. [package-linux.sh](scripts/package-linux.sh) makes `.deb`, `.rpm`
+  and a tar. No package turns a service on, and removing one leaves settings and backups.
+- [test-packages.sh](scripts/test-packages.sh) installs them on fresh Debian 13 and Fedora 43 with systemd, in
+  containers and not in VMs, on arm64. The service makes a backup by a plan, and the restore is the same. The app was opened on
+  a virtual X screen with Vulkan in software, which was its first run on Linux.
+- The [server image](packaging/server/Dockerfile) takes backups over ssh from keys with a role. The console is not
+  built yet (FLT-1), so it has no image.
+- PKGBUILDs for the AUR, `xxbackup-git` and `xxbackup`. The [workflow](../../.github/workflows/xxbackup-packages.yml) builds the first
+  one, and the other packages also on x86-64.
+- Trying them found that a restore refused symlinks that lead out of the target (RES-4), and that `daemon add` ignored
+  `XXB_PASSWORD_FILE`. Both are fixed.
+- **Open:** the workflow has not run. An AppImage needs the AppImage runtime from another project. xxbackup is not part of
+  the releases of the suite, and nothing is in the AUR or a registry, which is for the owner to decide. A real
+  desktop with Wayland was not tried.
+
 **QA-6 — Format freeze and external review** · M6 · M · all FMT, SEC
 Third-party cryptography and format review; fix findings; declare format v1 frozen.
 **Done when:** review report is filed and every finding is resolved or accepted in §13.
@@ -2698,4 +2716,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-11: a search reads the lists that the daemon has in memory, and an answer comes within two seconds even if it is not complete yet. The page then asks again. |
 | 2026-12-25 | GUI-12: a long list is one stop for the Tab key with its own row, because rows that are not drawn cannot have the keyboard. |
 | 2026-12-25 | QA-4: a test runs the commands of the runbooks from the page itself, so that they cannot become wrong unnoticed. |
+| 2026-12-25 | QA-5: two packages, because servers need no Vulkan. The command line and the service are static musl programs, so one build runs everywhere. `dpkg-deb` and `rpmbuild` make the packages, without another tool to trust. |
 | 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. xb-core makes them itself until the `Restorer` of xc can, and nothing is written through a link. |

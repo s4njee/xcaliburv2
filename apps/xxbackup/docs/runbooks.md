@@ -71,8 +71,8 @@ The disk failed, or the computer was lost or stolen. **If it was stolen**, block
 Any of these still opens the repository:
 
 - **The recovery kit.** Type its key into `repository.key`.
-- **A computer that still backs up.** Its service has the password in a file, which `repositories.toml` in
-  its settings names.
+- **A computer that still backs up.** Its service has the password in a file, which `repositories/NAME.toml` in its
+  settings names (`~/.config/xxbackup` or `/etc/xxbackup`).
 - **Another person** with a password or a key of their own. `xxbackup key add` lets them give you a new one.
 
 If there is none of them, the backups cannot be read by anyone. Start a new repository while the data is still on the

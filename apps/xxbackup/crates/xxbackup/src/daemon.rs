@@ -214,12 +214,21 @@ fn repository(name: &str, options: &Options) -> Result<Repository> {
         absolute(url)?
     };
     let command = options.password_command.clone().map(PathBuf::from);
+    // The daemon does not see the environment of this command.
+    let given = |option: &Option<PathBuf>, name: &str| {
+        let set = || std::env::var_os(name).filter(|value| !value.is_empty());
+        option.clone().or_else(|| set().map(PathBuf::from))
+    };
+    let password = match command {
+        Some(_) => options.password_file.clone(),
+        None => given(&options.password_file, "XXB_PASSWORD_FILE"),
+    };
     Ok(Repository {
         name: name.to_owned(),
         url: text(url)?,
-        password_file: file(&options.password_file)?,
+        password_file: file(&password)?,
         password_command: command.map(text).transpose()?,
-        identity: file(&options.identity)?,
+        identity: file(&given(&options.identity, "XXB_IDENTITY_FILE"))?,
         cache_dir: file(&options.cache_dir)?,
         limit_upload: options.limit_upload,
         limit_download: options.limit_download,

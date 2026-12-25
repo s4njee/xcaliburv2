@@ -43,4 +43,5 @@ Print `kit.html` and delete the file. It opens the backups if the password is lo
 cargo build --release -p xxbackup -p xxbackupd -p xxbackup-desktop
 ```
 
+[packaging/](packaging/) makes packages for Debian, Fedora and Arch, and an image for a server of your own.
 [AGENTS.md](AGENTS.md) and [plan.md](plan.md) are for those who work on it.
