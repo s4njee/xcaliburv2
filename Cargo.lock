@@ -16041,6 +16041,7 @@ dependencies = [
  "xx-term",
  "xx-thumb",
  "xx-watch",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 
