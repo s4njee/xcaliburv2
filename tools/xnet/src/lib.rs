@@ -1,12 +1,33 @@
-//! Read-only network traffic measurements. The proc root can point to a recorded tree.
+//! Read-only network traffic measurements, link tests and path diagnostics. The proc root can
+//! point to a recorded tree for interface sampling.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod traffic;
 
 #[cfg(target_os = "linux")]
-pub use traffic::{Peer, ProcessTraffic, TrafficRates, TrafficReport, TrafficSample};
+mod traffic_linux;
+#[cfg(target_os = "macos")]
+mod traffic_macos;
+
+#[cfg(target_os = "linux")]
+pub use traffic_linux::TrafficSample;
+#[cfg(target_os = "macos")]
+pub use traffic_macos::TrafficSample;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use traffic::{Peer, ProcessTraffic, TrafficRates, TrafficReport};
+
+pub mod diag;
+pub mod hosts;
+pub mod linktest;
+pub mod path;
+pub mod rate;
+pub mod resolver;
+pub mod schedule;
+pub mod ui;
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -37,10 +58,32 @@ pub struct InterfaceRate<'a> {
 impl InterfaceSample {
     /// Read Linux interface counters under `proc_root`, normally `/proc`.
     pub fn read(proc_root: &Path) -> io::Result<Self> {
-        let source = fs::read_to_string(proc_root.join("net/dev"))?;
-        let at = Instant::now();
-        let counters = parse_counters(&source)?;
-        Ok(Self { at, counters })
+        #[cfg(target_os = "linux")]
+        {
+            let source = fs::read_to_string(proc_root.join("net/dev"))?;
+            let at = Instant::now();
+            let counters = parse_counters(&source)?;
+            Ok(Self { at, counters })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = proc_root;
+            let raw = traffic_macos::read_interface_counters()?;
+            let at = Instant::now();
+            let counters = raw
+                .into_iter()
+                .map(|(name, (received, sent))| (name, Counters { received, sent }))
+                .collect();
+            Ok(Self { at, counters })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = proc_root;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "interface sampling requires Linux or macOS",
+            ))
+        }
     }
 
     /// Return rates for interfaces in this sample. A missing baseline or reset gives an unknown
@@ -62,7 +105,7 @@ impl InterfaceSample {
             .collect()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn totals_since(&self, previous: &Self) -> TrafficRates {
         if !self.counters.keys().eq(previous.counters.keys()) || self.counters.is_empty() {
             return TrafficRates::default();
@@ -80,6 +123,7 @@ fn rate(current: u64, previous: u64, elapsed: f64) -> Option<f64> {
     (elapsed > 0.0).then(|| bytes as f64 / elapsed)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_counters(source: &str) -> io::Result<BTreeMap<String, Counters>> {
     let mut lines = source.lines();
     if lines.nth(1).is_none() {
@@ -91,6 +135,7 @@ fn parse_counters(source: &str) -> io::Result<BTreeMap<String, Counters>> {
     lines.map(parse_interface).collect()
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_interface(line: &str) -> io::Result<(String, Counters)> {
     let invalid_row = || {
         io::Error::new(
