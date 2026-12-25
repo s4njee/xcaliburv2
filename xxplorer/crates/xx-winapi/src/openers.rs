@@ -49,7 +49,8 @@ pub struct Picture {
     pub pixels: Vec<u8>,
 }
 
-pub(crate) struct Apartment;
+/// Stays on the thread that made it.
+pub(crate) struct Apartment(std::marker::PhantomData<*const ()>);
 
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -68,7 +69,17 @@ pub(crate) fn apartment() -> io::Result<Apartment> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .map_err(failed)?;
-    Ok(Apartment)
+    Ok(Apartment(std::marker::PhantomData))
+}
+
+/// COM on this thread while the Shell is asked something. Without its own, the Shell uses the one
+/// that threads without any share, and reads freed memory if that one ends during the call.
+pub(crate) fn own_apartment() -> Option<Apartment> {
+    // SAFETY: undone on this thread, by the guard. A thread that has COM of either kind keeps it.
+    let set_up = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    set_up
+        .is_ok()
+        .then_some(Apartment(std::marker::PhantomData))
 }
 
 pub(crate) fn wide(text: &OsStr) -> Vec<u16> {
@@ -148,6 +159,7 @@ pub fn for_file(file: &Path) -> Vec<App> {
 }
 
 fn registered(what: ASSOCSTR, extension: &[u16]) -> Option<OsString> {
+    let _apartment = own_apartment();
     let mut text = [0; 1024];
     let mut length = text.len() as u32;
     // SAFETY: the name is NUL-terminated, and `length` is the buffer's.
@@ -279,6 +291,7 @@ pub fn draw(file: &Path, index: i32, size: u32) -> Option<Picture> {
     if !(1..=256).contains(&size) {
         return None;
     }
+    let _apartment = own_apartment();
     let file = wide(file.as_os_str());
     let mut icon = HICON::default();
     // SAFETY: the name is NUL-terminated, `icon` is writable, and `Drawn` frees it.
@@ -331,6 +344,45 @@ mod tests {
         assert!(apps.iter().all(|app| !app.name.is_empty()));
         assert!(default.is_some());
         assert!(for_file(Path::new("README")).is_empty());
+    }
+
+    /// This crashed now and then: threads without COM share one, which ends with the last thread
+    /// that set it up.
+    #[test]
+    fn threads_without_com_can_ask_while_others_end_theirs() {
+        use windows::Win32::System::Com::COINIT_MULTITHREADED;
+        let file = Path::new(r"C:\none\notes.txt");
+        let end = Instant::now() + Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while Instant::now() < end {
+                        // SAFETY: undone on the same thread, at once.
+                        unsafe {
+                            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+                            CoUninitialize();
+                        }
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                });
+            }
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while Instant::now() < end {
+                        // Each on a new thread, as the first question on one does the most.
+                        let asked = std::thread::spawn(|| {
+                            (
+                                registered(ASSOCSTR_EXECUTABLE, &wide(".txt".as_ref())),
+                                crate::shell_new::association(".txt".as_ref()).friendly_name,
+                            )
+                        });
+                        let (program, name) = asked.join().unwrap();
+                        assert!(program.is_some() && name.is_some(), "{program:?} {name:?}");
+                    }
+                });
+            }
+        });
+        assert!(default(file, &for_file(file)).is_some());
     }
 
     #[test]

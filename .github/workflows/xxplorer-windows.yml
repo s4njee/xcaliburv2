@@ -54,6 +54,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: xxplorer-windows
+      - name: With the fix
+        run: cargo test --locked -p xx-winapi --lib -- --nocapture openers shell_new
+      - name: Without it
+        run: |
+          python -c "p='xxplorer/crates/xx-winapi/src/openers.rs'; s=open(p,encoding='utf-8').read(); a='-> Option<Apartment> {'; assert s.count(a)==1; open(p,'w',encoding='utf-8',newline='').write(s.replace(a, a+' if true { return None; }'))"
+          for i in 1 2 3; do cargo test --locked -p xx-winapi --lib -- threads_without_com || echo "WITHOUT: failed"; done
+          git checkout -- xxplorer
       - name: Build
         run: |
           cargo test --locked -p xx-ui --lib --no-run 2>&1 | tee build.log
@@ -69,7 +76,7 @@ jobs:
           New-ItemProperty $key DumpCount -Value 4 -PropertyType DWord -Force | Out-Null
           $exe = (Resolve-Path (Get-Content exe.txt).Trim()).Path
           $dir = (Resolve-Path xxplorer/crates/xx-ui).Path
-          $end = (Get-Date).AddMinutes(9); $runs = 0; $codes = @{}; $crashed = 0
+          $end = (Get-Date).AddMinutes(14); $runs = 0; $codes = @{}; $crashed = 0
           while ((Get-Date) -lt $end -and $crashed -lt 3) {
             $all = 1..2 | ForEach-Object {
               Start-Process $exe -WorkingDirectory $dir -PassThru -NoNewWindow `
