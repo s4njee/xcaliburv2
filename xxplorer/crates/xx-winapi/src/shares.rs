@@ -62,6 +62,16 @@ pub fn connect(share: &OsStr, user: Option<&str>, password: Option<&str>) -> io:
     }
 }
 
+/// End this session's connection to `share`, unless a file on it is open.
+pub fn leave(share: &OsStr) -> io::Result<()> {
+    let share = Wide::new(share)?;
+    // SAFETY: a NUL-terminated name that outlives the call.
+    match unsafe { WNetCancelConnection2W(share.0.as_ptr(), 0, 0) } {
+        NO_ERROR => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
 /// Keep `user`'s password for `server` (a bare name) in Credential Manager, on this computer only.
 /// Windows signs in with it from then on, for Explorer too, and the user can delete it there.
 pub fn remember(server: &str, user: &str, password: &str) -> io::Result<()> {
