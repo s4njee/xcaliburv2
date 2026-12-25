@@ -16,6 +16,7 @@ use windows::{
         UI::Shell::{
             BHID_Transfer, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
             COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
+            COPYENGINE_E_SHARING_VIOLATION_DEST, COPYENGINE_E_SHARING_VIOLATION_SRC,
             COPYENGINE_E_USER_CANCELLED, COPYENGINE_S_USER_RETRY, FOLDERID_RecycleBinFolder,
             IShellItem, ITransferAdviseSink, ITransferAdviseSink_Impl, ITransferSource,
             KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_FILESYSPATH,
@@ -288,7 +289,12 @@ fn recycle_error(error: windows::core::Error) -> io::Error {
 
 fn com(error: windows::core::Error) -> io::Error {
     let hresult = error.code().0 as u32;
-    if hresult >> 16 == 0x8007 {
+    if matches!(
+        error.code(),
+        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST
+    ) {
+        io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+    } else if hresult >> 16 == 0x8007 {
         io::Error::from_raw_os_error((hresult & 0xffff) as i32)
     } else {
         io::Error::other(format!("Windows Shell: {error}"))
@@ -325,7 +331,7 @@ impl Drop for Sta {
     }
 }
 
-fn pump() -> io::Result<()> {
+pub(crate) fn pump() -> io::Result<()> {
     let mut message = MSG::default();
     // SAFETY: the writable MSG and this STA's message queue stay live through dispatch.
     unsafe {

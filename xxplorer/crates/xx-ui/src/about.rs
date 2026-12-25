@@ -502,7 +502,10 @@ pub(crate) fn about_content(cx: &App) -> AnyElement {
             div()
                 .text_size(px(12.))
                 .text_color(p.text_muted)
-                .child("Built with GPUI and mkit"),
+                .child(format!(
+                    "Built with GPUI, mkit and SQLite {}",
+                    xx_core::sqlite_version()
+                )),
         )
         .into_any_element()
 }

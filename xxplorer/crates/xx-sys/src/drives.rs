@@ -42,14 +42,34 @@ mod windows {
     use std::time::Duration;
     use xx_winapi::eject::{Refused, eject as let_go, hardware, holders};
 
-    pub(super) fn eject(block: &str) -> Result<()> {
-        let error = |message: String| DriveError {
+    fn error(message: String) -> DriveError {
+        DriveError {
             message,
             busy: None,
-        };
-        let letter = (block.chars().next())
+        }
+    }
+
+    fn letter(block: &str) -> Result<char> {
+        (block.chars().next())
             .filter(char::is_ascii_alphabetic)
-            .ok_or_else(|| error("It has no drive letter".into()))?;
+            .ok_or_else(|| error("It has no drive letter".into()))
+    }
+
+    pub(super) fn rename(block: &str, label: &str) -> Result<()> {
+        xx_winapi::volumes::set_label(letter(block)?, label).map_err(|e| {
+            error(match e.kind() {
+                std::io::ErrorKind::PermissionDenied => {
+                    "Windows lets only an administrator rename this drive".into()
+                }
+                _ => e.to_string(),
+            })
+        })?;
+        crate::mounts::CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(super) fn eject(block: &str) -> Result<()> {
+        let letter = letter(block)?;
         // Asked while it is there.
         let same = hardware(letter).map_err(|e| error(e.to_string()))?.id;
         for tried in 1.. {
@@ -136,8 +156,8 @@ pub fn unlock_and_mount(block: &str, passphrase: &str) -> Result<PathBuf> {
 pub fn rename(block: &str, label: &str, mount: Option<&Path>) -> Result<Option<PathBuf>> {
     #[cfg(windows)]
     {
-        let _ = (block, label, mount);
-        unavailable()
+        let _ = mount;
+        windows::rename(block, label).map(|()| None)
     }
     #[cfg(target_os = "linux")]
     return with(mount, |udisks| {
