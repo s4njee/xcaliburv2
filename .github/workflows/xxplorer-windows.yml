@@ -77,7 +77,11 @@ jobs:
           $env:WSL_UTF8 = 1
           $d = 'Ubuntu-24.04'
           wsl --version | Out-Host
-          wsl --install $d --no-launch | Out-Host
+          foreach ($try in 1..5) {
+            wsl --install $d --no-launch | Out-Host
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep 20
+          }
           echo "INSTALL $LASTEXITCODE"
           $script = @'
           set -e
