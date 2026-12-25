@@ -176,6 +176,10 @@ fn start_logging() {
     tracing_subscriber::registry()
         .with(stderr.and_then(file).with_filter(level))
         .init();
+    #[cfg(windows)]
+    if let Err(error) = xx_core::logs::dump_faults(&folder) {
+        tracing::warn!("crash dumps are off: {error}");
+    }
     xx_core::logs::report_panics(
         folder,
         format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT),
