@@ -118,6 +118,13 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_window (
              );";
 
 impl SessionStore {
+    /// The database's name in the state folder.
+    pub const FILE: &str = if cfg!(windows) {
+        "state.windows-v1.sqlite"
+    } else {
+        "state.sqlite"
+    };
+
     #[cfg(unix)]
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         if let Some(parent) = path.parent() {
@@ -132,7 +139,13 @@ impl SessionStore {
     /// Open or create Windows' own database, without opening the legacy Linux basename.
     #[cfg(windows)]
     pub fn open_in(state_dir: &Path) -> anyhow::Result<Self> {
-        windows::open(&state_dir.join("state.windows-v1.sqlite"))
+        windows::open(&state_dir.join(Self::FILE))
+    }
+
+    /// Open the database at `path`, which is [`Self::FILE`] in the state folder.
+    #[cfg(windows)]
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        windows::open(path)
     }
 
     #[cfg(windows)]

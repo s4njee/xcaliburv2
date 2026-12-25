@@ -199,6 +199,20 @@ impl Directory {
         .map(MetadataHandle)
     }
 
+    /// What has `name` here, under any spelling this directory treats as the same: its own exact
+    /// name, and its stamp if it can be tracked. For asking about a conflict, not for changing it.
+    pub fn occupant(
+        &self,
+        name: &OsStr,
+        case: NameCase,
+    ) -> io::Result<Option<(OsString, io::Result<RenameStamp>)>> {
+        match self.open_rename(name, 0, Some(case)) {
+            Ok(item) => Ok(Some((item.normalized_name()?, rename_stamp(&item, None)))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Check a destination for any alias (including one short name). Do not use the
     /// answer to authorize mutation or to infer that two names bind the same link.
     pub fn rename_name_occupied(&self, name: &OsStr, case: NameCase) -> io::Result<bool> {

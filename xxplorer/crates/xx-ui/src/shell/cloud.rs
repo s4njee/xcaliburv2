@@ -523,6 +523,7 @@ mod tests {
         pretend_status(&last, None);
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn cloud_items_have_finders_commands(cx: &mut TestAppContext) {
         use CloudState::*;

@@ -11,8 +11,9 @@ use windows_sys::Win32::{
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
     UI::{
         Shell::{
-            Common::ITEMIDLIST, GPFIDL_DEFAULT, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST,
-            SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetPathFromIDListEx, SHOpenFolderAndSelectItems,
+            Common::ITEMIDLIST, GPFIDL_DEFAULT, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
+            SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+            SHGetPathFromIDListEx, SHOpenFolderAndSelectItems, SHOpenWithDialog,
             SHParseDisplayName, ShellExecuteExW,
         },
         WindowsAndMessaging::SW_SHOWNORMAL,
@@ -181,6 +182,32 @@ pub fn open(path: &Path) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    })
+    .join()
+    .map_err(|_| io::Error::other("Windows Shell worker panicked"))?
+}
+
+/// Windows' own window of apps for a file, which then opens it with the one picked. Closing the
+/// window is not an error.
+pub fn choose_app(path: &Path) -> io::Result<()> {
+    const CANCELLED: i32 = 0x8007_04C7_u32 as i32;
+    let path = ordinary(path)?;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    std::thread::spawn(move || {
+        // SAFETY: this thread is new and the reserved argument is null.
+        checked(unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) })?;
+        let _apartment = Apartment;
+        let info = OPENASINFO {
+            pcszFile: path.as_ptr(),
+            pcszClass: ptr::null(),
+            oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+        };
+        // SAFETY: the NUL-terminated name and the structure stay live for the call, and a null
+        // window means no owner.
+        match unsafe { SHOpenWithDialog(ptr::null_mut(), &info) } {
+            CANCELLED => Ok(()),
+            status => checked(status),
+        }
     })
     .join()
     .map_err(|_| io::Error::other("Windows Shell worker panicked"))?

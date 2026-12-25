@@ -95,3 +95,28 @@ fn the_gallery_index_reopens_a_real_32k_class_native_path() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// The shared tests are for the Mac and Linux, whose index is another.
+#[test]
+fn photos_are_found_and_a_hidden_folder_is_not_entered() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("Trip"))?;
+    fs::create_dir_all(root.join(".hidden"))?;
+    fs::write(root.join("Trip").join("a.JPG"), b"no date inside")?;
+    fs::write(root.join(".hidden").join("b.jpg"), b"x")?;
+    fs::write(root.join("notes.txt"), b"x")?;
+    let zone = jiff::tz::TimeZone::UTC;
+    let cancel = false.into();
+    let found = |cache: &Cache| {
+        xx_gallery::scan(std::slice::from_ref(&root), cache, &zone, &cancel, &|_| {})
+    };
+    let items = found(&Cache::default());
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].path, root.join("Trip").join("a.JPG"));
+    assert_eq!((items[0].size, items[0].dated), (14, false));
+    let dir = temp.path().join("cache");
+    Cache::save_in(&dir, &items)?;
+    assert_eq!(found(&Cache::load_in(&dir)), items);
+    Ok(())
+}

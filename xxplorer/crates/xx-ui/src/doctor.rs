@@ -249,7 +249,7 @@ fn refusals(diagnosis: &Diagnosis) -> Vec<String> {
     lines
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn refusals(_: &Diagnosis) -> Vec<String> {
     Vec::new()
 }

@@ -2,7 +2,10 @@
 
 use super::{IconStyle, ViewSettings, ViewStore};
 use crate::windows_state;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 /// Before the path of a view applied to everything below a folder.
 const BELOW: &str = "@below";
@@ -14,10 +17,18 @@ impl ViewStore {
     }
 
     pub fn open_in(state_dir: &Path) -> io::Result<Self> {
-        let file = state_dir.join("views.windows-v1");
+        let file = state_dir.join(Self::FILE);
         let mut store = Self::read_windows(&file)?;
         store.file = Some(file);
         Ok(store)
+    }
+
+    /// Read `file`, which is [`Self::FILE`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    pub fn load(file: PathBuf) -> Self {
+        let mut store = Self::read_windows(&file).unwrap_or_default();
+        store.file = Some(file);
+        store
     }
 
     fn read_windows(path: &Path) -> io::Result<Self> {

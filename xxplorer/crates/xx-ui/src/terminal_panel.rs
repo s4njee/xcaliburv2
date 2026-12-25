@@ -66,7 +66,7 @@ pub(crate) struct TerminalPanel {
 
 impl EventEmitter<PanelEvent> for TerminalPanel {}
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl TerminalPanel {
     pub fn shell(&self) -> &Terminal {
         self.terminal.as_ref().ok().unwrap()

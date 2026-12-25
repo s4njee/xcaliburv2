@@ -311,7 +311,9 @@ pub fn init(cx: &mut App) {
     tags::init(cx);
     visits::init(cx);
     cx.set_global(Views(ViewStore::load(
-        xx_desktop::xdg::state_home().join("xxplorer/views"),
+        xx_desktop::xdg::state_home()
+            .join("xxplorer")
+            .join(ViewStore::FILE),
     )));
     settings::apply_new_folder_view(cx);
     let home = xx_desktop::xdg::home();
@@ -343,7 +345,7 @@ pub fn init(cx: &mut App) {
         mac_services::init(cx);
         menu_bar_item::init(cx);
     }
-    recents::quick(cx);
+    let _ = recents::quick(cx);
     shell::service_menus::init(cx);
     let style = std::env::var("XXPLORER_ICONS")
         .ok()
@@ -578,10 +580,13 @@ fn connect_request(address: String, cx: &mut App) {
     });
 }
 
+/// The system draws the title bar and its buttons. On Windows that stays so until the owner has
+/// chosen between it and our header (WIN-DEC2).
+pub(crate) const SYSTEM_TITLE_BAR: bool = cfg!(any(target_os = "macos", windows));
+
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
+        window_bounds: Some(WindowBounds::Windowed(centered(
             // The compositor's logical pixels; the minimum below grows with the UI scale.
             size(gpui::px(1280.), gpui::px(800.)),
             cx,
@@ -596,7 +601,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
                 .then(|| mac_frame::lights(theme::panels())),
         }),
         // KWin otherwise draws its own title bar above our header bar (plan §2.2).
-        window_decorations: Some(if cfg!(target_os = "macos") {
+        window_decorations: Some(if SYSTEM_TITLE_BAR {
             WindowDecorations::Server
         } else {
             WindowDecorations::Client
@@ -623,6 +628,26 @@ pub fn open_window_selecting(
         });
     }
     Ok(handle)
+}
+
+/// A window of this size in the middle of the screen, or as much of it as the screen has.
+pub(crate) fn centered(opens: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {
+    let bounds = Bounds::centered(None, opens, cx);
+    match cx.primary_display() {
+        Some(display) => fit(bounds, room(&*display)),
+        None => bounds,
+    }
+}
+
+/// Where a window's contents can be on `display`. A window on Windows has its title bar and edges
+/// around them, which GPUI counts half above and half below.
+fn room(display: &dyn gpui::PlatformDisplay) -> Bounds<gpui::Pixels> {
+    let space = display.visible_bounds();
+    if !cfg!(windows) {
+        return space;
+    }
+    let edge = point(gpui::px(8.), gpui::px(20.));
+    Bounds::from_corners(space.origin + edge, space.bottom_right() - edge)
 }
 
 /// `window` moved and shrunk as little as it takes to be all on a display's `space`.
@@ -662,11 +687,7 @@ fn new_window_bounds(cx: &App) -> Option<WindowBounds> {
     if crate::settings::general(cx).new_window_size != NewWindowSize::Last {
         return None;
     }
-    let bounds = Bounds::centered(None, last, cx);
-    Some(WindowBounds::Windowed(match cx.primary_display() {
-        Some(display) => fit(bounds, display.visible_bounds()),
-        None => bounds,
-    }))
+    Some(WindowBounds::Windowed(centered(last, cx)))
 }
 
 /// A window at `geometry` with the workspace `build` makes.
@@ -698,6 +719,12 @@ pub(crate) fn open_window_with(
             let display = display.or_else(|| cx.primary_display());
             options.display_id = display.as_ref().map(|display| display.id());
             display.map_or(bounds, |display| fit(bounds, display.visible_bounds()))
+        } else if cfg!(windows) {
+            // A screen may have been unplugged, or be smaller now.
+            (cx.displays().into_iter())
+                .find(|display| display.bounds().intersects(&bounds))
+                .or_else(|| cx.primary_display())
+                .map_or(bounds, |display| fit(bounds, room(&*display)))
         } else {
             bounds
         };
@@ -724,7 +751,7 @@ pub(crate) fn open_window_with(
     Ok(handle)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod cloud_tests;
 
 #[cfg(test)]

@@ -2,7 +2,11 @@
 
 use super::{KnownTag, TagStore};
 use crate::{dirs, windows_state as state};
-use std::{collections::HashSet, io, path::Path};
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+};
 use toml_edit::{Array, ArrayOfTables, Item, Table, value};
 
 impl TagStore {
@@ -10,6 +14,13 @@ impl TagStore {
         let file = data_dir.join("tags.windows-v1.toml");
         let tags = read(&file)?;
         Ok(Self { file, tags })
+    }
+
+    /// Read `file`, which is [`super::default_store`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    pub fn load(file: PathBuf) -> Self {
+        let tags = read(&file).unwrap_or_default();
+        Self { file, tags }
     }
 
     pub fn open_default() -> io::Result<Self> {

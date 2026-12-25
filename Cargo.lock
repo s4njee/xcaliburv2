@@ -15195,6 +15195,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "xxhash-rust",
 ]
 
@@ -15936,6 +15937,7 @@ dependencies = [
  "alacritty_terminal",
  "libc",
  "tempfile",
+ "xx-winapi",
 ]
 
 [[package]]
@@ -16066,26 +16068,8 @@ dependencies = [
  "xx-sys",
  "xx-thumb",
  "xx-ui",
- "zbus 5.19.0",
-]
-
-[[package]]
-name = "xxplorer-windows"
-version = "0.0.1"
-dependencies = [
- "async-channel",
- "blackbird",
- "gpui-pre",
- "gpui-pre-platform",
- "mkit",
- "raw-window-handle",
- "tempfile",
- "url",
- "xx-core",
- "xx-desktop",
- "xx-ops",
- "xx-sys",
  "xx-winapi",
+ "zbus 5.19.0",
 ]
 
 [[package]]

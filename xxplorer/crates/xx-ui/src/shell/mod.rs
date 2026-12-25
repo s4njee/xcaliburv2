@@ -51,6 +51,7 @@ mod mutations;
 pub(crate) mod network;
 mod pairs;
 mod parent_row;
+#[cfg_attr(windows, path = "paste_from_windows.rs")]
 mod paste_from;
 pub(crate) mod photo_import;
 mod preview;
@@ -78,6 +79,7 @@ mod server_bar;
 pub(crate) mod service_menus;
 mod share;
 mod transfer_to;
+mod typed_name;
 #[cfg(target_os = "macos")]
 mod uninstall;
 
@@ -2542,7 +2544,7 @@ impl Shell {
         let terminal = crate::settings::terminal(cx);
         let task = cx.background_spawn(async move {
             let token = xx_sys::activation::request_token("terminal");
-            xx_desktop::launch::open_terminal(&dir, terminal, token)
+            crate::openers::open_terminal(&dir, terminal, token)
         });
         cx.spawn(async move |this, cx| {
             if let Err(error) = task.await {
@@ -3127,6 +3129,7 @@ impl Shell {
                     .shortcut(pick("Ctrl+V", "")),
             );
             // LAB-12, an experiment.
+            #[cfg(unix)]
             items.push(MenuItem::new("paste-from", "Paste from Another Computer…"));
             items.push(MenuItem::separator());
             items.push(
@@ -3445,7 +3448,7 @@ impl Shell {
                 items.push(MenuItem::new("uninstall", "Uninstall…"));
             }
             items.push(
-                MenuItem::new("trash-files", "Move to Trash")
+                MenuItem::new("trash-files", crate::words::MOVE_TO_TRASH)
                     .icon("icons/trash.svg")
                     .shortcut("Delete")
                     .destructive(true),
@@ -3948,7 +3951,19 @@ impl Shell {
                 }
             }
             xview::MENU_ID => self.launch_xview(targets, cx),
+            #[cfg(unix)]
             "open-with-other" => self.prompt_open_with_other(targets, window, cx),
+            #[cfg(windows)]
+            "open-with-other" => {
+                let shell = cx.weak_entity();
+                if let Some(file) = targets.into_iter().next() {
+                    crate::openers::choose(file, cx, move |why, cx| {
+                        let _ = shell.update(cx, |this, cx| {
+                            this.status_notice(format!("Couldn't open it · {why}"), cx)
+                        });
+                    });
+                }
+            }
             "new-link" => self.prompt_new_link(false, window, cx),
             "new-url-link" => self.prompt_new_link(true, window, cx),
             "copy-other-pane" => {
@@ -4212,14 +4227,14 @@ impl Shell {
                             }
                         }
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     let _ = (date, item);
                 } else if other == "tm-restore"
                     && let [item] = targets.as_slice()
                 {
                     #[cfg(target_os = "macos")]
                     self.restore_from_backup(item.clone(), cx);
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     let _ = item;
                 } else if let Some(format) = other
                     .strip_prefix("disk-image:")
@@ -4228,7 +4243,7 @@ impl Shell {
                 {
                     #[cfg(target_os = "macos")]
                     self.prompt_disk_image(folder.clone(), format, window, cx);
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     let _ = (folder, format);
                 } else if other == "import-photos"
                     && let [folder] = targets.as_slice()
@@ -4438,6 +4453,8 @@ impl Shell {
         let controls = if mac {
             // Share is there instead (MAC-S6).
             header_fit::WINDOW_CONTROLS - 32.
+        } else if crate::SYSTEM_TITLE_BAR {
+            header_fit::WINDOW_CONTROLS
         } else {
             0.
         };
@@ -4747,7 +4764,7 @@ impl Shell {
                     header.children(downloads).children(share).child(more)
                 }
             })
-            .when(!mac, |header| {
+            .when(!mac && !crate::SYSTEM_TITLE_BAR, |header| {
                 header.child(
                     div()
                         .flex()
@@ -4895,7 +4912,10 @@ impl Shell {
     }
 
     fn go_home_folder(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.navigate(xx_desktop::xdg::home().join(name), cx);
+        self.navigate(
+            xx_desktop::places::own_folder(&xx_desktop::xdg::home(), name),
+            cx,
+        );
     }
 
     /// Dragging `bar` moves the window, and double-clicking it does what a title bar does.
@@ -5005,7 +5025,8 @@ impl Shell {
         } else if self.location.starts_with(&home) {
             (home.clone(), "Home".to_string(), Some("home"))
         } else {
-            (PathBuf::from("/"), "/".to_string(), None)
+            let root = xx_core::paths::root_of(&self.location);
+            (root, xx_core::paths::root_name(&self.location), None)
         };
         let mut crumbs = vec![(base.clone(), base_label, base_icon)];
         if let Ok(rest) = self.location.strip_prefix(&base) {
@@ -5457,7 +5478,7 @@ impl Shell {
         // B8: Trash has its own bar with Restore and Empty Trash.
         #[cfg(target_os = "macos")]
         let old_tags = self.render_old_tags(p, cx);
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let old_tags = None::<AnyElement>;
         let old_trash = self.render_old_trash(p, cx).or(old_tags);
         let trash_bar = self.render_trash_bar(p, cx);
@@ -5793,7 +5814,11 @@ impl Shell {
                 let skip = root.components().count();
                 (root, label, skip)
             }
-            None => (PathBuf::from("/"), "/".to_owned(), 1),
+            None => {
+                let root = xx_core::paths::root_of(&self.location);
+                let skip = root.components().count();
+                (root, xx_core::paths::root_name(&self.location), skip)
+            }
         };
         // Every segment, the root first: where it goes and what it says.
         let mut segments = vec![(acc.clone(), first)];
@@ -6152,7 +6177,7 @@ fn history_labels(paths: &[PathBuf], home: &Path) -> Vec<String> {
                 Some(parent) if shared => {
                     let parent = match parent.strip_prefix(home) {
                         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-                        Ok(rest) => format!("~/{}", rest.display()),
+                        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
                         Err(_) => parent.display().to_string(),
                     };
                     format!("{label} — {parent}")
@@ -6344,7 +6369,7 @@ fn package_contents_target(paths: &[PathBuf]) -> Option<&Path> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn is_package(_: &Path) -> bool {
     false
 }
@@ -6366,6 +6391,9 @@ pub(crate) fn open_file(path: &Path, cx: &mut App) {
     if crate::settings::general(cx).record_recent {
         xx_sys::activation::note_recent(path);
     }
+    #[cfg(windows)]
+    return crate::openers::open("", vec![path.to_owned()], None, cx, |_, _| {});
+    #[cfg(unix)]
     match url::Url::from_file_path(path) {
         Ok(u) => cx.open_url(u.as_str()),
         Err(()) => cx.open_with_system(path),
@@ -6451,7 +6479,7 @@ fn split_extension(name: &str, is_dir: bool) -> (&str, &str) {
 
 fn folder_label(p: &Path) -> String {
     if p == xx_desktop::places::trash_files_dir() {
-        return "Trash".into();
+        return crate::words::bin("Trash");
     }
     if p == xx_desktop::xdg::home() {
         return "Home".into();
@@ -6471,7 +6499,7 @@ fn folder_label(p: &Path) -> String {
     }
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "/".into())
+        .unwrap_or_else(|| xx_core::paths::root_name(p))
 }
 
 fn sort_id(k: SortKey) -> String {
@@ -6508,7 +6536,10 @@ pub fn expand_user_path(typed: &str, base: &Path) -> PathBuf {
     let home = xx_desktop::xdg::home();
     let p = if typed == "~" {
         home
-    } else if let Some(rest) = typed.strip_prefix("~/") {
+    } else if let Some(rest) = typed
+        .strip_prefix('~')
+        .and_then(|rest| rest.strip_prefix(std::path::is_separator))
+    {
         home.join(rest)
     } else if typed.is_empty() {
         base.to_path_buf()
@@ -6528,6 +6559,11 @@ fn normalize(p: &Path) -> PathBuf {
                 out.pop();
             }
             Component::CurDir => {}
+            // `C:` alone means the drive, not the folder some terminal was last in there.
+            Component::Prefix(prefix) => {
+                out.push(prefix.as_os_str());
+                out.push(std::path::MAIN_SEPARATOR_STR);
+            }
             other => out.push(other.as_os_str()),
         }
     }
@@ -6538,13 +6574,11 @@ fn normalize(p: &Path) -> PathBuf {
     }
 }
 
-/// Tab completion: extend the last path segment to the longest common prefix of matching
-/// sub-folders; a unique match gets a trailing `/`.
 /// Tab completion in the location field: the folders under the typed parent that start with
-/// the typed name, completed as far as they agree. Hidden folders only once the name starts
+/// the typed name, completed as far as they agree; a unique match gets a trailing separator. Hidden folders only once the name starts
 /// with ".", whether or not the view shows hidden files, as in Dolphin (B21).
 pub fn complete_path(typed: &str, base: &Path) -> Option<String> {
-    let (dir_part, prefix) = match typed.rfind('/') {
+    let (dir_part, prefix) = match typed.rfind(std::path::is_separator) {
         Some(i) => (&typed[..=i], &typed[i + 1..]),
         None => ("", typed),
     };
@@ -6574,7 +6608,7 @@ pub fn complete_path(typed: &str, base: &Path) -> Option<String> {
     }
     let mut out = format!("{dir_part}{common}");
     if names.len() == 1 {
-        out.push('/');
+        out.push(std::path::MAIN_SEPARATOR);
     }
     (out != typed).then_some(out)
 }
@@ -7073,7 +7107,13 @@ mod tests {
             .collect();
         assert_eq!(
             history_labels(&paths, home),
-            ["Home", "src — ~/a", "src — /srv/b", "/", "tmp"]
+            [
+                "Home",
+                &format!("src — ~{}a", std::path::MAIN_SEPARATOR),
+                "src — /srv/b",
+                "/",
+                "tmp"
+            ]
         );
     }
 
@@ -7647,6 +7687,32 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn typed_windows_paths_go_where_they_say() {
+        let home = xx_desktop::xdg::home();
+        let go = |typed: &str| {
+            expand_user_path(typed, Path::new(r"C:\Users\me"))
+                .display()
+                .to_string()
+        };
+        assert_eq!(go(r"~\Music"), home.join("Music").display().to_string());
+        assert_eq!(go(r"..\you"), r"C:\Users\you");
+        assert_eq!(go("D:"), r"D:\");
+        assert_eq!(go("d:/films/x"), r"d:\films\x");
+        assert_eq!(go(r"C:\.."), r"C:\");
+        assert_eq!(go(r"\Windows"), r"C:\Windows");
+        assert_eq!(go(r"\\nas\media\films"), r"\\nas\media\films");
+        assert_eq!(go("file:///C:/a%20b"), r"C:\a b");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Films")).unwrap();
+        assert_eq!(
+            complete_path("fi", dir.path()).as_deref(),
+            Some(r"Films\"),
+            "Windows ignores case, and the name is spelled as on the disk"
+        );
+    }
+
     #[test]
     fn sorting_rules_come_from_settings_and_folders_first_only_by_default() {
         let rules = xx_core::config::GeneralPrefs {
@@ -7670,6 +7736,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn location_expansion() {
         let home = xx_desktop::xdg::home();
@@ -7709,6 +7776,10 @@ mod tests {
         }
         std::fs::write(d.path().join("alfile"), b"").unwrap();
         let base = d.path();
+        let complete_path = |typed: &str, base: &Path| {
+            let sep = std::path::MAIN_SEPARATOR_STR;
+            complete_path(&typed.replace('/', sep), base).map(|done| done.replace(sep, "/"))
+        };
         assert_eq!(complete_path("al", base).as_deref(), Some("alp"));
         assert_eq!(complete_path("b", base).as_deref(), Some("beta/"));
         // Case counts where the disk says so.
@@ -7722,11 +7793,9 @@ mod tests {
         }
         assert_eq!(complete_path("beta/", base), None);
         assert_eq!(complete_path(".h", base).as_deref(), Some(".hidden/"));
-        let abs = format!("{}/alph", base.display());
-        assert_eq!(
-            complete_path(&abs, base),
-            Some(format!("{}/alpha/", base.display()))
-        );
+        let shown = base.display().to_string().replace('\\', "/");
+        let abs = format!("{shown}/alph");
+        assert_eq!(complete_path(&abs, base), Some(format!("{shown}/alpha/")));
         // B21: hidden folders wait for a leading ".".
         let home = d.path().join("beta");
         for n in [".config", "docs"] {

@@ -380,7 +380,7 @@ impl Workspace {
                 .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
                 .into_owned();
             let detail = match path.strip_prefix(&home) {
-                Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+                Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.to_string_lossy()),
                 Err(_) => path.to_string_lossy().into_owned(),
             };
             Item {
@@ -1774,7 +1774,7 @@ impl Workspace {
         if active.read(cx).is_trash() || destination == xx_desktop::places::trash_files_dir() {
             active.update(cx, |pane, cx| {
                 pane.status_notice(
-                    "Use Move to Trash or Restore for items in the Trash".into(),
+                    crate::words::bin("Use Move to Trash or Restore for items in the Trash"),
                     cx,
                 )
             });
@@ -2675,6 +2675,7 @@ mod tests {
 
     /// F4 (plan §6.11): the terminal opens in the folder shown, takes the keys while it has the
     /// focus, goes along, and keeps its shell while hidden.
+    #[cfg(unix)]
     #[gpui::test]
     fn the_terminal_goes_along_and_takes_the_keys(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();

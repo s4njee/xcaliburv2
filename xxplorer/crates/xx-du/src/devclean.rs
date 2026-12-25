@@ -19,12 +19,8 @@
 //! by themselves; the list says which don't.
 
 use std::collections::HashMap;
-#[cfg(unix)]
 use std::ffi::OsString;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
@@ -635,7 +631,6 @@ pub fn find_with(
 }
 
 /// A project's own way of emptying its build output, run without a shell.
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CleanCommand {
     /// The program's name, found on `PATH` (or a usual install place) when run.
@@ -647,11 +642,15 @@ pub struct CleanCommand {
     pub label: &'static str,
 }
 
-#[cfg(unix)]
 impl CleanCommand {
     /// The command for `item`, if its kind has one. Every path is given in full, so a
     /// `CARGO_TARGET_DIR` or `GOCACHE` elsewhere can't point it at another folder.
+    ///
+    /// None on Windows for now.
     pub fn for_item(tree: &Tree, item: &Item) -> Option<Self> {
+        if cfg!(windows) {
+            return None;
+        }
         let [folder] = item.folders.as_slice() else {
             return None;
         };
@@ -763,13 +762,17 @@ impl CleanCommand {
 
     /// The program in the first of `dirs` that has it as an executable file.
     pub fn resolve_in(&self, dirs: &[PathBuf]) -> Option<PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
         dirs.iter()
             .filter(|d| d.is_absolute())
             .map(|d| d.join(self.program))
             .find(|p| {
-                std::fs::metadata(p)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                std::fs::metadata(p).is_ok_and(|m| {
+                    #[cfg(unix)]
+                    let runs = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111;
+                    #[cfg(windows)]
+                    let runs = 1;
+                    m.is_file() && runs != 0
+                })
             })
     }
 

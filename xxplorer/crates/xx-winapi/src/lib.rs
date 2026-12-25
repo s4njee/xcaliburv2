@@ -3,6 +3,9 @@
 #![cfg(windows)]
 
 pub mod apartment;
+pub mod awake;
+pub mod clipboard;
+pub mod console;
 pub mod directory;
 pub mod errors;
 pub mod file_identity;
@@ -12,7 +15,9 @@ pub mod known_folders;
 pub mod limits;
 pub mod names;
 mod private_directory;
+pub mod processes;
 mod restart_manager;
+pub mod shares;
 pub mod shell_item;
 pub mod shell_new;
 mod shell_recycle;

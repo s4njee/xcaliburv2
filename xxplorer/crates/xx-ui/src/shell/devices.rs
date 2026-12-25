@@ -262,7 +262,7 @@ impl Shell {
         if v.locked {
             #[cfg(target_os = "macos")]
             self.unlock_from_keychain(block, v.label.clone(), window, cx);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             self.prompt_unlock(block, v.label.clone(), window, cx);
             return;
         }
@@ -498,7 +498,10 @@ impl Shell {
                     format!(
                         "{} isn't managed by {}; unmount it with umount {}",
                         v.label,
-                        crate::words::pick("udisks2", "Disk Utility"),
+                        crate::words::on_linux(
+                            "udisks2",
+                            crate::words::on_windows("Windows", "Disk Utility")
+                        ),
                         m.display()
                     ),
                     cx,
@@ -578,9 +581,9 @@ impl Shell {
             .unwrap_or_default();
         self.status_notice(format!("Opening “{name}”…"), cx);
         let path = image.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let _ = password;
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let task = cx.background_spawn(async move { xx_sys::images::attach(&path) });
         #[cfg(target_os = "macos")]
         let task = cx.background_spawn(async move {
@@ -625,7 +628,7 @@ impl Shell {
                         this.notice = None;
                         this.prompt_image_password(image, window, cx);
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     {
                         let _ = (&image, &window);
                         this.status_notice(

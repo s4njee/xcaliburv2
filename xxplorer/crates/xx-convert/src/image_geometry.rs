@@ -1,7 +1,6 @@
 //! Image dimensions, orientation and batch-reusable crop geometry.
 use std::ffi::OsString;
 use std::fs::{self, remove_file};
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -10,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use xx_ops::JobControl;
 
+use crate::platform::symlink;
 use crate::process::{Deadline, supervise};
 use crate::{ImageJob, Rotation, Tools};
 

@@ -45,7 +45,7 @@ pub fn finder_info(path: &Path) -> Option<[u8; 32]> {
     (read == info.len() as isize).then_some(info)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn is_alias(_: &Path, _: &Metadata) -> bool {
     false
 }
@@ -74,7 +74,7 @@ pub fn resolve(alias: &Path, mount: bool) -> io::Result<PathBuf> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub fn resolve(_: &Path, _: bool) -> io::Result<PathBuf> {
     Err(io::ErrorKind::Unsupported.into())
 }

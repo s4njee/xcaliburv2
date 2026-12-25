@@ -254,9 +254,10 @@ impl Keymap {
 }
 
 /// The default file: `$XDG_CONFIG_HOME/xxplorer/keymap.toml`.
-#[cfg(unix)]
 pub fn default_file() -> PathBuf {
-    crate::paths::config_home().join("xxplorer/keymap.toml")
+    crate::paths::config_home()
+        .join("xxplorer")
+        .join("keymap.toml")
 }
 
 #[cfg(test)]

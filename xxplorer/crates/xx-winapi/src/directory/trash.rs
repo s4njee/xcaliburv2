@@ -39,6 +39,19 @@ impl Recycled {
     pub fn stamp(&self) -> RenameStamp {
         self.observed
     }
+
+    /// Where the Shell put it. For saving, together with [`stamp`](Self::stamp).
+    pub fn path(&self) -> &Path {
+        &self.receipt.0
+    }
+
+    /// A saved one. Taking it back out checks that the item there is still this one.
+    pub fn saved(path: PathBuf, observed: RenameStamp) -> Self {
+        Self {
+            receipt: shell_recycle::Receipt(path),
+            observed,
+        }
+    }
 }
 
 #[derive(Debug)]

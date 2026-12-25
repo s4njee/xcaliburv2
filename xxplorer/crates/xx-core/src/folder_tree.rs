@@ -13,7 +13,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::fs::ListOptions;
@@ -507,12 +506,22 @@ fn next_in_chain(dir: &Path, location: &Path) -> Option<PathBuf> {
     Some(dir.join(first))
 }
 
+#[cfg(unix)]
+fn device(meta: &std::fs::Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::dev(meta))
+}
+
+/// Windows shows a mounted folder as a link.
+#[cfg(windows)]
+fn device(_: &std::fs::Metadata) -> Option<u64> {
+    None
+}
+
 /// `dir`'s subfolders as the tree shows them under `opts`, in natural name order. Symlinks to
 /// folders count as folders; mount points are marked. Opening `dir` is the only hard error.
 pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfolder>> {
-    use std::os::unix::fs::MetadataExt;
     let listed = crate::fs::hidden_names(dir, opts);
-    let dir_dev = std::fs::metadata(dir).ok().map(|m| m.dev());
+    let dir_dev = std::fs::metadata(dir).ok().and_then(|m| device(&m));
     let mut out = Vec::new();
     for item in std::fs::read_dir(dir)? {
         let Ok(item) = item else { continue };
@@ -537,6 +546,13 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
         } else {
             continue;
         };
+        // Windows keeps "hidden" with the item, not in its name.
+        #[cfg(windows)]
+        let hidden = hidden || crate::fs::platform_hidden(&item.path(), &meta);
+        #[cfg(windows)]
+        if hidden && !opts.show_hidden {
+            continue;
+        }
         if !opts.shown(&shown_name, true, hidden) {
             continue;
         }
@@ -545,7 +561,7 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
             path: dir.join(&name),
             hidden,
             link,
-            mount_point: !link && dir_dev.is_some_and(|dev| dev != meta.dev()),
+            mount_point: !link && dir_dev.is_some() && dir_dev != device(&meta),
             has_children: None,
         });
     }
@@ -553,8 +569,8 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
         natural_cmp(&a.name, &b.name).then_with(|| {
             a.path
                 .as_os_str()
-                .as_bytes()
-                .cmp(b.path.as_os_str().as_bytes())
+                .as_encoded_bytes()
+                .cmp(b.path.as_os_str().as_encoded_bytes())
         })
     });
     Ok(out)
@@ -605,7 +621,7 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::hidden::{HiddenFolders, HiddenPrefs, HiddenRules};

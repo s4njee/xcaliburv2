@@ -41,6 +41,8 @@ impl Presets {
         staged.write_all(toml::to_string_pretty(self)?.as_bytes())?;
         staged.as_file().sync_all()?;
         staged.persist(path)?;
+        // Windows can't open a folder like this, nor needs it to keep the new name.
+        #[cfg(unix)]
         File::open(folder)?.sync_all()?;
         Ok(())
     }

@@ -6,13 +6,13 @@
 //! is whole.
 //!
 //! Every call returns at once: folders and servers are only touched on the downloads' own threads.
+#[cfg_attr(windows, path = "deliver_windows.rs")]
 mod deliver;
 mod origin;
 mod store;
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -20,7 +20,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use rustix::fs::{Access, access};
 use url::Url;
 pub use xs_download::{
     Checksum, StreamSnapshot, StreamState, is_url, parse_url, private as is_private, site,
@@ -457,14 +456,14 @@ impl DownloadQueue {
                     "Downloads need the full path of a folder"
                 );
                 if let Some(name) = &new.name
-                    && (!xs_download::safe_name(name.as_bytes()) || name.len() > NAME_MAX)
+                    && (!xs_download::safe_name(name.as_encoded_bytes()) || name.len() > NAME_MAX)
                 {
                     bail!("“{}” can't be a file name", name.to_string_lossy());
                 }
                 let named = new.name.is_some();
                 let name = new.name.unwrap_or_else(|| {
                     xs_download::url_name(&url)
-                        .map_or_else(|| "download".into(), OsString::from_vec)
+                        .map_or_else(|| "download".into(), xs_download::os_name)
                 });
                 Ok(Record {
                     id: DownloadId(0),
@@ -1064,7 +1063,6 @@ impl Place for Placing<'_> {
             } else {
                 vec![(folder, left, false)]
             };
-            let volume = |folder: &Path| rustix::fs::stat(folder).map(|stat| stat.st_dev).ok();
             for (folder, mut needed, here) in targets {
                 let Ok(free) = free_space(folder) else {
                     continue;
@@ -1144,13 +1142,28 @@ fn now() -> i64 {
         .map_or(0, |time| time.as_secs() as i64)
 }
 
-/// Makes `folder` if it isn't there, for this user alone.
+/// Which volume `folder` is on.
+#[cfg(unix)]
+fn volume(folder: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    folder.metadata().map(|meta| meta.dev()).ok()
+}
+
+#[cfg(windows)]
+fn volume(folder: &Path) -> Option<u64> {
+    let folder = folder.canonicalize().ok()?;
+    xx_core::draft::identity(&folder)
+        .map(|(volume, _)| volume)
+        .ok()
+}
+
+/// Makes `folder` if it isn't there, for this user alone. On Windows it gets the access list of
+/// the user's own data folder, where it is.
 fn private_folder(folder: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(folder)
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(folder)
 }
 
 /// Whether `needed` bytes go into `free` with 1% to spare.
@@ -1163,7 +1176,14 @@ fn check_folder(folder: &Path) -> Result<(), Error> {
     if !meta.is_dir() {
         return Err(Error::Local(io::ErrorKind::NotADirectory.into()));
     }
-    access(folder, Access::WRITE_OK | Access::EXEC_OK).map_err(|e| Error::Local(e.into()))
+    // Windows answers this only when a file is made there, which comes next.
+    #[cfg(unix)]
+    rustix::fs::access(
+        folder,
+        rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+    )
+    .map_err(|e| Error::Local(e.into()))?;
+    Ok(())
 }
 
 /// Reads the digest from the `.sha256` file next to the link's (DL-02.6).
@@ -1225,13 +1245,13 @@ fn numbered(name: &OsStr, number: usize) -> OsString {
     if number == 0 {
         return name.to_owned();
     }
-    let (stem, extension) = crate::journal::split_extension(name);
+    let (stem, extension) = xx_core::names::split_extension(name);
     let mut tail = format!(" ({number})").into_bytes();
     if let Some(extension) = extension {
         tail.push(b'.');
-        tail.extend_from_slice(extension.as_bytes());
+        tail.extend_from_slice(extension.as_encoded_bytes());
     }
-    let mut stem = stem.as_bytes();
+    let mut stem = stem.as_encoded_bytes();
     let room = NAME_MAX.saturating_sub(tail.len());
     if stem.len() > room {
         let mut cut = room;
@@ -1241,7 +1261,7 @@ fn numbered(name: &OsStr, number: usize) -> OsString {
         }
         stem = &stem[..cut];
     }
-    OsString::from_vec([stem, &tail].concat())
+    xs_download::os_name([stem, &tail].concat())
 }
 
 /// Why a download failed, for the person who asked for it. Never has the link in it, which can

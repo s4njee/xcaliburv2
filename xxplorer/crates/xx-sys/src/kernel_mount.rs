@@ -1083,6 +1083,8 @@ mod tests {
         }
     }
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn a_cifs_mount_is_the_callers_under_their_folder_and_never_suid() {
         let plan = smb(&["rw", "vers=3", "seal", "mfsymlinks"])

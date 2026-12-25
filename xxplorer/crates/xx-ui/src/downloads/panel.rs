@@ -860,12 +860,19 @@ fn checksum(typed: &str) -> Result<Checksum, String> {
 
 /// Where links go when `folder` was asked for: there, or to Downloads with the reason why.
 fn destination(folder: &Path, fallback: PathBuf) -> Destination {
-    use rustix::fs::{Access, access};
+    #[cfg(unix)]
+    let writable = {
+        use rustix::fs::{Access, access};
+        access(folder, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+    };
+    // Windows says so only when it is tried.
+    #[cfg(windows)]
+    let writable = true;
     let name = folder.file_name().unwrap_or(folder.as_os_str());
     let name = name.to_string_lossy();
     let why = if !folder.is_dir() {
         "isn't a folder on this computer"
-    } else if access(folder, Access::WRITE_OK | Access::EXEC_OK).is_err() {
+    } else if !writable {
         "can't be written to"
     } else {
         return Destination {

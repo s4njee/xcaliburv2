@@ -55,6 +55,14 @@ impl SavedSearches {
         Self::open_in(&crate::dirs::windows::roaming_app_dir()?)
     }
 
+    /// Read `file`, which is [`default_file`]; one that can't be read is empty, and
+    /// [`Self::save`] leaves it alone.
+    #[cfg(windows)]
+    pub fn load(file: PathBuf) -> Self {
+        let list = read_windows(&file).unwrap_or_default();
+        Self { file, list }
+    }
+
     /// Save a search under `name`, replacing one with the same name (ignoring case).
     pub fn add(&mut self, search: SavedSearch) {
         match self
@@ -129,9 +137,14 @@ pub fn search_for(folder: &Path) -> Vec<(&'static str, SavedSearch)> {
 }
 
 /// The default file: `$XDG_DATA_HOME/xxplorer/searches.toml`.
-#[cfg(unix)]
 pub fn default_file() -> PathBuf {
-    crate::paths::data_home().join("xxplorer/searches.toml")
+    crate::paths::data_home()
+        .join("xxplorer")
+        .join(if cfg!(windows) {
+            "searches.windows-v1.toml"
+        } else {
+            "searches.toml"
+        })
 }
 
 #[cfg(unix)]
