@@ -210,6 +210,11 @@ fn links_to_several_items_are_one_step() -> Result {
     assert_eq!(names(&made), ["a - Shortcut.txt", "v1.2 - Shortcut"]);
     let (made, _) = history.make_aliases(root, &targets[..1])?;
     assert_eq!(names(&made), ["a - Shortcut (2).txt"]);
+    // What took its place isn't taken for the link.
+    fs::remove_file(&made[0])?;
+    fs::write(&made[0], b"mine")?;
+    assert!(fixture.undo().is_err());
+    assert_eq!(fs::read(&made[0])?, b"mine");
     assert_eq!(fs::read(root.join("a.txt"))?, b"a");
     Ok(())
 }

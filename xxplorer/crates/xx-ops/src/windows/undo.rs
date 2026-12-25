@@ -15,6 +15,7 @@ use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::trash::Recycled;
 use xx_winapi::errors::FileFailure;
 
+use super::delete::ReadOnlyPolicy;
 use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
@@ -146,15 +147,24 @@ impl Inverse {
             } => {
                 let name = decode(name)?;
                 let parent = parent.open()?;
-                let live =
+                let stamp =
                     look(&parent, &name)?.with_context(|| format!("{} is gone", name.display()))?;
-                let live = Proof::capture(live)?;
+                let live = Proof::capture(stamp)?;
                 ensure!(
                     live.same_item(*proof),
                     "Something else is called {} now",
                     name.display()
                 );
                 ensure!(!exact || live == *proof, "{} changed since", name.display());
+                // The Recycle Bin takes no links, and a link has nothing in it to keep. This checks
+                // once more that it is the same one.
+                const SYMLINK: u32 = 0xA000_000C;
+                if stamp.reparse_tag == Some(SYMLINK) {
+                    (parent.0)
+                        .delete_confirmed(&name, stamp.stamp, ReadOnlyPolicy::Keep, |_, _| Ok(()))
+                        .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    return Ok(None);
+                }
                 // Whatever was put in it since goes along, and can be taken out again.
                 let entry = trash.recycle(parent.prepare_trash(&name)?)?;
                 Ok(Self::trashed(&entry).ok())
