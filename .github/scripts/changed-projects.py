@@ -59,7 +59,8 @@ DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xn
 # every tool that they use.
 LLM_PAGES = ("docs/llm/", "llms.txt", "scripts/llm-docs.py")
 # These tools aren't in the combined program, so their own project runs the examples of their page.
-OWN_LLM_PAGE = {"docs/llm/xdis2.md": "tools/xdis2", "docs/llm/xxplorer.md": "xxplorer"}
+OWN_LLM_PAGE = {"docs/llm/xxbackup.md": "apps/xxbackup", "docs/llm/xdis2.md": "tools/xdis2",
+                "docs/llm/xxplorer.md": "xxplorer"}
 # Files whose change can affect every project.
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.

@@ -134,8 +134,8 @@ and most of LLM-D1: it checks length, links, options and exit codes, runs the ex
 `llms.txt` and `docs/llm/all.md`. It is a script beside `gen-docs.sh` rather than a part of `x-docs`,
 because it reads the finished man pages and needs nothing from the tools' code. CI runs it with the
 multicall binary. LLM-B4, B5, B6 and the page for `xdu` are written, and LLM-G10 is fixed. `--help-llm`
-(LLM-D2) is in every tool that has a page, which now includes `xtop`, `xdis2` and `xxplorer`. The
-other tools get the option together with their page; `xxbackup` is next. Left of LLM-D1: the skill
+(LLM-D2) is in every tool that has a page, which now includes `xtop`, `xdis2`, `xxbackup` and
+`xxplorer`. The other tools get the option together with their page. Left of LLM-D1: the skill
 (LLM-D3). LLM-E2 and E3 wait for the accounts to run models with. The tables of §1.3 were checked in
 December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/results.md`.
 

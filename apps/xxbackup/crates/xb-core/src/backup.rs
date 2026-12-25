@@ -3,18 +3,29 @@
 //!
 //! Worker threads read and hash files. One thread owns the part writer and
 //! the snapshot, so part contents and the manifest are deterministic for a
-//! given tree and index. Uploads and checkpoints are BAK-4 and BAK-5.
+//! given tree and index. From time to time a checkpoint (BAK-5) records what is
+//! done, and `DiskIndex::sync` lets the next backup go on from there.
 
+mod export;
+mod fresh;
+mod import;
 mod read;
+mod stream;
 
 use crate::attributes::{Attributes, Names};
 use crate::dedup::{DedupIndex, MemberKey, Span};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
-use crate::job::{self, EntryOutcome, Error, Event, Phase, Reporter};
-use crate::scan::{self, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
+use crate::fs_snapshot;
+use crate::job::{self, EntryOutcome, Error, ErrorKind, Estimate, Event, Phase, Reporter};
+use crate::lock::utc_now;
+use crate::scan::{self, Filter, Item, Kind as ScanKind, ScanOptions, Scanner, Stamp, Time};
+pub use export::export;
+use fresh::Fresh;
+pub use import::import_tar;
 use rayon::prelude::*;
 use read::{BUDGET, Chunk, Content, Done, Hashed, Pool, Reader, Task, WINDOW, cost};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -23,12 +34,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Cursor};
 use std::ops::{ControlFlow, Range};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+pub use stream::Stream;
 use xb_format::snapshot::{
     ByteName, Chunking, Entry, EntryList, EntryType, Extent, Location, NewPart, Repository,
     Snapshot, SnapshotId, SnapshotInfo, SnapshotWriter, Store,
@@ -46,6 +58,81 @@ pub struct Source {
     /// The path in the snapshot. Empty puts the contents of a directory at
     /// the top, which is what backing up `/` does.
     pub tree: PathBuf,
+    /// Where to read it instead, which is a snapshot of its file system.
+    pub from: Option<PathBuf>,
+}
+
+/// Where to read the files of the sources that are in snapshots.
+#[derive(Default)]
+struct Places(Vec<Place>);
+
+struct Place {
+    disk: PathBuf,
+    from: PathBuf,
+    /// The device that the files are on otherwise.
+    device: u64,
+}
+
+impl Places {
+    fn new(sources: &[Source]) -> io::Result<Self> {
+        let mut places = Vec::new();
+        for source in sources {
+            if let Some(from) = &source.from {
+                places.push(Place {
+                    disk: source.disk.clone(),
+                    from: from.clone(),
+                    device: source.disk.symlink_metadata()?.dev(),
+                });
+            }
+        }
+        // The innermost comes first.
+        places.sort_by_key(|place| std::cmp::Reverse(place.disk.components().count()));
+        Ok(Self(places))
+    }
+
+    fn of(&self, path: &Path) -> Option<(&Place, PathBuf)> {
+        self.0.iter().find_map(|place| {
+            let rest = path.strip_prefix(&place.disk).ok()?;
+            Some((place, join(&place.from, rest)))
+        })
+    }
+
+    fn real<'a>(&self, path: &'a Path) -> Cow<'a, Path> {
+        self.of(path)
+            .map_or(Cow::Borrowed(path), |(_, real)| Cow::Owned(real))
+    }
+}
+
+/// Joining nothing would add a slash.
+fn join(path: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        path.join(rest)
+    }
+}
+
+/// Shows a filter the paths that files have outside of a snapshot.
+#[derive(Debug)]
+struct Outside {
+    inner: Arc<dyn Filter>,
+    disk: PathBuf,
+    from: PathBuf,
+}
+
+impl Filter for Outside {
+    fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>) {
+        // It reads files there.
+        self.inner.names(directory, names);
+    }
+
+    fn keep(&self, entry: &scan::Entry) -> bool {
+        let mut entry = entry.clone();
+        if let Ok(rest) = entry.path.strip_prefix(&self.from) {
+            entry.path = join(&self.disk, rest);
+        }
+        self.inner.keep(&entry)
+    }
 }
 
 impl Source {
@@ -62,7 +149,11 @@ impl Source {
         // Without a slash at the end.
         let disk: PathBuf = disk.components().collect();
         let tree = disk.strip_prefix("/").unwrap_or(&disk).to_owned();
-        Ok(Self { disk, tree })
+        Ok(Self {
+            disk,
+            tree,
+            from: None,
+        })
     }
 }
 
@@ -82,8 +173,12 @@ pub struct BackupSpec {
     pub numeric_ids: bool,
     /// Read block devices like files.
     pub read_special: bool,
+    /// Store every file whole and under its own name, so that each part can be
+    /// unpacked with tar alone.
+    pub standalone: bool,
     /// Find out what would be stored without storing it.
     pub dry_run: bool,
+    pub pace: Pace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +246,9 @@ pub struct Counters {
     pub files: u64,
     pub entries: u64,
     pub logical_bytes: u64,
+    /// Files whose content was read, and how much that was.
+    pub read_files: u64,
+    pub read_bytes: u64,
     /// Parts this run wrote. Zero when everything deduplicated.
     pub new_parts: u64,
     /// Content bytes written as new members or chunks.
@@ -333,6 +431,30 @@ struct Waiting {
     entry: Entry,
     /// What the files cache can remember: the file and its stamp.
     cache: Option<(PathBuf, Stamp)>,
+    /// The number of the last part of this run that has to land first.
+    needs: Option<usize>,
+}
+
+/// When a backup records its progress. Only tests use other values.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    pub every: Duration,
+    /// Work at least this many times as long as the last checkpoint took. Each
+    /// lists all entries so far, which can be many.
+    pub share: u32,
+    /// Risk up to one part in this many of the time spent so far. A long backup
+    /// then does not leave thousands of checkpoints.
+    pub risk: u32,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            every: Duration::from_secs(5),
+            share: 20,
+            risk: 100,
+        }
+    }
 }
 
 /// Threads that encode and publish parts. More need more temporary space.
@@ -359,11 +481,27 @@ struct Run<'a, S: Store> {
     waiting: VecDeque<Waiting>,
     /// IDs of the parts of this run, by their number.
     landed: Vec<String>,
-    /// What the files cache gets after the commit.
+    cache: Option<&'a FilesCache>,
+    started: Time,
+    /// What the files cache gets with the next checkpoint or after the commit.
     remembered: Sorter,
+    /// What it could not take so far, because another backup writes to it.
+    postponed: Vec<Sorted>,
+    pace: Pace,
+    begun: Instant,
+    /// When the next checkpoint may come.
+    due: Instant,
+    /// How many parts the last checkpoint lists of this run.
+    recorded: usize,
     names_of: &'a HashMap<FileId, u32>,
     /// The first name of each file with several.
     primaries: HashMap<FileId, Entry>,
+    /// The next number of a file with several names.
+    group: u64,
+    /// For a standalone snapshot.
+    fresh: Option<Fresh>,
+    /// The entries still have to be put in order, so there are no checkpoints.
+    loose: bool,
     /// Takes parts to the threads that encode and publish them.
     publisher: Option<mpsc::Sender<Sealed>>,
     /// How many parts can be there at the same time.
@@ -402,6 +540,7 @@ impl<S: Store> Run<'_, S> {
         let parts: Vec<SealedPart> = self.sealed.borrow_mut().drain(..).collect();
         debug_assert!(parts.len() <= 1);
         for part in parts {
+            self.land_ready()?;
             // Each has temporary files as large as itself.
             // Small files make parts with very many entries, which wait in
             // memory for the ID of their part.
@@ -425,6 +564,17 @@ impl<S: Store> Run<'_, S> {
         Ok(())
     }
 
+    /// List the parts that are there by now, without waiting for others.
+    fn land_ready(&mut self) -> io::Result<()> {
+        while let Some((stored, _)) = self.flights.front()
+            && let Ok(stored) = stored.try_recv()
+        {
+            let (_, filled) = self.flights.pop_front().expect("it is there");
+            self.landed(stored?, filled)?;
+        }
+        Ok(())
+    }
+
     /// Wait for the oldest part on its way, and list it.
     fn land(&mut self) -> io::Result<()> {
         let Some((stored, filled)) = self.flights.pop_front() else {
@@ -433,6 +583,10 @@ impl<S: Store> Run<'_, S> {
         let stored = stored
             .recv()
             .map_err(|_| io::Error::other("a part was not published"))??;
+        self.landed(stored, filled)
+    }
+
+    fn landed(&mut self, stored: NewPart, filled: Filling) -> io::Result<()> {
         let part = self.snap.list_part(stored)?;
         self.listed.insert(part.id.clone());
         debug_assert_eq!(self.landed.len(), filled.number);
@@ -447,11 +601,40 @@ impl<S: Store> Run<'_, S> {
         }
         self.counters.new_parts += 1;
         self.counters.stored_bytes += part.size + part.idx_size;
+        // The commit comes right after the last part.
+        let last = self.writer.is_none() && self.flights.is_empty();
+        if !last && Instant::now() >= self.due {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Record what is done, for the case that the backup does not finish.
+    fn checkpoint(&mut self) -> io::Result<()> {
+        // Nothing may go on from the parts of a standalone snapshot.
+        if self.recorded == self.landed.len() || self.fresh.is_some() || self.loose {
+            return Ok(());
+        }
+        let begun = Instant::now();
+        self.snap.checkpoint(&utc_now(), &mut self.entries)?;
+        self.recorded = self.landed.len();
+        if let Some(cache) = self.cache {
+            // The next backup uses these rows only if it finds their parts.
+            let rows = std::mem::take(&mut self.remembered).finish()?;
+            if record(cache, &rows, self.started).is_err() {
+                self.postponed.push(rows);
+            }
+        }
+        let now = Instant::now();
+        let Pace { every, share, risk } = self.pace;
+        let risked = (now - self.begun).checked_div(risk).unwrap_or_default();
+        self.due = now + every.max(risked).max((now - begun) * share);
         Ok(())
     }
 
     /// Seal the last part and wait for all.
     fn finish(&mut self) -> io::Result<()> {
+        self.directories()?;
         if let Some(writer) = self.writer.take() {
             writer.finish()?;
             self.drain()?;
@@ -488,35 +671,48 @@ impl<S: Store> Run<'_, S> {
         let id = file_id(scan);
         if scan.kind == ScanKind::File && scan.links > 1 && self.names_of.contains_key(&id) {
             // Any number that no other group has.
-            entry.group = Some(self.primaries.len() as u64);
+            entry.group = Some(self.group);
+            self.group += 1;
             self.primaries.insert(id, entry.clone());
         }
         let cache = stamp.map(|stamp| (scan.path.clone(), stamp));
-        self.wait(Waiting { entry, cache })
+        self.wait(entry, cache)
     }
 
-    fn wait(&mut self, waiting: Waiting) -> io::Result<()> {
+    fn wait(&mut self, entry: Entry, cache: Option<(PathBuf, Stamp)>) -> io::Result<()> {
         // A dry run has no parts to wait for and writes nothing.
         if self.writer.is_none() {
             return Ok(());
         }
-        self.waiting.push_back(waiting);
+        let needs = match &entry.loc {
+            Location::Whole { part, .. } => part
+                .strip_prefix('#')
+                .map(|number| number.parse().expect("this file made the name")),
+            Location::Chunks { chunks } => self
+                .unnamed()
+                .find(|filled| chunks.iter().any(|id| filled.chunks.contains_key(id)))
+                .map(|filled| filled.number),
+        };
+        self.waiting.push_back(Waiting {
+            entry,
+            cache,
+            needs,
+        });
         self.settle()
     }
 
-    /// Put away the entries up to the first whose part has no ID yet.
+    /// Put away the entries up to the first whose part is not there yet.
     fn settle(&mut self) -> io::Result<()> {
-        while let Some(Waiting { entry, .. }) = self.waiting.front_mut() {
-            if let Location::Whole { part, .. } = &mut entry.loc
-                && let Some(number) = part.strip_prefix('#')
-            {
-                let number = number.parse::<usize>().expect("this file made the name");
+        while let Some(Waiting { entry, needs, .. }) = self.waiting.front_mut() {
+            if let Some(number) = *needs {
                 let Some(id) = self.landed.get(number) else {
                     return Ok(());
                 };
-                part.clone_from(id);
+                if let Location::Whole { part, .. } = &mut entry.loc {
+                    part.clone_from(id);
+                }
             }
-            let Waiting { entry, cache } = self.waiting.pop_front().expect("it is there");
+            let Waiting { entry, cache, .. } = self.waiting.pop_front().expect("it is there");
             self.entries.push(&entry)?;
             if let Some((path, stamp)) = cache {
                 let mut row = serde_json::to_vec(&stamp)?;
@@ -540,11 +736,20 @@ impl<S: Store> Run<'_, S> {
     fn whole(
         &mut self,
         key: MemberKey,
+        b3: &str,
         tree: &Path,
         meta: Metadata,
         data: &[u8],
+        links: &[PathBuf],
     ) -> io::Result<Location> {
-        let unnamed = self.unnamed().find_map(|filled| {
+        if self.fresh.is_some() && self.writer.is_some() {
+            let device = key.device;
+            return Ok(self
+                .append_fresh(tree, key.kind, device, meta, data, links)?
+                .0);
+        }
+        let fresh = self.fresh.is_some();
+        let unnamed = self.unnamed().filter(|_| !fresh).find_map(|filled| {
             let (member, _) = filled.whole.get(&key)?;
             Some(Location::Whole {
                 part: filled.name(),
@@ -555,7 +760,7 @@ impl<S: Store> Run<'_, S> {
             self.counters.reused_members += 1;
             return Ok(found);
         }
-        if let Some(found) = self.index.whole(&key)? {
+        if !fresh && let Some(found) = self.index.whole(&key)? {
             self.list(&found.part)?;
             self.counters.reused_members += 1;
             return Ok(Location::Whole {
@@ -575,7 +780,16 @@ impl<S: Store> Run<'_, S> {
                 member: ByteName(tree.to_owned()),
             });
         };
-        let record = writer.append(tree, meta, Cursor::new(data))?;
+        let mut name = tree.to_owned();
+        // A tar can have a file twice, and a part cannot.
+        for n in 2.. {
+            if !self.loose || !writer.contains(&name) {
+                break;
+            }
+            name = tree.to_owned();
+            name.as_mut_os_string().push(format!("~{n}"));
+        }
+        let record = writer.append_known(&name, meta, data, &key.id, b3)?;
         self.drain()?;
         let span = Span {
             offset: record.data_offset,
@@ -612,6 +826,15 @@ impl<S: Store> Run<'_, S> {
     /// An entry without content.
     fn special(&mut self, node: &Node, kind: Kind, attributes: Metadata) -> io::Result<()> {
         let meta = self.metadata(&node.scan, kind, attributes);
+        if let Some(entry) = self.contentless(&node.tree, meta)? {
+            self.push(&node.scan, entry, None)?;
+        }
+        Ok(())
+    }
+
+    /// Store an entry without content. A standalone snapshot gets its
+    /// directories at the end, so there is no entry yet.
+    fn contentless(&mut self, tree: &Path, meta: Metadata) -> io::Result<Option<Entry>> {
         let (kind, device, bytes): (_, _, &[u8]) = match &meta.kind {
             Kind::Directory => (EntryType::Dir, None, b""),
             Kind::Symlink(target) => (EntryType::Symlink, None, target.as_os_str().as_bytes()),
@@ -626,9 +849,12 @@ impl<S: Store> Run<'_, S> {
             id: hex(self.repo.id_hasher().update(bytes).finalize()),
         };
         let b3 = hex(blake3::hash(bytes));
-        let loc = self.whole(key, &node.tree, meta.clone(), b"")?;
-        let entry = Entry::new(node.tree.clone(), meta, 0, b3, loc, None);
-        self.push(&node.scan, entry, None)
+        if kind == EntryType::Dir && self.writer.is_some() && self.fresh.is_some() {
+            self.postpone(tree, meta, b3)?;
+            return Ok(None);
+        }
+        let loc = self.whole(key, &b3, tree, meta.clone(), b"", &[])?;
+        Ok(Some(Entry::new(tree.to_owned(), meta, 0, b3, loc, None)))
     }
 
     /// A file whose content the repository already has, as the cache says.
@@ -671,17 +897,19 @@ impl<S: Store> Run<'_, S> {
         attributes: Metadata,
         retry: bool,
     ) -> io::Result<bool> {
-        let changed = hashed.changed_during_read;
+        let mut changed = hashed.changed_during_read;
         let stamp = hashed.stamp;
-        let len = hashed.value.len();
+        let mut len = hashed.value.len();
+        let links = self.links(&node.scan);
         let mut meta = self.metadata(&node.scan, Kind::File, attributes);
         if !content.special {
             // The time that goes with these bytes.
             meta.mtime_ns = nanos(stamp.mtime);
         }
+        let logical_size = len;
         let sparse = |extents: Option<Vec<Range<u64>>>| {
             extents.map(|extents| Sparse {
-                logical_size: len,
+                logical_size,
                 extents,
             })
         };
@@ -698,7 +926,19 @@ impl<S: Store> Run<'_, S> {
                     id,
                 };
                 meta.sparse = sparse(extents);
-                (b3, self.whole(key, &node.tree, meta.clone(), &data)?)
+                let loc = self.whole(key, &b3, &node.tree, meta.clone(), &data, &links)?;
+                (b3, loc)
+            }
+            Hashed::Chunked { b3, extents, .. }
+                if self.fresh.is_some() && self.writer.is_some() =>
+            {
+                meta.sparse = sparse(extents);
+                let Some(stored) = self.large(node, content, &mut meta, &b3, len, &links)? else {
+                    return Ok(false);
+                };
+                changed |= stored.b3 != b3;
+                len = stored.length;
+                (stored.b3, stored.loc)
             }
             Hashed::Chunked {
                 b3,
@@ -722,6 +962,8 @@ impl<S: Store> Run<'_, S> {
             }
         };
         self.counters.logical_bytes += len;
+        self.counters.read_files += 1;
+        self.counters.read_bytes += len;
         let entry = Entry::new(node.tree.clone(), meta, len, b3, loc, None);
         let stamp = (!changed && !content.special).then_some(stamp);
         self.push(&node.scan, entry, stamp)?;
@@ -743,7 +985,7 @@ impl<S: Store> Run<'_, S> {
         entry.kind = EntryType::Hardlink;
         entry.target = Some(first.path.clone());
         entry.path = ByteName(node.tree.clone());
-        self.wait(Waiting { entry, cache: None })?;
+        self.wait(entry, None)?;
         Ok(true)
     }
 
@@ -754,24 +996,11 @@ impl<S: Store> Run<'_, S> {
         let mut batch: Vec<&Chunk> = Vec::new();
         let mut size = 0;
         for chunk in chunks {
-            let known = |filled: &Filling| filled.chunks.contains_key(&chunk.id);
-            if batch.iter().any(|other| other.id == chunk.id) || self.unnamed().any(known) {
+            if batch.iter().any(|other| other.id == chunk.id) {
                 self.counters.reused_chunks += 1;
                 continue;
             }
-            if let Some((part, _)) = self.index.chunk(&chunk.id)? {
-                self.list(&part)?;
-                self.counters.reused_chunks += 1;
-                continue;
-            }
-            self.counters.new_chunks += 1;
-            self.counters.new_bytes += chunk.len as u64;
-            if self.writer.is_none() {
-                let span = Span {
-                    offset: 0,
-                    length: chunk.len as u64,
-                };
-                self.current.chunks.insert(chunk.id.clone(), span);
+            if self.has_chunk(&chunk.id, chunk.len)? {
                 continue;
             }
             if file.is_none() {
@@ -796,6 +1025,48 @@ impl<S: Store> Run<'_, S> {
         }
     }
 
+    /// Whether nothing is left to do for a chunk: this run or the repository
+    /// has it, or it is a dry run. Otherwise it is counted as new.
+    fn has_chunk(&mut self, id: &str, len: usize) -> io::Result<bool> {
+        if self.unnamed().any(|filled| filled.chunks.contains_key(id)) {
+            self.counters.reused_chunks += 1;
+            return Ok(true);
+        }
+        if let Some((part, _)) = self.index.chunk(id)? {
+            self.list(&part)?;
+            self.counters.reused_chunks += 1;
+            return Ok(true);
+        }
+        self.counters.new_chunks += 1;
+        self.counters.new_bytes += len as u64;
+        if self.writer.is_some() {
+            return Ok(false);
+        }
+        let span = Span {
+            offset: 0,
+            length: len as u64,
+        };
+        self.current.chunks.insert(id.to_owned(), span);
+        Ok(true)
+    }
+
+    fn append_chunk(
+        &mut self,
+        data: &[u8],
+        id: &blake3::Hash,
+        b3: &blake3::Hash,
+    ) -> io::Result<()> {
+        let writer = self.writer.as_mut().expect("a dry run stores nothing");
+        let record = writer.append_known_chunk(data, id, b3)?;
+        self.drain()?;
+        let span = Span {
+            offset: record.data_offset,
+            length: record.length,
+        };
+        self.current.chunks.insert(record.id, span);
+        Ok(())
+    }
+
     /// Read chunks again on several threads, and write those that still have
     /// their ID.
     fn store_chunks(&mut self, file: &File, chunks: &[&Chunk]) -> io::Result<bool> {
@@ -813,14 +1084,7 @@ impl<S: Store> Run<'_, S> {
             let Some((data, id, b3)) = chunk else {
                 return Ok(false);
             };
-            let writer = self.writer.as_mut().expect("a dry run stores nothing");
-            let record = writer.append_known_chunk(&data, &id, &b3)?;
-            self.drain()?;
-            let span = Span {
-                offset: record.data_offset,
-                length: record.length,
-            };
-            self.current.chunks.insert(record.id, span);
+            self.append_chunk(&data, &id, &b3)?;
         }
         Ok(true)
     }
@@ -868,10 +1132,10 @@ fn scan_sources(
     for source in sources {
         if spec.scan.one_file_system
             || !kept.iter().any(|outer| {
-                source
-                    .tree
-                    .strip_prefix(&outer.tree)
-                    .is_ok_and(|rest| outer.disk.join(rest) == source.disk)
+                source.tree.strip_prefix(&outer.tree).is_ok_and(|rest| {
+                    outer.disk.join(rest) == source.disk
+                        && outer.from.as_ref().map(|from| from.join(rest)) == source.from
+                })
             })
         {
             kept.push(source);
@@ -881,21 +1145,58 @@ fn scan_sources(
     let mut found = false;
     let (mut files, mut bytes) = (0, 0);
     let mut last = Instant::now();
+    let places = Places::new(&kept)?;
     for source in &kept {
         let mut stopped = Ok(());
-        let result = scanner.scan(&source.disk, &spec.scan, &mut |item| {
+        let root = source.from.as_ref().unwrap_or(&source.disk);
+        let outside = |path: &Path| {
+            let rest = path
+                .strip_prefix(root)
+                .expect("scan stays under the source");
+            join(&source.disk, rest)
+        };
+        let device = places.of(&source.disk).map(|(place, _)| place.device);
+        let empty_inode = match &source.from {
+            Some(from) => fs_snapshot::empty_inode(from)?,
+            None => None,
+        };
+        let options = match &source.from {
+            Some(from) => frozen_options(&spec.scan, source, from, device)?,
+            None => spec.scan.clone(),
+        };
+        let result = scanner.scan(root, &options, &mut |item| {
             match item {
-                Item::Entry(scan) => {
+                Item::Entry(mut scan) => {
                     let rest = scan
                         .path
-                        .strip_prefix(&source.disk)
+                        .strip_prefix(root)
                         .expect("scan stays under the source");
-                    // Joining nothing would add a slash.
-                    let tree = if rest.as_os_str().is_empty() {
-                        source.tree.clone()
-                    } else {
-                        source.tree.join(rest)
-                    };
+                    let tree = join(&source.tree, rest);
+                    if let Some(device) = device.filter(|_| source.from.is_some()) {
+                        // A subvolume inside is only an empty directory here.
+                        let empty = scan.kind == ScanKind::Directory
+                            && empty_inode == Some(scan.stamp.inode);
+                        let other = kept
+                            .iter()
+                            .any(|other| other.tree == tree && other != source);
+                        if other {
+                            return ControlFlow::Continue(());
+                        }
+                        let own = rest
+                            .file_name()
+                            .is_some_and(|name| name.as_bytes().starts_with(OWN));
+                        if empty && own {
+                            return ControlFlow::Continue(());
+                        }
+                        scan.path = join(&source.disk, rest);
+                        scan.stamp.device = device;
+                        if empty && !spec.scan.one_file_system {
+                            warnings.push(Warning::Skipped {
+                                path: scan.path.clone(),
+                                reason: fs_snapshot::NOT_INSIDE,
+                            });
+                        }
+                    }
                     if scan.kind == ScanKind::File {
                         files += 1;
                         bytes += scan.stamp.size;
@@ -908,7 +1209,7 @@ fn scan_sources(
                     }
                 }
                 Item::Error { path, error } => warnings.push(Warning::Unreadable {
-                    path,
+                    path: outside(&path),
                     error: error.to_string(),
                 }),
             }
@@ -953,6 +1254,35 @@ fn scan_sources(
     Ok(Nodes::new(nodes)?)
 }
 
+const OWN: &[u8] = fs_snapshot::NAME.as_bytes();
+
+/// How to scan a source in a snapshot of its file system.
+fn frozen_options(
+    options: &ScanOptions,
+    source: &Source,
+    from: &Path,
+    device: Option<u64>,
+) -> io::Result<ScanOptions> {
+    let mut options = options.clone();
+    options.filter = options.filter.map(|inner| {
+        Arc::new(Outside {
+            inner,
+            disk: source.disk.clone(),
+            from: from.to_owned(),
+        }) as _
+    });
+    // The same directory has another device in there.
+    let inside = from.symlink_metadata()?.dev();
+    let also: Vec<_> = options
+        .skip
+        .iter()
+        .filter(|(on, _)| Some(*on) == device)
+        .map(|(_, inode)| (inside, *inode))
+        .collect();
+    options.skip.extend(also);
+    Ok(options)
+}
+
 /// Back up the sources into a new snapshot.
 ///
 /// `index` must already hold what may be reused (see `dedup::load_snapshot`);
@@ -969,12 +1299,71 @@ pub fn backup<S: Store + Sync>(
     check: &mut dyn FnMut() -> job::Result<()>,
 ) -> job::Result<Report> {
     let started = now();
-    let chunking = repo.config().chunking.clone();
-    check_chunking(&chunking)?;
     let mut warnings = Vec::new();
-
     reporter.report(Event::Phase(Phase::Scanning))?;
     let nodes = scan_sources(spec, scanner, &mut warnings, reporter)?;
+    let work = Work {
+        started,
+        warnings,
+        nodes,
+        feed: None,
+    };
+    carry_out(repo, spec, work, cache, index, reporter, check)
+}
+
+/// Back up what a stream gives as one file. Of the sources in `spec` only
+/// the names are used, which go into the snapshot.
+pub fn backup_stream<S: Store + Sync>(
+    repo: &Repository<S>,
+    spec: &BackupSpec,
+    stream: Stream,
+    index: &mut dyn DedupIndex,
+    reporter: &mut dyn Reporter,
+    check: &mut dyn FnMut() -> job::Result<()>,
+) -> job::Result<Report> {
+    let work = Work::fed(Box::new(|run, reporter| run.stream(stream, reporter)))?;
+    carry_out(repo, spec, work, None, index, reporter, check)
+}
+
+/// Gives a run what does not come from a scan.
+type Feed<'a, S> = dyn FnOnce(&mut Run<'_, S>, &mut dyn Reporter) -> job::Result<()> + 'a;
+
+/// What there is to back up: files or what a feed gives.
+struct Work<'a, S: Store> {
+    started: Time,
+    warnings: Vec<Warning>,
+    nodes: Nodes,
+    feed: Option<Box<Feed<'a, S>>>,
+}
+
+impl<'a, S: Store> Work<'a, S> {
+    fn fed(feed: Box<Feed<'a, S>>) -> io::Result<Self> {
+        Ok(Self {
+            started: now(),
+            warnings: Vec::new(),
+            nodes: Nodes::new(Sorter::new())?,
+            feed: Some(feed),
+        })
+    }
+}
+
+fn carry_out<S: Store + Sync>(
+    repo: &Repository<S>,
+    spec: &BackupSpec,
+    work: Work<'_, S>,
+    cache: Option<&FilesCache>,
+    index: &mut dyn DedupIndex,
+    reporter: &mut dyn Reporter,
+    check: &mut dyn FnMut() -> job::Result<()>,
+) -> job::Result<Report> {
+    let Work {
+        started,
+        warnings,
+        nodes,
+        feed,
+    } = work;
+    let chunking = repo.config().chunking.clone();
+    check_chunking(&chunking)?;
 
     let mut paths: Vec<_> = spec
         .sources
@@ -993,7 +1382,7 @@ pub fn backup<S: Store + Sync>(
         description: spec.description.clone(),
         parent: spec.parent.clone(),
         program: spec.program.clone(),
-        standalone: false,
+        standalone: spec.standalone,
     })?;
 
     let sealed = Rc::new(RefCell::new(Vec::new()));
@@ -1004,7 +1393,9 @@ pub fn backup<S: Store + Sync>(
     });
     let hasher = repo.id_hasher();
     let keyed = hasher.finalize() != blake3::hash(b"");
+    let places = Places::new(&spec.sources)?;
     let reader = || Reader {
+        places: &places,
         chunking: &chunking,
         hasher: hasher.clone(),
         keyed,
@@ -1015,7 +1406,12 @@ pub fn backup<S: Store + Sync>(
         writer: if spec.dry_run {
             None
         } else {
-            Some(repo.part_writer(publish)?)
+            let writer = repo.part_writer(publish)?;
+            Some(if spec.standalone {
+                writer.with_large_members()
+            } else {
+                writer
+            })
         },
         snap,
         sealed,
@@ -1024,9 +1420,19 @@ pub fn backup<S: Store + Sync>(
         entries: EntryList::new(),
         waiting: VecDeque::new(),
         landed: Vec::new(),
+        cache,
+        started,
         remembered: Sorter::new(),
+        postponed: Vec::new(),
+        pace: spec.pace,
+        begun: Instant::now(),
+        due: Instant::now() + spec.pace.every,
+        recorded: 0,
         names_of: &nodes.names,
         primaries: HashMap::new(),
+        group: 0,
+        fresh: spec.standalone.then(|| Fresh::new(&nodes)).transpose()?,
+        loose: false,
         publisher: None,
         lanes: 0,
         flights: VecDeque::new(),
@@ -1037,9 +1443,10 @@ pub fn backup<S: Store + Sync>(
     };
 
     reporter.report(Event::Phase(Phase::Compressing))?;
+    let known = feed.is_none();
     reporter.report(Event::Totals {
-        entries: Some(nodes.count),
-        bytes: Some(nodes.bytes),
+        entries: known.then_some(nodes.count),
+        bytes: known.then_some(nodes.bytes),
     })?;
     let threads = match spec.scan.threads {
         0 => thread::available_parallelism().map_or(4, |n| n.get()),
@@ -1074,12 +1481,31 @@ pub fn backup<S: Store + Sync>(
                 }
             });
         }
-        let outcome = store(&mut run, nodes.count, &mut planner, &mut pool, reporter)
-            .and_then(|()| Ok(run.finish()?));
+        let stored = match feed {
+            Some(feed) => feed(&mut run, reporter),
+            None => store(&mut run, nodes.count, &mut planner, &mut pool, reporter),
+        };
+        let outcome = stored
+            .and_then(|()| Ok(run.finish()?))
+            .and_then(|()| run.arrange(reporter))
+            .and_then(|()| reporter.cancelled());
+        if outcome
+            .as_ref()
+            .is_err_and(|error| *error.kind() == ErrorKind::Cancelled)
+        {
+            // Someone waits for the end, so parts on their way are given up.
+            // Without a checkpoint the next backup only has more to do.
+            let _ = run.land_ready().and_then(|()| run.checkpoint());
+        }
         // Without these the threads end.
         drop(pool);
         run.publisher = None;
         outcome
+    })?;
+    // The one before can be older than what was stored last.
+    reporter.report(Event::Bytes {
+        input: run.counters.logical_bytes,
+        output: run.counters.new_bytes,
     })?;
     reporter.report(Event::Phase(Phase::FinalizingArchive))?;
     let Run {
@@ -1087,11 +1513,19 @@ pub fn backup<S: Store + Sync>(
         index,
         entries,
         remembered,
+        postponed,
         counters,
         warnings,
         ..
     } = run;
     if spec.dry_run {
+        reporter.report(Event::Estimated(Estimate {
+            files: counters.files,
+            bytes: counters.logical_bytes,
+            read_files: counters.read_files,
+            read_bytes: counters.read_bytes,
+            new_bytes: counters.new_bytes,
+        }))?;
         return Ok(Report {
             snapshot: None,
             counters,
@@ -1107,7 +1541,7 @@ pub fn backup<S: Store + Sync>(
     // The next backup reads what is missing from the repository.
     let _ = index.committed(&snapshot).and_then(|()| index.commit());
     if let Some(cache) = cache {
-        let _ = remember(cache, spec, &nodes.seen, remembered, started);
+        let _ = remember(cache, spec, &nodes.seen, remembered, postponed, started);
     }
     reporter.report(Event::SnapshotCommitted {
         snapshot: snapshot.snapshot_id.as_str().to_owned(),
@@ -1238,6 +1672,10 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
     let mut last = Instant::now();
     let mut reported = 0;
     for warning in &run.warnings {
+        // What the scan could not read, or did not find in a snapshot.
+        if !matches!(warning, Warning::Attribute { .. }) {
+            reporter.incomplete();
+        }
         reporter.report(event(warning))?;
         reported += 1;
     }
@@ -1304,16 +1742,18 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
                         ScanKind::Fifo => Some(Kind::Fifo),
                         ScanKind::Char { major, minor } => Some(Kind::Char { major, minor }),
                         ScanKind::Block { major, minor } => Some(Kind::Block { major, minor }),
-                        ScanKind::Symlink => match std::fs::read_link(&node.scan.path) {
-                            Ok(target) => Some(Kind::Symlink(target)),
-                            Err(error) => {
-                                run.warnings.push(Warning::Unreadable {
-                                    path: node.scan.path.clone(),
-                                    error: error.to_string(),
-                                });
-                                None
+                        ScanKind::Symlink => {
+                            match std::fs::read_link(run.reader.places.real(&node.scan.path)) {
+                                Ok(target) => Some(Kind::Symlink(target)),
+                                Err(error) => {
+                                    run.warnings.push(Warning::Unreadable {
+                                        path: node.scan.path.clone(),
+                                        error: error.to_string(),
+                                    });
+                                    None
+                                }
                             }
-                        },
+                        }
                         ScanKind::File | ScanKind::Socket => None,
                     };
                     match (hashed, content, kind) {
@@ -1376,17 +1816,29 @@ fn remember(
     spec: &BackupSpec,
     seen: &[u64],
     remembered: Sorter,
+    mut postponed: Vec<Sorted>,
     started: Time,
 ) -> io::Result<()> {
     let root = Path::new("/");
-    let remembered = remembered.finish()?;
+    postponed.push(remembered.finish()?);
     cache.batch(|cache| {
         for source in &spec.sources {
             cache.retain_seen(root, &source.disk, &mut |path| {
                 seen.binary_search(&path_hash(path)).is_ok()
             })?;
         }
-        for row in remembered.iter()? {
+        Ok(())
+    })?;
+    for rows in &postponed {
+        record(cache, rows, started)?;
+    }
+    Ok(())
+}
+
+/// Put finished files into the files cache.
+fn record(cache: &FilesCache, rows: &Sorted, started: Time) -> io::Result<()> {
+    cache.batch(|cache| {
+        for row in rows.iter()? {
             let (path, row) = row?;
             let end = row
                 .iter()
@@ -1394,6 +1846,7 @@ fn remember(
                 .ok_or_else(|| invalid("damaged row in a temporary file"))?;
             let stamp: Stamp = serde_json::from_slice(&row[..end])?;
             let path = OsString::from_vec(path);
+            let root = Path::new("/");
             cache.record(root, Path::new(&path), &stamp, started, &row[end + 1..])?;
         }
         Ok(())

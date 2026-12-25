@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 
 use super::DownloadId;
+use crate::when_free;
 
 /// How a download stands between runs. Whatever was running counts as `Unfinished`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,7 +77,7 @@ fn own(lock: &Path) -> Result<File> {
         owner.metadata()?.is_file(),
         "The download list's lock is not a regular file"
     );
-    flock(&owner, FlockOperation::NonBlockingLockExclusive)
+    when_free(|| Ok(flock(&owner, FlockOperation::NonBlockingLockExclusive)?))
         .context("The download list is in use by another process")?;
     Ok(owner)
 }
@@ -85,13 +86,9 @@ fn own(lock: &Path) -> Result<File> {
 #[cfg(windows)]
 fn own(lock: &Path) -> Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    let owner = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(lock)
+    let mut options = File::options();
+    options.create(true).truncate(false).read(true).write(true);
+    let owner = when_free(|| options.share_mode(0).open(lock))
         .context("The download list is in use by another process")?;
     ensure!(
         owner.metadata()?.is_file(),

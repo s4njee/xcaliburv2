@@ -927,7 +927,7 @@ impl ViewSettings {
     }
 
     pub fn set_column_width(&mut self, column: Column, width: u16) {
-        let width = width.clamp(56, 640);
+        let width = width.clamp(*COLUMN_WIDTHS.start(), *COLUMN_WIDTHS.end());
         if width == column.default_width() {
             self.column_widths.remove(&column);
         } else {
@@ -1038,6 +1038,9 @@ impl ViewSettings {
     }
 }
 
+/// How narrow and how wide a List view column can be, in design units.
+pub const COLUMN_WIDTHS: std::ops::RangeInclusive<u16> = 56..=640;
+
 /// Per-folder view properties plus the default for folders never customised.
 #[derive(Debug, Default)]
 pub struct ViewStore {
@@ -1053,6 +1056,9 @@ pub struct ViewStore {
     /// folder with no view of its own takes the nearest one above it.
     below: HashMap<PathBuf, ViewSettings>,
     file: Option<PathBuf>,
+    /// The last change meant for folders already open: its number, and the folder it reaches
+    /// down from, if not everywhere.
+    pushed: (u64, Option<PathBuf>),
 }
 
 /// How the lines of `below` are marked in the file: real paths start with `/`.
@@ -1203,6 +1209,32 @@ impl ViewStore {
         self.global.is_some()
     }
 
+    fn push(&mut self, below: Option<&Path>) {
+        self.pushed = (self.pushed.0 + 1, below.map(Path::to_path_buf));
+    }
+
+    /// The number of the last change meant for folders already open.
+    pub fn pushes(&self) -> u64 {
+        self.pushed.0
+    }
+
+    /// Whether a view that shows `dir`, and has followed up to push `seen`, takes the saved view
+    /// again. Two panes each keep their own sorting and view, so what one of them saves is for
+    /// the next time a folder opens. Only the view for all folders is shared, and what was asked
+    /// for several folders at once reaches those that are open.
+    pub fn reaches(&self, dir: &Path, seen: u64) -> bool {
+        let (number, below) = &self.pushed;
+        self.is_global() || *number != seen && below.as_ref().is_none_or(|top| dir.starts_with(top))
+    }
+
+    /// The view chosen in Settings for folders with none of their own (S16).
+    pub fn set_new_folders(&mut self, chosen: Option<NewFolderView>) {
+        if self.new_folders != chosen {
+            self.new_folders = chosen;
+            self.push(None);
+        }
+    }
+
     /// S15: give `dir` and every folder below it `settings`, as Dolphin's "Apply to all
     /// sub-folders": those with a view of their own get it, and the rest take it from `dir`
     /// (not the view for new folders). How many folders below with their own view changed.
@@ -1222,6 +1254,7 @@ impl ViewStore {
         self.below.retain(|path, _| !path.starts_with(dir));
         self.below.insert(dir.to_path_buf(), settings.clone());
         self.set(dir, settings.clone());
+        self.push(Some(dir));
         below
     }
 
@@ -1234,6 +1267,7 @@ impl ViewStore {
     /// the view for new folders (or the global one) again. What was forgotten, for
     /// [`Self::restore_folders`].
     pub fn forget_folders(&mut self) -> Forgotten {
+        self.push(None);
         Forgotten {
             folders: std::mem::take(&mut self.folders),
             below: std::mem::take(&mut self.below),
@@ -1242,6 +1276,7 @@ impl ViewStore {
 
     /// Undo [`Self::forget_folders`]; a folder given a view since keeps the newer one.
     pub fn restore_folders(&mut self, forgotten: Forgotten) {
+        self.push(None);
         for (path, settings) in forgotten.folders {
             self.folders.entry(path).or_insert(settings);
         }
@@ -1258,6 +1293,7 @@ impl ViewStore {
     }
 
     pub fn toggle_global(&mut self, current: ViewSettings) {
+        self.push(None);
         self.global = if self.global.is_some() {
             None
         } else {

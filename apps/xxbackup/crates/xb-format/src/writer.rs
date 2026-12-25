@@ -27,6 +27,7 @@ pub struct PartWriter<F> {
     publish: F,
     current: Option<Building>,
     content_key: Option<ContentKey>,
+    large: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,15 +55,22 @@ impl Building {
         }
     }
 
-    fn place(&self, mut row: Record, target: u64) -> io::Result<Option<(Record, u64)>> {
-        row.header_offset += self.position;
-        row.data_offset += self.position;
-        let index_size = self.index_size
-            + u64::from(!self.records.is_empty())
-            + serde_json::to_vec(&row)?.len() as u64;
+    /// Where members go that come one after the other, if all fit. Their
+    /// offsets count from the start of each. Also gives the size of the index.
+    fn place(&self, mut rows: Vec<Record>, target: u64) -> io::Result<Option<(Vec<Record>, u64)>> {
+        let mut position = self.position;
+        let mut index_size = self.index_size;
+        let mut first = self.records.is_empty();
+        for row in &mut rows {
+            row.header_offset += position;
+            row.data_offset += position;
+            index_size += u64::from(!first) + serde_json::to_vec(row)?.len() as u64;
+            first = false;
+            position = row.end()?;
+        }
         // Trailer has one x header, one 80-byte pax record and one file header.
-        let size = row.end()? + 3 * BLOCK + padded(index_size)? + END;
-        Ok((size <= target && index_size <= MAX_INDEX).then_some((row, index_size)))
+        let size = position + 3 * BLOCK + padded(index_size)? + END;
+        Ok((size <= target && index_size <= MAX_INDEX).then_some((rows, index_size)))
     }
 
     fn seal(mut self, content_key: Option<ContentKey>) -> io::Result<SealedPart> {
@@ -113,6 +121,7 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         Ok(Self {
             target,
             publish,
+            large: false,
             current: Some(Building::new()),
             content_key,
         })
@@ -124,19 +133,72 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
     pub fn append(
         &mut self,
         path: impl AsRef<Path>,
-        mut meta: Metadata,
+        meta: Metadata,
         data: impl Read,
     ) -> io::Result<Record> {
+        self.append_linked(path, meta, data, &[])
+    }
+
+    /// Let a member that is larger than the target have a part of its own.
+    /// Only standalone snapshots may have such parts.
+    pub fn with_large_members(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// Append a file, and right after it hard links to it in the same part.
+    /// An error that comes from `data` leaves the writer as it was.
+    pub fn append_linked(
+        &mut self,
+        path: impl AsRef<Path>,
+        mut meta: Metadata,
+        data: impl Read,
+        links: &[PathBuf],
+    ) -> io::Result<Record> {
         let name = stored_path(path.as_ref())?;
+        if !links.is_empty() && meta.kind != Kind::File {
+            return Err(invalid("only a file can have hard links"));
+        }
         if let Kind::Hardlink(target) = &mut meta.kind {
             *target = stored_path(target)?;
         }
-        self.add(Some(name), meta, data)
+        self.add(Some(name), meta, data, links)
+    }
+
+    /// [`Self::append`] for content in memory whose digests the caller has
+    /// just computed, as for [`Self::append_known_chunk`].
+    pub fn append_known(
+        &mut self,
+        path: impl AsRef<Path>,
+        meta: Metadata,
+        data: &[u8],
+        id: &str,
+        b3: &str,
+    ) -> io::Result<Record> {
+        // The map of a file with holes has to be checked against the content.
+        if meta.kind != Kind::File || meta.sparse.is_some() {
+            return self.append(path, meta, data);
+        }
+        let digest = Digests {
+            b3: b3.to_owned(),
+            id: id.to_owned(),
+        };
+        debug_assert_eq!(digest, digest_bytes(data, self.content_key.as_deref()));
+        let name = stored_path(path.as_ref())?;
+        let length = data.len() as u64;
+        self.place(Some(name), &meta, digest, length, &mut { data }, &[])
+    }
+
+    /// Whether the part that is being written has a member of this name.
+    pub fn contains(&self, member: &Path) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|part| part.names.contains_key(member))
     }
 
     /// The chosen content ID names a chunk in the decoded tar.
     pub fn append_chunk(&mut self, data: impl Read) -> io::Result<Record> {
-        self.add(None, Metadata::default(), data)
+        self.add(None, Metadata::default(), data, &[])
     }
 
     /// The same for a chunk in memory whose digests the caller has just
@@ -154,7 +216,14 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         };
         debug_assert_eq!(digest, digest_bytes(data, self.content_key.as_deref()));
         let length = data.len() as u64;
-        self.place(None, &Metadata::default(), digest, length, &mut { data })
+        self.place(
+            None,
+            &Metadata::default(),
+            digest,
+            length,
+            &mut { data },
+            &[],
+        )
     }
 
     fn add(
@@ -162,6 +231,7 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         name: Option<PathBuf>,
         meta: Metadata,
         mut data: impl Read,
+        links: &[PathBuf],
     ) -> io::Result<Record> {
         let current = self
             .current
@@ -170,7 +240,10 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         let mut body = spooled_tempfile(16 << 20);
         let key = self.content_key.as_deref();
         let digest = match &meta.kind {
-            Kind::File => stage(&mut data, &mut body, meta.sparse.as_ref(), self.target, key)?,
+            Kind::File => {
+                let limit = if self.large { u64::MAX } else { self.target };
+                stage(&mut data, &mut body, meta.sparse.as_ref(), limit, key)?
+            }
             kind => {
                 if meta.sparse.is_some() || data.read(&mut [0])? != 0 {
                     return Err(invalid("non-file member has data"));
@@ -188,7 +261,7 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         };
         let length = body.stream_position()?;
         body.rewind()?;
-        self.place(name, &meta, digest, length, &mut body)
+        self.place(name, &meta, digest, length, &mut body, links)
     }
 
     /// Write a member whose content and digests are known.
@@ -199,17 +272,14 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
         digest: Digests,
         length: u64,
         body: &mut dyn Read,
+        links: &[PathBuf],
     ) -> io::Result<Record> {
         let current = self
             .current
             .as_ref()
             .ok_or_else(|| invalid("part writer failed"))?;
         let member = name.unwrap_or_else(|| Path::new(".xxb/c").join(&digest.id));
-        if current.names.contains_key(&member) {
-            return Err(invalid("duplicate member name"));
-        }
-        let headers = Pax::headers(&member, meta, length, &digest.b3)?;
-        let row = Record {
+        let row = |member: PathBuf, headers: &[u8], length| Record {
             member,
             header_offset: headers.len() as u64 - BLOCK,
             data_offset: headers.len() as u64,
@@ -217,16 +287,41 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
             b3: digest.b3.clone(),
             id: digest.id.clone(),
         };
-        let (row, index_size) = match current.place(row.clone(), self.target)? {
+        let headers = Pax::headers(&member, meta, length, &digest.b3)?;
+        let mut rows = vec![row(member, &headers, length)];
+        let mut link_headers = Vec::with_capacity(links.len());
+        // What else the file has comes with its first name.
+        let link_meta = Metadata {
+            kind: Kind::Hardlink(rows[0].member.clone()),
+            sparse: None,
+            xattrs: Default::default(),
+            acl_access: None,
+            ..meta.clone()
+        };
+        for link in links {
+            let link = stored_path(link)?;
+            let headers = Pax::headers(&link, &link_meta, 0, &digest.b3)?;
+            rows.push(row(link, &headers, 0));
+            link_headers.push(headers);
+        }
+        if rows
+            .iter()
+            .any(|row| current.names.contains_key(&row.member))
+        {
+            return Err(invalid("duplicate member name"));
+        }
+        let (rows, index_size) = match current.place(rows.clone(), self.target)? {
             Some(fit) => fit,
             None => {
                 if matches!(meta.kind, Kind::Hardlink(_)) {
                     return Err(invalid("hard link would cross parts"));
                 }
                 let next = Building::new();
-                let fit = next
-                    .place(row, self.target)?
-                    .ok_or_else(|| invalid("member exceeds part target"))?;
+                let mut fit = next.place(rows.clone(), self.target)?;
+                if fit.is_none() && self.large {
+                    fit = next.place(rows, u64::MAX)?;
+                }
+                let fit = fit.ok_or_else(|| invalid("member exceeds part target"))?;
                 self.flush_part()?;
                 self.current = Some(next);
                 fit
@@ -239,15 +334,21 @@ impl<F: FnMut(SealedPart) -> io::Result<()>> PartWriter<F> {
             return Err(invalid("truncated staged data"));
         }
         pad(&mut part.data, length)?;
-        part.position = row.end()?;
+        for headers in link_headers {
+            part.data.write_all(&headers)?;
+        }
+        part.position = rows[rows.len() - 1].end()?;
         part.index_size = index_size;
-        part.names.insert(
-            row.member.clone(),
-            (meta.kind == Kind::File).then_some(digest),
-        );
-        part.records.push(row.clone());
+        let first = rows[0].clone();
+        for row in &rows {
+            part.names.insert(row.member.clone(), None);
+        }
+        if meta.kind == Kind::File {
+            part.names.insert(first.member.clone(), Some(digest));
+        }
+        part.records.extend(rows);
         self.current = Some(part);
-        Ok(row)
+        Ok(first)
     }
 
     fn flush_part(&mut self) -> io::Result<()> {

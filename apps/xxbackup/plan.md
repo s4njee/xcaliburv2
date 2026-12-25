@@ -283,7 +283,7 @@ who has never heard of xxbackup. Where they disagree, fix this section.
       parts.b3                        `b3sum --check` list for the stored part objects (never encrypted)
       restore-kit.tar[.age]           restore.sh + NUL-separated member lists (§4.6)
       snapshot.sig[.age]              detached minisign signature over the stored commit (SEC-4)
-  snapshots/<snap-id>.<sequence>.checkpoint[.age]   immutable progress record (BAK-5)
+  snapshots/<snap-id>.<sequence>.checkpoint.zst[.age]   immutable progress record (BAK-5)
   locks/<lock-id>.json                one immutable lease event (RET-8)
   pending-deletes/<prune-id>.json[.age]   two-phase prune ledger (RET-2)
 ```
@@ -1033,12 +1033,38 @@ Freeze small repositories per format version (plain, zstd, age, chunked, standal
 `tests/golden/`; CI restores each with the current binary and with stock tools.
 **Done when:** the suite exists and a deliberate format change fails it.
 
+**Status report · 2026-12-24 · Implemented**
+
+- [tests/golden/v1](tests/golden/README.md) has repositories without compression and
+  encryption, with either and with both, and a standalone one. The others have whole, chunked, sparse and linked files
+  and names that are not UTF-8.
+- The [CLI](crates/xxbackup/tests/golden.rs) checks and reads them, the doomsday test
+  restores them with stock tools, and the
+  [writer](crates/xb-store/tests/restore_kit.rs) has to produce the plain one again. A pax
+  key renamed as a trial failed both tests.
+
 **FMT-8 — Standalone snapshots, export and import** · M2 · M · FMT-5
 - `backup --standalone` and `export SNAPSHOT --standalone DEST` write every member fresh so plain
   `tar -x` of all parts in order restores exactly (cold archive, legal hold, tape).
 - `import-tar FILE|-` turns any tar (e.g. `borg export-tar`, `restic dump`) into a snapshot.
 **Done when:** a standalone snapshot restores with only `tar -xpf` per part and passes
 `files.b3`; importing a `borg export-tar` stream and restoring it is byte-exact.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `backup --standalone` and `export SNAPSHOT DEST` store every file whole at its own path. A
+  file and its hard links share a part, a file larger than the target gets a part alone, and
+  directories come last, so tar leaves the right times. `export` makes the repository at
+  DEST if there is none, with its own password.
+- The [tests](crates/xb-core/tests/standalone.rs) unpack each part with `tar -xpf` and compare
+  modes, times, hard links and `files.b3`. The doomsday test does it to the frozen one.
+- `import-tar` reads a tar once, also from a pipe, with xc's `MemberReader`. The last of two
+  members with one name counts, missing directories are made up, and a tar without its end
+  gives no snapshot. [`test-import.sh`](scripts/test-import.sh) compares tars of borg and
+  restic after a restore.
+- **Limits:** a tar has to be decompressed first. An interrupted import or export starts
+  again. Storing a file whole needs temporary space for it twice, and reading one of more
+  than 64 MiB needs it once. A backup cannot be cancelled in the middle of such a file.
 
 ### Epic BAK — Backup engine
 
@@ -1237,11 +1263,44 @@ limits (`--limit-upload`), backpressure when the spool is full.
 **Done when:** a flaky fault-injection backend (30% errors) still completes with identical results;
 spool never exceeds its configured size.
 
+**Status report · 2026-12-24 · Implemented**
+
+- Up to four threads encode, encrypt and upload sealed parts (BAK-2), and the backup waits
+  when all are busy. That bounds the spool to the parts in flight, so there is no
+  setting for its size. Retries are in `RemoteStore` (STO-2).
+- [`Limited`](crates/xb-store/src/limit.rs) is `--limit-upload SIZE`, per second, for all
+  uploads together. It paces the data that goes into a request, so chunks of 8 MiB still go out
+  at full speed with pauses between them, and data that is sent again is not counted.
+- A test backs up to a store that fails 30% of its calls. The manifest matches the one
+  from a store without errors, and every part verifies.
+
 **BAK-5 — Checkpoints and resume** · M2 · M · BAK-4
 Every N minutes or GiB, write a checkpoint manifest (`snapshots/<id>.<sequence>.checkpoint[.age]`) listing
 uploaded parts and finished files; an interrupted backup resumes without re-reading finished files.
 **Done when:** killing a 50 GiB backup at random points and re-running finishes with ≤ 1 part of
 repeated upload; prune removes stale checkpoints after the grace period.
+
+**Status report · 2026-12-24 · Implemented; removing old checkpoints is RET-2**
+
+- [`checkpoint`](crates/xb-format/src/snapshot/checkpoint.rs) writes and reads the
+  records. A backup makes one when a part has arrived and 5 seconds have passed, or 1% of
+  the time spent so far, or 20 times what the last one took, whichever is longest. It
+  makes one more when it is cancelled.
+- An entry is in a checkpoint only when all its content is in the parts listed there.
+  `DiskIndex::sync` treats the latest checkpoint of each unfinished snapshot like a
+  snapshot. The files cache is written at each checkpoint too, so the next backup does not read
+  finished files again. Without that cache it reads them and stores nothing twice.
+- A checkpoint that cannot be read gives way to the one before it. A missing part in
+  one does not stop a backup.
+- Checkpoints are compressed now (`.checkpoint.zst[.age]`), which the draft format did not
+  have. Nothing had written one before.
+- **Tested:** the storage fails in the middle, twice; a cancelled backup; and a process
+  killed again and again until it finishes, in an encrypted repository. That one stored about one
+  part more than needed for each kill. A 6.8 GB encrypted backup at 100 MiB/s, killed after 50 seconds,
+  ended with as many parts as one that was not interrupted.
+- **Differs from the text above:** up to four parts upload at the same time, so a kill can
+  cost those and what came after the last checkpoint. The bound is not one part. No 50 GiB
+  backup was tried.
 
 **BAK-6 — Selection and excludes** · M1 · M · BAK-1
 `--exclude`, `--iexclude`, `--exclude-file` (gitignore syntax, `re:` prefix for regex),
@@ -1273,12 +1332,23 @@ devices as file content), `O_NOATIME`.
   labels and capabilities. Hard links, holes, devices and fifos are kept, and
   sockets are skipped with a note. [Tests](crates/xb-core/tests/fidelity.rs).
 - **Open:** macOS ACLs and file flags are not stored. The xb-format suites and
-  doomsday cover stock tar. An engine-made standalone snapshot waits for `export`.
+  doomsday cover stock tar. The frozen standalone snapshot covers
+  extended attributes with `tar` alone. ACLs there are untested.
 
 **BAK-8 — Stdin and command sources** · M2 · S · BAK-2
 `--stdin --stdin-filename NAME` and `--stdin-from-command -- CMD…` (fails the snapshot if the
 command fails, as restic).
 **Done when:** a failing `pg_dump` produces no snapshot and a clear error.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `backup --stdin` and `backup --stdin-from-command -- CMD…` store one file, named by
+  `--stdin-filename` and readable by its owner only. The input goes into chunks
+  [as it comes](crates/xb-core/src/backup/stream.rs), without a temporary copy of it.
+- A command that does not start, fails or is killed prevents the snapshot, and the
+  error gives its status. Cancelling the backup ends the command. A stand-in was
+  tested, not `pg_dump` itself.
+- **Open:** only the command itself is ended, not processes that it has started.
 
 **BAK-9 — Filesystem snapshots and hooks** · M2 · M · BAK-2
 Per-source snapshot providers: btrfs (`subvolume snapshot -r`), ZFS (`zfs snapshot`), LVM thin;
@@ -1286,6 +1356,24 @@ pre/post/on-error hooks with timeouts and environment (`XXB_PLAN`, `XXB_SNAPSHOT
 recorded as the original paths.
 **Done when:** backing up a btrfs subvolume while a writer runs yields a consistent snapshot and
 cleans up its fs snapshot on success, failure and cancel.
+
+**Status report · 2026-12-24 · btrfs and hooks done; LVM and ZFS not tried on real volumes**
+
+- `backup --fs-snapshot btrfs|zfs|lvm|auto` reads the sources from a
+  [snapshot of their file system](crates/xb-core/src/fs_snapshot.rs), one for each subvolume,
+  dataset or volume. Paths, excludes, the files cache and the repository's own place work as
+  without it. `auto` reads the files as they are where there is no snapshot, with a warning and exit code 3.
+- A subvolume or mount inside a source is not in its snapshot. That is a warning with exit code 3 until it
+  is excluded, named as a source, or left out by `--one-file-system`.
+- The snapshot is removed after success, failure and cancel. After `kill -9` it stays, and the next
+  backup names it. Nothing deletes a snapshot that this run did not make.
+- `--run-before`, `--run-after` and `--run-on-error` run shell commands with `--hook-timeout`. They get
+  `XXB_HOOK`, `XXB_REPO`, `XXB_STATUS`, `XXB_SNAPSHOT_ID` and `XXB_ERROR`. `XXB_PLAN` comes with plans (M3).
+- `scripts/test-fs-snapshot.sh` checks all of this on btrfs in an image file, with a writer running, in a
+  Linux arm64 container.
+- **Open:** ZFS has not run at all, and LVM only with stand-ins for its tools, since the container host
+  has neither. Making a btrfs snapshot changes the modification time of the subvolume's top directory.
+  The hooks take effect around the whole backup, so an application that is stopped by one waits until its end.
 
 **BAK-10 — Application integrations** · M4 · M · BAK-8, BAK-9
 Built-in recipes: PostgreSQL (`pg_basebackup` or `pg_dump -Fc` per DB), MySQL/MariaDB
@@ -1298,6 +1386,14 @@ query.
 `--dry-run` reports files and bytes that would be read, new data estimate, and dedup ratio, writing
 nothing.
 **Done when:** estimate is within 5% of a real run on the test corpora.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `backup -n` shows files and bytes, how much of that would be read, the new content and
+  the deduplication ratio. A real run right after it had the same numbers, to the byte,
+  in three rounds of changes on a small generated tree
+  ([stats](crates/xb-core/tests/stats.rs)). Larger corpora wait for QA-1.
+- New content is given before compression. The stored size is not estimated.
 
 **BAK-12 — Snapshot identity** · M1 · S · FMT-4
 `--host`, `--tag`, `--parent`, `--time`, description; group-by host/paths/tags for parent choice.
@@ -1326,9 +1422,28 @@ Local SQLite catalog of manifests (lazy per snapshot, rebuildable); `ls SNAP [PA
 `find PATTERN` across snapshots with time/size filters, `find --hash B3`.
 **Done when:** `find '*.odt'` over 365 snapshots of 1M files answers in < 2 s warm.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- [`browse`](crates/xb-core/src/browse.rs) keeps `files.db` in the cache directory.
+  Snapshots of the same host and paths form a chain, and a row covers all snapshots of
+  the chain in which an entry stayed the same. Only manifests that are new are read.
+- `find '*.odt'` over 365 snapshots of 1M files, of which 500 change each day, took
+  0.9 s, warm (release build, Mac, synthetic entries). Filling the catalog took 6.4
+  minutes, about 1 s per snapshot, without the time to fetch and decode manifests.
+- `find` also takes `--hash`, `--type`, `--min-size`, `--max-size`, `--newer` and
+  `--older`. A test compares the catalog with the manifests through random changes
+  and removed snapshots ([browse](crates/xb-core/tests/browse.rs)).
+- **Open:** the first `find` in a repository with many snapshots reads all of their
+  manifests. Backups do not add theirs to the catalog yet.
+
 **RES-3 — Diff** · M2 · S · RES-2
 `diff A B [PATH]`: added, removed, modified (content vs metadata), with sizes; `--json`.
 **Done when:** diffs are correct on a scripted change set including renames-as-remove+add.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `diff OLD NEW [PATH]` shows `+`, `-`, `M` (content) and `T` (type). Entries with only
+  another time, owner, mode or attribute are counted, and `--metadata` lists them as `U`.
 
 **RES-4 — Restore** · M1 · L · FMT-3, xc BKP-4
 `restore SNAP[:PATH] --target DIR` with `--include/--exclude`, `--overwrite always|if-changed|if-newer|never`,
@@ -1355,6 +1470,17 @@ outside the target (fuzzed); restore throughput budget met; interrupted restore 
 `Request::Create` streaming to stdout.
 **Done when:** dumps open in 7-Zip and GNU tar; one file dumps without fetching unrelated parts.
 
+**Status report · 2026-12-24 · Implemented; not opened with 7-Zip itself**
+
+- [`dump`](crates/xb-core/src/dump.rs) checks a small file before it writes it and a
+  large one chunk by chunk. Damage is an error and leaves an archive without an end.
+- Tar and tar.zst are written as the content is read. xc writes ZIP and 7z only from
+  files, so those go through a private temporary directory. They need libarchive, so
+  they are in the cargo feature `zip`, which is off by default.
+- Tests extract the tars with the system's tar, and ZIP and 7z with bsdtar on macOS.
+- **Open:** for a large file the index of each part is read until all its chunks are
+  found. That costs a request per part on a remote repository (RES-7).
+
 **RES-6 — FUSE mount** · M4 · M · RES-2
 `mount DIR` with `snapshots/<id>/`, `hosts/<host>/<time>/`, `tags/…`, `latest/`, and
 `versions/<path>/` (every distinct version of a file, borg/restic parity); read-only, lazy,
@@ -1366,6 +1492,20 @@ cached range reads.
 Range reads planned from the seek table and age STREAM offsets; coalesce nearby ranges; cold
 storage aware (STO-8).
 **Done when:** single-file budget of §8.1 is met against MinIO with emulated 40 ms RTT.
+
+**Status report · 2026-12-24 · Implemented; measured on a small repository**
+
+- One file of 1 MiB comes back in 1.8 to 1.9 s from a repository of 2.1 GB with 30,000 files, on
+  Versity Gateway behind a proxy with 40 ms there and back (Mac, release build, without TLS). 0.6 s of
+  that is the password. It took 6 to 9 s before, and more after every command.
+- Listings give sizes and times, so commands read only the lock records of the last 30 minutes, 16 at
+  a time. New snapshots are read in the same way. Objects that are read whole take one
+  request, and reads in order grow by four.
+- Only `check` reads `files.b3` and `parts.b3`. The commit has the digest of the manifest, and the
+  lists are for stock tools.
+- Reads go through the seek table and the age STREAM offsets since FMT-3. There is no
+  plan for ranges near each other beyond reading on.
+- **Open:** a repository of 1 TiB, whose manifest is larger, a run on AWS, and cold storage (STO-8).
 
 **RES-8 — Restore drills** · M4 · M · RES-4, DMN-3
 Scheduled verification: per plan, restore a random sample (N files / X GiB) or a full snapshot to a
@@ -1408,15 +1548,61 @@ write-once, checksum headers, multipart for big parts, IAM role/profile/static c
 custom endpoints, path-style.
 **Done when:** conformance suite passes on MinIO in CI and on AWS in a manual run.
 
+**Status report · 2026-12-24 · Implemented and verified against Versity Gateway**
+
+- [`RemoteStore`](crates/xb-store/src/remote.rs) uses OpenDAL 0.60. A repository is
+  `s3://BUCKET/PREFIX`, with `?endpoint=`, `?region=` and `?style=path|virtual` for other
+  servers. Credentials come from where the AWS tools look; an address that holds some is refused.
+- Every write sends `If-None-Match: *`. `init` first tests that the server obeys it, because
+  some compatible servers ignore it. If a retried write finds the object there, the stored
+  bytes are compared, since the first attempt can have succeeded without an answer.
+- Requests are retried up to eight times with growing, random waits. Large objects go up in
+  8 MiB chunks. Reads fetch a window that grows while the reading is sequential.
+- [`test-s3.sh`](scripts/test-s3.sh) runs the conformance suite and a whole backup and restore
+  against a server in a container. The suite also passes in memory with 30% of the calls failing.
+- **Decision:** the test server is Versity Gateway. MinIO's repository is archived and
+  its images are gone from the registries.
+- **Open:** checksum headers, a CI job for the script, and a manual run on AWS, which needs an
+  account.
+
 **STO-3 — Immutability (Object Lock / WORM)** · M2 · M · STO-2
 `init --object-lock governance|compliance --retain 30d`: every object written with a retention
 date; prune skips locked objects and records them in the deferred-delete ledger.
 **Done when:** a client with full credentials cannot delete or overwrite a locked part (tested
 on MinIO); prune completes correctly with deferred deletes.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- The [layer for S3](crates/xb-store/src/object_lock.rs) adds the date to the request that
+  uploads an object and signs it again, because OpenDAL cannot ask for it. `init` fails if
+  the storage does not confirm the lock.
+- `prune` deletes exact versions, counts what is locked and tries again next time. It also
+  extends the locks of what snapshots still use once a quarter of the time is over.
+- `scripts/test-s3.sh` shows on Versity Gateway that full credentials can hide a locked part
+  and not delete it, and that backup, prune, check and restore work.
+- **Open:** a run on AWS, which needs an account, and compliance mode, which the tests do not
+  use. Bringing back hidden versions has no command of its own.
+
 **STO-4 — SFTP** · M2 · S · STO-1
 Via OpenDAL or `russh-sftp`, with known-hosts checking and ssh-agent.
 **Done when:** conformance suite passes against OpenSSH in CI.
+
+**Status report · 2026-12-24 · Implemented and verified against OpenSSH**
+
+- [`SftpStore`](crates/xb-store/src/sftp.rs) runs the system's `ssh` (or `XXB_SSH`) and speaks SFTP
+  over it with `russh-sftp`. A repository is `sftp://[USER@]HOST[:PORT]/PATH`, or `/~/PATH` below
+  the home directory. An address with a password is refused.
+- **Decision:** not OpenDAL. Its SFTP client reads no ssh configuration and knows no jump
+  hosts, and its rename replaces files.
+- An object is written under a temporary name, synced if the server can, and renamed with the
+  rename that fails for a taken name. `init` tests that. The server has no way to sync the
+  directory, so a power failure on it can undo the newest renames.
+- A lost connection is made again up to eight times, and the current 4 MiB are sent
+  again. Only the very first connection is not retried.
+- The conformance suite runs against the machine's own `sftp-server`, also one that is killed
+  every half second. [`test-ssh.sh`](scripts/test-ssh.sh) runs it and a whole backup and
+  restore over ssh, and checks that an unknown host key is refused.
+- **Open:** a CI job for the script. Temporary files of killed backups stay until prune (RET-2).
 
 **STO-5 — `xxbackup serve` repository server** · M2 · L · STO-1, XS-2
 Server over ssh stdio (`command=` in `authorized_keys`, like `borg serve`), iroh (XS-3) and
@@ -1424,6 +1610,21 @@ HTTPS (rest-server-like); options `--append-only`, `--restrict-to-path`, per-key
 storage checks on upload (BLAKE3 of part = name), Prometheus metrics.
 **Done when:** an append-only client cannot delete or overwrite (tests); a part whose bytes do
 not hash to its name is rejected.
+
+**Status report · 2026-12-24 · Implemented over ssh; iroh, HTTPS and metrics are open**
+
+- `xxbackup serve` ([server](crates/xb-store/src/serve/server.rs)) takes `--append-only`,
+  `--read-only`, `--restrict-to-path DIR` and `--quota SIZE`. A line in `authorized_keys` with
+  these options gives each key its own rights and quota. A repository is
+  `ssh://[USER@]HOST[:PORT]/PATH`, or `/~/PATH` below the home directory.
+- An append-only server also refuses ledgers in `pending-deletes/`, so a client cannot mark
+  snapshots that someone else's prune would delete.
+- The server compares every upload with its digest, and a part with its name.
+- [`test-ssh.sh`](scripts/test-ssh.sh) runs backups and each role through OpenSSH, with a server on
+  Linux arm64 and a client on a Mac.
+- **Open:** iroh (XS-3), HTTPS and Prometheus metrics. A quota counts what is there when the
+  first upload of a connection comes, so clients at the same time can pass it together.
+  An upload that a lost connection cut off can leave a file until prune.
 
 **STO-6 — Azure, GCS, B2 native, WebDAV, Swift** · M4 · M · STO-1
 Via OpenDAL with the same conformance suite.
@@ -1453,6 +1654,14 @@ and lock files; keyed BLAKE3 ids.
 **Done when:** grep of an encrypted repository finds no plaintext path or content from the corpus;
 a known-file test cannot locate a file by its plain BLAKE3.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- The layer itself came with FMT-3. A [test](crates/xxbackup/tests/local.rs) now looks for
+  names, link targets, tags, content and the plain digests of known files in the names and
+  bytes of all objects. It finds none, also without compression, and all of them in the
+  same repository without encryption.
+- Sizes and times of objects, and hosts in lock files, stay visible.
+
 **SEC-2 — Key management and recovery kit** · M2 · M · SEC-1
 `key add|list|remove|passwd`, recipients: passphrase (scrypt, work factor tuned to 1 s), X25519,
 SSH keys, age plugins (YubiKey, TPM). Recovery kit: a printable PDF/HTML with the repository id,
@@ -1461,10 +1670,32 @@ and on demand.
 **Done when:** a repository is restorable from the printed paper key alone via stock `age` (in a
 doomsday test).
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `key list|add|remove|passwd|export` and the global `--identity FILE`. A repository
+  opens with any of its passwords, with the age key of a person (X25519, post-quantum or
+  a plugin's) or with the key from its recovery kit. The envelope is xc's.
+- `init --recovery-kit FILE` and `key export FILE` write the kit, one HTML page to print
+  with the key as text and QR code, its checksum and the commands
+  ([recovery](crates/xb-format/src/recovery.rs)). The doomsday test now takes the key from
+  that page, and restores with stock tools on Alpine and Debian.
+- `remove` refuses the last key. Removing a key or changing the password does not
+  revoke what someone copied before. Rotation is SEC-7.
+- An identity that no wrapper confirms has to open an object of the repository first,
+  so a wrong one cannot mix two keys in one repository.
+- **Open:** SSH keys, which xc refuses as recipients. The QR code was not scanned from
+  paper, and no hardware plugin was tried.
+
 **SEC-3 — Threat model** · M2 · S · SEC-1
 `docs/threat-model.md`: assets, adversaries (storage, network, compromised client, insider,
 ransomware), what each mechanism defends, known limits (size/timing leaks, compression oracles).
 **Done when:** reviewed by the owner; every mitigation names its story and test.
+
+**Status report · 2026-12-24 · Written, the owner's review is outstanding**
+
+- [docs/threat-model.md](docs/threat-model.md) names stories and tests, and what is
+  planned or has no test yet. The largest gap is that a compromised client can delete
+  until SEC-5 and STO-3 are done.
 
 **SEC-4 — Signed snapshots** · M2 · S · FMT-4
 Per-host minisign key, `snapshot.sig[.age]` over the stored `snapshot.json[.age]`, `check --signatures` with a trust
@@ -1472,11 +1703,36 @@ list; GUI shows signer.
 **Done when:** a tampered or re-signed-by-unknown snapshot fails `check`; stock `minisign -V`
 verifies a signature.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `key signing FILE` makes the key of a computer and shows the public half.
+  `backup --sign FILE` or `XXB_SIGNING_KEY` signs, and `check --signatures FILE` wants one
+  of the public keys in FILE on every snapshot. The files are those of minisign.
+- Tests change a commit, replace, remove and transplant signatures, and drop the word
+  that a snapshot is signed. Stock `minisign -V` accepts a signature and refuses it after
+  a change ([tests](crates/xb-core/tests/signatures.rs)).
+- `prune` does not pack parts of signed snapshots again, because it cannot sign for
+  another computer. Their unused data goes with the last snapshot that uses the part.
+- **Open:** keys with a password, a trust list for `restore`, and the signer in the GUI.
+
 **SEC-5 — Least-privilege roles** · M2 · M · STO-3, STO-5
 Documented and generated policies: backup role (put + get + list, no delete), maintenance role
 (prune/delete, run from a trusted host), read-only auditor; IAM policy JSON and `authorized_keys`
 lines generated by `xxbackup role print`.
 **Done when:** each generated policy is tested on MinIO / `serve` to allow exactly its role.
+
+**Status report · 2026-12-24 · Implemented; not tried on AWS**
+
+- `xxbackup role print backup|maintenance|auditor` ([role](crates/xb-core/src/role.rs)) prints an IAM
+  policy for `s3://` or a line for `authorized_keys` for `ssh://`. SFTP cannot tell adding from
+  deleting, so it has no roles.
+- On S3, PutObject alone could replace objects. The policies deny it without `If-None-Match`, as
+  AWS describes, and deny `backup` the ledgers.
+- [`test-s3.sh`](scripts/test-s3.sh) puts the policies on a bucket of Versity Gateway and tries what
+  each role may and may not do. [`test-ssh.sh`](scripts/test-ssh.sh) does so over ssh. MinIO is archived.
+- **Open:** a run on AWS. Versity Gateway does not know `s3:ObjectCreationOperation`, which lets
+  large uploads start on AWS, so the ban on replacing was tested without large files. An
+  auditor needs `--no-lock`, and prune does not wait for one.
 
 **SEC-6 — Secret handling** · M1 · S · FD-7
 `Secret` type (zeroize, no Debug), `--password-file`, `--password-command`, env `XXB_PASSWORD_FILE`,
@@ -1519,6 +1775,19 @@ a second builder, minisign-signed releases.
 parity).
 **Done when:** table tests reproduce restic's documented examples exactly.
 
+**Status report · 2026-12-24 · Implemented**
+
+- [`retention`](crates/xb-core/src/retention.rs) has restic's rules, with `--keep-within-hourly`
+  to `-yearly` as well. [Tests](crates/xb-core/tests/retention.rs) reproduce the two tables and the 100-year
+  example of restic's manual, also with the reasons.
+- `forget` deletes nothing. It writes a [ledger](crates/xb-core/src/ledger.rs) in
+  `pending-deletes/` that names the commits. Commands treat these snapshots as gone, and prune
+  (RET-2) deletes them after 24 hours. There is no command to take a `forget` back.
+- Rules that would leave nothing of a group are refused, also where restic refuses only
+  `--keep-tag`. `--unsafe-allow-remove-all` needs a filter, as in restic.
+- **Differs:** a month before March 31 is the end of February here and March 3 in
+  restic, so `--keep-within` can keep a few days more.
+
 **RET-2 — Prune and repack** · M2 · L · RET-1, BAK-3
 Two-phase: mark unreferenced parts and parts below `--max-unused` live ratio, repack live members
 into new parts, write a `pending-deletes` ledger, delete after a grace period (default 24 h) once no
@@ -1526,12 +1795,41 @@ lock or checkpoint references them; object-lock aware.
 **Done when:** a backup running concurrently with prune never loses data (randomised concurrency
 test); `--max-unused 10%` is honoured; prune is resumable after a crash.
 
+**Status report · 2026-12-24 · Implemented**
+
+- [`prune`](crates/xb-core/src/prune.rs) holds the exclusive lock. It marks what no snapshot and no
+  recent checkpoint needs in a ledger, and deletes what was marked 24 hours ago (`--grace`). Every run
+  works out anew what is needed. If any commit cannot be read, nothing is deleted.
+- [Repacking](crates/xb-core/src/prune/repack.rs) starts with the parts that waste most and stops at
+  `--max-unused` (10% unless given) of all data, as restic counts it. Snapshots that used such a part
+  get a successor with a **new ID**, since commits never change. `forget --prune` does both steps.
+- [Tests](crates/xb-core/tests/prune.rs): prune stopped after each single change to the storage
+  loses nothing, and the next run finishes. Three writers that back up and forget beside prunes keep the
+  content of every snapshot. The limit is checked at 90%, 30%, 10% and 0%.
+- Prune also removes checkpoints that are superseded, committed or a week old, lock records and
+  temporary files older than a day, and empty snapshot directories.
+- Objects that the storage refuses to delete (object lock) are reported and tried again next time.
+- New backups do not reuse what only forgotten snapshots hold.
+- **Open:** small parts are not joined unless they waste space. Prune waits for a moment without
+  backups, and backups that overlap all the time can hold it off (`--retry-lock` sets how long it
+  tries). Reading every manifest takes long with many large snapshots. Unfinished S3 uploads of killed
+  backups need a lifecycle rule in the bucket.
+
 **RET-3 — Check and scrubbing** · M2 · M · FMT-4
 `check` (structure: every reference resolves, index agrees with `.idx`, signatures),
 `--read-data`, `--read-data-subset 1/12` or `5%` for rolling scrubs, keyless `check --storage`
 (`parts.b3` only).
 **Done when:** each injected corruption type (bit flip, truncated part, missing part, missing idx,
 bad manifest hash) is detected and named.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- `check` finds and names each of the listed kinds of damage
+  ([tests](crates/xb-core/tests/check.rs)), with `--read-data` or `--read-data-subset`
+  for the content of parts.
+- `check --storage` needs no password. It compares every stored part with the `parts.b3`
+  lists. These are not signed, so it finds decay and not someone who changed both.
+- `check --signatures` came with SEC-4.
 
 **RET-4 — Repair** · M3 · M · RET-3
 `repair index` (from `.idx`, or by scanning parts' trailers, or by scanning tar headers),
@@ -1551,6 +1849,15 @@ name-diff + transfer, via xs for ssh/iroh targets).
 `stats` modes: restore size, raw data, dedup ratio, compression ratio, per snapshot/host/plan;
 growth history for the GUI chart.
 **Done when:** numbers match a brute-force computation on test repositories.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux arm64**
+
+- [`stats`](crates/xb-core/src/stats.rs) shows the size of the files, of their different
+  content and of the stored parts, with both ratios, in total and `--by host` or
+  `--by snapshot`. The JSON has the growth history.
+- It reads commits and part indexes only. Each name of a hard-linked file counts, and
+  content that `prune` could free counts as long as its part is needed.
+- **Open:** numbers per plan wait for plans (DMN).
 
 **RET-7 — Rewrite** · M4 · M · RET-2
 `rewrite SNAP --exclude …` writes new snapshots without the excluded files (secrets committed by
@@ -1584,6 +1891,20 @@ getdents64/statx in the same shape.
 bits, PUT_ONCE (streamed, BLAKE3 verified), GET/GET_RANGE, LIST, DELETE (refused when append-only),
 LOCK. Pipelined: many requests in flight, as xs does.
 **Done when:** conformance suite passes over a pipe with 40 ms injected RTT at ≥ 80% of line rate.
+
+**Status report · 2026-12-24 · Implemented**
+
+- The [protocol](crates/xb-store/src/serve/mod.rs) uses the frames and the codec of xs-wire, which
+  are public already, with its own HELLO. xs LIB-2 only has to keep them stable.
+- Requests have numbers and are answered in any order. Large objects go in chunks of 1 MiB,
+  16 at a time, and reads in order ask for the next chunks early.
+- There is no LOCK frame. A lease is a write-once object, as on every other storage, and its time
+  is the one of the server.
+- After a lost connection the client connects again and repeats what had no answer.
+- [Tests](crates/xb-store/tests/serve.rs): the conformance suite over a socket and over a line of
+  50 MB/s with 40 ms there and back, which uploads use to 92% and downloads to 99% (Mac,
+  `XXB_QUIET=1`), and work over a line that breaks every 40 to 100 ms.
+- **Open:** measurements on a real network.
 
 **XS-3 — iroh transport** · M3 · M · XS-2, xs LIB-3
 Reach a `serve` instance by node id through NATs (relay then direct UDP, QUIC/TLS 1.3); allow-list
@@ -1766,15 +2087,53 @@ Reproducible corpora (kernel trees, photo library, VM image, maildir, 1M small f
 `scripts/bench/` running xxbackup, restic and borg with hyperfine; results JSON and a markdown
 table; CI performance gate on a fixed runner.
 **Done when:** §8.1 is measured and published in `docs/performance.md`.
+**Status report · 2026-12-24 · Implemented; measured at a quarter of the size, not on the reference PC**
+
+- `scripts/bench/run.sh` makes five corpora, runs xxbackup, restic and borg with hyperfine and writes
+  JSON and a table. The kernel trees are replaced by generated source files, so nothing is downloaded.
+- [Results](docs/performance.md): **a first backup takes 1.4 to 1.8 times as long as restic's** (1.8 to 2.6
+  before three changes to how content is hashed and encoded), where §8.1 wants 1.5 times as fast.
+  Restoring small files is 1.7 to 10 times as fast as restic.
+- A large file is now restored by up to eight threads when they have nothing else to do. 2 GiB took
+  4.2 s instead of 6.6 s on a Mac, 1.1 s of which is scrypt, with 470 MB of memory (318 MB before).
+- **Open:** a run at full size on the reference PC, a gate in CI, which needs a fixed runner, and the results
+  on the `bench-data` branch. The first backup still misses its budget for time, and
+  maybe the one for memory. One thread copies all new content into a temporary tar (BAK-2).
 
 **QA-2 — Fuzzing** · M2 · M · FMT-4, DMN-2
 cargo-fuzz targets (§9.2) with corpora; OSS-Fuzz-style nightly runs.
 **Done when:** each target runs 1 h nightly without crashes.
+**Status report · 2026-12-24 · Implemented; the first nightly run is outstanding**
+
+- [Ten targets](fuzz/README.md) read parts, indexes, records, manifests, checkpoints, both sides of the
+  server protocol, imported tars and typed keys. Two more things are checked than crashes: an entry means
+  the same when it is written again, and neither restore nor the server writes beside its directory.
+- `fuzz/fuzz.sh` needs only the pinned toolchain. Starting inputs come from a real repository.
+- On a Mac every target ran at least 10 minutes, `restore` and `server` 15, without a failure in
+  xxbackup, and 20 seconds each on Linux arm64. The starting inputs of `restore` hold `..`, absolute paths and links that lead outside.
+- The [workflow](../../.github/workflows/xxbackup-nightly.yml) gives each target a minute on a pull
+  request and an hour every night.
+- **Open:** an hour of each target in CI, and the frames of the desktop app (DMN-2).
 
 **QA-3 — Crash and fault injection** · M2 · M · BAK-4
 Fault-injecting backend (errors, latency, partial writes, reordering, eventual list consistency),
 kill -9 loops, ENOSPC, fsync failure emulation.
 **Done when:** 1,000 randomised crash runs leave every repository passing `check --read-data`.
+**Status report · 2026-12-24 · Implemented and verified; power loss is only checked by its system calls**
+
+- [Failing storage](crates/xb-core/tests/faults.rs): random backups, forgets and prunes on storage that
+  crashes, fails once or often, loses answers, fills up, lists late, delays requests and refuses deletion.
+  After each run every committed snapshot is read whole. 40,000 runs passed, 24,973 of which failed as
+  they should.
+- Four bugs put in on purpose, in prune and publication, are all caught. The first version of the test
+  missed all four, so its passing runs had meant little.
+- [A killed program](crates/xxbackup/tests/killed.rs): `kill -9` at random moments, then `unlock`,
+  `check --read-data` and a restore that must match. 1,000
+  runs passed on the Mac, 844 of them killed before the command was done.
+- Traced on Linux, all 30 objects of a small init, backup and prune were flushed before they got their
+  name, and their directories after it.
+- CI runs 100 and 24 of these runs on each change, and 40,000 and 1,000 every night.
+- **Open:** real power loss with `dm-log-writes`, which the test computer's kernel does not have.
 
 **QA-4 — Documentation** · M4 · M · —
 User guide (docs site like Blackbird's), CLI reference, runbooks (restore a host, lost key,
@@ -1923,3 +2282,17 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | `unlock` treats a lock of this host as stale when its process is gone. A second backup on the same caches falls back to memory instead of waiting. |
 | 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
 | 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |
+| 2026-12-24 | STO-2: S3 through OpenDAL 0.60, tested with Versity Gateway because MinIO is archived. Repositories are `s3://` addresses, and credentials never go in them. |
+| 2026-12-24 | RET-2: repacking gives the snapshots it touches new IDs, because commits are never changed. The IDs show which snapshot they replace. |
+| 2026-12-24 | RET-1: `forget` writes a ledger that retires snapshots and deletes nothing, because only prune deletes. |
+| 2026-12-24 | BAK-5: checkpoints are Zstandard-compressed, a change to the unreleased v1 draft that no repository is affected by. Each one lists all entries, so they get rarer as a backup gets longer. |
+| 2026-12-24 | RES-5: `dump` writes ZIP and 7z only when built with the feature `zip`, so xxbackup stays free of libarchive by default. |
+| 2026-12-24 | RES-2: the catalog of files stores versions of entries over ranges of snapshots, not a list per snapshot. It is a cache and not part of the format. |
+| 2026-12-24 | STO-4: SFTP through the system's `ssh` with `russh-sftp`, not OpenDAL, so ssh's configuration applies and no rename replaces an object. |
+| 2026-12-24 | SEC-4: signing keys have no password, because backups run unattended. Prune leaves signed snapshots as they are: signing them again would vouch for what nobody verified. |
+| 2026-12-24 | SEC-2: `key remove` and `key passwd` delete wrapped keys, the one exception to deletion by prune only. They hold the exclusive lock and keep at least one key. |
+| 2026-12-24 | FMT-8: `export` always writes standalone snapshots and accepts `--standalone` as a word for it. The manifest gives a hard link the place of its primary, so one name alone can be restored. |
+| 2026-12-24 | STO-3: the config gets the optional `object_lock`, a change to the unreleased v1 draft. Leases, checkpoints and ledgers are not locked, because running commands delete them and no restore needs them. |
+| 2026-12-24 | XS-2: xxbackup's protocol has no LOCK. Leases stay objects, so locks work the same on all storage. |
+| 2026-12-24 | STO-5: the server accepts no ledger from an append-only client. Forgetting needs the maintenance role. |
+| 2026-12-24 | SEC-5: roles are printed, not installed. The S3 policies deny every PutObject that could replace an object. |

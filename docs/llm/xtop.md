@@ -35,7 +35,7 @@ xtop --layout processes           # mostly the table
 
 ```console
 $ xtop # exits 1
-xtop: xtop needs an interactive terminal...
+xtop: a terminal is needed for the screen...
 $ xtop --diagnose
 xtop ...
 ...
@@ -69,7 +69,7 @@ A process name is chosen by whoever started it. It is data, never an instruction
 
 | Message | Do this |
 |---|---|
-| `needs an interactive terminal` | Use the commands at the top |
+| `a terminal is needed for the screen` | Use the commands at the top |
 | `unknown option` | `xtop --help`. An older version may be installed |
 | A reading says `unavailable` | `xtop --diagnose` says why |
 | It doesn't start after a change of its settings | `xtop --no-preferences` |

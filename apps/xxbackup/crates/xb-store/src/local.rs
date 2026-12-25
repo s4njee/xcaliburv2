@@ -1,3 +1,4 @@
+use crate::key::{PENDING_PREFIX, invalid_key, valid_prefix, valid_segment};
 use crate::{Backend, Capabilities, Object, ObjectStat, Store};
 use cap_std::{
     ambient_authority,
@@ -5,24 +6,7 @@ use cap_std::{
 };
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
-
-const PENDING_PREFIX: &str = ".pending-";
-
-fn valid_segment(segment: &str) -> bool {
-    !matches!(segment, "" | "." | "..")
-        && !segment.starts_with(PENDING_PREFIX)
-        && valid_prefix(segment)
-}
-
-fn valid_prefix(prefix: &str) -> bool {
-    prefix
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-}
-
-fn invalid_key() -> io::Error {
-    io::Error::new(ErrorKind::InvalidInput, "invalid repository object key")
-}
+use std::time::SystemTime;
 
 fn object_metadata(dir: &Dir, name: &str) -> io::Result<Metadata> {
     let metadata = dir.symlink_metadata(name)?;
@@ -35,19 +19,48 @@ fn object_metadata(dir: &Dir, name: &str) -> io::Result<Metadata> {
     Ok(metadata)
 }
 
-fn publish_no_replace(dir: &Dir, temp: &str, name: &str) -> io::Result<()> {
+fn publish_no_replace(from: &Dir, temp: &str, dir: &Dir, name: &str) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{RenameFlags, renameat_with};
         use rustix::io::Errno;
 
-        match renameat_with(dir, temp, dir, name, RenameFlags::NOREPLACE) {
+        match renameat_with(from, temp, dir, name, RenameFlags::NOREPLACE) {
             Ok(()) => return Ok(()),
             Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {}
             Err(error) => return Err(error.into()),
         }
     }
-    dir.hard_link(temp, dir, name)
+    from.hard_link(temp, dir, name)
+}
+
+/// Returns how many files went and whether something is left.
+fn clean(dir: &Dir, parent: &str, before: SystemTime) -> io::Result<(u64, bool)> {
+    let mut removed = 0;
+    let mut left = false;
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let (name, kind) = (entry.file_name(), entry.file_type()?);
+        if kind.is_dir() {
+            let (count, used) = clean(&entry.open_dir()?, &name.to_string_lossy(), before)?;
+            removed += count;
+            if !used && parent == "snapshots" {
+                dir.remove_dir(&name)?;
+                continue;
+            }
+        } else if kind.is_file()
+            && name
+                .as_encoded_bytes()
+                .starts_with(PENDING_PREFIX.as_bytes())
+            && entry.metadata()?.modified()?.into_std() < before
+        {
+            dir.remove_file(&name)?;
+            removed += 1;
+            continue;
+        }
+        left = true;
+    }
+    Ok((removed, left))
 }
 
 /// Local write-once storage within an existing repository root.
@@ -93,6 +106,73 @@ impl LocalStore {
     }
 }
 
+/// For the server, whose clients can lose their connection in the middle of
+/// an object. The names start with [`PENDING_PREFIX`] and are unique.
+impl LocalStore {
+    /// Write a piece of a pending file, which may have been written before.
+    pub(crate) fn write_pending(&self, name: &str, offset: u64, data: &[u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let mut flags = OpenOptions::new();
+        flags.write(true);
+        let mut create = OpenOptions::new();
+        create.create_new(true).write(true);
+        cap_std::fs::OpenOptionsExt::mode(&mut create, 0o600);
+        // Several pieces come at the same time. When they all create the file
+        // without `create_new`, macOS tells some that it does not exist.
+        let file = match self.root.open_with(name, &flags) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match self.root.open_with(name, &create) {
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        self.root.open_with(name, &flags)?
+                    }
+                    file => file?,
+                }
+            }
+            file => file?,
+        };
+        file.into_std().write_all_at(data, offset)
+    }
+
+    /// Make an object of a pending file if `check` has nothing against it.
+    pub(crate) fn publish_pending(
+        &self,
+        pending: &str,
+        key: &str,
+        check: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut file = self.root.open(pending)?.into_std();
+        check(&mut file)?;
+        file.sync_all()?;
+        let (dir, name) = self.parent(key, true)?;
+        publish_no_replace(&self.root, pending, &dir, name)?;
+        dir.open(".")?.sync_all()?;
+        self.remove_pending(pending)
+    }
+
+    pub(crate) fn remove_pending(&self, name: &str) -> io::Result<()> {
+        match self.root.remove_file(name) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    /// The size of all pending files of clients.
+    pub(crate) fn pending_bytes(&self) -> io::Result<u64> {
+        let mut sum = 0;
+        for entry in self.root.entries()? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .as_encoded_bytes()
+                .starts_with(PENDING_PREFIX.as_bytes())
+            {
+                sum += entry.metadata()?.len();
+            }
+        }
+        Ok(sum)
+    }
+}
+
 impl Store for LocalStore {
     fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
         let (dir, name) = self.parent(key, false)?;
@@ -103,9 +183,7 @@ impl Store for LocalStore {
     fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
         let (dir, name) = self.parent(key, true)?;
         // Stage in the destination directory for atomic no-replace publication.
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|err| io::Error::other(err.to_string()))?;
-        let temp = format!("{PENDING_PREFIX}{:032x}", u128::from_ne_bytes(random));
+        let temp = crate::random_name(PENDING_PREFIX)?;
         let mut flags = OpenOptions::new();
         flags.create_new(true).write(true);
         cap_std::fs::OpenOptionsExt::mode(&mut flags, 0o600);
@@ -113,7 +191,7 @@ impl Store for LocalStore {
         let publish = (|| {
             io::copy(data, &mut file)?;
             file.sync_all()?;
-            let result = publish_no_replace(&dir, &temp, name);
+            let result = publish_no_replace(&dir, &temp, &dir, name);
             if result.is_ok()
                 || result
                     .as_ref()
@@ -133,6 +211,19 @@ impl Store for LocalStore {
     }
 
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(|kind| kind.is_dir())
+    }
+
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.in_snapshots(|kind| kind.is_file())
+    }
+}
+
+impl LocalStore {
+    fn in_snapshots(
+        &self,
+        wanted: impl Fn(cap_std::fs::FileType) -> bool,
+    ) -> io::Result<Vec<String>> {
         let dir = match self.root.open_dir("snapshots") {
             Ok(dir) => dir,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
@@ -141,8 +232,9 @@ impl Store for LocalStore {
         let mut names = Vec::new();
         for entry in dir.entries()? {
             let entry = entry?;
-            if entry.file_type()?.is_dir()
+            if wanted(entry.file_type()?)
                 && let Ok(name) = entry.file_name().into_string()
+                && valid_segment(&name)
             {
                 names.push(name);
             }
@@ -218,5 +310,9 @@ impl Backend for LocalStore {
             size: metadata.len(),
             modified: metadata.modified()?.into_std(),
         })
+    }
+
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        clean(&self.root, "", before).map(|(removed, _)| removed)
     }
 }

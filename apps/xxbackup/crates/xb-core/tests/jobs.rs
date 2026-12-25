@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 use xb_core::engine::CheckOptions;
 use xb_core::job::*;
+use xb_core::prune::PruneOptions;
 use xb_core::restore::{Overwrite, RestoreOptions};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -92,6 +93,8 @@ fn requests_round_trip_including_raw_path_bytes() {
         },
         Request::Prune {
             repo: "vault".into(),
+            dry_run: true,
+            options: PruneOptions::default(),
         },
         Request::Copy {
             repo: "vault".into(),

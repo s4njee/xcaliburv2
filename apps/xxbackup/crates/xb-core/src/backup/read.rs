@@ -1,15 +1,17 @@
 //! The worker side of a backup: read files, find their holes, hash their
 //! content and collect their attributes.
 
+use super::Places;
 use crate::attributes;
 use crate::files_cache::{Stable, read_stable_special};
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::Scope;
+use std::thread::{self, Scope};
 use xb_format::Metadata;
 use xb_format::snapshot::Chunking;
 
@@ -18,6 +20,9 @@ use xb_format::snapshot::Chunking;
 pub(super) const WINDOW: usize = 4096;
 pub(super) const BUDGET: u64 = 128 << 20;
 const BUFFER: usize = 256 << 10;
+/// Bytes of a large file that are hashed at the same time. Each worker can hold
+/// this twice.
+const BATCH: usize = 8 << 20;
 /// A file with more pieces than this is stored without its holes.
 const MAX_EXTENTS: usize = 100_000;
 
@@ -64,6 +69,7 @@ pub(super) struct Done {
 }
 
 pub(super) struct Reader<'a> {
+    pub places: &'a Places,
     pub chunking: &'a Chunking,
     pub hasher: blake3::Hasher,
     pub keyed: bool,
@@ -83,7 +89,7 @@ impl Reader<'_> {
         let notes = if task.content.is_some_and(|content| content.special) {
             Vec::new()
         } else {
-            attributes::read(&task.path, &mut attributes)?
+            attributes::read(&self.places.real(&task.path), &mut attributes)?
         };
         Ok(Done {
             content,
@@ -95,7 +101,9 @@ impl Reader<'_> {
     /// Read and hash one file. A file at or above the chunking threshold is
     /// cut with FastCDC-2020 and each chunk gets its own ID.
     pub fn content(&self, path: &Path, content: Content) -> io::Result<Stable<Hashed>> {
-        read_stable_special(path, content.special, |file| {
+        let place = self.places.of(path);
+        let real = place.as_ref().map_or(path, |(_, real)| real);
+        let mut read = read_stable_special(real, content.special, |file| {
             // A device has no size in its inode.
             let len = file.seek(SeekFrom::End(0))?;
             let mut extents = if content.holes && !content.special {
@@ -116,7 +124,11 @@ impl Reader<'_> {
                 self.whole(&mut input, len)
             }
             .map(|hashed| hashed.with_extents(extents, len))
-        })
+        })?;
+        if let Some((place, _)) = place {
+            read.stamp.device = place.device;
+        }
+        Ok(read)
     }
 
     fn whole(&self, input: &mut impl Read, len: u64) -> io::Result<Hashed> {
@@ -140,23 +152,58 @@ impl Reader<'_> {
         let mut b3 = blake3::Hasher::new();
         let mut chunks = Vec::new();
         let mut len = 0;
-        for chunk in fastcdc::v2020::StreamCDC::new(
+        let mut pieces = fastcdc::v2020::StreamCDC::new(
             input,
             self.chunking.min as usize,
             self.chunking.avg as usize,
             self.chunking.max as usize,
-        ) {
-            let chunk = chunk.map_err(|error| match error {
-                fastcdc::v2020::Error::IoError(error) => error,
-                error => io::Error::other(error),
-            })?;
-            b3.update(&chunk.data);
-            len += chunk.data.len() as u64;
-            chunks.push(Chunk {
-                id: hex(self.hasher.clone().update(&chunk.data).finalize()),
-                offset: chunk.offset,
-                len: chunk.data.len(),
+        );
+        let mut read = || -> io::Result<Vec<fastcdc::v2020::ChunkData>> {
+            let mut batch = Vec::new();
+            let mut size = 0;
+            while size < BATCH {
+                match pieces.next() {
+                    None => break,
+                    Some(Ok(piece)) => {
+                        size += piece.data.len();
+                        batch.push(piece);
+                    }
+                    Some(Err(fastcdc::v2020::Error::IoError(error))) => return Err(error),
+                    Some(Err(error)) => return Err(io::Error::other(error)),
+                }
+            }
+            Ok(batch)
+        };
+        let mut batch = read()?;
+        while !batch.is_empty() {
+            // Read on while other threads hash.
+            let (ids, next) = thread::scope(|scope| {
+                let hashes = scope.spawn(|| {
+                    let id = |piece: &fastcdc::v2020::ChunkData| {
+                        hex(self.hasher.clone().update(&piece.data).finalize())
+                    };
+                    rayon::join(
+                        || batch.par_iter().map(id).collect::<Vec<_>>(),
+                        || {
+                            for piece in &batch {
+                                b3.update_rayon(&piece.data);
+                            }
+                        },
+                    )
+                    .0
+                });
+                let next = read();
+                (hashes.join().expect("hashing does not panic"), next)
             });
+            for (piece, id) in batch.iter().zip(ids) {
+                len += piece.data.len() as u64;
+                chunks.push(Chunk {
+                    id,
+                    offset: piece.offset,
+                    len: piece.data.len(),
+                });
+            }
+            batch = next?;
         }
         Ok(Hashed::Chunked {
             b3: hex(b3.finalize()),

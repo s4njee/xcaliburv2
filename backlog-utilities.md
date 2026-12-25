@@ -221,7 +221,7 @@ them.
   ignores the order, and the viewer says that it is not available.
 - Done: `drive ORDER` on the sampler's stdin.
 
-**XTOP-D6 — Exact numbers with root.** M · P3
+**XTOP-D6 — Exact numbers with root.** M · P3 · **Dropped 2026-12-24, after a trial**
 *As an administrator, I want exact I/O for each process on each drive.*
 - AC: with the right capability, uses the kernel's block tracepoints. Without it, nothing changes.
 - AC: first a short trial that measures its cost under load, and whether ZFS can be covered at all.
@@ -236,9 +236,10 @@ them.
   - ZFS was not tried: this kernel has none. ZFS hands its writes to threads of its own, so the same is to
     be expected there.
   - It takes root, or the capabilities for BPF and for performance events.
-- Recommended: do not build it. It would be exact where xtop is right already, and would name `kworker`
-  where people want to know the program. The services' numbers (XTOP-D2) do include late writes.
-  The decision is the owner's.
+- Dropped: it would be exact where xtop is right already, and would name `kworker` where people want to
+  know the program. The services' numbers (XTOP-D2) do include late writes.
+- To pick it up again: worth it if direct I/O matters, as with databases, or if late writes can be traced
+  to the program that made them. The trial's program adds up `nr_sector` by process and `dev`.
 
 ---
 
@@ -328,7 +329,8 @@ them.
   asks first.
 
 **XNET-6 — UDP and QUIC for each process.** M · P3
-- AC: the trial of XTOP-D6 decides. It needs the same kind of kernel access.
+- AC: a trial of its own decides. XTOP-D6's showed that such counting is cheap, and was dropped for a
+  reason that is only about disks.
 
 ---
 
@@ -398,7 +400,6 @@ copy failed".*
    one store? If both are wanted, decide before XDISK-4.
 2. Where do the suite's runs keep their events (XLOG-4)? That is a question for every tool, and belongs
    in plan.md §5.2.
-3. Is a small privileged helper acceptable for XTOP-D6 and XNET-6? Without one, both stay limited to
-   root. That is the owner's decision.
+3. Is a small privileged helper acceptable for XNET-6? Without one, it stays limited to root. That is the owner's decision.
 4. macOS: drives through `diskutil` and IOKit, sockets through `libproc`, logs through `log show`. None of
    it has been tried. `xwho` and `xlog` look the most likely to carry over.

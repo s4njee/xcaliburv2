@@ -35,8 +35,8 @@ mean having the others.
 Two more are unfinished. Use them only when someone asks for them by name:
 
 - [`xdis2`](docs/llm/xdis2.md) encodes video on several machines, and will replace `xdis`.
-- `xxbackup` backs up, checks and restores on local disks, but can't yet remove old backups or use another
-  machine, and its format can still change. Use `xs backup` otherwise.
+- [`xxbackup`](docs/llm/xxbackup.md) makes encrypted backups with snapshots, on local disks, S3 and over ssh. Its format can
+  still change. Use `xs backup` otherwise.
 
 ## Desktop apps
 

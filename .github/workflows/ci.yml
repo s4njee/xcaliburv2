@@ -87,6 +87,9 @@ jobs:
             # The rsync comparison below.
             pkgs="$pkgs acl python3 rsync"
           fi
+          if [ "$PROJECT" = apps/xxbackup ]; then
+            pkgs="$pkgs minisign"
+          fi
           if [ "$PROJECT" = xc ]; then
             pkgs="$pkgs b3sum dbus gnome-keyring minisign mtree-netbsd"
           fi
@@ -338,7 +341,7 @@ jobs:
           "${CARGO_TARGET_DIR:-target}/debug/xcalibur" --install-links "$RUNNER_TEMP/tools"
           python3 scripts/llm-docs.py --run "$RUNNER_TEMP/tools"
       - name: Page for language models
-        if: matrix.project == 'tools/xdis2' || matrix.project == 'xxplorer'
+        if: matrix.project == 'apps/xxbackup' || matrix.project == 'tools/xdis2' || matrix.project == 'xxplorer'
         # These tools aren't in the combined program.
         env:
           PROJECT: ${{ matrix.project }}

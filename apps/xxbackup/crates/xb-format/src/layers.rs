@@ -67,6 +67,28 @@ impl RepositoryIdentity {
         Ok(stored)
     }
 
+    /// The object stored as `keys/K.age` for someone with an age key.
+    pub fn wrap_for(&self, recipient: xc_core::envelope::Recipient) -> io::Result<Vec<u8>> {
+        let seal = xc_core::envelope::Seal::Recipients(vec![recipient]);
+        let mut stream = seal.wrap(Vec::new()).map_err(io::Error::other)?;
+        self.write_key(&mut stream)?;
+        stream.finish()
+    }
+
+    /// Whether this identity opens an object of the repository.
+    pub fn opens(&self, stored: Box<dyn Object>) -> bool {
+        self.decrypt(stored).is_ok()
+    }
+
+    /// Read the one line that a wrapper has.
+    pub fn read(mut input: impl Read) -> io::Result<Self> {
+        // An identity line has 75 bytes. Room for more keeps it from moving.
+        let mut line = Zeroizing::new(Vec::with_capacity(256));
+        (&mut input).take(200).read_to_end(&mut line)?;
+        let text = str::from_utf8(&line).map_err(|_| invalid("invalid repository age identity"))?;
+        Self::from_key(&age::secrecy::SecretString::from(text))
+    }
+
     /// Open a passphrase wrapper. `Ok(None)` means it is not one, or that the
     /// passphrase does not open it.
     pub fn unwrap(
@@ -80,7 +102,7 @@ impl RepositoryIdentity {
         }
         let mut identity = age::scrypt::Identity::new(passphrase.clone());
         identity.set_max_work_factor(MAX_WORK_FACTOR);
-        let mut stream = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
+        let stream = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
             Ok(stream) => stream,
             Err(
                 age::DecryptError::DecryptionFailed
@@ -89,11 +111,7 @@ impl RepositoryIdentity {
             ) => return Ok(None),
             Err(error) => return Err(damaged(error)),
         };
-        // An identity line has 75 bytes. Room for more keeps it from moving.
-        let mut line = Zeroizing::new(Vec::with_capacity(256));
-        (&mut stream).take(200).read_to_end(&mut line)?;
-        let text = str::from_utf8(&line).map_err(|_| invalid("invalid repository age identity"))?;
-        Self::from_key(&age::secrecy::SecretString::from(text)).map(Some)
+        Self::read(stream).map(Some)
     }
 
     pub(crate) fn content_key(&self, repository: &str) -> io::Result<ContentKey> {

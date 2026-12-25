@@ -82,8 +82,7 @@ impl ConversionQueue {
             owner.metadata()?.is_file(),
             "Conversion queue lock is not a regular file"
         );
-        owner
-            .try_lock()
+        xx_ops::when_free(|| Ok(owner.try_lock()?))
             .context("The conversion queue is in use by another process")?;
         let conn = Connection::open(database)?;
         conn.busy_timeout(Duration::from_secs(2))?;
@@ -198,17 +197,18 @@ mod tests {
         }
     }
 
-    /// Opens a queue that was just closed. A tool another test starts at that moment holds a copy
-    /// of the lock from its fork until its exec.
-    fn reopen(db: &Path) -> ConversionQueue {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match ConversionQueue::open(db) {
-                Ok(queue) => return queue,
-                Err(error) if std::time::Instant::now() > deadline => panic!("{error:#}"),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
-        }
+    #[test]
+    fn the_next_start_waits_for_the_last_one_to_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let queue = ConversionQueue::open(&db).unwrap();
+        std::thread::scope(|threads| {
+            let next = threads.spawn(|| ConversionQueue::open(&db).map(drop));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!next.is_finished());
+            drop(queue);
+            next.join().unwrap().unwrap();
+        });
     }
 
     #[test]
@@ -222,7 +222,7 @@ mod tests {
         assert!(ConversionQueue::open(&db).is_err());
         queue.retire(&[first]).unwrap();
         drop(queue);
-        let mut opened = reopen(&db);
+        let mut opened = ConversionQueue::open(&db).unwrap();
         let recovery = opened.load().unwrap();
         assert!(recovery.issues.is_empty());
         assert_eq!(

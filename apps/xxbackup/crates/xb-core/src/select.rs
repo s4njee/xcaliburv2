@@ -263,6 +263,13 @@ impl Selection {
     }
 }
 
+impl Selection {
+    /// Whether a directory is left out, by itself or with one above it.
+    pub fn covers(&self, directory: &Path) -> bool {
+        self.patterns.covers(directory, true)
+    }
+}
+
 impl Filter for Selection {
     fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>) {
         for marker in &self.markers {

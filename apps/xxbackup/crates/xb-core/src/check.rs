@@ -5,11 +5,12 @@ use crate::job::{self, EntryOutcome, Error, Event, Phase, Reporter, Result};
 use crate::repository::Repository;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use xb_format::TrustedKeys;
 use xb_format::snapshot::{PartRef, RecordStore, References, SnapshotId, Store};
 use xb_store::Backend;
 
@@ -46,13 +47,13 @@ impl std::str::FromStr for Subset {
 }
 
 impl Subset {
-    fn choose(self, parts: Vec<&PartRef>) -> io::Result<Vec<&PartRef>> {
+    fn choose<T>(self, parts: Vec<T>, id: impl Fn(&T) -> &str) -> io::Result<Vec<T>> {
         Ok(match self {
             // The ID is a digest, so its digits spread the parts evenly.
             Self::Share { number, of } => parts
                 .into_iter()
                 .filter(|part| {
-                    u64::from_str_radix(&part.id[..15], 16).is_ok_and(|id| id % of == number - 1)
+                    u64::from_str_radix(&id(part)[..15], 16).is_ok_and(|id| id % of == number - 1)
                 })
                 .collect(),
             Self::Random(millionths) => {
@@ -113,6 +114,16 @@ fn stored(repo: &Repository) -> io::Result<HashSet<String>> {
 pub fn check(
     repo: &Repository,
     read_data: Option<Option<Subset>>,
+    reporter: &mut dyn Reporter,
+) -> Result<Report> {
+    check_signed(repo, read_data, None, reporter)
+}
+
+/// With trusted keys every snapshot has to have a signature by one of them.
+pub fn check_signed(
+    repo: &Repository,
+    read_data: Option<Option<Subset>>,
+    trusted: Option<&TrustedKeys>,
     reporter: &mut dyn Reporter,
 ) -> Result<Report> {
     let mut checker = Checker {
@@ -218,7 +229,7 @@ pub fn check(
             .map(|indexes| References::new(indexes, &store, snapshot.standalone))
             .transpose()?;
         let mut mismatch = None;
-        let manifest = repo.read_manifest(snapshot, |entry| {
+        let manifest = repo.verify_manifest(snapshot, |entry| {
             if let (Some(references), None) = (&mut references, &mismatch) {
                 mismatch = references.add(&entry).err();
             }
@@ -237,6 +248,13 @@ pub fn check(
                 }
             }
         }
+        if let Some(trusted) = trusted {
+            if let Err(error) = repo.signer(snapshot, trusted) {
+                checker.problem(format!("snapshot {name}: {error}"))?;
+            }
+        } else if snapshot.signed && !repo.has_signature(snapshot)? {
+            checker.problem(format!("snapshot {name}: the signature is missing"))?;
+        }
         if let Err(error) = repo.restore_kit(snapshot) {
             checker.problem(format!("snapshot {name}: the restore kit: {error}"))?;
         }
@@ -252,10 +270,16 @@ pub fn check(
             .filter(|part| records.contains_key(part.id.as_str()))
             .collect();
         let chosen = match subset {
-            Some(subset) => subset.choose(readable)?,
+            Some(subset) => subset.choose(readable, |part| &part.id)?,
             None => readable,
         };
-        read_parts(repo, &chosen, &mut checker, &mut done)?;
+        let keys = chosen
+            .iter()
+            .map(|part| part.tar_key_for(repo.config()))
+            .collect::<io::Result<Vec<_>>>()?;
+        let work: Vec<_> = keys.into_iter().zip(chosen).collect();
+        let verify = |part: &&PartRef| repo.verify_part(part).map(|()| part.size);
+        read_parts(&work, &verify, &mut checker, &mut done)?;
     }
     Ok(checker.report)
 }
@@ -272,9 +296,10 @@ fn finished(checker: &mut Checker<'_>, done: u64, failed: bool) -> Result<()> {
     })
 }
 
-fn read_parts(
-    repo: &Repository,
-    parts: &[&PartRef],
+/// Read the parts with these names. `verify` returns the size.
+fn read_parts<T: Sync>(
+    parts: &[(String, T)],
+    verify: &(dyn Fn(&T) -> io::Result<u64> + Sync),
     checker: &mut Checker<'_>,
     done: &mut u64,
 ) -> Result<()> {
@@ -288,8 +313,8 @@ fn read_parts(
         for _ in 0..threads.min(parts.len()) {
             let (sender, next) = (sender.clone(), &next);
             scope.spawn(move || {
-                while let Some(part) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if sender.send((*part, repo.verify_part(part))).is_err() {
+                while let Some((key, part)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if sender.send((key, verify(part))).is_err() {
                         break;
                     }
                 }
@@ -297,13 +322,13 @@ fn read_parts(
         }
         drop(sender);
         let result = (|| {
-            for (part, result) in &results {
+            for (key, result) in &results {
                 checker.reporter.cancelled()?;
                 checker.report.read += 1;
-                checker.report.read_bytes += part.size;
                 let failed = result.is_err();
-                if let Err(error) = result {
-                    checker.problem(format!("{}: {error}", part.tar_key_for(repo.config())?))?;
+                match result {
+                    Ok(size) => checker.report.read_bytes += size,
+                    Err(error) => checker.problem(format!("{key}: {error}"))?,
                 }
                 *done += 1;
                 checker.reporter.report(Event::Bytes {
@@ -318,6 +343,108 @@ fn read_parts(
         drop(results);
         result
     })
+}
+
+/// Compare the stored parts with the checksums that every snapshot has next
+/// to it (`parts.b3`). This needs no key, so a storage server can do it. It
+/// cannot see whether someone changed both.
+pub fn storage(
+    store: &dyn Backend,
+    subset: Option<Subset>,
+    reporter: &mut dyn Reporter,
+) -> Result<Report> {
+    let mut checker = Checker {
+        report: Report::default(),
+        reporter,
+    };
+    checker.reporter.report(Event::Phase(Phase::Reading))?;
+    let objects: HashSet<String> = store.list("")?.into_iter().collect();
+    let mut parts: BTreeMap<String, String> = BTreeMap::new();
+    let mut names = store.snapshot_names()?;
+    names.sort_unstable();
+    for name in names {
+        checker.reporter.cancelled()?;
+        let own = |file: &str| format!("snapshots/{name}/{file}");
+        if !objects.contains(&own("snapshot.json")) && !objects.contains(&own("snapshot.json.age"))
+        {
+            checker.report.incomplete += 1;
+            continue;
+        }
+        checker.report.snapshots += 1;
+        let list = own("parts.b3");
+        let mut text = String::new();
+        let read = store.get(&list).and_then(|object| {
+            // About 200 bytes for each part.
+            object.take(1 << 30).read_to_string(&mut text)
+        });
+        if let Err(error) = read {
+            checker.problem(format!("{list}: {error}"))?;
+            continue;
+        }
+        for line in text.lines() {
+            let row = line
+                .split_once("  ")
+                .filter(|(digest, key)| is_part(digest, key));
+            let Some((digest, key)) = row else {
+                checker.problem(format!("{list}: a line is damaged"))?;
+                break;
+            };
+            match parts.get(key) {
+                None => {
+                    parts.insert(key.to_owned(), digest.to_owned());
+                }
+                Some(known) if known == digest => {}
+                Some(_) => checker.problem(format!(
+                    "{list}: another snapshot has a different checksum for {key}"
+                ))?,
+            }
+        }
+    }
+    checker.report.parts = parts.len() as u64;
+    let mut there = Vec::new();
+    for (key, digest) in parts {
+        if objects.contains(&key) {
+            there.push((key, digest));
+        } else {
+            checker.problem(format!("{key}: the object is missing"))?;
+        }
+    }
+    if let Some(subset) = subset {
+        there = subset.choose(there, |(_, digest)| digest)?;
+    }
+    checker.reporter.report(Event::Totals {
+        entries: Some(there.len() as u64),
+        bytes: None,
+    })?;
+    checker.reporter.report(Event::Phase(Phase::Verifying))?;
+    let work: Vec<_> = there
+        .into_iter()
+        .map(|(key, digest)| (key.clone(), (key, digest)))
+        .collect();
+    let verify = |(key, digest): &(String, String)| {
+        let mut hasher = blake3::Hasher::new();
+        let size = io::copy(&mut store.get(key)?, &mut hasher)?;
+        if hasher.finalize().to_hex().as_str() == digest {
+            Ok(size)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the object does not have its checksum",
+            ))
+        }
+    };
+    read_parts(&work, &verify, &mut checker, &mut 0)?;
+    Ok(checker.report)
+}
+
+/// A digest and the name of a part, which has that digest in it. The list is
+/// not signed, so it must not lead anywhere else.
+fn is_part(digest: &str, key: &str) -> bool {
+    digest.len() == 64
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && key.starts_with("parts/")
+        && key.contains(digest)
+        && !key.split('/').any(|name| name == "..")
 }
 
 impl Report {
