@@ -31,6 +31,7 @@ pub(crate) use tap::{Hashers, MemberHashing};
 pub use tree::{TreeProblem, TreeProblemCode, TreeVerification, verify_tree};
 pub use verify::{ArchiveCheck, FrameDamage, MemberChecks, MemberProblem, Verification, verify};
 
+use crate::archive::Format;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -158,6 +159,34 @@ impl Header {
             outboard: self.extensions.get(OUTBOARD_EXTENSION) == Some(&Value::Bool(true)),
             key: None,
         }
+    }
+
+    /// The header of a manifest of a new archive, which records how it was written.
+    #[doc(hidden)]
+    pub fn describing(
+        format: Format,
+        level: Option<u32>,
+        epoch: Option<filetime::FileTime>,
+        archive: Archive,
+        outboard: bool,
+    ) -> Self {
+        let mut settings = BTreeMap::new();
+        if let Some(level) = level {
+            settings.insert("level".into(), level.into());
+        }
+        if let Some(epoch) = epoch {
+            settings.insert("source_date_epoch".into(), epoch.unix_seconds().into());
+        }
+        let mut header = Self {
+            algorithms: archive.digests.keys().copied().collect(),
+            archive,
+            format: format.suffixes()[0][1..].into(),
+            settings,
+            version: VERSION,
+            extensions: Default::default(),
+        };
+        header.record_outboard_policy(outboard);
+        header
     }
 
     pub fn record_outboard_policy(&mut self, outboard: bool) {

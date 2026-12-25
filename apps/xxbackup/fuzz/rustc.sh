@@ -10,7 +10,8 @@ for argument; do
   previous=$argument
 done
 case "$crate" in
-  xb_core | xb_format | xb_store | xs_wire)
+  # The code that reads the messages is generic, so it ends up in the target itself.
+  ipc | xb_core | xb_format | xb_proto | xb_store | xs_wire)
     exec "$rustc" "$@" -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 \
       -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table \
       -Cllvm-args=-sanitizer-coverage-trace-compares

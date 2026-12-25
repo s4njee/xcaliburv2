@@ -710,6 +710,10 @@ json\:"Write the suite'\''s NDJSON events to stderr instead (docs/events.md)"))'
 (append)
 _arguments "${_arguments_options[@]}" : \
 '--level=[Zstandard level for the new frames]:LEVEL:_default' \
+'(--password-fd)--password-file=[Read one password from a file. A final newline is optional]:FILE:_files' \
+'--password-fd=[Read the password from an already-open descriptor]:FD:_default' \
+'*--identity=[Open an age-encrypted archive with this key\: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys]:NAME|FILE:_files' \
+'--identity-fd=[Read age identities from an already-open descriptor]:FD:_default' \
 '-T+[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--threads=[Use at most N compression and hashing workers (default\: one per processor)]:N:_default' \
 '--memory-limit=[Keep compression memory under SIZE, such as 512M (default\: half the memory limit, at most 2G)]:SIZE:_default' \

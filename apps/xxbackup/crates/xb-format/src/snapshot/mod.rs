@@ -251,7 +251,7 @@ impl Config {
     }
 
     /// Read the config of a repository, which says how to open the rest.
-    pub fn read(store: &impl Store) -> io::Result<Self> {
+    pub fn read(store: &(impl Store + ?Sized)) -> io::Result<Self> {
         let config: Self = publication::read_json(store.open("config.json")?)?;
         config.validate()?;
         Ok(config)

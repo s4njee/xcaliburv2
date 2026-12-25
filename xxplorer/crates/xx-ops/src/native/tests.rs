@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::*;
+use crate::disk_image::Detach;
 use crate::quirks::*;
 use crate::tree::{Kind, Stamp};
 use crate::{Job, JobOutcome, JobProgress, Transfer, Trash, UndoHistory, pending_jobs};
@@ -672,7 +673,7 @@ fn a_new_file_from_a_template_is_new_and_unlocked() {
 }
 
 /// A mounted disk image, detached when dropped.
-pub(crate) struct Volume(pub PathBuf);
+pub(crate) struct Volume(pub PathBuf, #[expect(dead_code)] Detach);
 
 impl Volume {
     fn new(f: &Fixture, format: &str) -> Self {
@@ -703,6 +704,7 @@ impl Volume {
     }
 
     fn attach(image: &Path, mount: PathBuf) -> Self {
+        let detach = Detach::at_the_end(image);
         tool(
             "hdiutil",
             &[
@@ -714,16 +716,7 @@ impl Volume {
             ],
             image,
         );
-        Self(mount)
-    }
-}
-
-impl Drop for Volume {
-    fn drop(&mut self) {
-        let _ = Command::new("hdiutil")
-            .args(["detach", "-quiet", "-force"])
-            .arg(&self.0)
-            .output();
+        Self(mount, detach)
     }
 }
 

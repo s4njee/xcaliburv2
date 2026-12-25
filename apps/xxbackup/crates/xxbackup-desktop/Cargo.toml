@@ -7,10 +7,19 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+shots = ["xb-ui/shots", "gpui_platform/test-support"]
+
 [dependencies]
 xb-ui.workspace = true
 gpui.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+# Without font-kit no text is drawn.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

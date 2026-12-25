@@ -2,10 +2,11 @@
 //! that is not xdis2's stays as it is: comments, order, other tools' settings.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail, ensure};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value, value};
-use x_hosts::Hosts;
+use x_hosts::{Host, Hosts};
 use xdis_pipeline::files;
 
 /// The role of the machines that encode.
@@ -149,6 +150,45 @@ pub fn keys() -> [Vec<&'static str>; 3] {
     ]
 }
 
+/// The keys of a machine's `[host.xdis]` that mean nothing, each with the one that was probably
+/// meant. Other programs may keep keys there, so these are no reason to refuse the file.
+pub(crate) fn unknown_keys(host: &Host) -> Vec<(String, Option<&'static str>)> {
+    static KNOWN: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        let [mut known, ..] = keys();
+        // For `monitor --on`, which reads it on another computer.
+        known.push("monitor");
+        known
+    });
+    host.tool(ROLE)
+        .into_iter()
+        .flat_map(|table| table.keys())
+        .filter(|key| !KNOWN.contains(&key.as_str()))
+        .map(|key| {
+            let nearest = KNOWN
+                .iter()
+                .map(|known| (distance(key, known), *known))
+                .min()
+                .filter(|(distance, _)| *distance <= 2.min(key.len() / 2));
+            (key.clone(), nearest.map(|(_, known)| known))
+        })
+        .collect()
+}
+
+/// How many letters must be added, removed or changed to make one word of the other.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let changed = before + usize::from(x != *y);
+            before = row[j + 1];
+            row[j + 1] = changed.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
 /// Whether the coordinator would accept `text` as hosts.toml, machine by machine. A key of
 /// `[host.xdis]` that means nothing is an error here.
 pub fn check(text: &str) -> Result<()> {
@@ -160,9 +200,8 @@ pub fn check(text: &str) -> Result<()> {
         floor: 2048,
     };
     for host in x_hosts::Hosts::parse(text, "hosts.toml")?.iter() {
-        let known = &keys()[0];
-        for key in host.tool("xdis").into_iter().flat_map(|table| table.keys()) {
-            anyhow::ensure!(known.contains(&key.as_str()), "{key} means nothing");
+        if let Some((key, _)) = unknown_keys(host).first() {
+            bail!("{key} means nothing");
         }
         crate::host::target(host.clone(), &defaults)?;
     }
@@ -172,6 +211,26 @@ pub fn check(text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misspelled_key_is_found() {
+        let hosts = Hosts::parse(
+            "[[host]]\nname = \"main\"\n[host.xdis]\nslots = 2\nslot = 3\nmin_free_mb = 1\n\
+             monitor = [\"xdis2\"]\nxs_rs_path = \"xs-rs\"\ncolour = 1\n",
+            "hosts.toml",
+        )
+        .unwrap();
+        let mut found = unknown_keys(hosts.iter().next().unwrap());
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("colour".to_owned(), None),
+                ("min_free_mb".to_owned(), Some("min_free_mib")),
+                ("slot".to_owned(), Some("slots")),
+            ]
+        );
+    }
 
     const FILE: &str = r#"# My machines.
 [[host]]

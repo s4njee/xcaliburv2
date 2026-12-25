@@ -20,13 +20,40 @@ docs:
     XCAL_BLESS=1 cargo test -q -p xc-cli --lib docs::
     XC_BLESS=1 cargo test -q -p xc-cli --test help short_and_long
 
+# Write the tables, messages and example output that tests check again.
+fixtures: docs
+    XC_BLESS=1 cargo test -q -p xc-cli --test examples
+    XC_BLESS=1 cargo test -q -p xc-core --test capabilities
+    XC_BLESS=1 cargo test -q -p xc-core --lib messages
+
+# Compare the speed of a release build with other tools; `just bench --help` lists the options.
+bench *args:
+    cargo build --release -p xc-cli --bin xc
+    python3 bench/scoreboard.py ../target/release/xc {{args}}
+
+# Record the README's terminal video again: `just demo WORK_FOLDER`.
+demo work:
+    cargo build --release -p xc-cli --bin xc
+    python3 -I scripts/record-demo.py --xc ../target/release/xc --work {{work}} --out docs/assets/xc-demo
+
+# Build the Linux x86-64 bundle and try it. This needs what xc-static-linux.yml installs.
+release folder:
+    scripts/smoke-linux-package.sh "$(scripts/package-linux.sh {{folder}})"
+
 # Fuzz one reader, for example `just fuzz 60 tar`.
 fuzz seconds target:
     cd fuzz && ./fuzz.sh {{seconds}} {{target}}
 
 check:
-    cargo fmt {{packages}} --check
-    cargo clippy {{packages}} --all-targets -- -D warnings
+    scripts/ci.sh fmt clippy
+
+# Everything CI checks. Without a step's tools that step is left out, and named at the end.
+ci:
+    scripts/ci.sh all
+
+# The checks against other programs: exported manifests, signatures, age, bzip3 and the keyring.
+interop:
+    scripts/ci.sh test exports signatures age bzip3 keyring
 
 run *args:
     cargo run -p xc-cli --bin xc -- {{args}}

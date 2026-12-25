@@ -13,6 +13,7 @@ libfuzzer-sys = "0.4"
 serde_json = "1.0.151"
 xb-core = { path = "../crates/xb-core" }
 xb-format = { path = "../crates/xb-format" }
+xb-proto = { path = "../crates/xb-proto" }
 xb-store = { path = "../crates/xb-store" }
 zstd = { version = "0.13", default-features = false }
 
@@ -101,3 +102,10 @@ debug-assertions = true
 overflow-checks = true
 
 [workspace]
+
+[[bin]]
+name = "ipc"
+path = "fuzz_targets/ipc.rs"
+test = false
+doc = false
+bench = false

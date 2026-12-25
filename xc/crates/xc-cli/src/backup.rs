@@ -527,59 +527,13 @@ pub(crate) fn sealed_write(
     sealing: Option<&crate::age_args::Sealed>,
     format: Format,
     output: &mut dyn Write,
-    encode: &mut Encode<'_>,
+    encode: &mut xc_core::envelope::Encode<'_>,
 ) -> xc_core::Result<Option<xc_core::envelope::Identity>> {
     let Some(seal) = sealing else {
         return encode(output, None).map(|_| None);
     };
-    if seal.armor {
-        let (mut sealed, key) = seal.to.wrap_known(xc_core::envelope::armor(output)?)?;
-        padded_write(seal.pad, &key.digest_key(), format, &mut sealed, encode)?;
-        sealed.finish()?.finish()?;
-        Ok(Some(key.identity()))
-    } else {
-        let (mut sealed, key) = seal.to.wrap_known(output)?;
-        padded_write(seal.pad, &key.digest_key(), format, &mut sealed, encode)?;
-        sealed.finish()?;
-        Ok(Some(key.identity()))
-    }
-}
-
-/// Writes an archive, and returns the index of a seekable tar.zst. The key is for the digests in a
-/// manifest inside an encrypted archive.
-type Encode<'a> = dyn FnMut(
-        &mut dyn Write,
-        Option<&manifest::DigestKey>,
-    ) -> xc_core::Result<Option<xc_core::codec::ZstdSeekIndex>>
-    + 'a;
-
-fn padded_write(
-    pad: bool,
-    key: &manifest::DigestKey,
-    format: Format,
-    output: &mut dyn Write,
-    encode: &mut Encode<'_>,
-) -> xc_core::Result<()> {
-    struct Counting<'a>(&'a mut dyn Write, u64);
-    impl Write for Counting<'_> {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let count = self.0.write(buf)?;
-            self.1 += count as u64;
-            Ok(count)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.0.flush()
-        }
-    }
-    let mut output = Counting(output, 0);
-    let index = encode(&mut output, Some(key))?;
-    if pad && xc_core::envelope::can_pad(format) {
-        xc_core::envelope::pad(format, index, output.1, output.0)?;
-    } else if let Some(index) = index {
-        index.end(&mut output)?;
-    }
-    Ok(())
+    let how = (seal.armor, seal.pad);
+    xc_core::envelope::write_archive(&seal.to, how, format, output, encode).map(Some)
 }
 
 fn create_inner(mut request: Create, options: Options, mode: Mode) -> Result<()> {
@@ -1357,7 +1311,7 @@ fn write_sealed_manifest(
     let Some(index) = index else {
         return Ok(None);
     };
-    let header = manifest_header(format, level, headers.epoch(), archive, false);
+    let header = manifest::Header::describing(format, level, headers.epoch(), archive, false);
     records.append(&header, index, output).map(Some)
 }
 
@@ -1422,7 +1376,7 @@ fn stage_manifest(
     outboard: bool,
     records: BufWriter<File>,
 ) -> xc_core::Result<tempfile::NamedTempFile> {
-    let header = manifest_header(format, level, headers.epoch(), archive, outboard);
+    let header = manifest::Header::describing(format, level, headers.epoch(), archive, outboard);
     let mut records = records.into_inner().map_err(|error| error.into_error())?;
     records.rewind()?;
     let mut manifest = xc_core::stage_output(path, None)?;
@@ -1430,32 +1384,6 @@ fn stage_manifest(
     xc_core::copy(&mut records, manifest.as_file_mut())?;
     manifest.as_file().sync_all()?;
     Ok(manifest)
-}
-
-pub(crate) fn manifest_header(
-    format: Format,
-    level: Option<u32>,
-    epoch: Option<filetime::FileTime>,
-    archive: manifest::Archive,
-    outboard: bool,
-) -> manifest::Header {
-    let mut settings = std::collections::BTreeMap::new();
-    if let Some(level) = level {
-        settings.insert("level".into(), level.into());
-    }
-    if let Some(epoch) = epoch {
-        settings.insert("source_date_epoch".into(), epoch.unix_seconds().into());
-    }
-    let mut header = manifest::Header {
-        algorithms: archive.digests.keys().copied().collect(),
-        archive,
-        format: format.suffixes()[0][1..].into(),
-        settings,
-        version: manifest::VERSION,
-        extensions: Default::default(),
-    };
-    header.record_outboard_policy(outboard);
-    header
 }
 
 fn print_hint(bytes: u64) {

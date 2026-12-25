@@ -1464,6 +1464,9 @@ outside the target (fuzzed); restore throughput budget met; interrupted restore 
   this work.
 - **Open:** see the numbers under BAK-2. Many small files restore well below the
   budget.
+- 2026-12-25: `--delete` also cleans the top of the target when the path to restore is a directory that the
+  backup covered, before it only cleaned the folders below. It leaves a repository in the target alone. A dry
+  run says what would be replaced and removed.
 
 **RES-5 — Dump** · M2 · S · RES-4
 `dump SNAP PATH` streams one file; for directories `--archive tar|tar.zst|zip|7z` via xc
@@ -1838,12 +1841,47 @@ listing exactly which files are lost.
 **Done when:** after deleting one part and all idx files, repair yields restorable snapshots
 missing only that part's files, and reports them.
 
+**Status report · 2026-12-25 · Implemented**
+
+- [`repair snapshots`](crates/xb-core/src/repair.rs) commits a successor for each snapshot that needs
+  lost data, as prune does when it packs again. It names every file that is lost. Nothing that is
+  stored changes, and the damaged snapshot stays unless `--forget` retires it.
+- Before a file counts as lost, its content is looked for in all other parts and, with
+  `--read-data`, in what can still be read of a damaged part. Directories, links and empty files are
+  written anew from the manifest. A successor also gets new lists and a new restore kit.
+- `repair index` publishes lost indexes again, from the copy in the part or from its headers. Reading
+  no longer stops at a damaged index, because the copy in the part serves instead.
+- [Tests](crates/xxbackup/tests/local.rs): the case of the story, with and without encryption, a
+  flipped bit in a part, content that another part has, a lost restore kit of a signed snapshot, and
+  that backup, prune and `check --read-data` work afterwards.
+- **Open:** the lost index of an encrypted part cannot come back with the bytes that the snapshots
+  name, so `check` warns of it until prune packs the part again. A damaged index has to be deleted by
+  hand first, since objects are written once. Nothing repairs a snapshot whose commit or manifest is
+  damaged. Backups fail while a snapshot needs a lost part, and say to run `repair snapshots --forget`.
+
 **RET-5 — Copy and replication** · M3 · M · STO-1, XS-4
 `copy --from-repo A --to-repo B [snapshots]` (re-encrypts if keys differ, dedups against B);
 continuous replication of a repository to a second location (parts are immutable, so it is a
 name-diff + transfer, via xs for ssh/iroh targets).
 **Done when:** replicating 100 GiB to an xs target saturates a 1 Gb/s link; B passes `check
 --read-data` independently.
+
+**Status report · 2026-12-25 · Implemented over xxbackup's own storage; xs targets wait for LIB-5**
+
+- `copy DEST [SNAPSHOT...]` reads snapshots and writes them into another repository, which has its
+  own keys and shares what it has already. Snapshots that are there with the same time, host, paths
+  and contents are skipped. It is the code of `export` without `--standalone`.
+- [`replicate DEST`](crates/xb-core/src/replicate.rs) copies objects by name, eight at a time, and
+  needs no password. Each part is compared with the digest in its name before the copy gets it. A
+  snapshot goes after its parts and its commit goes last, so the copy is whole at any time and an
+  interrupted run goes on where it was. `--every 10m` goes on until it is stopped.
+- [Tests](crates/xxbackup/tests/local.rs): the copies pass `check --read-data` and restore the same
+  files, a damaged part does not get across, and a server that only appends can hold the replica.
+- On the Mac, 3 GiB went between two folders in 5.8 s, which is 4 times what a 1 Gb/s link carries.
+- **Open:** no run of 100 GiB over a real link. The replica has its own retention, and what is
+  forgotten only there comes back. Removed keys are reported and not removed. Signatures do not go
+  along with `copy`. Plans of the daemon cannot replicate yet, only single jobs can. `replicate` does not
+  notice when the replica has lost a part of a snapshot that it has: `check` there does.
 
 **RET-6 — Stats** · M2 · S · RES-2
 `stats` modes: restore size, raw data, dedup ratio, compression ratio, per snapshot/host/plan;
@@ -1864,6 +1902,17 @@ growth history for the GUI chart.
 accident, GDPR erasure), optionally forgetting the originals; prune then removes the data.
 **Done when:** after rewrite + prune, no part contains the excluded content (grep with plain
 BLAKE3 of the file).
+
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- [`rewrite [SNAPSHOT...] -e PATTERN`](crates/xb-core/src/rewrite.rs) gives each snapshot that has such
+  files a successor without them. It takes the patterns of `backup`, `--exclude-larger-than` and `-n`. If the
+  first of several hard links goes, the next one takes its place.
+- `--forget` forgets the old snapshots, and `prune --max-unused 0% --grace 0s` then packs all parts again that
+  held the files. A [test](crates/xxbackup/tests/local.rs) looks for content, digests and names in what is left.
+- **Open:** prune does not pack the parts of signed snapshots again, so what was taken out of these stays in
+  parts that they share. The same content under a name that was not excluded stays, and so does everything
+  in copies and replicas until it is taken out there. A rewrite cannot change the host or tags.
 
 **RET-8 — Locks** · M1 · S · STO-1
 Shared (backup) and exclusive (prune) lock objects with host, pid, time, refreshed every 5 min,
@@ -1929,10 +1978,35 @@ sleep inhibitor during jobs, graceful stop that checkpoints.
 **Done when:** `systemctl stop` during a backup leaves a resumable checkpoint; `systemd-analyze
 security` exposure ≤ 3.0.
 
+**Status report · 2026-12-25 · Implemented**
+
+- `xxbackupd` serves its user, and with `--system` the whole computer. It runs on threads. The units
+  are in [assets/systemd](assets/systemd/xxbackupd.service). It speaks `sd_notify` and the watchdog, and holds a
+  sleep lock through `systemd-inhibit` (`caffeinate` on a Mac) while jobs run.
+- A stop cancels all jobs, and backups write a checkpoint. For this a cancelled backup no longer waits for
+  parts on their way, nor for a large file to be read or stored to its end. That holds for `xxbackup backup` too.
+- [`test-systemd.sh`](scripts/test-systemd.sh) runs the service under systemd 257 in a container (Linux arm64):
+  the exposure is 2.4, a password comes from a systemd credential, a stop during a backup of 700 MB took up
+  to 3 s and the next backup went on from there, the sleep lock is there, and a hung service is started again.
+- **Open:** the unit does not allow snapshots of file systems, which need `CAP_SYS_ADMIN`. A comment
+  in it says what to add, which is not tested. `xxbackupd` has no man page yet.
+
 **DMN-2 — IPC protocol** · M3 · M · DMN-1
 JSON Lines over the Unix socket (`xb-proto`), versioned HELLO, subscribe to events, start/cancel
 jobs, CRUD plans/repositories, answer questions; polkit actions for system-level changes.
 **Done when:** the CLI's `xxbackup daemon …` subcommands and the GUI both use it; protocol fuzzed.
+
+**Status report · 2026-12-25 · Implemented for the CLI; plans come with DMN-3, the GUI with GUI-1**
+
+- [`xb-proto`](crates/xb-proto/src/lib.rs) has the messages and a blocking client, without the engine. A client
+  reads fields and states that it does not know, so a newer daemon can add some.
+- `xxbackup daemon status|repositories|add|remove|backup|jobs|watch|cancel`. `add` saves the repository of
+  `--repo` and where its password comes from. A password itself never goes over the socket.
+- The socket of a user is for that user and root. On that of the computer polkit decides for others, with one
+  action to read and one to manage ([policy](assets/polkit/dev.xxbackup.daemon.policy)). Both need an administrator
+  unless a rule says otherwise, because jobs name files of all users and can run commands as root.
+- A client that does not read is disconnected and can ask for the state again. Progress comes ten times a second.
+- **Open:** jobs that ended are kept in memory only (DMN-4).
 
 **DMN-3 — Plans and scheduler** · M3 · M · DMN-2
 Plan TOML: sources, excludes, destinations (with role: primary/offsite/immutable), schedule (cron
@@ -1941,16 +2015,46 @@ drills, RPO. Missed runs catch up after sleep/boot.
 **Done when:** a plan file round-trips through the GUI editor unchanged; catch-up and conditions
 are tested with a fake clock.
 
+**Status report · 2026-12-25 · Implemented; the editor comes with GUI-3**
+
+- A plan is [`xb_proto::Plan`](crates/xb-proto/src/plan.rs), a file in `plans/`; [docs/daemon.md](docs/daemon.md)
+  describes it. When a client saves a plan, only what is different changes in the file, so comments stay.
+- The [scheduler](crates/xxbackupd/src/scheduler.rs) looks at the clock and the files every ten seconds. Its
+  tests set the clock, the battery, the network and the idle time: missed runs, a run that was stopped or cut
+  off, windows, summer time, and a clock that was set back.
+- AC power comes from `/sys` or `pmset`, a metered network from NetworkManager, idle time from logind or
+  `ioreg`. What cannot be found out does not hold up a backup.
+- `Request::Retain` forgets and prunes as one job after each good backup of a plan.
+- **Open:** drills come with RES-8. The conditions were not tried on a laptop with Linux. A failed run waits
+  for the next time in the schedule. Destinations are all backed up directly; copies between repositories are not
+  in the plan yet.
+
 **DMN-4 — Job queue** · M3 · S · DMN-3
 Per-repository serialisation, global concurrency, priorities (manual > scheduled), cancel, history
 with retention.
 **Done when:** two plans to the same repository never run prune concurrently with backup.
+
+**Status report · 2026-12-25 · Implemented**
+
+- One job at a time writes to a repository, and a prune has it alone. Restores and checks may run beside a
+  backup, and do not count for the limit of two writing jobs (`concurrent-jobs`). What people ask for comes first.
+- Jobs that ended are lines in `history.jsonl`, for 365 days unless `history-days` says otherwise.
+- **Open:** a job that a power cut ended is not in the history.
 
 **DMN-5 — Notifications** · M3 · M · DMN-4
 Desktop (freedesktop), email (SMTP via `lettre`), webhooks (JSON, Slack/Teams/Discord formats),
 ntfy, Healthchecks.io-style start/success/fail pings; per-plan rules (on failure, on warning,
 digest).
 **Done when:** each channel has an integration test against a local stub.
+
+**Status report · 2026-12-25 · Implemented**
+
+- [`notify.rs`](crates/xxbackupd/src/notify.rs) reads `notify.toml` ([docs/daemon.md](docs/daemon.md)). Channels
+  choose plans and events, or get one message a day. `xxbackup daemon notify CHANNEL` sends a test.
+- Tests run the real `curl` against HTTP and SMTP stubs on this computer. An address goes to curl on
+  its standard input, and errors do not repeat it.
+- **Open:** nothing was sent to the real services, and TLS, a login at a mail server and desktop messages
+  were not tried. The form for Teams follows Microsoft's examples for webhooks.
 
 **DMN-6 — Metrics and logs** · M4 · S · DMN-1
 Prometheus endpoint (last success time, duration, bytes, dedup, errors per plan), OTLP traces,
@@ -1967,6 +2071,12 @@ Each plan has an RPO; the daemon (and console) alert when the last successful sn
 regardless of whether a job ran.
 **Done when:** stopping the scheduler for longer than the RPO raises an alert.
 
+**Status report · 2026-12-25 · Implemented for the daemon; the console comes with its own epic**
+
+- The scheduler compares each destination with the `rpo` of its plan every ten seconds, whether or not a job
+  ran, tells people once a day while it is too old, and shows it in `xxbackup daemon plans`. Before the first
+  good backup the time counts from when the daemon first saw the plan.
+
 ### Epic GUI — Desktop app
 
 **GUI-1 — Shell and navigation** · M3 · M · FD-5, FD-6, DMN-2
@@ -1974,10 +2084,23 @@ Sidebar, title bar search, status bar (§5.3), connection to the local daemon (o
 reconnect and "daemon not running" empty state with a start button (polkit).
 **Done when:** matches the frame of `Main.dc.html`; works with the daemon restarted under it.
 
+**Status report · 2026-12-25 · Implemented; only tried on macOS so far**
+
+- [`link.rs`](crates/xb-ui/src/link.rs) follows the daemon and connects again every second. Tests take the
+  service away under the window and bring it back. In a dialog the Tab key stays inside.
+- **Open:** Linux with Wayland and X11, and the start button with systemd and polkit. The search in the title
+  bar comes with GUI-5.
+
 **GUI-2 — Overview dashboard** · M3 · M · GUI-1, RET-6
 Stat cards, 3-2-1-1-0 checklist per plan (copies, media, offsite, immutable, last verification),
 plans table with status/RPO, storage growth chart, recent activity.
 **Done when:** matches `Main.dc.html`; each checklist item links to what fixes it.
+
+**Status report · 2026-12-25 · Implemented**
+
+- The daemon measures a repository after a job that writes, at most every six hours for backups, so the page
+  opens no repository. A copy counts for the rule only after a good backup. Pictures of the window with a real
+  daemon were compared with the artboard on macOS.
 
 **GUI-3 — Plans list and editor** · M3 · L · GUI-1, DMN-3
 Editor tabs Sources / Schedule / Retention / Destinations / Hooks / Advanced, with live
@@ -1985,11 +2108,29 @@ validation, exclude preview (files matched), retention preview (which existing s
 keeps), schedule preview (next 5 runs).
 **Done when:** matches `PlanEditor.dc.html`; every plan TOML field is editable; round-trip test.
 
+**Status report · 2026-12-25 · Implemented; differences from the artboard below**
+
+- [`form.rs`](crates/xb-ui/src/form.rs) has every field. Tests check that none is missing and that a plan with
+  all of them comes back the same. The daemon checks the plan 200 ms after the last key, and counts what each
+  pattern leaves out for up to ten seconds.
+- Saving is refused when somebody else changed the plan meanwhile, when a new plan has the name of another, and
+  when the file has a mistake. Before, the daemon replaced such a file.
+- **Not as in the artboard:** folders are lines of text without sizes and without a folder dialog. There is no
+  dry run against the repository, no kind of next run, and no tag that is never forgotten. Databases, command
+  output, drills, copies between repositories, part sizes and upload limits are not in a plan yet.
+- **Open:** a plan cannot be removed or renamed here, and repositories are added with `xxbackup daemon add`.
+
 **GUI-4 — Jobs and progress** · M3 · M · GUI-1
 Job list (running, queued, history) and a progress view: phase, stat grid, upload sparkline, part
 uploads, log with filters, cancel, "run in background".
 **Done when:** matches `JobProgress.dc.html`; UI updates ≤ once per frame; cancel reflects within
 250 ms.
+
+**Status report · 2026-12-25 · Implemented**
+
+- Updates are drawn at most every 16 ms. Cancel shows before the daemon answers, which a test checks.
+- Stored parts are lines of the log, not rows with their own progress. The log has what came while the window
+  was open.
 
 **GUI-5 — Snapshot browser** · M4 · L · GUI-1, RES-2
 Timeline (by plan/host, zoomable), tree of a snapshot from the catalog, file versions panel
@@ -2105,7 +2246,7 @@ cargo-fuzz targets (§9.2) with corpora; OSS-Fuzz-style nightly runs.
 **Done when:** each target runs 1 h nightly without crashes.
 **Status report · 2026-12-24 · Implemented; the first nightly run is outstanding**
 
-- [Ten targets](fuzz/README.md) read parts, indexes, records, manifests, checkpoints, both sides of the
+- [Eleven targets](fuzz/README.md) (ten at first, `ipc` came with DMN-2) read parts, indexes, records, manifests, checkpoints, both sides of the
   server protocol, imported tars and typed keys. Two more things are checked than crashes: an entry means
   the same when it is written again, and neither restore nor the server writes beside its directory.
 - `fuzz/fuzz.sh` needs only the pinned toolchain. Starting inputs come from a real repository.
@@ -2153,7 +2294,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M1** implementation.
+Current: **M4**. M1 and M2 are in `main`. The stories of M3 are implemented except XS-3 and XS-4, which wait
+for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2296,3 +2438,11 @@ the dependencies identified in the story descriptions.
 | 2026-12-24 | XS-2: xxbackup's protocol has no LOCK. Leases stay objects, so locks work the same on all storage. |
 | 2026-12-24 | STO-5: the server accepts no ledger from an append-only client. Forgetting needs the maintenance role. |
 | 2026-12-24 | SEC-5: roles are printed, not installed. The S3 policies deny every PutObject that could replace an object. |
+| 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |
+| 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
+| 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
+| 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
+| 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |
+| 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |
+| 2026-12-25 | RET-4: a repair changes and deletes nothing. `--sign` repairs only what the same key has signed, so nobody vouches for snapshots of others. `latest` prefers a successor to what it replaces. |
+| 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |

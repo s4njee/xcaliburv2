@@ -267,6 +267,22 @@ pub fn unlock(path: &Path, all: bool) -> Result<Vec<crate::lock::Holder>> {
     crate::lock::unlock(&*store, &repo_id, &host, all)
 }
 
+/// The place for a copy of a repository, which need not be there.
+pub(crate) fn place(path: &Path, limit_upload: Option<u64>) -> Result<Arc<dyn Backend>> {
+    if address(path).is_none() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .map_err(|error| Error::io(error, "create", path))?;
+    }
+    let store = store(path)?;
+    Ok(match limit_upload {
+        Some(rate) => Arc::new(Limited::new(store, rate)),
+        None => store,
+    })
+}
+
 /// The storage of a repository and its ID, for work that needs no password.
 pub(crate) fn storage(path: &Path) -> Result<(Arc<dyn Backend>, String)> {
     let store = store(path)?;

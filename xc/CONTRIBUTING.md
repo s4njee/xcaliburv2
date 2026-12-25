@@ -29,7 +29,19 @@ cargo test -p xc-core -p xc-cli -p xct
 ```
 
 Give `-p` for the packages you work on. A plain `cargo build` builds nearly every project here.
-With [just](https://just.systems), `just test`, `just test-fast` and `just check` in `xc/` do it for you.
+With [just](https://just.systems), the tasks in `xc/` do it for you; `just --list` names them:
+
+| Task | What |
+|---|---|
+| `just test-fast` | The tests that find most mistakes, in a few seconds once they are built |
+| `just check`, `just test` | Format and Clippy; all tests |
+| `just ci` | Everything that CI checks, except for what needs a tool you don't have |
+| `just interop` | The tests with other programs, all of which you need |
+| `just docs`, `just fixtures` | Write the generated files again |
+| `just bench`, `just demo`, `just fuzz`, `just release` | Speed, the README's recording, fuzzing, the Linux bundle |
+
+`just ci` runs [`scripts/ci.sh`](scripts/ci.sh). CI runs the same script, so a change to what is checked
+belongs there. Without just, run `xc/scripts/ci.sh all`, or name the steps you want.
 
 ## Where things are
 
@@ -48,7 +60,6 @@ them too: `cargo test -p xs-engine -p xt-core -p xb-format -p xb-core -p xcalibu
 
 ## Tests
 
-- `just test-fast` runs the tests that find most mistakes, in a few seconds once they are built.
 - `crates/*/tests` run the built programs. Many compare xc with other tools: GNU tar 1.35, `bsdtar`,
   7-Zip, Info-ZIP, `gzip`, `bzip2`, `xz`, `zstd`, `lz4`, `lzop`, `minisign`, `b3sum`, `age`, RARLAB's `rar`,
   Python 3 and git. Nearly all of these tests skip themselves when their tool is missing, and say so with
@@ -61,7 +72,7 @@ them too: `cargo test -p xs-engine -p xt-core -p xb-format -p xb-core -p xcalibu
 - A test must pass whatever order a folder is read in, and must stay in its own temporary folder.
 
 Some files are made by tests. After a change that is meant to alter them, make them again, look at the
-difference, and commit it with the change:
+difference, and commit it with the change. `just fixtures` makes them all:
 
 | What | Command |
 |---|---|
@@ -82,12 +93,10 @@ itself, and never commit one with private names or contents.
 ## Before you send it
 
 ```bash
-cargo fmt -p xc-core -p xc-cli -p xct --check
+xc/scripts/ci.sh all
 ```
 
-```bash
-cargo clippy -p xc-core -p xc-cli -p xct --all-targets -- -D warnings
-```
+It names the checks it left out because a tool is missing. CI runs those.
 
 - Write the commit's first line as `xc: what is different now (STORY-ID)`, and the reason below it.
 - Say in the pull request which platforms you tested on, and add user-visible changes to

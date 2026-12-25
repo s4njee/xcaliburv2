@@ -2,6 +2,7 @@
 
 mod browse;
 mod cli;
+mod daemon;
 mod fake;
 mod output;
 
@@ -25,9 +26,11 @@ use xb_core::job::{
 };
 use xb_core::keys::{self, Prompts};
 use xb_core::prune::PruneOptions;
+use xb_core::repair::RepairOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
-use xb_core::retention::Policy;
+use xb_core::retention::{self, Policy};
+use xb_core::rewrite::RewriteOptions;
 use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
@@ -102,12 +105,20 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "dump" => dump(&parsed(args), options),
         "restore" => restore(parsed(args), options),
         "export" => copy_out(&parsed(args), options),
+        "copy" => copy(&parsed(args), options),
+        "replicate" => replicate(&parsed(args), options),
         "import-tar" => import_tar(parsed(args), options),
         "check" => check(&parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
+        "rewrite" => rewrite(parsed(args), options),
+        "repair" => repair(parsed(args), options),
         "key" => key(&parsed(args), options),
         "serve" => serve(parsed(args)),
+        "daemon" => {
+            let args: cli::Daemon = parsed(args);
+            daemon::run(args.system, &args.command, options)
+        }
         "role" => role(&parsed(args), options),
         "stats" => stats(&parsed(args), options),
         "unlock" => unlock(&parsed(args), options),
@@ -416,9 +427,59 @@ fn import_tar(args: cli::ImportTar, options: &Options) -> Result<ExitCode> {
     follow(engine::start(request, access(options, false))?, options)
 }
 
-/// Export a snapshot. Unlike a job this asks for two passwords, and first.
 fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
-    let filter = filter(&args.select)?;
+    let request = Request::Export {
+        repo: repo(options)?.into(),
+        snapshot: args.snapshot.clone(),
+        destination: args.destination.clone().into(),
+    };
+    into_other(
+        request,
+        &args.destination,
+        &args.other,
+        &args.select,
+        options,
+    )
+}
+
+fn copy(args: &cli::Copy, options: &Options) -> Result<ExitCode> {
+    let request = Request::Copy {
+        repo: repo(options)?.into(),
+        destination: args.destination.clone().into(),
+        snapshots: args.snapshots.clone(),
+    };
+    into_other(
+        request,
+        &args.destination,
+        &args.other,
+        &args.select,
+        options,
+    )
+}
+
+fn replicate(args: &cli::Replicate, options: &Options) -> Result<ExitCode> {
+    let request = Request::Replicate {
+        repo: repo(options)?.into(),
+        destination: args.destination.clone().into(),
+        dry_run: args.dry_run,
+        every: args.every.map(|every| every.as_secs()),
+    };
+    follow(
+        engine::start(request, access(options, args.no_lock))?,
+        options,
+    )
+}
+
+/// Copy between repositories. Unlike a job this asks for two passwords, and
+/// first.
+fn into_other(
+    request: Request,
+    destination: &Path,
+    args: &cli::Other,
+    select: &Select,
+    options: &Options,
+) -> Result<ExitCode> {
+    let filter = filter(select)?;
     let path = repo(options)?;
     let from_access = access(options, args.no_lock);
     let from = from_access.open(&path, &mut |attempt| Ok(ask(&path, attempt)))?;
@@ -428,7 +489,6 @@ fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
         identity: None,
         ..access(options, false)
     };
-    let destination = &args.destination;
     let to = if repository::exists(destination)? {
         to_access.open(destination, &mut |attempt| Ok(ask(destination, attempt)))?
     } else {
@@ -450,12 +510,7 @@ fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
                 .map(|password| Secret::new(password.expose())))
         })?
     };
-    let request = Request::Export {
-        repo: path.into(),
-        snapshot: args.snapshot.clone(),
-        destination: destination.clone().into(),
-    };
-    let job = engine::start_export(request, (from_access, from), (to_access, to), filter)?;
+    let job = engine::start_copy(request, (from_access, from), (to_access, to), filter)?;
     follow(job, options)
 }
 
@@ -716,6 +771,7 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
             numeric_ids: args.numeric_ids,
             threads: args.threads,
             dry_run: args.dry_run,
+            repository: None,
         }),
     };
     let access = access(options, args.no_lock);
@@ -779,12 +835,7 @@ fn forget(args: &cli::Forget, options: &Options) -> Result<ExitCode> {
         let one: snapshots::GroupBy = "".parse().expect("this is no group");
         Policy::default().plan(named, one, true)?
     };
-    let gone = plan
-        .iter()
-        .flat_map(|(_, decisions)| decisions)
-        .filter(|decision| !decision.is_kept())
-        .map(|decision| Ok(decision.snapshot.id.parse()?))
-        .collect::<Result<Vec<_>>>()?;
+    let gone = retention::gone(&plan)?;
     if let Some(lease) = lease {
         ledger::forget(&repo, &gone, lease.timestamp()?)?;
     }
@@ -811,6 +862,49 @@ fn prune(args: &cli::Prune, options: &Options) -> Result<ExitCode> {
         repo: repo(options)?.into(),
         dry_run: args.dry_run,
         options: prune_options(&args.pruning),
+    };
+    follow(engine::start(request, access(options, false))?, options)
+}
+
+fn repair(args: cli::Repair, options: &Options) -> Result<ExitCode> {
+    let repo = repo(options)?.into();
+    let request = match args.command {
+        cli::RepairCommand::Index { dry_run } => Request::RepairIndex { repo, dry_run },
+        cli::RepairCommand::Snapshots {
+            dry_run,
+            read_data,
+            forget,
+            sign,
+        } => Request::RepairSnapshots {
+            repo,
+            dry_run,
+            options: RepairOptions {
+                read_data,
+                forget,
+                sign: sign.map(Into::into),
+            },
+        },
+    };
+    follow(engine::start(request, access(options, false))?, options)
+}
+
+fn rewrite(args: cli::Rewrite, options: &Options) -> Result<ExitCode> {
+    let request = Request::Rewrite {
+        repo: repo(options)?.into(),
+        filter: Box::new(filter(&args.select)?),
+        snapshots: args.snapshots,
+        dry_run: args.dry_run,
+        options: Box::new(RewriteOptions {
+            excludes: Excludes {
+                patterns: args.exclude,
+                ignore_case: args.iexclude,
+                files: job_paths(args.exclude_file),
+                larger_than: args.exclude_larger_than,
+                ..Excludes::default()
+            },
+            forget: args.forget,
+            sign: args.sign.map(Into::into),
+        }),
     };
     follow(engine::start(request, access(options, false))?, options)
 }

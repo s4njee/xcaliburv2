@@ -39,9 +39,15 @@ each thing that the old archive had and the new one doesn't, such as `owner_name
 
 `Edit` writes the archive again beside the old one and then puts it in its place, so a cancelled or
 failed edit leaves the archive as it was. A member keeps its place, contents, times, mode, owner numbers
-and attributes, and a ZIP keeps its comment, which `comment` changes. What the writer can't carry over, such as user names and members' comments, is in
-`limitations`. An edit is refused for an archive that is encrypted, has a manifest, holds
-special files, or is in several volumes. For an archive with a manifest, use `xc add`, `rm` and `mv`.
+and attributes, and a ZIP keeps its comment, which `comment` changes. What the writer can't carry over,
+such as user names and members' comments, is in `limitations`. An edit is refused for an archive that has
+a manifest or a password of its own, holds special files, or is in several volumes. For an archive with a
+manifest, use `xc add`, `rm` and `mv`.
+
+An archive inside age is changed inside it, and whoever could open it can open the new one. A manifest
+inside, padding and ASCII armour stay. A job opens age files with the keys of the thread that starts it
+(`envelope::with_identities`), or with the password of `Engine::start_with_password` as the passphrase.
+Without a key it fails with `PasswordRequired`. A 7z inside age can't be changed.
 
 ## Validation
 

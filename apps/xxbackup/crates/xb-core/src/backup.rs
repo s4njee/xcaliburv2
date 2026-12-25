@@ -13,7 +13,7 @@ mod read;
 mod stream;
 
 use crate::attributes::{Attributes, Names};
-use crate::dedup::{DedupIndex, MemberKey, Span};
+use crate::dedup::{DedupIndex, MemberKey, Span, broken_part};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
 use crate::fs_snapshot;
 use crate::job::{self, EntryOutcome, Error, ErrorKind, Estimate, Event, Phase, Reporter};
@@ -47,6 +47,7 @@ use xb_format::snapshot::{
 };
 use xb_format::sort::{KeyValue, Rows, Sorted, Sorter};
 use xb_format::{Kind, Metadata, PartWriter, SealedPart, Sparse};
+use xc_core::cancel;
 
 /// How often the byte counters are reported.
 const TICK: Duration = Duration::from_millis(100);
@@ -513,6 +514,10 @@ struct Run<'a, S: Store> {
     listed: HashSet<String>,
     counters: Counters,
     warnings: Vec<Warning>,
+    /// IDs and sizes of new parts that nobody was told of yet.
+    news: Vec<(String, u64)>,
+    /// How much of the file at work is done.
+    partial: u64,
 }
 
 /// A sealed part and where to say what became of it.
@@ -601,12 +606,32 @@ impl<S: Store> Run<'_, S> {
         }
         self.counters.new_parts += 1;
         self.counters.stored_bytes += part.size + part.idx_size;
+        self.news.push((part.id, part.size + part.idx_size));
         // The commit comes right after the last part.
         let last = self.writer.is_none() && self.flights.is_empty();
         if !last && Instant::now() >= self.due {
             self.checkpoint()?;
         }
         Ok(())
+    }
+
+    /// Tell how far the backup is.
+    fn progress(&mut self, reporter: &mut dyn Reporter) -> job::Result<()> {
+        for (part, bytes) in self.news.drain(..) {
+            reporter.report(Event::PartUploaded { part, bytes })?;
+        }
+        let Counters {
+            logical_bytes,
+            new_bytes: output,
+            reused_chunks: chunks_reused,
+            ..
+        } = self.counters;
+        let input = logical_bytes + self.partial;
+        reporter.report(Event::Bytes { input, output })?;
+        reporter.report(Event::Dedup {
+            chunks_reused,
+            bytes_saved: input.saturating_sub(output),
+        })
     }
 
     /// Record what is done, for the case that the backup does not finish.
@@ -633,13 +658,14 @@ impl<S: Store> Run<'_, S> {
     }
 
     /// Seal the last part and wait for all.
-    fn finish(&mut self) -> io::Result<()> {
+    fn finish(&mut self, reporter: &mut dyn Reporter) -> job::Result<()> {
         self.directories()?;
         if let Some(writer) = self.writer.take() {
             writer.finish()?;
             self.drain()?;
         }
         while !self.flights.is_empty() {
+            self.progress(reporter)?;
             self.land()?;
         }
         debug_assert!(self.waiting.is_empty());
@@ -657,7 +683,8 @@ impl<S: Store> Run<'_, S> {
                 .index
                 .part(part)?
                 .ok_or_else(|| invalid("index names an unknown part"))?;
-            self.snap.reference_part(info)?;
+            let listed = self.snap.reference_part(info);
+            listed.map_err(|error| broken_part(part, error))?;
         }
         Ok(())
     }
@@ -896,6 +923,7 @@ impl<S: Store> Run<'_, S> {
         hashed: Stable<Hashed>,
         attributes: Metadata,
         retry: bool,
+        reporter: &mut dyn Reporter,
     ) -> io::Result<bool> {
         let mut changed = hashed.changed_during_read;
         let stamp = hashed.stamp;
@@ -946,9 +974,11 @@ impl<S: Store> Run<'_, S> {
                 extents,
                 ..
             } => {
-                if !self.chunks(&node.scan.path, content, &chunks)? {
+                let found = self.chunks(&node.scan.path, content, &chunks, reporter);
+                self.partial = 0;
+                if !found? {
                     if retry && let Ok(again) = self.reader.content(&node.scan.path, content) {
-                        return self.file(node, content, again, meta, false);
+                        return self.file(node, content, again, meta, false, reporter);
                     }
                     self.warnings.push(Warning::ChangedDuringRead {
                         path: node.scan.path.clone(),
@@ -991,7 +1021,13 @@ impl<S: Store> Run<'_, S> {
 
     /// Make sure every chunk is stored or reachable. False means a chunk's
     /// bytes no longer match the hash taken earlier, so the file changed.
-    fn chunks(&mut self, path: &Path, content: Content, chunks: &[Chunk]) -> io::Result<bool> {
+    fn chunks(
+        &mut self,
+        path: &Path,
+        content: Content,
+        chunks: &[Chunk],
+        reporter: &mut dyn Reporter,
+    ) -> io::Result<bool> {
         let mut file = None;
         let mut batch: Vec<&Chunk> = Vec::new();
         let mut size = 0;
@@ -1017,6 +1053,8 @@ impl<S: Store> Run<'_, S> {
                 }
                 batch.clear();
                 size = 0;
+                self.partial = chunk.offset + chunk.len as u64;
+                self.progress(reporter).map_err(io::Error::other)?;
             }
         }
         match &file {
@@ -1440,6 +1478,8 @@ fn carry_out<S: Store + Sync>(
         listed: HashSet::new(),
         counters: Counters::default(),
         warnings,
+        news: Vec::new(),
+        partial: 0,
     };
 
     reporter.report(Event::Phase(Phase::Compressing))?;
@@ -1470,15 +1510,19 @@ fn carry_out<S: Store + Sync>(
         let parts = Arc::new(Mutex::new(parts));
         run.publisher = Some(publisher);
         run.lanes = threads.clamp(1, PUBLISHERS);
+        // An upload can take long, and has to end when the job does.
+        let token = cancel::current().unwrap_or_default();
         for _ in 0..run.lanes {
-            let parts = Arc::clone(&parts);
+            let (parts, token) = (Arc::clone(&parts), token.clone());
             scope.spawn(move || {
-                loop {
-                    // The lock ends with this statement.
-                    let next = parts.lock().unwrap().recv();
-                    let Ok((part, sender)) = next else { break };
-                    let _ = sender.send(repo.store_part(part));
-                }
+                cancel::scope(&token, || {
+                    loop {
+                        // The lock ends with this statement.
+                        let next = parts.lock().unwrap().recv();
+                        let Ok((part, sender)) = next else { break };
+                        let _ = sender.send(repo.store_part(part));
+                    }
+                });
             });
         }
         let stored = match feed {
@@ -1486,16 +1530,19 @@ fn carry_out<S: Store + Sync>(
             None => store(&mut run, nodes.count, &mut planner, &mut pool, reporter),
         };
         let outcome = stored
-            .and_then(|()| Ok(run.finish()?))
+            .and_then(|()| run.finish(reporter))
             .and_then(|()| run.arrange(reporter))
             .and_then(|()| reporter.cancelled());
+        // Whatever error came first because of it.
+        let outcome = outcome.map_err(|error| reporter.cancelled().err().unwrap_or(error));
         if outcome
             .as_ref()
             .is_err_and(|error| *error.kind() == ErrorKind::Cancelled)
         {
             // Someone waits for the end, so parts on their way are given up.
             // Without a checkpoint the next backup only has more to do.
-            let _ = run.land_ready().and_then(|()| run.checkpoint());
+            let _ = run.land_ready();
+            let _ = run.checkpoint();
         }
         // Without these the threads end.
         drop(pool);
@@ -1503,10 +1550,7 @@ fn carry_out<S: Store + Sync>(
         outcome
     })?;
     // The one before can be older than what was stored last.
-    reporter.report(Event::Bytes {
-        input: run.counters.logical_bytes,
-        output: run.counters.new_bytes,
-    })?;
+    run.progress(reporter)?;
     reporter.report(Event::Phase(Phase::FinalizingArchive))?;
     let Run {
         snap,
@@ -1701,6 +1745,8 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
                 notes,
             }) => Ok(Some((content, attributes, notes))),
             Err(error) => {
+                // Then this is why, and not something about the file.
+                cancel::check()?;
                 run.warnings.push(Warning::Unreadable {
                     path: node.scan.path.clone(),
                     error: error.to_string(),
@@ -1758,7 +1804,7 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
                     };
                     match (hashed, content, kind) {
                         (Some(hashed), Some(content), _) => {
-                            stored = run.file(node, content, hashed, attributes, true)?;
+                            stored = run.file(node, content, hashed, attributes, true, reporter)?;
                         }
                         (_, _, Some(kind)) => {
                             run.special(node, kind, attributes)?;
@@ -1794,10 +1840,7 @@ fn store<S: Store, I: Iterator<Item = io::Result<Node>>>(
         }
         if tick {
             last = Instant::now();
-            reporter.report(Event::Bytes {
-                input: run.counters.logical_bytes,
-                output: run.counters.new_bytes,
-            })?;
+            run.progress(reporter)?;
         }
         id += 1;
     }

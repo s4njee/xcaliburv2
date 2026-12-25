@@ -8,8 +8,8 @@
 //! inherits the guard. Worker threads take their own, and programs need [`pass_on`].
 //!
 //! Linux has no such files: there the guard only counts, so tests can check it. Windows marks
-//! them, but its guard only counts so far as well: what reads by itself must ask [`local`] first
-//! (WIN-P06).
+//! them, but its guard only counts as well: what reads by itself must ask [`local`] first. A test
+//! with a real cloud folder checks that looking around downloads nothing (WIN-P06).
 
 use std::cell::Cell;
 use std::io;

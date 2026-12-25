@@ -1640,7 +1640,7 @@ impl PreviewField {
             PreviewField::Track => "Track",
             PreviewField::Authors => "Authors",
             PreviewField::Where => "Where",
-            PreviewField::Permissions => "Permissions",
+            PreviewField::Permissions => crate::Column::Permissions.label(),
         }
     }
 

@@ -7,8 +7,8 @@
 //! part ID wins, so a rebuild in any order gives the same rows.
 
 use super::{
-    DedupIndex, Found, Leftover, MemberKey, MemoryIndex, Span, ingest, leftovers, load_leftover,
-    load_snapshot, member_kinds,
+    DedupIndex, Found, Leftover, MemberKey, MemoryIndex, Span, broken_part, ingest, leftovers,
+    load_leftover, load_snapshot, member_kinds,
 };
 use crate::sqlite::{self, failed as db_err, is_busy};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -398,7 +398,9 @@ impl DiskIndex {
                     if loaded && !members {
                         continue;
                     }
-                    let reader = repo.part_reader(part)?;
+                    let reader = repo
+                        .part_reader(part)
+                        .map_err(|error| broken_part(&part.id, error))?;
                     ingest(&mut *self, part, reader.records(), &kinds, !loaded)?;
                     self.db
                         .execute("UPDATE parts SET loaded = 1 WHERE id = ?1", [&part.id])

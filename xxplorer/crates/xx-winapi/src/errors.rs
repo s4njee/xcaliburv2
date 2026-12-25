@@ -3,6 +3,20 @@
 use std::{io, time::Duration};
 use windows_sys::Win32::Foundation as win;
 
+/// For calls that answer with an HRESULT.
+pub(crate) fn check(result: windows_sys::core::HRESULT) -> io::Result<()> {
+    if result < 0 {
+        // An HRESULT that wraps a Win32 error reads as that error.
+        let code = if (result as u32) >> 16 == 0x8007 {
+            result & 0xffff
+        } else {
+            result
+        };
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileFailure {
     AccessDenied,

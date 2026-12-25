@@ -1,5 +1,4 @@
 use std::{
-    error::Error,
     io::{self, BufReader, BufWriter, Write},
     path::Path,
 };
@@ -15,10 +14,16 @@ mod annotate;
 mod organize;
 mod print;
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+use crate::Result;
 
 pub fn run_pdf(path: &Path, library: &Path, parent: u32) -> Result<()> {
-    super::limit_process(parent, 180)?;
+    let memory = if xview_core::document::DocumentKind::from_path(path).is_none() {
+        // The worker also prepares pictures for printing.
+        super::PHOTO_MEMORY
+    } else {
+        super::MEMORY
+    };
+    super::limit_process(parent, 180, memory)?;
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
     let pdfium = match Pdfium::bind_to_library(library) {
@@ -59,7 +64,9 @@ pub fn run_pdf(path: &Path, library: &Path, parent: u32) -> Result<()> {
                 .as_ref()
                 .ok_or_else(|| "PDF is closed".into())
                 .and_then(|doc| print::document(&pdfium, doc, &plan)),
-            Request::PrintImage { plan, edit } => print::image(&pdfium, path, edit, &plan),
+            Request::PrintImage { plan, edit, view } => {
+                print::image(&pdfium, path, edit, view, &plan)
+            }
             Request::Annotate(edits) => document
                 .as_ref()
                 .ok_or_else(|| "PDF is closed".into())

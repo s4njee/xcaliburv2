@@ -78,6 +78,9 @@ pub struct RestoreOptions {
     /// Zero means the available parallelism.
     pub threads: usize,
     pub dry_run: bool,
+    /// Where the repository is on this computer. `delete` leaves it alone.
+    #[serde(skip)]
+    pub repository: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,6 +193,9 @@ pub(crate) struct Chosen {
     /// Hashes of all paths that the snapshot has. When two paths have the same
     /// one, `delete` can only leave too much.
     known: HashSet<u64>,
+    /// Whether the path to restore is a directory, so that the target itself
+    /// stands for it.
+    top: bool,
 }
 
 impl Chosen {
@@ -235,7 +241,10 @@ impl<'a> Select<'a> {
 
     pub fn add(&mut self, entry: Entry) -> Result<()> {
         let selected = self.selected;
-        self.found |= entry.path.0 == selected.path;
+        if entry.path.0 == selected.path {
+            self.found = true;
+            self.chosen.top = entry.kind == EntryType::Dir;
+        }
         let Some(path) = selected.place(&entry) else {
             return Ok(());
         };
@@ -1125,6 +1134,7 @@ fn restore_from<S: Store + Sync>(
         count,
         bytes,
         known,
+        top,
     } = select.finish()?;
     let items = items.finish()?;
     let mut there = Dir::open_ambient_dir(target, ambient_authority()).ok();
@@ -1161,18 +1171,24 @@ fn restore_from<S: Store + Sync>(
         for row in directories.iter()?.chain(others.iter()?) {
             let (i, item) = row?;
             progress.started(i, &item)?;
+            let replaced = item.entry.kind != EntryType::Dir
+                && there
+                    .as_ref()
+                    .is_some_and(|dir| dir.symlink_metadata(&item.path.0).is_ok());
+            if replaced {
+                progress.warn(&item.path.0, "would be replaced")?;
+            }
             progress.finished(i, &item, Ok(()))?;
         }
         if let (true, Some(dir)) = (options.delete, &there) {
-            delete(
+            Delete {
                 dir,
-                snapshot,
-                &known,
-                &items,
-                &selected,
-                true,
-                &mut progress,
-            )?;
+                target,
+                known: &known,
+                selected: &selected,
+                options,
+            }
+            .run(snapshot, top, &items, &mut progress)?;
         }
         return Ok(progress.counters);
     }
@@ -1279,15 +1295,14 @@ fn restore_from<S: Store + Sync>(
     if options.delete {
         there = there.or_else(|| Dir::open_ambient_dir(target, ambient_authority()).ok());
         if let Some(dir) = &there {
-            delete(
+            Delete {
                 dir,
-                snapshot,
-                &known,
-                &items,
-                &selected,
-                false,
-                &mut progress,
-            )?;
+                target,
+                known: &known,
+                selected: &selected,
+                options,
+            }
+            .run(snapshot, top, &items, &mut progress)?;
         }
     }
     // After the last change in a folder.
@@ -1399,64 +1414,104 @@ fn verify(dir: &Dir, items: &Items, progress: &mut Progress<'_>) -> Result<()> {
 /// Remove what the snapshot does not have. Only directories that the backup
 /// covered in full are cleaned: not those above its sources, and not those
 /// where something else is mounted.
-fn delete(
-    dir: &Dir,
-    snapshot: &Snapshot,
-    known: &HashSet<u64>,
-    items: &Items,
-    selected: &Selected,
-    dry_run: bool,
-    progress: &mut Progress<'_>,
-) -> Result<()> {
-    let sources: Vec<PathBuf> = snapshot
-        .paths
-        .iter()
-        .map(|path| path.0.strip_prefix("/").unwrap_or(&path.0).to_owned())
-        .collect();
-    let device = dir.dir_metadata()?.dev();
-    for row in items.iter()? {
-        let (_, item) = row?;
-        progress.reporter.cancelled()?;
-        let covered = sources
+struct Delete<'a> {
+    dir: &'a Dir,
+    target: &'a Path,
+    known: &'a HashSet<u64>,
+    selected: &'a Selected,
+    options: &'a RestoreOptions,
+}
+
+impl Delete<'_> {
+    fn run(
+        &self,
+        snapshot: &Snapshot,
+        top: bool,
+        items: &Items,
+        progress: &mut Progress<'_>,
+    ) -> Result<()> {
+        let sources: Vec<PathBuf> = snapshot
+            .paths
             .iter()
-            .any(|source| item.entry.path.0.starts_with(source));
-        if item.entry.kind != EntryType::Dir || !covered {
-            continue;
+            .map(|path| path.0.strip_prefix("/").unwrap_or(&path.0).to_owned())
+            .collect();
+        let covered = |path: &Path| sources.iter().any(|source| path.starts_with(source));
+        let device = self.dir.dir_metadata()?.dev();
+        let target = self.target.canonicalize()?;
+        if top && covered(&self.selected.path) {
+            let path = &self.selected.path;
+            self.clean(path, Path::new(""), device, &target, progress)?;
         }
-        let Ok(there) = dir.symlink_metadata(&item.path.0) else {
-            continue;
+        for row in items.iter()? {
+            let (_, item) = row?;
+            progress.reporter.cancelled()?;
+            let entry = &item.entry;
+            if entry.kind != EntryType::Dir || !covered(&entry.path.0) {
+                continue;
+            }
+            let Ok(there) = self.dir.symlink_metadata(&item.path.0) else {
+                continue;
+            };
+            if there.is_dir() && there.dev() == device {
+                self.clean(&entry.path.0, &item.path.0, device, &target, progress)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Clean `below` in the target, which is `original` in the snapshot.
+    fn clean(
+        &self,
+        original: &Path,
+        below: &Path,
+        device: u64,
+        target: &Path,
+        progress: &mut Progress<'_>,
+    ) -> Result<()> {
+        let opened = if below.as_os_str().is_empty() {
+            self.dir.try_clone()?
+        } else {
+            self.dir.open_dir(below)?
         };
-        if !there.is_dir() || there.dev() != device {
-            continue;
-        }
-        let names: Vec<_> = dir
-            .open_dir(&item.path.0)?
+        let names: Vec<_> = opened
             .entries()?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<io::Result<_>>()?;
         for name in names {
-            let path = item.path.0.join(&name);
-            if known.contains(&path_hash(&path)) {
+            let path = below.join(&name);
+            if self.known.contains(&path_hash(&path)) {
                 continue;
             }
-            let Ok(extra) = dir.symlink_metadata(&path) else {
+            let Ok(extra) = self.dir.symlink_metadata(&path) else {
                 continue;
             };
-            let original = item.entry.path.0.join(&name);
-            if !selected.takes(&original, extra.is_dir()) || extra.dev() != device {
+            let original = original.join(&name);
+            if !self.selected.takes(&original, extra.is_dir()) || extra.dev() != device {
                 continue;
             }
-            let removed = if dry_run {
+            // Neither the repository, what is in it, nor what it is in.
+            let real = target.join(&path);
+            let repository = self.options.repository.as_ref();
+            if repository.is_some_and(|repo| repo.starts_with(&real) || real.starts_with(repo)) {
+                progress.warn(&path, "stays, because the repository is there")?;
+                continue;
+            }
+            let removed = if self.options.dry_run {
                 Ok(())
             } else if extra.is_dir() {
-                dir.remove_dir_all(&path)
+                self.dir.remove_dir_all(&path)
             } else {
-                dir.remove_file(&path)
+                self.dir.remove_file(&path)
             };
             match removed {
                 Ok(()) => {
                     progress.counters.deleted += 1;
-                    progress.warn(&path, "removed, because the snapshot does not have it")?;
+                    let message = if self.options.dry_run {
+                        "would be removed, because the snapshot does not have it"
+                    } else {
+                        "removed, because the snapshot does not have it"
+                    };
+                    progress.warn(&path, message)?;
                 }
                 Err(error) => {
                     progress.counters.failed += 1;
@@ -1465,6 +1520,6 @@ fn delete(
                 }
             }
         }
+        Ok(())
     }
-    Ok(())
 }

@@ -658,13 +658,19 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     let objects: Vec<bool> = cli.paths.iter().map(|path| cli::object_url(path)).collect();
     let last = objects.len() - 1;
     if cli.options.list_only {
-        return Err("listing an s3:// address is not supported yet".into());
+        if last != 0 {
+            return Err("list one s3:// address at a time: xs s3://BUCKET/PREFIX/".into());
+        }
+    } else if last == 0 {
+        return Err("an s3:// address needs a local source or destination".into());
     }
     let others_local = specs.iter().zip(&objects).all(|(spec, &object)| object || !spec.remote);
     if !others_local {
         return Err("an s3:// address can be copied to or from local paths only".into());
     }
-    if objects[last] {
+    if cli.options.list_only {
+        // One address, and nothing is written.
+    } else if objects[last] {
         if cli.options.inplace {
             return Err("--inplace needs a filesystem destination".into());
         }
@@ -683,8 +689,8 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     if cli.iconv.is_some() {
         return Err("--iconv does not work with an s3:// address: names there are UTF-8".into());
     }
-    if cli.options.relative || cli.options.files_from_set {
-        return Err("--relative and --files-from do not work with an s3:// address yet".into());
+    if cli.options.files_from_set && !cli.options.relative && objects[0] {
+        return Err("--no-relative does not work with --files-from and a copy from s3://".into());
     }
     if cli.watch || cli.watch_child {
         return Err("--watch does not work with an s3:// address yet".into());
@@ -1230,7 +1236,9 @@ fn server<R: Read, W: Write + Send + 'static>(
             writer.flush()?;
             return Ok(4);
         }
-        return if hello.role == b'R' {
+        return if list_only {
+            transfer::objstore::list(writer, &hello.options, features, url, control)
+        } else if hello.role == b'R' {
             transfer::objstore::receive(&mut input, writer, &hello.options, features, url, control)
         } else {
             transfer::objstore::send(&mut input, writer, &hello.options, features, url, control)

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use xdis_core::{Probe, Rate, SourceId, Stream};
+use xdis_core::{Probe, Rate, SourceId, Spec, Stream};
 
 use crate::tools::{ResolvedTools, ToolError};
 
@@ -127,6 +127,38 @@ pub fn source_id(meta: &std::fs::Metadata) -> SourceId {
             .saturating_mul(1_000_000_000)
             .saturating_add(meta.mtime_nsec()),
     }
+}
+
+/// Whether `path` still is the source that `spec` was planned from, or with `copied` a copy of it.
+///
+/// Device and inode numbers alone say nothing: a disk that is mounted again may have others.
+pub fn is_source(path: &std::path::Path, spec: &Spec, copied: bool) -> std::io::Result<bool> {
+    let meta = std::fs::metadata(path)?;
+    let (found, planned) = (source_id(&meta), &spec.source_id);
+    let same_time = found.mtime_ns == planned.mtime_ns
+        || copied && is_rounded(found.mtime_ns, planned.mtime_ns);
+    if !meta.is_file() || found.size != planned.size || !same_time {
+        return Ok(false);
+    }
+    match &spec.source_sample {
+        Some(sample) => Ok(crate::files::source_sample(path)? == *sample),
+        None => Ok(copied || found == *planned),
+    }
+}
+
+/// Whether `time` is `exact` as a disk keeps it that counts in larger steps: NTFS and Windows
+/// shares in 100 ns, ExFAT in 10 ms, FAT in 2 s.
+fn is_rounded(time: i64, exact: i64) -> bool {
+    [
+        100,
+        1_000,
+        1_000_000,
+        10_000_000,
+        1_000_000_000,
+        2_000_000_000,
+    ]
+    .into_iter()
+    .any(|step| time % step == 0 && time.abs_diff(exact) < step.unsigned_abs())
 }
 
 /// How many frames the video has, and whether its own timestamps can be trusted.
@@ -383,6 +415,74 @@ pub fn probe_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_may_have_a_rounded_time() {
+        let exact = 1_766_600_001_234_567_891;
+        for rounded in [
+            1_766_600_001_234_567_800,
+            1_766_600_001_230_000_000,
+            1_766_600_001_000_000_000,
+            1_766_600_000_000_000_000,
+            1_766_600_002_000_000_000,
+        ] {
+            assert!(is_rounded(rounded, exact), "{rounded}");
+        }
+        for other in [
+            1_766_600_001_234_567_892,
+            1_766_600_001_250_000_000,
+            1_766_600_001_234_000_001,
+            1_766_600_004_000_000_000,
+        ] {
+            assert!(!is_rounded(other, exact), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_known_by_its_size_time_and_sample() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.mkv");
+        std::fs::write(&path, b"a film").unwrap();
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "title": "", "source": "/s", "source_id": {"dev": 0, "ino": 0, "size": 0, "mtime_ns": 0}, "output": "/o",
+            "settings": {}, "ffmpeg_version": "",
+            "decision": {"video_index": 0, "field_order": "tt", "qtgmc": true, "rate": "60000/1001", "frames": 10,
+                         "pix_fmt": "yuv420p10le", "width": 0, "height": 0, "color_args": [], "audio": [], "subtitles": [], "chunks": []}
+        }))
+        .unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        spec.source_id = source_id(&meta);
+        spec.source_sample = Some(crate::files::source_sample(&path).unwrap());
+        assert!(is_source(&path, &spec, false).unwrap());
+        // As after the disk was mounted again.
+        spec.source_id.dev += 1;
+        spec.source_id.ino += 1;
+        assert!(is_source(&path, &spec, false).unwrap());
+        let write = |bytes: &[u8], time| {
+            std::fs::write(&path, bytes).unwrap();
+            let times = std::fs::FileTimes::new().set_modified(time);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        };
+        let time = meta.modified().unwrap();
+        write(b"b film", time);
+        assert!(!is_source(&path, &spec, false).unwrap());
+        assert!(!is_source(&path, &spec, true).unwrap());
+        let whole = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            );
+        write(b"a film", whole);
+        assert!(is_source(&path, &spec, true).unwrap());
+        write(b"a film", whole + std::time::Duration::from_secs(60));
+        assert!(!is_source(&path, &spec, true).unwrap());
+    }
 
     #[test]
     fn missing_presentation_times_need_an_exact_decode_grid() {

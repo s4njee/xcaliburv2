@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, Scope};
 use xb_format::Metadata;
 use xb_format::snapshot::Chunking;
+use xc_core::cancel;
 
 /// How many entries the workers may run ahead of the writer, and how many
 /// bytes of content may wait for it.
@@ -176,6 +177,7 @@ impl Reader<'_> {
         };
         let mut batch = read()?;
         while !batch.is_empty() {
+            cancel::check()?;
             // Read on while other threads hash.
             let (ids, next) = thread::scope(|scope| {
                 let hashes = scope.spawn(|| {
@@ -330,17 +332,22 @@ impl Pool {
         let (tasks, queue) = mpsc::channel::<(u64, Task)>();
         let (sender, done) = mpsc::channel();
         let queue = Arc::new(Mutex::new(queue));
+        // One file can take hours, and has to end when the job does.
+        let token = cancel::current().unwrap_or_default();
         for _ in 0..threads {
             let (queue, sender, reader) = (Arc::clone(&queue), sender.clone(), reader());
+            let token = token.clone();
             scope.spawn(move || {
-                loop {
-                    // The lock ends with this statement.
-                    let next = queue.lock().unwrap().recv();
-                    let Ok((id, task)) = next else { break };
-                    if sender.send((id, reader.read(&task))).is_err() {
-                        break;
+                cancel::scope(&token, || {
+                    loop {
+                        // The lock ends with this statement.
+                        let next = queue.lock().unwrap().recv();
+                        let Ok((id, task)) = next else { break };
+                        if sender.send((id, reader.read(&task))).is_err() {
+                            break;
+                        }
                     }
-                }
+                });
             });
         }
         Self {

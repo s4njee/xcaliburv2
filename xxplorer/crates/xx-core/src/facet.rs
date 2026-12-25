@@ -152,7 +152,8 @@ impl Facets {
             Column::Extension => {
                 (e.path.extension()).map(|ext| ext.to_string_lossy().to_lowercase())
             }
-            Column::Owner => e.owner.map(|id| id.to_string()),
+            Column::Owner => (e.owner_name.as_deref().map(str::to_owned))
+                .or_else(|| e.owner.map(|id| id.to_string())),
             Column::Group => e.group.map(|id| id.to_string()),
             Column::Permissions => Some(e.permissions()),
             Column::Camera => media.and_then(|m| m.camera.as_deref()).map(str::to_owned),
