@@ -12,7 +12,7 @@
 | s~ 512 MiB / 8.00 GiB | |> cargo                              178.3   864 MiB|
 | |.................... | |  WindowServer                        39.1   421 MiB|
 + NORMAL ---------------+ |  Safari Web Content                  18.4  1.23 GiB|
-+ 3 disk / all physical + |  Zed                                 12.8   642 MiB|
++ 3 disk / tank 97% ----+ |  Zed                                 12.8   642 MiB|
 | read       24.8 MiB/s | |  kernel_task                          8.6   284 MiB|
 | write       8.2 MiB/s | |  Safari                               7.2   382 MiB|
 |                       | |  mds_stores                           6.5   193 MiB|

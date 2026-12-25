@@ -21,7 +21,7 @@
 │ swap    512 MiB / 8.│ RSS history / 60s / 0-864 MiB                                            │7.2   382 MiB      23│
 │ ━━──────────────────│ ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │6.5   193 MiB      12│
 ╰ NORMAL ─────────────│ · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · ·  │4.1   108 MiB       9│
-╭ 3 disk / all physica│                                                                          │2.8   184 MiB       7│
+╭ 3 disk / tank 97% ──│                                                                          │2.8   184 MiB       7│
 │ read            24.8│ Name: cargo                                                              │1.9    36 MiB      10│
 │ ⠤⠤⠤⢤⣀⣠⠴⠒⠦⣄⣠⠤⠤⢤⡤⠤⠤⠤⠤⣄│ Executable: /Applications/cargo.app/Contents/MacOS/cargo                 │1.2   242 MiB      14│
 │ write            8.2│ Command: cargo                                                           │0.7    78 MiB       8│

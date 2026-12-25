@@ -23,10 +23,14 @@ _xtop() {
 '*--btop-theme=[Import a btop .theme file]:PATH:_default' \
 '*--theme=[Initial theme (default\: xtop, or YAML preference)]:NAME:_default' \
 '*--config=[Settings/theme YAML (default\: ~/.config/xcalibur/xtop.yaml, or ~/.config/xtop/config.yaml while only that exists)]:PATH:_default' \
-'*--layout=[auto, compact, or processes (default\: auto)]:MODE:_default' \
+'*--layout=[auto, compact, processes, or a saved layout (default\: auto)]:NAME:_default' \
+'*--filter=[Start with this process filter, as after /]:TEXT:_default' \
 '*--color=[auto, rgb, indexed, or never (default\: auto)]:MODE:_default' \
 '--fixture[Display deterministic sample data instead of live metrics]' \
+'--diagnose[Say what xtop can read here and what that costs, then exit]' \
+'--debug[Show in the footer what each part of a sample costs]' \
 '--list-themes[List bundled and configured themes]' \
+'--no-preferences[Leave out what was saved from within xtop]' \
 '--ascii[Use ASCII borders, meters, and graphs]' \
 '--no-mouse[Keep the terminal'\''s normal mouse behavior]' \
 '-h[Show this help]' \

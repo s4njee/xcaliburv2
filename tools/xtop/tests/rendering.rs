@@ -421,3 +421,62 @@ fn gpu_memory_without_a_capacity_is_visible_as_bytes() {
     assert!(lines.contains("mem 1.0 GiB"));
     assert!(!lines.contains("vram"));
 }
+
+#[test]
+fn drives_have_a_list_then_users_then_files() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let press = |app: &mut App, code| {
+        app.handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    };
+    for (width, height) in [(120, 40), (80, 24), (40, 12)] {
+        let mut app = app();
+        app.focus = Focus::Disk;
+        press(&mut app, KeyCode::Char('z'));
+        let list = render(&mut app, width, height);
+        press(&mut app, KeyCode::Enter);
+        let users = render(&mut app, width, height);
+        press(&mut app, KeyCode::Enter);
+        let files = render(&mut app, width, height);
+        if width >= 80 {
+            snapshot(&format!("drives-{width}x{height}"), &list);
+            snapshot(&format!("drive-users-{width}x{height}"), &users);
+            snapshot(&format!("drive-files-{width}x{height}"), &files);
+        }
+        assert!(text(&list).contains("tank"));
+        assert!(text(&users).contains("measured"));
+        assert!(text(&files).contains("libexample.rlib"));
+        // Back to the overview, one step at a time.
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Esc);
+            assert!(app.expanded);
+        }
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.expanded);
+        assert!(app.drives.order().is_none());
+    }
+}
+
+#[test]
+fn drives_without_busy_times_or_answers_say_so() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let mut app = app();
+    app.focus = Focus::Disk;
+    app.expanded = true;
+    for drive in &mut app.snapshot.drives {
+        *drive = xtop::drives::Drive {
+            id: drive.id.clone(),
+            name: drive.name.clone(),
+            read: drive.read,
+            write: drive.write,
+            ..Default::default()
+        };
+    }
+    app.snapshot.drive_users = None;
+    let list = text(&render(&mut app, 100, 30));
+    assert!(list.contains("read") && !list.contains("busy  "), "{list}");
+    app.handle(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert!(text(&render(&mut app, 100, 30)).contains("Looking for who uses it"));
+}

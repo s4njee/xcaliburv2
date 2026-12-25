@@ -12,7 +12,6 @@ mod wire;
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -30,7 +29,7 @@ use crate::{
     config::{Config, Remote},
     history::Series,
     model::Wall,
-    run::{Closed, Input, Readings, watch},
+    run::{Closed, Input, Readings, Signals, watch},
     terminal::Session,
     theme::Theme,
 };
@@ -398,14 +397,14 @@ impl Drop for Monitor {
 pub(crate) fn run(
     config: Config,
     selection: Remote,
-    stop: &AtomicBool,
+    signals: &Signals,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match selection {
         Remote::Select(selector) => {
             let monitor = Monitor::select(&selector, config)?;
             let mut session = Session::enter(monitor.config.mouse)?;
             let mut input = Input::new();
-            let result = overview(&mut session, monitor, &mut input, stop);
+            let result = overview(&mut session, monitor, &mut input, signals);
             drop(input);
             result.and(session.finish())?;
         }
@@ -414,14 +413,14 @@ pub(crate) fn run(
             let mut session = Session::enter(config.mouse)?;
             let mut app = App::new(config);
             let mut input = Input::new();
-            let closed = open(&mut session, &mut app, &mut input, &name, &route, stop)?;
+            let closed = open(&mut session, &mut app, &mut input, &name, &route, signals)?;
             if let Closed::Unreachable(error) = closed {
                 if !matches!(route, Route::Xsh(_)) && !link::paired(&name) {
                     session.finish()?;
                     return Err(error.into());
                 }
                 let monitor = Monitor::one(name, app.config);
-                overview(&mut session, monitor, &mut input, stop)?;
+                overview(&mut session, monitor, &mut input, signals)?;
             }
             drop(input);
             session.finish()?;
@@ -437,13 +436,13 @@ fn open(
     input: &mut Input,
     name: &str,
     route: &Route,
-    stop: &AtomicBool,
+    signals: &Signals,
 ) -> io::Result<Closed> {
     if *route != Route::Here {
         app.remote = Some(name.into());
         app.snapshot.status = format!("connecting to {name}");
     }
-    watch(session, app, input, stop, |config, wake| {
+    watch(session, app, input, signals, |config, wake| {
         Ok(match route {
             Route::Here => Readings::Live(Sampler::start_notifying(config.clone(), wake)?),
             _ => Readings::Remote(Box::new(Feed::new(
@@ -460,12 +459,14 @@ fn overview(
     session: &mut Session,
     mut monitor: Monitor,
     input: &mut Input,
-    stop: &AtomicBool,
+    signals: &Signals,
 ) -> io::Result<()> {
     let mut theme = Theme::new(&monitor.config);
     let mut dirty = true;
     let mut drawn = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    let mut suspend = false;
+    while !signals.stopped() {
+        dirty |= signals.job_control(session, std::mem::take(&mut suspend))?;
         let size = session.terminal.size()?;
         let area = Rect::new(0, 0, size.width, size.height);
         dirty |= monitor.poll(area);
@@ -478,7 +479,9 @@ fn overview(
         }
         match input.next()? {
             Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                if matches!(key.code, KeyCode::Char('t' | 'T')) {
+                if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    suspend = true;
+                } else if matches!(key.code, KeyCode::Char('t' | 'T')) {
                     let backwards = key.code == KeyCode::Char('T');
                     monitor.config.themes.cycle(backwards);
                     theme = Theme::new(&monitor.config);
@@ -500,7 +503,7 @@ fn overview(
             }
             let mut app = App::new(monitor.config.clone());
             app.nested = true;
-            match open(session, &mut app, input, &peer.name, &peer.route, stop)? {
+            match open(session, &mut app, input, &peer.name, &peer.route, signals)? {
                 Closed::Quit => break,
                 Closed::Back => {}
                 Closed::Unreachable(error) if peer.pin.is_none() && !peer.stats => {

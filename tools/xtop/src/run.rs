@@ -2,6 +2,7 @@ use crate::{
     app::App,
     collectors::Sampler,
     config::{Command, Config, HELP},
+    drives::Order,
     model::Snapshot,
     remote::Feed,
     terminal::Session,
@@ -26,7 +27,9 @@ pub fn main() -> std::process::ExitCode {
     match execute() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("xtop: {error}");
+            // The terminal may be gone, and eprintln! would panic about it.
+            use io::Write;
+            let _ = writeln!(io::stderr(), "xtop: {error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -48,38 +51,52 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        Command::Diagnose(config) => {
+            print!("{}", crate::diagnose::run(config)?);
+            Ok(())
+        }
         Command::Run(config) => run(config).map_err(Into::into),
         Command::Sample(config, kind) => crate::remote::sample(config, kind).map_err(Into::into),
         Command::Remote(config, selection) => {
-            let stop = Arc::new(AtomicBool::new(false));
-            #[cfg(unix)]
-            let _signals = ShutdownSignals::register(stop.clone())?;
-            crate::remote::run(config, selection, &stop)
+            let signals = Signals::register()?;
+            let result = crate::remote::run(config, selection, &signals);
+            if signals.hung_up() { Ok(()) } else { result }
         }
     }
 }
 
 fn run(config: Config) -> io::Result<()> {
-    let stop = Arc::new(AtomicBool::new(false));
-    #[cfg(unix)]
-    let _signals = ShutdownSignals::register(stop.clone())?;
+    let fixture = config.fixture.then(Snapshot::fixture);
+    show(config, fixture)
+}
+
+/// The screen with this snapshot, which stays as it is, or without one this machine's.
+pub fn show(config: Config, fixture: Option<Snapshot>) -> io::Result<()> {
+    let signals = Signals::register()?;
     let mut session = Session::enter(config.mouse)?;
-    let fixture = config.fixture;
-    let mut app = if fixture {
-        App::fixture(config)
-    } else {
-        App::new(config)
-    };
+    let still = fixture.is_some();
+    let mut app = App::new(config);
+    if let Some(snapshot) = fixture {
+        app.show_fixture(snapshot);
+    }
     let mut input = Input::new();
-    let result = watch(&mut session, &mut app, &mut input, &stop, |config, wake| {
-        if fixture {
-            Ok(Readings::Fixture)
-        } else {
-            Sampler::start_notifying(config.clone(), wake).map(Readings::Live)
-        }
-    });
+    let result = watch(
+        &mut session,
+        &mut app,
+        &mut input,
+        &signals,
+        |config, wake| {
+            if still {
+                Ok(Readings::Fixture)
+            } else {
+                Sampler::start_notifying(config.clone(), wake).map(Readings::Live)
+            }
+        },
+    );
     drop(input);
-    result.map(|_| ()).and(session.finish())
+    let result = result.map(|_| ()).and(session.finish());
+    // Nobody is left to tell.
+    if signals.hung_up() { Ok(()) } else { result }
 }
 
 /// The keyboard and mouse. One for the whole run: a reader that closes can take with it the news
@@ -125,6 +142,17 @@ impl Readings {
         }
     }
 
+    fn look_into(&mut self, drive: Option<Order>) -> Result<(), String> {
+        match self {
+            Self::Fixture => Ok(()),
+            Self::Live(sampler) => sampler.look_into(drive),
+            Self::Remote(feed) => {
+                feed.look_into(drive);
+                Ok(())
+            }
+        }
+    }
+
     fn set_interval(&mut self, interval: Duration) -> Result<(), String> {
         match self {
             Self::Fixture => Ok(()),
@@ -151,15 +179,20 @@ pub(crate) fn watch(
     session: &mut Session,
     app: &mut App,
     input: &mut Input,
-    stop: &AtomicBool,
+    signals: &Signals,
     start: impl FnOnce(&Config, Waker) -> io::Result<Readings>,
 ) -> io::Result<Closed> {
     let mut applied_interval = app.config.interval;
+    let mut asked_drive = None;
     let mut readings = start(&app.config, input.wake.clone())?;
     session.terminal.draw(|frame| ui::draw(frame, app))?;
     let mut last_draw = Instant::now();
     let mut dirty = false;
-    while !app.quit && !app.back && !stop.load(Ordering::Relaxed) {
+    while !app.quit && !app.back && !signals.stopped() {
+        if signals.job_control(session, std::mem::take(&mut app.suspend))? {
+            dirty = true;
+            last_draw = Instant::now() - Duration::from_millis(33);
+        }
         if let Some(result) = readings.take() {
             match result {
                 Ok(snapshot) => {
@@ -189,13 +222,20 @@ pub(crate) fn watch(
             }
             dirty = true;
         }
+        let drive = app.drives.order();
+        if drive != asked_drive {
+            asked_drive = drive.clone();
+            if let Err(error) = readings.look_into(drive) {
+                app.notice = Some(error);
+            }
+        }
         if std::mem::take(&mut app.save_requested) {
-            app.notice = Some(app.config.save_preferences().unwrap_or_else(|error| error));
+            app.notice = Some(app.save_preferences().unwrap_or_else(|error| error));
             dirty = true;
         }
         if let Some(request) = app.pending_action.take()
             && !app.quit
-            && !stop.load(Ordering::Relaxed)
+            && !signals.stopped()
             // Another machine's process ids are other processes here.
             && app.remote.is_none()
         {
@@ -209,7 +249,7 @@ pub(crate) fn watch(
             dirty = false;
             last_draw = Instant::now();
         }
-        if !leaving && !stop.load(Ordering::Relaxed) && !input_ready {
+        if !leaving && !signals.stopped() && !input_ready {
             // Input and sampler publication unpark us immediately. The
             // deadline handles redraw throttling and sample-age updates;
             // it also bounds shutdown-signal latency to one second.
@@ -239,30 +279,81 @@ impl Wake for UiWake {
     }
 }
 
-#[cfg(unix)]
-struct ShutdownSignals(Vec<signal_hook::SigId>);
+/// What the outside asks of xtop: to stop for good, to stop for now, and to go on.
+pub(crate) struct Signals {
+    stop: Arc<AtomicBool>,
+    #[cfg(unix)]
+    suspend: Arc<AtomicBool>,
+    #[cfg(unix)]
+    resumed: Arc<AtomicBool>,
+    #[cfg(unix)]
+    ids: Vec<signal_hook::SigId>,
+}
 
-#[cfg(unix)]
-impl ShutdownSignals {
-    fn register(stop: Arc<AtomicBool>) -> io::Result<Self> {
-        let mut signals = Self(Vec::new());
-        for signal in [
-            signal_hook::consts::SIGINT,
-            signal_hook::consts::SIGTERM,
-            signal_hook::consts::SIGHUP,
-        ] {
-            signals
-                .0
-                .push(signal_hook::flag::register(signal, stop.clone())?);
+impl Signals {
+    fn register() -> io::Result<Self> {
+        #[allow(unused_mut)]
+        let mut signals = Self {
+            stop: Arc::default(),
+            #[cfg(unix)]
+            suspend: Arc::default(),
+            #[cfg(unix)]
+            resumed: Arc::default(),
+            #[cfg(unix)]
+            ids: Vec::new(),
+        };
+        #[cfg(unix)]
+        {
+            use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGTSTP};
+            for (signal, flag) in [
+                (SIGINT, &signals.stop),
+                (SIGTERM, &signals.stop),
+                (SIGHUP, &signals.stop),
+                (SIGTSTP, &signals.suspend),
+                (SIGCONT, &signals.resumed),
+            ] {
+                let id = signal_hook::flag::register(signal, flag.clone())?;
+                signals.ids.push(id);
+            }
         }
         Ok(signals)
+    }
+
+    /// Whether to leave: a signal said so, or the terminal is gone.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.hung_up()
+    }
+
+    fn hung_up(&self) -> bool {
+        crate::terminal::gone()
+    }
+
+    /// Stop until the shell continues xtop, if `asked` or signalled to. Returns whether the
+    /// screen has to be drawn again.
+    pub(crate) fn job_control(&self, session: &mut Session, asked: bool) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            if self.suspend.swap(false, Ordering::Relaxed) || asked {
+                session.suspend()?;
+                self.suspend.store(false, Ordering::Relaxed);
+                self.resumed.store(false, Ordering::Relaxed);
+                return Ok(true);
+            }
+            // Stopped in a way that left no time to clean up, and continued.
+            if self.resumed.swap(false, Ordering::Relaxed) {
+                session.resume()?;
+                return Ok(true);
+            }
+        }
+        let _ = (session, asked);
+        Ok(false)
     }
 }
 
 #[cfg(unix)]
-impl Drop for ShutdownSignals {
+impl Drop for Signals {
     fn drop(&mut self) {
-        for id in &self.0 {
+        for id in &self.ids {
             signal_hook::low_level::unregister(*id);
         }
     }
