@@ -1567,7 +1567,9 @@ pub fn append_seekable(
         }
         copy_prefix(output, file, length).map(|()| false)
     };
-    append_after(file, output, prefix, sources, level, progress).map(|(cloned, _)| cloned)
+    let source = file_source(&file)?;
+    let prefix = |output: &mut &mut File, length| prefix(output, &file, length);
+    append_after(source, output, prefix, sources, level, progress).map(|(cloned, _)| cloned)
 }
 
 /// Like [`append_seekable`], but to any output, and with the index that a manifest goes behind.
@@ -1579,17 +1581,59 @@ pub fn append_seekable_to(
     level: Option<u32>,
     progress: &Progress,
 ) -> Result<crate::codec::ZstdSeekIndex> {
-    let prefix = |output: &mut &mut dyn std::io::Write, file: &File, length| {
-        copy_prefix(output, file, length)
+    let prefix = |output: &mut &mut dyn std::io::Write, length| copy_prefix(output, &file, length);
+    append_after(
+        file_source(&file)?,
+        output,
+        prefix,
+        sources,
+        level,
+        progress,
+    )
+    .map(|((), index)| index)
+}
+
+/// Like [`append_seekable_to`], for the archive inside the age file `file`, which one of this
+/// thread's identities opens. What is written to `output` is not encrypted.
+#[doc(hidden)]
+pub fn append_seekable_inside(
+    file: File,
+    output: &mut dyn std::io::Write,
+    sources: &[crate::entry::Source],
+    level: Option<u32>,
+    progress: &Progress,
+) -> Result<crate::codec::ZstdSeekIndex> {
+    let outside = file_source(&file)?;
+    let source: Arc<dyn Source> = Arc::new(crate::envelope::AgeSource::open(Arc::clone(&outside))?);
+    let inside = Arc::clone(&source);
+    let prefix = |output: &mut &mut dyn std::io::Write, length| {
+        copy_exactly(source::Cursor::new(inside, 0, length), output, length)
     };
-    append_after(file, output, prefix, sources, level, progress).map(|((), index)| index)
+    let index = append_after(source, output, prefix, sources, level, progress)?.1;
+    outside.check()?;
+    Ok(index)
+}
+
+fn file_source(file: &File) -> Result<Arc<dyn Source>> {
+    Ok(Arc::new(FileSource {
+        file: file.try_clone()?,
+        identity: Identity::of(file)?,
+    }))
 }
 
 fn copy_prefix(output: &mut impl std::io::Write, file: &File, length: u64) -> Result<()> {
     use std::io::{Read, Seek};
     let mut file = file;
     file.rewind()?;
-    if crate::copy(&mut file.take(length), output)? != length {
+    copy_exactly(file.take(length), output, length)
+}
+
+fn copy_exactly(
+    mut input: impl std::io::Read,
+    output: &mut impl std::io::Write,
+    length: u64,
+) -> Result<()> {
+    if crate::copy(&mut input, output)? != length {
         return Err(Error::source_changed("archive changed before append"));
     }
     Ok(())
@@ -1597,9 +1641,9 @@ fn copy_prefix(output: &mut impl std::io::Write, file: &File, length: u64) -> Re
 
 /// Writes the frames that stay with `prefix`, and then the rest of the new archive.
 fn append_after<W: std::io::Write, T>(
-    file: File,
+    source: Arc<dyn Source>,
     mut output: W,
-    prefix: impl FnOnce(&mut W, &File, u64) -> Result<T>,
+    prefix: impl FnOnce(&mut W, u64) -> Result<T>,
     sources: &[crate::entry::Source],
     level: Option<u32>,
     progress: &Progress,
@@ -1607,11 +1651,6 @@ fn append_after<W: std::io::Write, T>(
     use crate::codec::seekable::Writer;
     use std::io::{Read, Seek, SeekFrom};
     crate::codec::Filter::Zstd.check_level(level)?;
-    let identity = Identity::of(&file)?;
-    let source: Arc<dyn Source> = Arc::new(FileSource {
-        file: file.try_clone()?,
-        identity,
-    });
     let reject = || Error::invalid_request("append needs an xc seekable tar.zst archive");
     let table = Arc::new(framed::SeekTable::read(&*source)?.ok_or_else(reject)?);
     let tail = table
@@ -1633,7 +1672,7 @@ fn append_after<W: std::io::Write, T>(
         return Err(reject());
     }
     let (compressed, decoded, preceding) = table.splice(tail);
-    let done = prefix(&mut output, &file, compressed)?;
+    let done = prefix(&mut output, compressed)?;
     reader.seek(SeekFrom::Start(decoded))?;
     let level = level.unwrap_or(3);
     let plan = crate::resources::zstd_plan(level);
@@ -1659,12 +1698,15 @@ impl Engine {
         let (sender, events) = progress::channel();
         let job_token = token.clone();
         let chosen = encoding::chosen();
+        let keys = crate::envelope::Inherited::new(None);
         let thread = thread::Builder::new()
             .name("xc-open".into())
             .spawn(move || {
                 let options = options.progress(Progress::new(Arc::new(sender)));
-                cancel::scope(&job_token, || {
-                    with_name_encoding(chosen, || ArchiveIndex::open_with(&path, &options))
+                keys.scope(|| {
+                    cancel::scope(&job_token, || {
+                        with_name_encoding(chosen, || ArchiveIndex::open_with(&path, &options))
+                    })
                 })
             })
             .context("starting an index thread")?;

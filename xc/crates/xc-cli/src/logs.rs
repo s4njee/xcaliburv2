@@ -2,13 +2,14 @@
 mod search;
 
 use crate::diagnostics::{self, Result};
+use crate::edit::sealed::Sealed;
 use crate::progress::{self, Job, Kind, Mode};
 use crate::rewrite;
 use search::{Queue, Search};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
-use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions, TempArea};
+use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions, TempArea, append_seekable_inside};
 use xc_core::entry::{Kind as EntryKindOnDisk, WalkDecision, WalkSettings};
 use xc_core::{Error, Result as CoreResult};
 
@@ -16,6 +17,7 @@ pub(crate) fn append(
     archive: PathBuf,
     files: &[PathBuf],
     level: Option<u32>,
+    (open, password): (&crate::age_args::Open, &crate::passwd::Input),
     mode: Mode,
 ) -> Result<()> {
     let output = xc_core::canonical_output(&archive)?
@@ -34,6 +36,7 @@ pub(crate) fn append(
     if !xc_core::entry::unchanged_file(&before, &input.metadata()?) {
         return Err(Error::source_changed("archive changed before append").into());
     }
+    let sealed = Sealed::new(&output, open, password)?;
     let level = level.or_else(|| crate::config::get().stream_level(xc_core::codec::Filter::Zstd));
     crate::backup::explain_plan(Format::Tar(xc_core::codec::Filter::Zstd), level);
     let roots = xc_core::tarball::source_roots(files.iter().cloned())?;
@@ -64,6 +67,25 @@ pub(crate) fn append(
         .progress()
         .start(Some(xc_core::tarball::total(&sources)?));
     let format = Format::Tar(xc_core::codec::Filter::Zstd);
+    if let Some(sealed) = sealed {
+        let encode = |writer: &mut dyn std::io::Write| {
+            append_seekable_inside(input, writer, &sources, level, display.progress()).map(Some)
+        };
+        let unchanged = || {
+            if xc_core::entry::unchanged_file(&before, &fs::symlink_metadata(&output)?) {
+                return Ok(());
+            }
+            Err(Error::source_changed("archive changed before publication"))
+        };
+        sealed.replace(&output, &before, format, encode, unchanged)?;
+        display.progress().finish();
+        crate::report::edited(sources.len(), 0, 0);
+        display.finish_named(&format!(
+            "Appended {} entries, and encrypted the archive again for the same readers",
+            sources.len()
+        ));
+        return Ok(());
+    }
     let embedded = rewrite::embedded_header(&output, format)?;
     let targets = rewrite::Targets::new(&output, true, embedded.is_some())?;
     if targets.has_sidecars() {
