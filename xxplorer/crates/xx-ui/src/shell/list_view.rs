@@ -45,7 +45,10 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
             }
         }
         Column::Kind => kind_text(e).to_owned(),
-        Column::Permissions => e.permissions(),
+        Column::Permissions => match e.permissions() {
+            none if none.is_empty() => "—".into(),
+            some => some,
+        },
         Column::Extension => e
             .path
             .extension()
@@ -53,7 +56,11 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
             .unwrap_or_default(),
         Column::Created => dates.text(e.created),
         Column::Accessed => dates.text(e.accessed),
-        Column::Owner => e.owner.map_or_else(|| "—".into(), |id| id.to_string()),
+        Column::Owner => match (&e.owner_name, e.owner) {
+            (Some(name), _) if !name.is_empty() => name.to_string(),
+            (_, Some(id)) => id.to_string(),
+            _ => "—".into(),
+        },
         Column::Group => e.group.map_or_else(|| "—".into(), |id| id.to_string()),
         Column::Path => e.path.to_string_lossy().into_owned(),
         Column::OriginalLocation => e

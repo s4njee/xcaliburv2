@@ -17,6 +17,7 @@ mod journal_lock;
 pub mod known_folders;
 pub mod limits;
 pub mod names;
+pub mod owner;
 mod private_directory;
 pub mod processes;
 mod restart_manager;
