@@ -367,7 +367,7 @@ fn resolve_file(path: &Path) -> io::Result<TemplateSource> {
             "Expected a Windows template file",
         ));
     };
-    let parent = Dir::open_absolute(parent)?;
+    let parent = Dir::open_shown(parent)?;
     let stamp = parent.open_entry(name)?.stamp()?;
     if stamp.directory {
         return Err(io::ErrorKind::IsADirectory.into());
