@@ -58,7 +58,7 @@ impl Drop for Apartment {
     }
 }
 
-fn failed(error: windows::core::Error) -> io::Error {
+pub(crate) fn failed(error: windows::core::Error) -> io::Error {
     let said = crate::shell_item::checked(error.code().0);
     (said.err()).unwrap_or_else(|| io::Error::other("The Windows Shell returned nothing"))
 }
@@ -71,12 +71,12 @@ fn apartment() -> io::Result<Apartment> {
     Ok(Apartment)
 }
 
-fn wide(text: &OsStr) -> Vec<u16> {
+pub(crate) fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
 }
 
 /// Text that the Shell allocated.
-fn taken(text: windows::core::Result<PWSTR>) -> Option<OsString> {
+pub(crate) fn taken(text: windows::core::Result<PWSTR>) -> Option<OsString> {
     let text = text.ok().filter(|text| !text.is_null())?;
     // SAFETY: a NUL-terminated string from the Shell, freed once, here.
     unsafe {

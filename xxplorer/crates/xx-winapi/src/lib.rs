@@ -23,6 +23,7 @@ pub mod owner;
 mod private_directory;
 pub mod processes;
 mod restart_manager;
+pub mod send_to;
 pub mod shares;
 pub mod shell_item;
 pub mod shell_new;
