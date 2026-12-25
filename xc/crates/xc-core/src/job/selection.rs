@@ -519,7 +519,7 @@ pub(super) fn source(path: &Path) -> Result<File> {
     if path == Path::new("-") {
         return spool(crate::cancel::stdin()?);
     }
-    let file = File::open(path).map_err(|error| Error::io(error, "opening", path))?;
+    let file = crate::browse::volumes::open(path)?;
     if file.metadata()?.is_file() {
         Ok(file)
     } else {
@@ -792,17 +792,16 @@ impl Selected {
     }
 
     pub(super) fn authenticate(&self, skip_mac_metadata: bool) -> Result<()> {
-        let mut authenticated = HashSet::new();
-        for row in &self.rows {
-            if let Some(id) = row.contents
-                && (!skip_mac_metadata || !entry::is_mac_metadata(&row.original))
-                && self.index.entry(id).is_some_and(|info| info.encrypted)
-                && authenticated.insert(id)
-            {
-                self.index.authenticate(id)?;
-            }
-        }
-        Ok(())
+        let mut seen = HashSet::new();
+        let ids = self
+            .rows
+            .iter()
+            .filter(|row| !skip_mac_metadata || !entry::is_mac_metadata(&row.original))
+            .filter_map(|row| row.contents)
+            .filter(|&id| self.index.entry(id).is_some_and(|info| info.encrypted))
+            .filter(|&id| seen.insert(id))
+            .collect();
+        self.index.authenticate_all(ids)
     }
 
     pub(super) fn read(
@@ -854,7 +853,24 @@ impl Selected {
                     );
                 }
                 if !skip_mac_metadata || !entry::is_mac_metadata(&row.original) {
-                    self.restore(row, visit, Some(data), progress, verifier.as_ref())?;
+                    // A link in an encrypted 7z shows where it goes once there is a password, which
+                    // can be after the selection was made.
+                    let known = match (&row.entry.kind, &entry.kind) {
+                        (Kind::Symlink(before), Kind::Symlink(_))
+                            if before.as_os_str().is_empty() =>
+                        {
+                            Some(Entry {
+                                kind: entry.kind.clone(),
+                                ..row.entry.clone()
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(known) = known {
+                        visit(&known, data)?;
+                    } else {
+                        self.restore(row, visit, Some(data), progress, verifier.as_ref())?;
+                    }
                 }
             }
             Ok(())

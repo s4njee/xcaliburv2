@@ -1,7 +1,7 @@
 //! WIN-O10. Scope metadata-only Windows attribute edits to checked, non-opaque handles.
 
 use super::{
-    enumeration::{OPAQUE_ATTRIBUTES, directory_batch, parse_batch},
+    enumeration::{DirectoryIds, OPAQUE_ATTRIBUTES},
     *,
 };
 use crate::file_identity::RecheckError;
@@ -143,15 +143,16 @@ impl Directory {
         let mut buffer = vec![0u64; 8192];
         let mut entries = Vec::new();
         let mut restart = true;
+        let ids = DirectoryIds::of(checked(&self.0)?.reliability);
         loop {
             let current = checked(&self.0)?;
             if !current.directory {
                 return Err(io::ErrorKind::NotADirectory.into());
             }
-            let Some(batch) = directory_batch(self, &mut buffer, restart)? else {
+            let Some(batch) = ids.batch(self, &mut buffer, restart)? else {
                 break;
             };
-            parse_batch(batch, &mut entries)?;
+            ids.parse(batch, &mut entries)?;
             if entries.len() > limit {
                 return Err(invalid("Windows attribute job exceeds its item limit"));
             }
@@ -265,7 +266,7 @@ impl Directory {
 
 fn checked(handle: &MetadataHandle) -> io::Result<Stamp> {
     let stamp = handle.stamp()?;
-    if stamp.reliability != Reliability::Strong
+    if !stamp.reliability.is_tracked()
         || stamp.delete_pending
         || stamp.attributes & OPAQUE_ATTRIBUTES != 0
     {

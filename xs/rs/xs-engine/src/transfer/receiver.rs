@@ -31,6 +31,7 @@ use super::hardlink::{finalize_hardlinks, HardLinks};
 use super::moving::Moving;
 use super::msg_code;
 use super::outbox::{send_fatal, stopped_writer, FrameOut, FrameTx};
+use super::twin;
 
 pub(super) mod data;
 mod delete;
@@ -53,6 +54,8 @@ enum Contents {
     Records(Arc<ReceivedData>, std::ops::Range<usize>),
     /// In a file on this machine (a LOCAL record), of this size when it was listed.
     Local(PathBuf, u64),
+    /// In a file that this end wrote before (a TWIN record).
+    Twin(twin::InPlace, u64),
 }
 
 /// One small file (a WHOLE record), or a local source, for a worker to write and publish.
@@ -76,7 +79,7 @@ impl WholeJob {
     fn charge(&self) -> usize {
         match &self.contents {
             Contents::Records(_, bytes) => bytes.len() + 4096,
-            Contents::Local(..) => 4096,
+            Contents::Local(..) | Contents::Twin(..) => 4096,
         }
     }
 
@@ -261,6 +264,8 @@ pub(super) struct Receiving<'a> {
     deletions: Mutex<Vec<(delete::Candidate, DirectoryCharge)>>,
     /// `--detect-renames`: what the destination held when the first new file came.
     moved: OnceLock<similar::Index>,
+    /// `--dedup`: the large files that are done, for others to be made from.
+    twins: Option<twin::Placed>,
     /// Deletions counted against --max-delete, and whether it stopped them.
     delete_count: AtomicU64,
     delete_limited: AtomicBool,
@@ -531,6 +536,56 @@ impl Receiving<'_> {
     pub(super) fn file_failed(&self, path: &std::path::Path, error: Option<&io::Error>, message: &str) {
         crate::errors::receiver_failed(message, &self.detail(path, error.and_then(io::Error::raw_os_error)));
         self.partial_failure.store(true, Ordering::Relaxed);
+    }
+
+    /// `--dedup`: whether a file that is still to come can be made from an earlier one. While
+    /// that one is not finished, the answer waits for it (`twin_done`).
+    fn twin_asked(&self, payload: &[u8]) -> io::Result<()> {
+        let Some(twins) = &self.twins else {
+            return bad("protocol error: unnegotiated question for a file");
+        };
+        let mut d = Decoder::new(payload);
+        let mut next = || {
+            u32::try_from(d.var().map_err(decode_err)?)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad question for a file"))
+        };
+        let (file, from) = ((next()?, next()?), (next()?, next()?));
+        if !d.is_empty() {
+            return bad("protocol error: trailing question for a file");
+        }
+        let needed = {
+            let table = self.table.lock().unwrap();
+            let dir = table.dirs.get(file.0 as usize).and_then(Option::as_ref);
+            dir.is_some_and(|dir| {
+                dir.need.contains(&file.1) && dir.entries.get(file.1 as usize).is_some_and(|entry| entry.kind == protocol::T_REG)
+            })
+        };
+        match twins.ask(file, from).filter(|_| needed) {
+            Some(Some(there)) => self.twin_answer(file, there),
+            Some(None) => {
+                let mut data = self.data.lock().unwrap();
+                let data = &mut *data;
+                let mut table = self.table.lock().unwrap();
+                let finished = data::settle_waited(self, &mut table.dirs, &mut data.infiles, &data.pool)?;
+                self.created_files.fetch_add(finished, Ordering::Relaxed);
+                crate::progress::stats().done_files.fetch_add(finished, Ordering::Relaxed);
+                Ok(())
+            }
+            None => bad("protocol error: unexpected question for a file"),
+        }
+    }
+
+    fn twin_answer(&self, file: twin::Id, there: bool) -> io::Result<()> {
+        let mut e = Encoder::new();
+        e.var(u64::from(file.0)).var(u64::from(file.1)).byte(u8::from(there));
+        self.tx.send(frame_type::TWIN_REPLY, e.bytes)
+    }
+
+    /// A large file is at `path`, or failed: tell whoever waited for it.
+    fn twin_done(&self, file: twin::Id, path: Option<&Path>) -> io::Result<()> {
+        let Some(twins) = &self.twins else { return Ok(()) };
+        let (waited, there) = twins.done(file, path);
+        waited.into_iter().try_for_each(|file| self.twin_answer(file, there))
     }
 
     /// `path` may not be written: said, and the rest goes on.
@@ -883,6 +938,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         deleted: AtomicU64::new(0),
         deletions: Mutex::new(Vec::new()),
         moved: OnceLock::new(),
+        twins: (opts.extended & xs_wire::consts::extended::DEDUP != 0 && !opts.dry_run).then(twin::Placed::default),
         delete_count: AtomicU64::new(0),
         digests: !opts.dry_run
             && if opts.am_server {
@@ -1095,6 +1151,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
                 let mut table = r.table.lock().unwrap();
                 process_delta_request(&r.tx, &frame.payload, opts, features, &mut table.dirs)
             }
+            frame_type::TWIN_REQUEST => r.twin_asked(&frame.payload),
             frame_type::XATTR_START | frame_type::XATTR_CHUNK | frame_type::XATTR_END => {
                 if features & feature::XATTR_STREAM == 0 {
                     bad("protocol error: unnegotiated xattr value stream")

@@ -1,0 +1,18 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!--
+  Tells the local network that this computer has xs, reached through SSH, so that xxplorer lists
+  it in Connect via SFTP. It announces a name and a port, and lets nobody in. For a Linux machine
+  with Avahi and an SSH server:
+
+    sudo install -m 644 avahi-xs.service /etc/avahi/services/xs.service
+
+  Avahi sees the new file by itself. Change the port if SSH uses another. Remove the file to stop.
+-->
+<service-group>
+  <name replace-wildcards="yes">%h</name>
+  <service>
+    <type>_xs._tcp</type>
+    <port>22</port>
+  </service>
+</service-group>

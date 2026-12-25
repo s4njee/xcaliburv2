@@ -2,7 +2,7 @@
 //! of it (plan), the exact command of each task, the checks on each result, and the file steps of
 //! publishing. It builds commands; the agent runs them.
 //!
-//! The commands are legacy `xdis video`'s (`worker.py`, `runner.py`), which the Vietnam War
+//! The commands are legacy `xdis video`'s (`worker.py`, `runner.py`), which a documentary
 //! encode runs with: the whole source opened through BestSource and trimmed afterwards, so QTGMC
 //! sees across chunk boundaries; SVT-AV1 with the same argv on every host; and a stream-copy mux.
 

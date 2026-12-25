@@ -15,6 +15,7 @@ use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::trash::Recycled;
 use xx_winapi::errors::FileFailure;
 
+use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
 use super::transfer::{Job, look};
@@ -55,7 +56,7 @@ struct Item {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)] // There are few, and they are short-lived.
-enum Inverse {
+pub(super) enum Inverse {
     /// It goes to the Recycle Bin.
     Created {
         parent: PinnedDir,
@@ -84,7 +85,7 @@ impl Inverse {
         })
     }
 
-    fn trashed(entry: &Receipt) -> io::Result<Self> {
+    pub(super) fn trashed(entry: &Receipt) -> io::Result<Self> {
         let original = &entry.original;
         Ok(Self::Trashed {
             parent: original.parent.clone(),
@@ -97,13 +98,46 @@ impl Inverse {
         })
     }
 
-    fn name(&self) -> io::Result<OsString> {
+    pub(super) fn name(&self) -> io::Result<OsString> {
         match self {
             Self::Created { name, .. } | Self::Trashed { name, .. } => decode(name),
         }
     }
 
-    fn undo(&mut self, trash: &Trash) -> anyhow::Result<()> {
+    /// Nothing it needs has changed. For Redo, which looks at everything before it starts.
+    pub(super) fn check(&self) -> anyhow::Result<()> {
+        let name = self.name()?;
+        let (Self::Created { parent, .. } | Self::Trashed { parent, .. }) = self;
+        let live = look(&open(parent)?, &name)?;
+        match self {
+            Self::Created { proof, .. } => ensure!(
+                live.is_some_and(|live| Proof::capture(live).is_ok_and(|live| live == *proof)),
+                "“{}” was changed or moved since the Undo",
+                name.display()
+            ),
+            Self::Trashed {
+                parent,
+                stored,
+                recycled,
+                waiting,
+                ..
+            } => {
+                redo::require_free(live.is_none(), &name, &parent.path)?;
+                if waiting.is_none() {
+                    Recycled::saved(decode(stored)?.into(), recycled.stamp())
+                        .check()
+                        .with_context(|| {
+                            format!("“{}” is no longer in the Recycle Bin", name.display())
+                        })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns what takes this back in turn, or `None` if that can't be told. With `exact`, an
+    /// item that changed since is left alone.
+    pub(super) fn undo(&mut self, trash: &Trash, exact: bool) -> anyhow::Result<Option<Self>> {
         match self {
             Self::Created {
                 parent,
@@ -114,13 +148,16 @@ impl Inverse {
                 let parent = parent.open()?;
                 let live =
                     look(&parent, &name)?.with_context(|| format!("{} is gone", name.display()))?;
+                let live = Proof::capture(live)?;
                 ensure!(
-                    Proof::capture(live)?.same_item(*proof),
+                    live.same_item(*proof),
                     "Something else is called {} now",
                     name.display()
                 );
+                ensure!(!exact || live == *proof, "{} changed since", name.display());
                 // Whatever was put in it since goes along, and can be taken out again.
-                trash.recycle(parent.prepare_trash(&name)?)?;
+                let entry = trash.recycle(parent.prepare_trash(&name)?)?;
+                Ok(Self::trashed(&entry).ok())
             }
             Self::Trashed {
                 parent,
@@ -146,9 +183,10 @@ impl Inverse {
                 let result = trash.undo_recycle(&mut entry);
                 *waiting = entry.restored_stage;
                 result.with_context(|| format!("Restoring {}", entry.original.name.display()))?;
+                let made = |parent: &PinnedDir| Self::created(&parent.open()?, &decode(name)?);
+                Ok(made(parent).ok())
             }
         }
-        Ok(())
     }
 }
 
@@ -161,13 +199,7 @@ impl Batch {
     }
 
     fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let pending = path.with_extension("windows-undo-new");
-        let mut file = File::create(&pending)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&pending, path)?;
-        Ok(())
+        save(self, path)
     }
 
     fn candidate(&self) -> Option<SystemTime> {
@@ -184,16 +216,24 @@ impl Batch {
         })
     }
 
-    fn undo(&mut self, path: &Path, trash: &Trash) -> anyhow::Result<usize> {
+    /// `again` gets what takes each step back in turn, for Redo.
+    fn undo(
+        &mut self,
+        path: &Path,
+        trash: &Trash,
+        again: &mut Vec<Option<Inverse>>,
+    ) -> anyhow::Result<usize> {
         let mut undone = 0;
+        // A copy that Redo brought back is taken back as the job would: unless it changed.
+        let exact = self.kind == OperationKind::Copy;
         for index in (0..self.items.len()).rev() {
             if self.items[index].done {
                 continue;
             }
-            let result = self.items[index].inverse.undo(trash);
+            let result = self.items[index].inverse.undo(trash, exact);
             self.items[index].done = result.is_ok();
             self.save(path)?;
-            result?;
+            again.push(result?);
             undone += 1;
         }
         Ok(undone)
@@ -211,7 +251,11 @@ impl UndoHistory {
         anyhow::bail!("Converting isn't available on Windows yet")
     }
 
-    fn record(
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub(super) fn record(
         &self,
         items: Vec<Inverse>,
         kind: OperationKind,
@@ -404,25 +448,51 @@ impl UndoHistory {
                 "A newer file operation would be undone instead; nothing was changed"
             );
         }
+        // Only the last Undo can be redone, and only if it went through in one go.
+        redo::forget(&self.directory);
         if is_batch(&path) {
-            return Ok(Some(Batch::load(&path)?.undo(&path, trash)?));
+            let mut batch = Batch::load(&path)?;
+            let operation = batch.last_operation();
+            let whole = batch.items.iter().all(|item| !item.done);
+            let mut again = Vec::new();
+            let undone = batch.undo(&path, trash, &mut again)?;
+            if whole
+                && let Some(operation) = operation
+                && let Some(steps) = again.into_iter().collect()
+            {
+                redo::note(&self.directory, operation, Again::Steps(steps));
+            }
+            return Ok(Some(undone));
         }
         let mut job = Job::open(&path)?;
-        let undone = job.undo(trash)?;
+        let operation = job.last_operation();
+        let mut again = job.nothing_undone().then(|| job.again());
+        let undone = job.undo_noting(trash, &mut again)?;
         let emptied = job.moved_into().cloned();
         drop(job);
         if let Some(emptied) = emptied {
             // The items are back, which is what was asked for. A folder that can't go has its
             // own Undo still.
-            let _ = self.remove_folder_for_items(&emptied);
+            let removed = self.remove_folder_for_items(&emptied).unwrap_or(false);
+            if let Some(Again::Moves { made_for_it, .. }) = &mut again {
+                *made_for_it = removed;
+            }
+        }
+        if let (Some(operation), Some(again)) = (operation, again) {
+            redo::note(&self.directory, operation, again);
         }
         Ok(Some(undone))
     }
 
-    /// The folder `emptied` was made for what has just been moved out of it again.
-    fn remove_folder_for_items(&self, emptied: &PinnedDir) -> anyhow::Result<()> {
+    /// When the newest operation that can still be undone finished: Redo ends with it.
+    pub(super) fn newest_completion(&self) -> anyhow::Result<Option<SystemTime>> {
+        Ok(self.newest()?.map(|(completed_at, _)| completed_at))
+    }
+
+    /// Remove the folder `emptied` if it was made for what has just been moved out of it again.
+    fn remove_folder_for_items(&self, emptied: &PinnedDir) -> anyhow::Result<bool> {
         let Some(path) = self.latest()?.filter(|path| is_batch(path)) else {
-            return Ok(());
+            return Ok(false);
         };
         let mut batch = Batch::load(&path)?;
         if let (true, [item]) = (batch.for_items, batch.items.as_mut_slice())
@@ -434,12 +504,13 @@ impl UndoHistory {
             fs::remove_dir(&emptied.path)?;
             item.done = true;
             batch.save(&path)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// One Undo runs at a time.
-    fn lock(&self) -> anyhow::Result<File> {
+    pub(super) fn lock(&self) -> anyhow::Result<File> {
         fs::create_dir_all(&self.directory)?;
         OpenOptions::new()
             .write(true)
@@ -452,6 +523,10 @@ impl UndoHistory {
 
     /// The newest operation with something left to undo.
     fn latest(&self) -> anyhow::Result<Option<PathBuf>> {
+        Ok(self.newest()?.map(|(_, path)| path))
+    }
+
+    fn newest(&self) -> anyhow::Result<Option<(SystemTime, PathBuf)>> {
         let mut latest: Option<(SystemTime, PathBuf)> = None;
         for entry in fs::read_dir(&self.directory)? {
             let path = entry?.path();
@@ -479,8 +554,27 @@ impl UndoHistory {
                 }
             }
         }
-        Ok(latest.map(|(_, path)| path))
+        Ok(latest)
     }
+}
+
+/// Replace the file at `path` in one step.
+pub(super) fn save(value: &impl Serialize, path: &Path) -> anyhow::Result<()> {
+    let mut pending = path.as_os_str().to_owned();
+    pending.push("-new");
+    let mut file = File::create(&pending)?;
+    file.write_all(&serde_json::to_vec(value)?)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&pending, path)?;
+    Ok(())
+}
+
+/// The folder a step is in, for a message.
+pub(super) fn open(folder: &PinnedDir) -> anyhow::Result<Dir> {
+    folder
+        .open()
+        .with_context(|| format!("“{}” was moved or removed", redo::shown(&folder.path)))
 }
 
 fn is_batch(path: &Path) -> bool {

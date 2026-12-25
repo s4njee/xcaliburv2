@@ -25,7 +25,7 @@ Make `xtop` the command you reach for on Linux and macOS when a machine feels sl
 ## P2 — Expand coverage after the core workflows pass
 
 - [x] **Investigate live Apple Silicon CPU frequency.** Validate an unprivileged source under changing load before exposing the reading. Label nominal and measured frequency distinctly. **Done 2026-12-24:** the time each performance core spent at each speed, from IOReport. On an M1 Max it was 3,218 to 3,228 MHz where counted cycles gave 3,225 to 3,228, and it fell to 1,200 MHz with less to do. Intel's clock is still labeled nominal.
-- [ ] **Enumerate multiple macOS accelerators.** Extend the existing first-readable-accelerator collection to stable per-device selection and histories. Verify the result on a multi-GPU host or an eGPU setup.
+- [x] **Enumerate multiple macOS accelerators.** Extend the existing first-readable-accelerator collection to stable per-device selection and histories. Verify the result on a multi-GPU host or an eGPU setup. **Done 2026-12-24:** every accelerator that says how busy it is, with its name, each under the registry's number for it. The card chosen with `g` stays chosen when others come and go. Tried on an M1 Max, which has one; a Mac with several still has to be tried.
 - [ ] **Evaluate FreeBSD support.** Scope collectors, process-action identity checks, packaging, and a runnable test environment after Linux and macOS releases are repeatable.
 
 ## Daily-driver release check
@@ -66,7 +66,7 @@ Core features below are implemented and checked on Linux/AMD and Intel macOS. NV
 
 ### CPU
 - [x] **User / system / iowait split** Linux `/proc/stat` deltas exclude double-counted guest time and include IRQ/softirq in system time. macOS uses `host_processor_info`; iowait stays unavailable because Mach exposes no separate counter. Warm-up, gaps and resets remain explicit.
-- [ ] **CPU frequency and temperature** (M). Linux current frequency (cpufreq/cpuinfo) and hwmon CPU temperature are live. macOS reads nominal `hw.cpufrequency` where exposed and uses read-only SMC/optional IOHID temperature sensors; unavailable sensors are explicit. Apple Silicon live frequency is still unimplemented, and Apple Silicon sensor hardware verification is pending. The Intel Hackintosh exposes nominal frequency but no readable CPU temperature.
+- [x] **CPU frequency and temperature** (M). Linux current frequency (cpufreq/cpuinfo) and hwmon CPU temperature are live. macOS reads nominal `hw.cpufrequency` where exposed and uses read-only SMC/optional IOHID temperature sensors; unavailable sensors are explicit. Apple Silicon live frequency is still unimplemented, and Apple Silicon sensor hardware verification is pending. The Intel Hackintosh exposes nominal frequency but no readable CPU temperature. **Done 2026-12-24:** the live clock and the cores' real temperature on Apple silicon, checked on an M1 Max.
 - [x] **Load average and uptime** All three load averages and uptime appear in the CPU panel title.
 - [x] **Battery percentage and charging state** Linux power_supply and macOS IOPowerSources adapters report percentage/state when an internal battery exists. Multiple batteries use the mean percentage. Both verification hosts are desktops, so battery-equipped hardware verification is pending.
 - [x] **Per-core meters with mini graphs** `C` toggles total vs per-core meters and 60-second mini histories. `Tab`, then `z`, expands resource detail.
@@ -90,7 +90,7 @@ Core features below are implemented and checked on Linux/AMD and Intel macOS. NV
 - [x] **Intel utilization** i915 engine PMUs use `perf_event_open` when available/permitted. DRM fdinfo is the fallback for i915/xe; readable-client utilization is explicitly a lower bound. PMU config parsing and fdinfo counter fixtures pass; an Intel GPU is still needed for hardware verification.
 - [x] **Per-process GPU usage on Linux** DRM fdinfo supports ns counters, cycle/total-cycle and cycle/max-frequency accounting, engine capacities, modern resident/total memory and legacy memory aliases. Duplicate/shared clients are deduplicated and temporary counter regressions keep a high-water value. GPU % is sortable and optional; detail shows memory. Verified with live AMD clients. New GPU FDs in an existing process are discovered within 5 seconds.
 - [x] **Encoder and decoder utilization** Optional NVML, DRM encode/decode engines and driver-exposed macOS statistics populate these readings. They remain unavailable when not exposed; NVML values/units pass ABI fixtures.
-- [x] **Show every GPU at once** `G` displays all detected GPUs side by side when each can fit at least 30 columns (macOS collection still selects the first readable accelerator); `g` still cycles the selected GPU. Rendering tests cover multiple GPU names and responsive layouts.
+- [x] **Show every GPU at once** `G` displays all detected GPUs side by side when each can fit at least 30 columns; `g` still cycles the selected GPU. Rendering tests cover multiple GPU names and responsive layouts.
 
 ### Processes
 - [x] **Linux process actions** `pidfd_open` plus `pidfd_send_signal`, with kernel start ticks and fresh real UID validation. No PID-only signal fallback. Disposable-child tests cover SIGTERM, SIGKILL, STOP/CONT, stale identities, wrong ownership and exited processes.
@@ -114,11 +114,11 @@ Core features below are implemented and checked on Linux/AMD and Intel macOS. NV
 
 ## Tier 3: platform, packaging, quality
 
-- [ ] **Initialize git and set up CI** (S). Git is initialized; CI is still outstanding. A GitHub Actions matrix should cover `ubuntu-latest` and `macos-14` running fmt, clippy and test, plus `cargo check --target aarch64-apple-darwin` on Linux.
-- [ ] **30-minute soak test** for bounded memory (S). Measure RSS and CPU over time on both OSes.
-- [ ] **5,000-process fixture benchmark** for navigation latency (S). This is the target from plan.md.
-- [ ] **Measure sampler cost per stage** (S): processes, GPU and network separately, shown in the footer or a `--debug` overlay.
-- [ ] **Lazy process histories** (S). Every process gets two 60-bin history vectors per sample, but only the detail pane uses them. Send only the pinned process's history.
+- [x] **Initialize git and set up CI** (S). Git is initialized; CI is still outstanding. A GitHub Actions matrix should cover `ubuntu-latest` and `macos-14` running fmt, clippy and test, plus `cargo check --target aarch64-apple-darwin` on Linux. **Done 2026-12-24:** CI runs formatting, clippy and the tests on Linux and macOS.
+- [x] **30-minute soak test** for bounded memory (S). Measure RSS and CPU over time on both OSes. **Done 2026-12-24:** no growth on macOS or Linux, see [What it costs](README.md#what-it-costs).
+- [x] **5,000-process fixture benchmark** for navigation latency (S). This is the target from plan.md. **Done 2026-12-24:** `scripts/bench.py`.
+- [x] **Measure sampler cost per stage** (S): processes, GPU and network separately, shown in the footer or a `--debug` overlay. **Done 2026-12-24:** `--diagnose` and `--debug`.
+- [x] **Lazy process histories** (S). Every process gets two 60-bin history vectors per sample, but only the detail pane uses them. Send only the pinned process's history. **Done 2026-12-24:** the samples carry none; the viewer keeps them.
 - [ ] **FreeBSD support** (L), using sysinfo plus `kvm`/sysctl.
 - [ ] **Release packaging** (M): `cargo install`, Homebrew formula, AUR package, and prebuilt binaries.
 - [ ] **Terminal compatibility matrix** (M): tmux, SSH, Terminal.app, iTerm2, kitty, WezTerm, Alacritty, and Linux virtual consoles in ASCII mode.

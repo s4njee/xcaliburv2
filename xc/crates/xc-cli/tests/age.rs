@@ -314,6 +314,20 @@ fn a_passphrase_opens_the_archive_and_a_wrong_one_does_not() {
             .any(|w| w == b"\n-> scrypt "),
         "a passphrase file has one scrypt stanza"
     );
+    // A descriptor gives the password only once.
+    for args in [
+        &["list", "p.tar.age"][..],
+        &["test", "p.tar.age"],
+        &["extract", "p.tar.age", "-C", "by-descriptor"],
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xc"));
+        command.arg("--no-config").args(args);
+        command.args(["--password-fd", "0"]).current_dir(root);
+        command.stdin(fs::File::open(root.join("pass")).unwrap());
+        let output = command.output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {err}");
+    }
     let listed = stdout(&ok(root, &["list", "p.tar.age", "--password-file", "pass"]));
     assert!(listed.contains("src/sub/noise.bin"), "{listed}");
     fails(
@@ -639,6 +653,21 @@ fn reading_and_writing_an_encrypted_archive_leaves_no_plaintext_on_disk() {
         args.extend_from_slice(&["--password-file", "pass"]);
         ok(root, &args);
     }
+    // Changing it, too.
+    let password = ["--password-file", "pass"];
+    let extra = root.join("src/sub");
+    let extra = extra.to_str().unwrap();
+    ok(
+        root,
+        &[&["add", "s.tar.age", extra], &password[..]].concat(),
+    );
+    ok(
+        root,
+        &[&["mv", "s.tar.age", &name, "other"], &password[..]].concat(),
+    );
+    let listed = ok(root, &[&["list", "s.tar.age"], &password[..]].concat());
+    assert!(stdout(&listed).contains("other"));
+    fails(root, &["rm", "s.tar.age", "other"], "--password-file");
     // And through a pipe, which xc spools: the spool holds ciphertext.
     let piped = Command::new(XC)
         .current_dir(root)

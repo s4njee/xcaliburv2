@@ -5,14 +5,15 @@
 use super::{Algorithm, Archive, Hashers, Header, Member, MemberOptions, Reader, scan};
 use crate::archive::Format;
 use crate::browse::source::{Cursor, FileSource, Source};
-use crate::codec::Filter;
+use crate::codec::{Filter, ZstdSeekIndex};
 use crate::envelope::{AgeSource, Scratch, Unlocked};
 use crate::error::{Error, Result};
-use crate::stream::tap::{Tap, TapReader};
+use crate::stream::tap::{Tap, TapReader, TapWriter};
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use zeroize::Zeroizing;
 
 /// What a manifest beside an age file calls its format.
@@ -209,6 +210,88 @@ impl SealedRecords {
             length,
         )?)
     }
+}
+
+/// What is written to it is there for a reader on another thread.
+struct Feed(SyncSender<Vec<u8>>);
+
+impl Tap for Feed {
+    type Digest = ();
+
+    fn update(&mut self, bytes: &[u8]) {
+        // The reader is gone when it failed, and says why at the end.
+        let _ = self.0.send(bytes.to_vec());
+    }
+
+    fn finish(self) {}
+}
+
+struct Fed {
+    from: Receiver<Vec<u8>>,
+    piece: std::io::Cursor<Vec<u8>>,
+}
+
+impl Read for Fed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let count = self.piece.read(buf)?;
+            if count > 0 || buf.is_empty() {
+                return Ok(count);
+            }
+            let Ok(piece) = self.from.recv() else {
+                return Ok(0);
+            };
+            self.piece = std::io::Cursor::new(piece);
+        }
+    }
+}
+
+/// Write the tar.zst that `encode` makes to `output`, with a manifest in it, but for the table at
+/// its end, which the returned index writes. The members are read back as they are written, and
+/// nothing about them reaches the disk in the clear. `header` describes the archive.
+pub fn write_with_manifest(
+    output: &mut dyn Write,
+    options: MemberOptions<'_>,
+    encode: impl FnOnce(&mut dyn Write) -> Result<Option<ZstdSeekIndex>>,
+    header: impl FnOnce(Archive) -> Header,
+) -> Result<Option<ZstdSeekIndex>> {
+    let mut records = SealedRecords::new()?;
+    let mut writer = super::ArchiveWriter::with_options(output, options);
+    let token = crate::cancel::current();
+    let (feed, from) = sync_channel(16);
+    let index = std::thread::scope(|scope| {
+        let read = || {
+            let mut input = Fed {
+                from,
+                piece: Default::default(),
+            };
+            scan::scan_tar(Filter::Zstd, &mut input, options, &mut |member| {
+                super::write_member(&mut records, &member, options.algorithms)
+            })?;
+            // The table at the end isn't part of the tar.
+            crate::copy(&mut input, &mut std::io::sink())?;
+            Ok(())
+        };
+        let reader = scope.spawn(move || match token {
+            Some(token) => crate::cancel::scope(&token, read),
+            None => read(),
+        });
+        let mut both = BufWriter::with_capacity(128 << 10, TapWriter::new(&mut writer, Feed(feed)));
+        let index = encode(&mut both).and_then(|index| {
+            both.flush()?;
+            Ok(index)
+        });
+        drop(both);
+        let read: Result<()> = reader.join().expect("reading back does not panic");
+        read.and(index)
+    })?;
+    let (output, archive) = writer.finish();
+    let Some(index) = index else {
+        return Err(Error::unsupported_format(
+            "only a seekable tar.zst has room for a manifest",
+        ));
+    };
+    records.append(&header(archive), index, output).map(Some)
 }
 
 impl Write for SealedRecords {

@@ -14,6 +14,9 @@ the archive bytes left unchanged. See the accompanying [upstream license](libarc
 | `zip-mac-metadata.zip` | [test_read_format_zip_mac_metadata.zip.uu](https://github.com/libarchive/libarchive/blob/v3.8.5/libarchive/test/test_read_format_zip_mac_metadata.zip.uu) | ZIP with an AppleDouble resource fork |
 | `zip-msdos.zip` | [test_read_format_zip_msdos.zip.uu](https://github.com/libarchive/libarchive/blob/v3.8.5/libarchive/test/test_read_format_zip_msdos.zip.uu) | ZIP with DOS file and directory attributes |
 
+These were made for xc, with Python's `zlib`, `bz2` and `lzma` modules and the `xz` and `zstd` programs:
+`methods.zip` has a member for each method, and `interchange.tar.lz` is a tar in the lzip format.
+
 RAR fixture tests use neither RARLAB nor 7-Zip at runtime.
 
 `rmt-volume-writer.py` is the RMT server for a local test transport.

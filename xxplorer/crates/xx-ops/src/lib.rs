@@ -37,6 +37,7 @@ mod quirks;
 mod redo;
 mod remove;
 mod report;
+mod settle;
 #[cfg(unix)]
 #[cfg(test)]
 mod share_tests;
@@ -96,6 +97,7 @@ pub use report::{
     Conflict, EntryDetails, JobError, JobOutcome, JobProgress, LastOperation, Locked, MergeRequest,
     NoSpace, NoTrash, OperationKind, OverwritePermit, PendingJob, TrashHidden,
 };
+pub use settle::when_free;
 #[cfg(unix)]
 pub use trash::{Trash, TrashEntry, without_trash};
 pub use trash_limits::{Expired, TrashLimits, WhenFull, expire_trash};

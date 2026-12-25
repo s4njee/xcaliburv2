@@ -4,7 +4,8 @@
 use super::sevenzip::{AES, Headers};
 use super::source::{Cursor, Source};
 use super::store::{Builder, Time, flag, kind};
-use super::{Facts, scan};
+use super::{EntryId, Facts, scan};
+use crate::entry::{Entry, EntryContent, Kind};
 use crate::{Error, ErrorKind, Result};
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -70,17 +71,178 @@ impl Seek for Input<'_> {
 
 const MAX_LINK: u64 = 64 * 1024;
 
+fn is_link(file: &ArchiveEntry) -> bool {
+    file.has_windows_attributes
+        && !file.is_anti_item
+        && (file.windows_attributes >> 16) & 0o170000 == 0o120000
+        && (1..=MAX_LINK).contains(&file.size)
+}
+
+/// Remembers whether reading failed, to tell a wrong password from a full disk.
+struct Watched<'a> {
+    input: &'a mut dyn Read,
+    failed: bool,
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.input.read(buf).inspect_err(|error| {
+            self.failed |= error.kind() != io::ErrorKind::Interrupted;
+        })
+    }
+}
+
+/// Visit the members that `include` wants, in the archive's order, and decode each block once.
+pub(crate) fn visit(
+    index: &super::ArchiveIndex,
+    mut include: impl FnMut(&Entry) -> bool,
+    mut visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    let headers = super::sevenzip::seven_zip(&*index.source)?;
+    let (archive, mut input, password) = open(&index.source, &headers)?;
+    let mut wanted: Vec<Option<Entry>> = index
+        .entries()
+        .map(|info| Some(index.extraction_entry(&info)).filter(&mut include))
+        .collect();
+    let blocks = &archive.stream_map.file_block_index;
+    if wanted.len() != archive.files.len() || blocks.len() != archive.files.len() {
+        return Err(Error::corrupt("the 7z archive changed while it was read"));
+    }
+    let mut last_wanted = vec![0; archive.blocks.len()];
+    for (at, block) in blocks.iter().enumerate() {
+        if let Some(block) = *block
+            && wanted[at].is_some()
+        {
+            last_wanted[block] = at + 1;
+        }
+    }
+    let mut unlocked = false;
+    let mut next = 0;
+    while next < blocks.len() {
+        crate::check_interrupt()?;
+        let Some(block) = blocks[next] else {
+            if let Some(entry) = wanted[next].take() {
+                visitor(&entry, &mut (&mut io::empty() as &mut dyn Read))?;
+            }
+            next += 1;
+            continue;
+        };
+        if last_wanted[block] <= next {
+            next += 1;
+            continue;
+        }
+        let encrypted = is_encrypted(&archive, block);
+        if encrypted && password.is_empty() {
+            return Err(Error::new(
+                ErrorKind::PasswordRequired,
+                "this 7z member needs a password",
+            ));
+        }
+        let mut failure = None;
+        let mut each = |file: &ArchiveEntry, input: &mut dyn Read| -> Result<bool> {
+            while !std::ptr::eq(file, &raw const archive.files[next]) {
+                if let Some(entry) = wanted[next].take() {
+                    visitor(&entry, &mut (&mut io::empty() as &mut dyn Read))?;
+                }
+                next += 1;
+            }
+            let entry = wanted[next].take();
+            next += 1;
+            let mut input = Watched {
+                input,
+                failed: false,
+            };
+            let result = match entry {
+                Some(mut entry) if is_link(file) => {
+                    let mut target = Vec::new();
+                    input
+                        .read_to_end(&mut target)
+                        .map_err(Error::from)
+                        .and_then(|_| {
+                            entry.kind = Kind::Symlink(crate::job::selection::raw_path(&target));
+                            visitor(&entry, &mut (&mut io::empty() as &mut dyn Read))
+                        })
+                }
+                Some(entry) => visitor(&entry, &mut (&mut input as &mut dyn Read)),
+                None => Ok(()),
+            };
+            // The block goes on after this member.
+            let result = result.and_then(|()| {
+                crate::copy(&mut input, &mut io::sink())?;
+                Ok(())
+            });
+            match result {
+                Err(_) if input.failed && encrypted && !unlocked => Err(Error::new(
+                    ErrorKind::WrongPassword,
+                    "the password could not unlock the 7z archive",
+                )),
+                Err(error) => {
+                    Err(error.at_member(&crate::job::selection::raw_path(file.name.as_bytes())))
+                }
+                Ok(()) => {
+                    unlocked |= file.has_crc;
+                    Ok(next < last_wanted[block])
+                }
+            }
+        };
+        sevenz_rust2::with_limits(
+            64 << 20,
+            (crate::limits::DECODER_MEMORY / 1024) as usize,
+            || {
+                BlockDecoder::new(1, block, &archive, &password, &mut input).for_each_entries(
+                    &mut |file: &ArchiveEntry, input: &mut dyn Read| {
+                        each(file, input).map_err(|error| {
+                            failure = Some(error);
+                            io::Error::other("a member failed").into()
+                        })
+                    },
+                )
+            },
+        )
+        .map_err(|error| {
+            failure
+                .take()
+                .unwrap_or_else(|| decode_error(error, encrypted))
+        })?;
+    }
+    index.source.check()
+}
+
+/// The first of `ids` in each block, in the archive's order.
+pub(super) fn first_in_blocks(
+    index: &super::ArchiveIndex,
+    mut ids: Vec<EntryId>,
+) -> Result<Vec<EntryId>> {
+    let headers = super::sevenzip::seven_zip(&*index.source)?;
+    let (archive, _, _) = open(&index.source, &headers)?;
+    let blocks = &archive.stream_map.file_block_index;
+    ids.sort_unstable_by_key(|id| id.0);
+    // The files of a block are next to each other.
+    ids.dedup_by_key(|id| blocks.get(id.0 as usize).copied().flatten());
+    Ok(ids)
+}
+
+fn is_encrypted(archive: &Archive, block: usize) -> bool {
+    archive.blocks[block]
+        .coders
+        .iter()
+        .any(|coder| coder.encoder_method_id() == AES)
+}
+
 /// The targets of an archive's symlinks as it stores them, in its order. They are members'
 /// contents, so this decodes each block that has one, up to its last.
 pub(super) fn links(source: &dyn Source) -> Result<Vec<Vec<u8>>> {
-    let is_link = |file: &ArchiveEntry| {
-        file.has_windows_attributes
-            && (file.windows_attributes >> 16) & 0o170000 == 0o120000
-            && (1..=MAX_LINK).contains(&file.size)
-    };
     let headers = super::sevenzip::seven_zip(source)?;
     let mut input = Input { source, at: 0 };
     let (archive, password) = open_input(&mut input, &headers)?;
+    links_in(&archive, &password, &mut input)
+}
+
+fn links_in(
+    archive: &Archive,
+    password: &Password,
+    input: &mut (impl Read + Seek),
+) -> Result<Vec<Vec<u8>>> {
     let mut left = vec![0usize; archive.blocks.len()];
     for (file, block) in archive
         .files
@@ -97,7 +259,7 @@ pub(super) fn links(source: &dyn Source) -> Result<Vec<Vec<u8>>> {
             64 << 20,
             (crate::limits::DECODER_MEMORY / 1024) as usize,
             || {
-                BlockDecoder::new(1, block, &archive, &password, &mut input).for_each_entries(
+                BlockDecoder::new(1, block, archive, password, input).for_each_entries(
                     &mut |file: &ArchiveEntry, input: &mut dyn Read| {
                         crate::check_interrupt()?;
                         if is_link(file) {
@@ -158,7 +320,17 @@ pub(super) fn index(
     headers: &Headers,
     builder: &mut Builder,
 ) -> Result<Facts> {
-    let (archive, _, _) = open(source, headers)?;
+    let (archive, mut input, password) = open(source, headers)?;
+    // Links into folders matter to whoever extracts, but the names can be read without them.
+    let readable = !password.is_empty() || !headers.encrypted_data;
+    let mut links = if readable && archive.files.iter().any(is_link) {
+        let links = links_in(&archive, &password, &mut input);
+        crate::check_interrupt()?;
+        // A wrong password is reported when contents are wanted.
+        links.unwrap_or_default().into_iter()
+    } else {
+        Vec::new().into_iter()
+    };
     for (id, file) in archive.files.iter().enumerate() {
         crate::check_interrupt()?;
         let (kind, mode) = metadata(file);
@@ -166,12 +338,13 @@ pub(super) fn index(
         record.mode = mode;
         record.size = file.size;
         record.flags = flag::UTF8 | flag::MODE | flag::SIZE | flag::PROTECTED_7Z;
-        let encrypted = archive.stream_map.file_block_index[id].is_some_and(|block| {
-            archive.blocks[block]
-                .coders
-                .iter()
-                .any(|coder| coder.encoder_method_id() == AES)
-        });
+        if is_link(file)
+            && let Some(target) = links.next()
+        {
+            builder.link(&mut record, &target)?;
+        }
+        let encrypted = archive.stream_map.file_block_index[id]
+            .is_some_and(|block| file.has_stream && is_encrypted(&archive, block));
         if encrypted {
             record.flags |= flag::ENCRYPTED;
         }
@@ -206,8 +379,11 @@ pub(super) fn index(
 fn metadata(file: &ArchiveEntry) -> (u8, u32) {
     let unix = file.windows_attributes >> 16;
     let mode = unix & 0o7777;
-    if file.is_anti_item || file.has_windows_attributes && unix & 0o170000 == 0o120000 {
+    if file.is_anti_item {
         return (kind::OTHER, mode);
+    }
+    if is_link(file) {
+        return (kind::SYMLINK, mode);
     }
     if file.is_directory {
         (kind::DIRECTORY, if unix == 0 { 0o755 } else { mode })

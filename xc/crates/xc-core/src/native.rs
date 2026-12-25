@@ -7,6 +7,7 @@ use crate::progress::Progress;
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
 use libc::{c_char, c_int, c_long, c_uint, c_void, mode_t, time_t};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
 #[cfg(feature = "rar-create")]
 use std::fs;
@@ -34,6 +35,20 @@ struct ArchiveEntry {
     _opaque: [u8; 0],
 }
 
+/// The version of libarchive in use and of the libraries that it was built with, such as
+/// `libarchive 3.8.1 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8`.
+pub(crate) fn version() -> String {
+    // SAFETY: it returns a string that stays, or null.
+    let text = unsafe { archive_version_details() };
+    if text.is_null() {
+        return "libarchive".into();
+    }
+    // SAFETY: as above, and it ends with NUL.
+    unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 type SimpleCb = unsafe extern "C" fn(*mut Archive, *mut c_void) -> c_int;
 type WriteCb = unsafe extern "C" fn(*mut Archive, *mut c_void, *const c_void, usize) -> isize;
 type ReadCb = unsafe extern "C" fn(*mut Archive, *mut c_void, *mut *const c_void) -> isize;
@@ -41,6 +56,7 @@ type SkipCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64) -> i64;
 type SeekCb = unsafe extern "C" fn(*mut Archive, *mut c_void, i64, c_int) -> i64;
 
 unsafe extern "C" {
+    fn archive_version_details() -> *const c_char;
     fn archive_error_string(a: *mut Archive) -> *const c_char;
     fn archive_errno(a: *mut Archive) -> c_int;
     fn archive_read_new() -> *mut Archive;
@@ -48,7 +64,13 @@ unsafe extern "C" {
     fn archive_read_close(a: *mut Archive) -> c_int;
     fn archive_read_add_passphrase(a: *mut Archive, value: *const c_char) -> c_int;
     fn archive_write_set_passphrase(a: *mut Archive, value: *const c_char) -> c_int;
-    fn archive_read_support_format_all(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_ar(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_cab(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_cpio(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_iso9660(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_lha(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_tar(a: *mut Archive) -> c_int;
+    fn archive_read_support_format_xar(a: *mut Archive) -> c_int;
     fn archive_read_support_filter_all(a: *mut Archive) -> c_int;
     fn archive_read_support_format_zip(a: *mut Archive) -> c_int;
     #[cfg(target_os = "macos")]
@@ -70,7 +92,6 @@ unsafe extern "C" {
     fn archive_write_fail(a: *mut Archive) -> c_int;
     fn archive_write_close(a: *mut Archive) -> c_int;
     fn archive_write_set_format_zip(a: *mut Archive) -> c_int;
-    fn archive_write_set_format_7zip(a: *mut Archive) -> c_int;
     fn archive_write_set_format_option(
         a: *mut Archive,
         module: *const c_char,
@@ -292,6 +313,17 @@ fn read_failure(a: NonNull<Archive>) -> io::Error {
     if let Some((kind, reason)) = password_error {
         return io::Error::other(Error::new(kind, reason));
     }
+    if let Some(method) = message.strip_prefix(UNKNOWN_METHOD) {
+        // " (98: ppmd-8)"
+        let method = method.trim_matches([' ', '(', ')']);
+        let method = method.split_once(": ").map_or(method, |(_, name)| name);
+        return io::Error::other(Error::new(
+            ErrorKind::UnsupportedMethod {
+                method: method.into(),
+            },
+            message,
+        ));
+    }
     // SAFETY: Reads the error number of a live handle.
     let errno = unsafe { archive_errno(a.as_ptr()) };
     let kind = if IO_ERRNOS.contains(&errno) {
@@ -325,6 +357,10 @@ unsafe fn path(ptr: *const c_char) -> Option<PathBuf> {
 /// The current entry's data, from a source reader.
 struct EntryData<'r, 'a> {
     reader: &'r mut SourceReader<'a>,
+    /// Where to look for a ZIP member that libarchive can't decode, until its first bytes are read.
+    other: Option<(&'r mut Others<'a>, &'r Path)>,
+    /// That member.
+    instead: Option<crate::browse::MemberReader>,
     uid: Option<u64>,
     #[cfg(target_os = "macos")]
     mac_metadata: Option<Vec<u8>>,
@@ -332,7 +368,70 @@ struct EntryData<'r, 'a> {
 
 impl Read for EntryData<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.reader.read(buf)
+        if let Some(reader) = &mut self.instead {
+            return reader.read(buf);
+        }
+        let result = self.reader.read(buf);
+        let Some((others, path)) = self.other.take() else {
+            return result;
+        };
+        match result {
+            Err(error) if error.to_string().contains(UNKNOWN_METHOD) => {
+                let Some(reader) = others.open(path).map_err(io::Error::other)? else {
+                    return Err(error);
+                };
+                self.instead.insert(reader).read(buf)
+            }
+            result => result,
+        }
+    }
+}
+
+/// What libarchive says about a method that it was built without, or doesn't have at all, such as
+/// Deflate64.
+const UNKNOWN_METHOD: &str = "Unsupported ZIP compression method";
+
+/// The members of a ZIP by their names, for those that libarchive can't decode.
+struct Others<'a> {
+    source: &'a Arc<dyn Source>,
+    stored_names: bool,
+    index: Option<Index>,
+}
+
+/// An archive, and its files. One whose name another one has too can't be told from it.
+type Index = (
+    crate::browse::ArchiveIndex,
+    HashMap<PathBuf, Option<crate::browse::EntryId>>,
+);
+
+impl Others<'_> {
+    fn open(&mut self, path: &Path) -> Result<Option<crate::browse::MemberReader>> {
+        if self.index.is_none() {
+            let index = crate::browse::ArchiveIndex::open_source(
+                Path::new(""),
+                self.source.clone(),
+                None,
+                &crate::browse::OpenOptions::new(),
+            )?;
+            let mut files = HashMap::new();
+            for info in index.entries() {
+                let name = if self.stored_names {
+                    crate::job::selection::raw_path(&info.raw_name)
+                } else {
+                    index.path_on_disk(&info)
+                };
+                files
+                    .entry(name)
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(info.id));
+            }
+            self.index = Some((index, files));
+        }
+        let (index, files) = self.index.as_ref().expect("made above");
+        match files.get(path) {
+            Some(&Some(id)) => index.read(id).map(Some),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -478,10 +577,95 @@ unsafe extern "C" fn seek_source(
 /// the client it reads through.
 struct SourceReader<'a> {
     reader: Reader,
+    /// Whether a wrong start means that this is no archive, and not that it is damaged.
+    unsure: bool,
+    format: Format,
+    /// How many headers were read, so that the current entry is the last of them.
+    headers: u32,
+    /// Whether nothing of the current entry was read yet.
+    is_untouched: bool,
+    /// Read what is left of an entry before the next header, and don't have it skipped.
+    reads_all: bool,
     client: Box<Client<'a>>,
 }
 
-impl SourceReader<'_> {
+impl<'a> SourceReader<'a> {
+    /// Go to the next entry. None at the end. The entry is valid until the next call, and until its
+    /// data is read.
+    fn next_header(&mut self) -> Result<Option<NonNull<ArchiveEntry>>> {
+        if self.reads_all && self.headers > 0 {
+            self.read_rest();
+        }
+        let mut raw = ptr::null_mut();
+        // SAFETY: a live handle, and a place for the entry pointer.
+        let result = unsafe { archive_read_next_header(self.reader.0.as_ptr(), &mut raw) };
+        if result == 1 {
+            return Ok(None); // ARCHIVE_EOF
+        }
+        if let Err(error) = self.failure(result) {
+            // The target of a symlink is data, which is read with the header.
+            if !self.lost_its_place(&error) {
+                return Err(error);
+            }
+            *self = self.reopen()?;
+            return self.next_header();
+        }
+        self.headers += 1;
+        self.is_untouched = true;
+        Ok(NonNull::new(raw))
+    }
+
+    /// Read what is left of the current entry. Damage in it is no reason to stop: when the entries
+    /// after it can't be read either, they say so.
+    fn read_rest(&mut self) {
+        let mut buffer = vec![0u8; 64 * 1024];
+        // SAFETY: a live handle, and a buffer that is writable for its length.
+        while unsafe {
+            archive_read_data(
+                self.reader.0.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        } > 0
+        {}
+    }
+
+    /// Whether [`Self::reopen`] can help.
+    fn lost_its_place(&self, error: &dyn std::fmt::Display) -> bool {
+        !self.reads_all
+            && self.headers > 0
+            && self.format == Format::SevenZip
+            && error.to_string().contains("Truncated 7-Zip file body")
+    }
+
+    /// Open the archive again and go to the same entry, reading the ones before it.
+    ///
+    /// libarchive's 7z reader (3.7.4 at least) loses its place in a solid block when what it skipped
+    /// ends at a multiple of 64 KiB, and calls the archive truncated. It doesn't when all is read.
+    /// Skipping is what makes the entries of other blocks cheap to pass, so it is tried first.
+    fn reopen(&self) -> Result<SourceReader<'a>> {
+        let mut reader = open_source(self.client.source, self.format, false, false)?;
+        reader.reads_all = true;
+        for _ in 0..self.headers {
+            crate::check_interrupt()?;
+            reader
+                .next_header()?
+                .ok_or_else(|| Error::source_changed("the archive became shorter"))?;
+        }
+        Ok(reader)
+    }
+
+    fn read_data(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let a = self.reader.0;
+        // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
+        let n = unsafe { archive_read_data(a.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            Err(self.client.error.take().unwrap_or_else(|| read_failure(a)))
+        } else {
+            Ok(n as usize)
+        }
+    }
+
     /// The error behind a failed libarchive call: a callback's own, such as
     /// a cancellation, before libarchive's message.
     fn failure(&mut self, code: c_int) -> Result<()> {
@@ -491,20 +675,32 @@ impl SourceReader<'_> {
         if let Some(error) = self.client.error.take() {
             return Err(error.into());
         }
-        read_status(self.reader.0, code).map_err(Into::into)
+        let result = read_status(self.reader.0, code);
+        if self.unsure
+            && let Err(error) = &result
+            && error.to_string() == "Unrecognized archive format"
+        {
+            // Such as a single file that `lzma` or `compress` made.
+            return Err(Error::new(
+                ErrorKind::NotAnArchive,
+                "there is no archive in it, or none that xc can read",
+            ));
+        }
+        result.map_err(Into::into)
     }
 }
 
 /// Reads the data of the current entry.
 impl Read for SourceReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let a = self.reader.0;
-        // SAFETY: The reader is borrowed for this entry and buf is writable for its stated size.
-        let n = unsafe { archive_read_data(a.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 {
-            Err(self.client.error.take().unwrap_or_else(|| read_failure(a)))
-        } else {
-            Ok(n as usize)
+        let is_untouched = std::mem::replace(&mut self.is_untouched, false);
+        match self.read_data(buf) {
+            Err(error) if is_untouched && self.headers > 1 && self.lost_its_place(&error) => {
+                *self = self.reopen().map_err(io::Error::other)?;
+                self.is_untouched = false;
+                self.read_data(buf)
+            }
+            result => result,
         }
     }
 }
@@ -535,7 +731,18 @@ fn open_source(
             Format::Zip => status(a, archive_read_support_format_zip(a.as_ptr()))?,
             Format::SevenZip => status(a, archive_read_support_format_7zip(a.as_ptr()))?,
             Format::ReadOnly => {
-                status(a, archive_read_support_format_all(a.as_ptr()))?;
+                // Not mtree, which takes any text and most other files for a list in its format.
+                for support in [
+                    archive_read_support_format_ar,
+                    archive_read_support_format_cab,
+                    archive_read_support_format_cpio,
+                    archive_read_support_format_iso9660,
+                    archive_read_support_format_lha,
+                    archive_read_support_format_tar,
+                    archive_read_support_format_xar,
+                ] {
+                    status(a, support(a.as_ptr()))?;
+                }
                 status(a, archive_read_support_filter_all(a.as_ptr()))?;
             }
             Format::Rar => {
@@ -561,7 +768,15 @@ fn open_source(
         status(a, archive_read_set_skip_callback(a.as_ptr(), skip_source))?;
         status(a, archive_read_set_seek_callback(a.as_ptr(), seek_source))?;
     }
-    let mut opened = SourceReader { reader, client };
+    let mut opened = SourceReader {
+        reader,
+        unsure: format == Format::ReadOnly,
+        format,
+        headers: 0,
+        is_untouched: false,
+        reads_all: false,
+        client,
+    };
     // SAFETY: A configured handle.
     let code = unsafe { archive_read_open1(a.as_ptr()) };
     opened.failure(code)?;
@@ -584,20 +799,18 @@ pub(crate) fn scan(
 ) -> Result<ScanFacts> {
     let _locale = Utf8Locale::select()?;
     let mut reader = open_source(source, format, false, false)?;
-    let a = reader.reader.0;
     let mut format_name = None;
     let mut exact = ExactNames::default();
     loop {
         crate::check_interrupt()?;
-        let mut raw = ptr::null_mut();
+        let Some(raw) = reader.next_header()? else {
+            break;
+        };
+        let raw = raw.as_ptr();
+        let a = reader.reader.0;
         // SAFETY: libarchive owns this entry pointer until the next
         // header; every field is copied or used before then.
         unsafe {
-            let result = archive_read_next_header(a.as_ptr(), &mut raw);
-            if result == 1 {
-                break;
-            }
-            reader.failure(result)?;
             if format_name.is_none() {
                 format_name = bytes(archive_format_name(a.as_ptr()))
                     .map(|name| String::from_utf8_lossy(name).into_owned());
@@ -681,7 +894,7 @@ pub(crate) fn scan(
         }
     }
     // SAFETY: a live handle, finished reading.
-    let code = unsafe { archive_read_close(a.as_ptr()) };
+    let code = unsafe { archive_read_close(reader.reader.0.as_ptr()) };
     reader.failure(code)?;
     Ok(ScanFacts { format_name })
 }
@@ -697,22 +910,17 @@ pub(crate) fn read_entry(
 ) -> Result<()> {
     let _locale = Utf8Locale::select()?;
     let mut reader = open_source(source, format, true, false)?;
-    let a = reader.reader.0;
     let mut at = 0u32;
     loop {
         crate::check_interrupt()?;
-        let mut raw = ptr::null_mut();
-        // SAFETY: a live handle; the entry pointer is not kept.
-        let result = unsafe { archive_read_next_header(a.as_ptr(), &mut raw) };
-        if result == 1 {
+        let Some(raw) = reader.next_header()? else {
             return Err(Error::corrupt(format!(
                 "archive has no entry number {index}"
             )));
-        }
-        reader.failure(result)?;
+        };
         if at == index {
             // SAFETY: the current entry's flag, read before its data.
-            if unsafe { archive_entry_is_data_encrypted(raw) } != 0
+            if unsafe { archive_entry_is_data_encrypted(raw.as_ptr()) } != 0
                 && crate::archive_secret::current().is_none()
             {
                 return Err(Error::new(
@@ -762,17 +970,19 @@ pub(crate) fn visit(
     #[cfg(not(target_os = "macos"))]
     let mac_metadata = false;
     let mut reader = open_source(&**source, format, false, mac_metadata)?;
-    let a = reader.reader.0;
+    let mut others = Others {
+        source,
+        stored_names,
+        index: None,
+    };
     loop {
         crate::check_interrupt()?;
-        let mut raw = ptr::null_mut();
-        // SAFETY: libarchive owns this entry pointer. Copy entry fields before reading the next entry.
+        let Some(raw) = reader.next_header()? else {
+            break;
+        };
+        let raw = raw.as_ptr();
+        // SAFETY: libarchive owns this entry pointer. Copy entry fields before reading its data.
         let (entry, encrypted, uid) = unsafe {
-            let result = archive_read_next_header(a.as_ptr(), &mut raw);
-            if result == 1 {
-                break;
-            } // ARCHIVE_EOF
-            reader.failure(result)?;
             let name = named(
                 archive_entry_pathname_utf8(raw),
                 archive_entry_pathname(raw),
@@ -859,6 +1069,8 @@ pub(crate) fn visit(
         };
         let mut data = EntryData {
             reader: &mut reader,
+            other: (format == Format::Zip).then_some((&mut others, &entry.path)),
+            instead: None,
             uid,
             #[cfg(target_os = "macos")]
             mac_metadata,
@@ -873,6 +1085,7 @@ pub(crate) fn visit(
             }
         }
     }
+    let a = reader.reader.0;
     // SAFETY: This live handle still owns the detected format name.
     let (format_name, code) = unsafe {
         let name = bytes(archive_format_name(a.as_ptr()));
@@ -994,6 +1207,9 @@ pub(crate) fn create_members(
     progress: &Progress,
     feed: impl FnOnce(&mut crate::archive::MemberSink<'_>) -> Result<()>,
 ) -> Result<()> {
+    if format == Format::SevenZip {
+        return crate::seven_zip::create_members(output, level, progress, feed);
+    }
     let _locale = Utf8Locale::select()?;
     let mut sink = Sink {
         writer: output,
@@ -1021,18 +1237,7 @@ fn write_archive(
     unsafe {
         match format {
             Format::Zip => status(a, archive_write_set_format_zip(a.as_ptr()))?,
-            Format::SevenZip => {
-                status(a, archive_write_set_format_7zip(a.as_ptr()))?;
-                status(
-                    a,
-                    archive_write_set_format_option(
-                        a.as_ptr(),
-                        ptr::null(),
-                        c"compression".as_ptr(),
-                        c"lzma2".as_ptr(),
-                    ),
-                )?;
-            }
+            Format::SevenZip => unreachable!("crate::seven_zip writes these"),
             Format::ReadOnly => {
                 return Err(Error::unsupported_format(
                     "this archive family is read-only",

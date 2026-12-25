@@ -10,9 +10,10 @@ use std::io::{self, BufRead, BufReader};
 use std::path::Path;
 
 /// Where the members came from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Source {
     /// The path is a `.manifest` file.
+    #[default]
     Manifest,
     /// `ARCHIVE.manifest` beside the archive.
     Sidecar,
@@ -20,6 +21,8 @@ pub enum Source {
     Embedded,
     /// No usable manifest: the archive was read and hashed.
     Scanned,
+    /// A folder, for [`compare`](super::compare()).
+    Folder,
 }
 
 impl Source {
@@ -30,6 +33,7 @@ impl Source {
             Self::Sidecar => "from the sidecar manifest",
             Self::Embedded => "from the embedded manifest",
             Self::Scanned => "by reading the archive",
+            Self::Folder => "in the folder",
         }
     }
 }
@@ -43,16 +47,28 @@ pub fn read_members(
     progress: &Progress,
     mut each: impl FnMut(&Header, Member) -> Result<()>,
 ) -> Result<Source> {
+    if let Some(source) = stored_members(path, &mut each)? {
+        return Ok(source);
+    }
+    scan_members(path, &[Algorithm::Blake3], progress, each)?;
+    Ok(Source::Scanned)
+}
+
+/// [`read_members`] when there is a manifest, and None when there is none.
+pub fn stored_members(
+    path: &Path,
+    mut each: impl FnMut(&Header, Member) -> Result<()>,
+) -> Result<Option<Source>> {
     if path.extension().is_some_and(|e| e == "manifest") {
         let file = File::open(path).map_err(|e| Error::io(e, "opening manifest", path))?;
         drain(Reader::new(BufReader::new(file))?, &mut each)?;
-        return Ok(Source::Manifest);
+        return Ok(Some(Source::Manifest));
     }
     if path != Path::new("-") && is_sealed(path)? {
         let sealed = Sealed::open(&open(path)?)?;
         if let Some(reader) = sealed.manifest()? {
             drain(reader, &mut each)?;
-            return Ok(Source::Embedded);
+            return Ok(Some(Source::Embedded));
         }
     } else if path != Path::new("-") {
         let size = std::fs::metadata(path)
@@ -65,7 +81,7 @@ pub fn read_members(
                 let reader = Reader::new(BufReader::new(file))?;
                 if reader.header().archive.bytes == size {
                     drain(reader, &mut each)?;
-                    return Ok(Source::Sidecar);
+                    return Ok(Some(Source::Sidecar));
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -74,14 +90,24 @@ pub fn read_members(
         let mut file = open(path)?;
         if let Some(reader) = super::embedded_tar_zstd(&mut file)? {
             drain(reader, &mut each)?;
-            return Ok(Source::Embedded);
+            return Ok(Some(Source::Embedded));
         }
     }
+    Ok(None)
+}
+
+/// Read the archive once and hash its members.
+pub(super) fn scan_members(
+    path: &Path,
+    algorithms: &[Algorithm],
+    progress: &Progress,
+    mut each: impl FnMut(&Header, Member) -> Result<()>,
+) -> Result<()> {
     let (header, records) = scan::stage_records(
         path,
         progress,
         Some(MemberOptions {
-            algorithms: &[Algorithm::Blake3],
+            algorithms,
             outboard: false,
             key: None,
         }),
@@ -93,8 +119,7 @@ pub fn read_members(
             line: Vec::new(),
         },
         &mut each,
-    )?;
-    Ok(Source::Scanned)
+    )
 }
 
 fn is_sealed(path: &Path) -> Result<bool> {

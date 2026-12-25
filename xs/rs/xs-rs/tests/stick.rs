@@ -21,8 +21,8 @@ impl Stick {
             fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(time)).unwrap();
         }
         let stick = Stick { root };
-        stick.hdiutil(&["create", "-quiet", "-size", "40m", "-fs", kind, "-volname", "XSTEST", "disk.dmg"]);
-        stick.hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", "disk", "disk.dmg"]);
+        stick.hdiutil(&["create", "-size", "40m", "-fs", kind, "-volname", "XSTEST", "disk.dmg"]);
+        stick.hdiutil(&["attach", "-nobrowse", "-mountpoint", "disk", "disk.dmg"]);
         stick
     }
 
@@ -30,9 +30,20 @@ impl Stick {
         self.root.path().join(name)
     }
 
+    /// On a busy machine it fails now and then, before xs has run at all.
     fn hdiutil(&self, args: &[&str]) {
-        let output = Command::new("hdiutil").current_dir(self.root.path()).args(args).output().unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
+        for wait in [2, 5, 10, 0] {
+            let output = Command::new("hdiutil").current_dir(self.root.path()).args(args).output().unwrap();
+            if output.status.success() {
+                return;
+            }
+            eprintln!("hdiutil {args:?}: {}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+            assert!(wait != 0, "hdiutil {args:?} failed every time");
+            if args[0] == "create" {
+                let _ = fs::remove_file(self.at("disk.dmg"));
+            }
+            std::thread::sleep(Duration::from_secs(wait));
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {

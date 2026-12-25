@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
+use xc_core::browse::IndexCache;
 use xc_core::job::Limits;
 
 struct Desk {
@@ -52,6 +53,7 @@ fn story(story: impl Fn(&Desk, &mut dyn FnMut(Value) -> Vec<Value>)) {
         let preferences = Preferences {
             worker,
             temporary: desk.dir.join("temporary"),
+            cache: Some(IndexCache::new(desk.dir.join("cache"))),
             limits: Limits {
                 member_bytes: Some(10 << 20),
                 ask: true,
@@ -159,7 +161,10 @@ fn makes_an_archive_and_looks_into_it() {
             "{copy}"
         );
         assert!(!desk.dir.join(copy.trim_start_matches("$/")).exists());
+        assert_eq!(archive["tested"], false);
         done(&act(json!({"do": "test"})));
+        let shown = act(json!({"do": "open", "archive": "$/trip.tar.zst"}));
+        assert_eq!(only(&shown, "archive")["tested"], true);
     });
 }
 
@@ -246,22 +251,30 @@ fn changes_and_converts_an_archive() {
 }
 
 #[test]
-fn cancelling_leaves_nothing() {
+fn cancelling_leaves_what_was_there() {
     story(|desk, act| {
-        desk.write("big", vec![7; 8 << 20]);
+        // Each job waits with a question, so it cannot be over before the cancel gets to it.
+        // The engine's own tests cancel in the middle of the work.
+        desk.write("big", vec![7; 1 << 20]);
+        desk.write("big.tar.xz", "not to be replaced");
         let shown = act(
             json!({"do": "create", "archive": "$/big.tar.xz", "sources": ["$/big"],
             "cancel": true}),
         );
         assert_eq!(only(&shown, "result")["status"], "cancelled");
-        assert_eq!(desk.names("."), ["big"]);
+        assert_eq!(desk.names("."), ["big", "big.tar.xz"]);
+        let kept = std::fs::read(desk.dir.join("big.tar.xz")).unwrap();
+        assert_eq!(kept, b"not to be replaced");
         done(&act(
             json!({"do": "create", "archive": "$/big.tar", "sources": ["$/big"]}),
         ));
         act(json!({"do": "open", "archive": "$/big.tar"}));
+        std::fs::create_dir(desk.dir.join("out")).unwrap();
+        desk.write("out/big", "mine");
         let shown = act(json!({"do": "extract", "destination": "$/out", "cancel": true}));
         assert_eq!(only(&shown, "result")["status"], "cancelled");
-        assert!(!desk.dir.join("out/big").exists());
+        assert_eq!(std::fs::read(desk.dir.join("out/big")).unwrap(), b"mine");
+        assert_eq!(desk.names("out"), ["big"]);
     });
 }
 

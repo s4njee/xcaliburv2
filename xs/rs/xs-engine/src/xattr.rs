@@ -203,6 +203,21 @@ pub(crate) fn remove(path: &Path, name: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Give `to` the extended attributes of `from`, but for those the system keeps for itself, if
+/// it is on a filesystem that has any.
+pub(crate) fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    for name in list(from)? {
+        let own = name == b"com.apple.provenance" || cfg!(target_os = "linux") && !name.starts_with(b"user.");
+        if !own {
+            match set(to, &name, &get(from, &name)?) {
+                Err(error) if unsupported(&error) => return Ok(()),
+                result => result?,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Take every extended attribute off a cloned file. One that the system keeps for itself
 /// (`com.apple.provenance`) stays, as on any new file.
 #[cfg(target_os = "macos")]

@@ -11,6 +11,7 @@ mod bzip2;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod gzip;
+mod lz4;
 pub(crate) mod unbzip2;
 pub(crate) mod xz;
 
@@ -76,6 +77,13 @@ fn gzip_cut() -> Cut {
     }
 }
 
+fn lz4_cut() -> Cut {
+    Cut {
+        block: lz4::BLOCK,
+        threads: resources::threads_for(3 * lz4::BLOCK as u64, 0),
+    }
+}
+
 fn bzip2_cut(level: u32) -> Cut {
     Cut {
         block: bzip2::block(level),
@@ -95,6 +103,7 @@ fn bzip3_cut(block: usize) -> Cut {
 pub(crate) fn shape(filter: Filter, level: Option<u32>) -> (usize, usize) {
     let cut = match filter {
         Filter::Gzip => gzip_cut(),
+        Filter::Lz4 => lz4_cut(),
         Filter::Bzip2 => bzip2_cut(level.unwrap_or(6).max(1)),
         Filter::Xz => xz::cut(level.unwrap_or(6)),
         #[cfg(feature = "experimental-bzip3")]
@@ -142,6 +151,10 @@ impl<W: Write> Writer<W> {
         })
     }
 
+    pub(super) fn lz4(output: W) -> Self {
+        Self::new(output, lz4::Lz4, lz4_cut(), || Ok(lz4::pack()))
+    }
+
     pub(super) fn bzip2(output: W, level: u32) -> Self {
         Self::new(
             output,
@@ -155,6 +168,14 @@ impl<W: Write> Writer<W> {
         let mut writer = Self::new(output, xz::Xz::default(), xz::cut(level), move || {
             Ok(xz::pack())
         });
+        writer.level = level;
+        writer
+    }
+
+    /// Bare LZMA2, as 7z archives have it.
+    #[cfg(feature = "libarchive")]
+    pub(crate) fn lzma2(output: W, level: u32) -> Self {
+        let mut writer = Self::new(output, xz::Lzma2, xz::cut(level), || Ok(xz::pack()));
         writer.level = level;
         writer
     }
@@ -259,7 +280,7 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> io::Result<W> {
+    pub(crate) fn finish(self) -> io::Result<W> {
         self.finish_sized().map(|(output, _)| output)
     }
 
@@ -327,6 +348,7 @@ mod tests {
         let mut writer = match filter {
             Filter::Gzip => Writer::gzip(Vec::new(), 6),
             Filter::Bzip2 => Writer::bzip2(Vec::new(), 1),
+            Filter::Lz4 => Writer::lz4(Vec::new()),
             Filter::Xz => Writer::xz(Vec::new(), 1),
             #[cfg(feature = "experimental-bzip3")]
             Filter::Bzip3 => Writer::bzip3(Vec::new(), 1),
@@ -338,7 +360,7 @@ mod tests {
     }
 
     fn filters() -> Vec<Filter> {
-        let mut filters = vec![Filter::Gzip, Filter::Bzip2, Filter::Xz];
+        let mut filters = vec![Filter::Gzip, Filter::Bzip2, Filter::Xz, Filter::Lz4];
         if cfg!(feature = "experimental-bzip3") {
             filters.push(Filter::Bzip3);
         }

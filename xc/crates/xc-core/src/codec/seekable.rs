@@ -417,11 +417,11 @@ impl<W: Write> Writer<W> {
         Ok(self.output)
     }
 
-    pub(crate) fn finish_after(self, preceding: Vec<FrameSizes>) -> io::Result<W> {
-        self.finish_indexed(preceding).map(|(output, _)| output)
-    }
-
-    fn finish_indexed(mut self, mut preceding: Vec<FrameSizes>) -> io::Result<(W, ZstdSeekIndex)> {
+    /// Like [`Self::finish`], for a stream that has the frames of `preceding` before this one's.
+    pub(crate) fn finish_indexed(
+        mut self,
+        mut preceding: Vec<FrameSizes>,
+    ) -> io::Result<(W, ZstdSeekIndex)> {
         // An empty input still gets one frame, so the output starts like
         // any other zstd file.
         if !self.input.is_empty() || self.work.given() == 0 {

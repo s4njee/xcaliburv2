@@ -505,3 +505,64 @@ fn an_edit_does_not_drop_a_special_file() {
     run(remove("pipe"));
     assert_eq!(names(&special), ["file"]);
 }
+
+/// When the file goes that hard links name, they stay links to one file, with its contents.
+#[test]
+fn links_to_a_removed_file_stay_linked() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let archive = root.join("a.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
+    let mut add = |kind, name: &str, link: &str, data: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        if link.is_empty() {
+            tar.append_data(&mut header, name, data).unwrap();
+        } else {
+            tar.append_link(&mut header, name, link).unwrap();
+        }
+    };
+    let (file, link) = (tar::EntryType::Regular, tar::EntryType::Link);
+    add(file, "file", "", b"first");
+    add(link, "a", "file", b"");
+    add(link, "b", "file", b"");
+    // Another file with the name, which later links mean.
+    add(file, "file", "", b"second");
+    add(link, "c", "file", b"");
+    add(link, "d", "file", b"");
+    // A member that takes the name of a link that became the file.
+    add(file, "c", "", b"third");
+    add(link, "e", "file", b"");
+    drop(add);
+    tar.into_inner().unwrap();
+    let mut change = edit(&archive);
+    change.remove = vec!["file".into()];
+    change.rename = vec![Renaming {
+        from: "a".into(),
+        to: "moved/a".into(),
+    }];
+    run(Request::Edit(change));
+    let hard = |target: &str| MemberKind::Hardlink {
+        target: target.into(),
+    };
+    let expected = [
+        ("moved/a", MemberKind::File),
+        ("b", hard("moved/a")),
+        ("c", MemberKind::File),
+        ("d", hard("c")),
+        ("c", MemberKind::File),
+        ("e", MemberKind::File),
+    ];
+    let expected = expected.map(|(path, kind)| (PathBuf::from(path), kind));
+    assert_eq!(members(&archive), expected);
+    let index = xc_core::browse::ArchiveIndex::open(&archive).unwrap();
+    let data = index.entries().map(|entry| {
+        let mut data = String::new();
+        std::io::Read::read_to_string(&mut index.read(entry.id).unwrap(), &mut data).unwrap();
+        data
+    });
+    let expected = ["first", "first", "second", "second", "third", "second"];
+    assert_eq!(data.collect::<Vec<_>>(), expected);
+}

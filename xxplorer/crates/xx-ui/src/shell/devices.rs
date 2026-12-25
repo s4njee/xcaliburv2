@@ -74,7 +74,7 @@ impl Shell {
         if v.can_eject {
             Some("Eject")
         } else if v.can_unmount {
-            Some("Unmount")
+            Some(crate::words::on_windows("Disconnect", "Unmount"))
         } else if xx_sys::mounts::is_gvfs_share(v)
             || v.mount_point
                 .as_ref()
@@ -1270,7 +1270,8 @@ mod tests {
         visual.update(|_, cx| {
             shell.update(cx, |s, cx| {
                 assert_eq!(s.removal_label(&gvfs, cx), Some("Disconnect"));
-                assert_eq!(s.removal_label(&kernel(true), cx), Some("Unmount"));
+                let own = crate::words::on_windows("Disconnect", "Unmount");
+                assert_eq!(s.removal_label(&kernel(true), cx), Some(own));
                 assert_eq!(s.removal_label(&kernel(false), cx), None);
             })
         });

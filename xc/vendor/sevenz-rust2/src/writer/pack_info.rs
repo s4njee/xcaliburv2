@@ -17,24 +17,10 @@ impl PackInfo {
             write_u64(header, *size)?;
         }
         header.write_u8(K_CRC)?;
-        let all_crc_defined = self.crcs.iter().all(|f| *f != 0);
-        if all_crc_defined {
-            header.write_u8(1)?; // all defined
-            for crc in self.crcs.iter() {
-                header.write_u32(*crc)?;
-            }
-        } else {
-            header.write_u8(0)?; // not all defined
-            let mut crc_define_bits = BitSet::with_capacity(self.crcs.len());
-
-            for (i, crc) in self.crcs.iter().cloned().enumerate() {
-                if crc != 0 {
-                    crc_define_bits.insert(i);
-                }
-            }
-            let mut temp = Vec::with_capacity(self.len());
-            write_bit_set(&mut temp, &crc_define_bits)?;
-            header.write_all(&temp)?;
+        // XC: every stream has a CRC here, and 0 is one like the others.
+        header.write_u8(1)?;
+        for crc in self.crcs.iter() {
+            header.write_u32(*crc)?;
         }
 
         header.write_u8(K_END)?;

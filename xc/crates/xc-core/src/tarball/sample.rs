@@ -2,7 +2,7 @@
 
 use super::inode;
 use super::volume::BLOCK;
-use crate::codec::{Estimate, Filter};
+use crate::codec::{Choice, Estimate, Filter};
 use crate::entry::{Kind, Source};
 use crate::error::Result;
 use std::collections::HashSet;
@@ -130,6 +130,15 @@ pub fn estimate(
 ) -> Result<Estimate> {
     let sample = Sample::new(sources);
     crate::codec::estimate(filter, level, sample.total(), patience, |offset, size| {
+        Ok(sample.read(offset, size))
+    })
+}
+
+/// The level of `filter` that makes a tar of `sources` smallest among those that write it within
+/// `budget` from now. Measures the levels on samples of the sources, in a small part of that time.
+pub fn fit(sources: &[Source], filter: Filter, budget: Duration) -> Result<Choice> {
+    let sample = Sample::new(sources);
+    crate::codec::fit(filter, sample.total(), budget, |offset, size| {
         Ok(sample.read(offset, size))
     })
 }

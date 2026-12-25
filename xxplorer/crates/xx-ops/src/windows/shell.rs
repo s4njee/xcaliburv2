@@ -17,7 +17,7 @@ use super::delete::{PreparedDelete, ReadOnlyPolicy};
 use super::trash::bin::{BinItem, EmptyPlan};
 use super::trash::{Trash, TrashFailure};
 use super::undo::{ConversionUndo, UndoHistory};
-use crate::report::{LastOperation, NoTrash};
+use crate::report::NoTrash;
 use crate::{Job, JobControl, JobProgress, Transfer};
 
 /// An item in the Recycle Bin.
@@ -345,15 +345,6 @@ impl ConversionUndo {
 impl UndoHistory {
     pub fn begin_edit(&self) -> anyhow::Result<EditBatch> {
         bail!("Changing files in place isn't available on Windows yet")
-    }
-
-    /// There is no Redo on Windows yet.
-    pub fn redo_operation(&self) -> anyhow::Result<Option<LastOperation>> {
-        Ok(None)
-    }
-
-    pub fn redo(&self, _trash: &Trash) -> anyhow::Result<Option<usize>> {
-        Ok(None)
     }
 
     pub fn repoint_link(&self, _trash: &Trash, _link: &Path, target: &Path) -> anyhow::Result<()> {

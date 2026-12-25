@@ -10,11 +10,11 @@ metadata preservation across formats.
 | --- | --- | --- |
 | ZIP | Libarchive writes Deflate by default and stored entries with `--level=0`. ZIP64 is automatic when sizes or entry counts require it. | Stored, Deflate, and ZIP64 are exercised independently. Other methods depend on the installed libarchive build and are not guaranteed. An unsupported method reports an error instead of falling back to a different codec. |
 | 7z | Libarchive writes solid LZMA2. It stages compressed streams in an internal temporary file to assemble the final archive, so stdout may remain quiet during compression. | Both solid and non-solid LZMA2 are exercised independently. Other codecs and dictionary limits are determined by libarchive and its linked decoders. There is no `xc` dictionary-memory budget. |
-| RAR | A separately installed RARLAB `rar` writes the archive. The adapter verifies it with `rar t` before publishing. Only regular files and directories can be staged for creation, and not all Unix metadata are copied. | Libarchive reads single-volume legacy RAR (the RAR4 generation) and RAR5 without the external tool. Validated cases include directories, regular files and a legacy symlink. |
+| RAR | A separately installed RARLAB `rar` writes the archive. The adapter verifies it with `rar t` before publishing. Only regular files and directories can be staged for creation, and not all Unix metadata are copied. | Libarchive reads legacy RAR (the RAR4 generation) and RAR5 without the external tool. Validated cases include directories, regular files and a legacy symlink. |
 
 Encrypted ZIP and 7z archives open with a password, and `xc create --encrypt aes`
-writes an encrypted ZIP; see [encryption](encryption.md). Encrypted RAR, split and
-self-extracting archives are not supported.
+writes an encrypted ZIP or 7z; see [encryption](encryption.md). Encrypted RAR is not
+supported. For archives in several volumes see [split archives](formats.md#split-archives).
 
 ## Why use libarchive for 7z?
 

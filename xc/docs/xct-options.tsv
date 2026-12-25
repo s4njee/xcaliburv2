@@ -52,12 +52,12 @@ file	file	f	required	fixture	XCT-5	read and write	gnu_tar_listing_and_extract_ma
 files-from	files-from	T	required	fixture	XCT-3	member selection or display	gnu_tar_positional_options_filtering_and_comparison; gnu_tar_file_lists_preserve_names_and_change_modes_in_order; gnu_tar_create_scopes_exclusions_to_following_operands; gnu_tar_reports_unused_file_selection_options_on_create_and_update
 force-local	force-local	-	none	preview	XCT-5	read and write	gnu_tar_remote_regular_archives_interoperate
 format	format	H	required	fixture	XCT-4	write	gnu_tar_format_headers_interoperate (ordinary single-volume files; see compatibility notes)
-full-time	full-time	-	none	preview	XCT-2	member selection or display	compatibility differences not yet fully characterized
+full-time	full-time	-	none	fixture	XCT-2	member selection or display	dates_mean_what_they_mean_to_gnu_tar
 group	group	-	required	fixture	XCT-4	write	gnu_tar_ownership_modes_and_timestamps
 group-map	group-map	-	required	fixture	XCT-4	write	gnu_tar_owner_and_group_maps_remap_headers; gnu_tar_account_map_diagnostics_and_ownership_comparison
 gzip	gzip,gunzip,ungzip	z	none	fixture	XCT-3	read and write	gnu_tar_tar_stream_formats
 hard-dereference	hard-dereference	-	none	fixture	XCT-3	write	gnu_tar_directory_order_and_link_options
-help	help	?	none	preview	XCT-2	standalone	compatibility differences not yet fully characterized
+help	help	?	none	fixture	XCT-2	standalone	own text, by design
 hole-detection	hole-detection	-	required	fixture	XCT-4	write	gnu_tar_sparse_extents_in_both_directions (regular files on sparse-capable filesystems); gnu_tar_sparse_volumes_interoperate_in_all_formats; xct_sparse_map_rollover_preserves_gnu_interchange
 ignore-case	ignore-case	-	none	fixture	XCT-3	member selection or display	gnu_tar_named_patterns_preserve_local_matching_flags (Linux C locale)
 ignore-command-error	ignore-command-error	-	none	fixture	XCT-5	extract	gnu_tar_to_command_member_streams
@@ -129,7 +129,7 @@ rsh-command	rsh-command	-	required	preview	XCT-5	read and write	gnu_tar_remote_r
 same-owner	same-owner	-	none	fixture	XCT-4	extract	gnu_tar_ownership_modes_and_timestamps (ownership changes require privilege)
 seek	seek	n	none	fixture	XCT-5	read	gnu_tar_seek_skips_checkpoints_but_counts_skipped_records_in_totals
 selinux	selinux	-	none	fixture	XCT-4	read and write	gnu_tar_selinux_pax_contexts_and_option_order; xct_selinux_relabel_warnings_do_not_discard_members; gnu_tar_selinux_roundtrip_on_labeled_filesystem (requires a loaded policy and relabel permission)
-show-defaults	show-defaults	-	none	preview	XCT-2	standalone	compatibility differences not yet fully characterized
+show-defaults	show-defaults	-	none	fixture	XCT-2	standalone	names no rmt command unless one is set
 show-omitted-dirs	show-omitted-dirs	-	none	fixture	XCT-3	member selection or display	gnu_tar_newer_filters_members_by_timestamp
 show-snapshot-field-ranges	show-snapshot-field-ranges	-	none	fixture	XCT-5	standalone	gnu_tar_snapshot_field_ranges_exit_without_archive_io
 show-transformed-names	show-transformed-names,show-stored-names	-	none	fixture	XCT-3	member display	gnu_tar_name_transform_expressions; gnu_tar_transformed_paths_and_link_targets
@@ -150,13 +150,13 @@ transform	transform,xform	-	required	fixture	XCT-3	read and write	gnu_tar_name_t
 unlink-first	unlink-first	U	none	fixture	XCT-3	extract	gnu_tar_restore_conflicts_continue_with_later_members
 unquote	unquote	-	none	fixture	XCT-3	member selection or display	gnu_tar_environment_and_name_options; gnu_tar_file_lists_preserve_names_and_change_modes_in_order
 update	update	u	none	fixture	XCT-5	operation	gnu_tar_plain_archive_mutations_preserve_members_and_records (ordinary single-volume files; see compatibility notes); gnu_tar_remote_mutations_exchange_seekable_archives; linux_tape_mutation_backspaces_actual_records; gnu_tar_multi_volume_mutations_match_reports_and_preserve_earlier_media; gnu_tar_interactive_append_and_update_interleave_member_and_media_prompts; gnu_tar_interactive_update_honors_subsecond_pax_mtimes; gnu_tar_multi_volume_edits_start_at_the_final_continuation; gnu_tar_reports_unused_file_selection_options_on_create_and_update; gnu_tar_mutation_uses_final_recursion_and_updates_archived_directories
-usage	usage	-	none	preview	XCT-2	standalone	compatibility differences not yet fully characterized
+usage	usage	-	none	fixture	XCT-2	standalone	own text, by design
 use-compress-program	use-compress-program	I	required	fixture	XCT-5	read and write	gnu_tar_external_compression_streams; gnu_tar_remote_external_filters_interoperate
 utc	utc	-	none	fixture	XCT-2	member selection or display	gnu_tar_environment_and_name_options
 verbatim-files-from	verbatim-files-from	-	none	fixture	XCT-3	member selection or display	gnu_tar_file_lists_preserve_names_and_change_modes_in_order; gnu_tar_reports_unused_file_selection_options_on_create_and_update
 verbose	verbose	v	none	fixture	XCT-2	read and write	gnu_tar_listing_and_extract_match_for_ordinary_members
 verify	verify	W	none	fixture	XCT-5	write	gnu_tar_plain_archive_mutations_preserve_members_and_records (local single-volume files); gnu_tar_remote_verify_uses_one_read_write_session (remote create); gnu_tar_remote_mutations_exchange_seekable_archives; linux_tape_mutation_backspaces_actual_records; gnu_tar_rejects_multi_volume_verification_before_writing
-version	version	-	none	preview	XCT-2	standalone	reports xct identity
+version	version	-	none	fixture	XCT-2	standalone	reports xct identity, by design
 volno-file	volno-file	-	required	preview	XCT-5	read and write	persistent numbering tested with GNU scripted volume exchange; xct_multi_volume_incremental_snapshot_survives_aborts_and_path_aliases
 warning	warning	-	required	preview	XCT-2	read and write	gnu_tar_warning_selectors_and_status, gnu_tar_warning_controls_for_pax_and_contiguous_records, gnu_tar_incremental_warning_classes; linux_tape_record_io_and_media_changes (record-size)
 wildcards	wildcards	-	none	fixture	XCT-3	member selection or display	gnu_tar_named_patterns_preserve_local_matching_flags (Linux C locale)

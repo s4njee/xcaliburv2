@@ -655,6 +655,37 @@ impl Shell {
         }
     }
 
+    /// The pointer left the window during a drag: Windows takes it from here, to other programs or
+    /// back (WIN-D04). GPUI does this itself on the other systems.
+    #[cfg(windows)]
+    pub(super) fn drag_out(
+        &mut self,
+        e: &gpui::DragMoveEvent<DragFiles>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inside = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+        if inside.contains(&e.event.position) {
+            return;
+        }
+        let paths: Vec<_> = (e.drag(cx).paths().into_iter())
+            .map(xx_core::windows_path::ordinary)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        cx.stop_active_drag(window);
+        // It returns only when the button is let go, and the windows go on meanwhile. So it
+        // can't run while one of them is being updated, as here.
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = xx_sys::drag_out::drag(&paths) {
+                let text = format!("Couldn't drag it out of the window · {error}");
+                let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
+            }
+        })
+        .detach();
+    }
+
     /// The pointer left this pane during a drag: its hint no longer applies.
     pub(super) fn leave_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity_id();

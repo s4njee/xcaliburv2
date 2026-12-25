@@ -52,7 +52,7 @@ fn store() -> (tempfile::TempDir, Store) {
 fn an_outage_notifies_once_after_five_minutes_across_restarts() {
     let (dir, mut s) = store();
     s.ensure_host(&HostRow {
-        name: "windows".into(),
+        name: "workstation1".into(),
         slots: 1,
         min_free_mib: 0,
         draining: false,
@@ -60,7 +60,7 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
     })
     .unwrap();
     assert!(
-        s.host_offline("windows", 1_000, 1_000, None)
+        s.host_offline("workstation1", 1_000, 1_000, None)
             .unwrap()
             .is_none()
     );
@@ -68,42 +68,47 @@ fn an_outage_notifies_once_after_five_minutes_across_restarts() {
     let db = dir.path().join("fleet.db");
     let mut s = Store::open(&db).unwrap();
     assert!(
-        s.host_offline("windows", 299_000, 301_000, Some("agent disconnected"))
+        s.host_offline("workstation1", 299_000, 301_000, Some("agent disconnected"))
             .unwrap()
             .is_none()
     );
     assert!(
-        s.host_offline("windows", 299_000, 301_001, None)
+        s.host_offline("workstation1", 299_000, 301_001, None)
             .unwrap()
             .is_none()
     );
     let notice = s
-        .host_offline("windows", 299_000, 301_001, Some("agent disconnected"))
+        .host_offline("workstation1", 299_000, 301_001, Some("agent disconnected"))
         .unwrap()
         .unwrap();
     assert_eq!(notice["since_ms"], 1_000);
     drop(s);
     let mut s = Store::open(&db).unwrap();
     assert!(
-        s.host_offline("windows", 302_000, 700_000, None)
+        s.host_offline("workstation1", 302_000, 700_000, None)
             .unwrap()
             .is_none()
     );
     assert_eq!(s.events(0, 10).unwrap()[0].body, notice);
     assert_eq!(
-        s.host_online("windows").unwrap().unwrap()["kind"],
+        s.host_online("workstation1").unwrap().unwrap()["kind"],
         "host-online"
     );
-    assert!(s.host_online("windows").unwrap().is_none());
+    assert!(s.host_online("workstation1").unwrap().is_none());
     assert!(
-        s.host_offline("windows", 800_000, 800_000, None)
+        s.host_offline("workstation1", 800_000, 800_000, None)
             .unwrap()
             .is_none()
     );
     assert!(
-        s.host_offline("windows", 800_000, 1_100_001, Some("agent disconnected"))
-            .unwrap()
-            .is_some()
+        s.host_offline(
+            "workstation1",
+            800_000,
+            1_100_001,
+            Some("agent disconnected")
+        )
+        .unwrap()
+        .is_some()
     );
 }
 
@@ -244,11 +249,11 @@ fn a_task_lives_through_lease_run_return_and_verify() {
     let tasks = s.tasks(job).unwrap();
     assert_eq!(tasks.len(), 2);
     let id = tasks[0].id;
-    let epoch = s.lease(id, "freya").unwrap();
+    let epoch = s.lease(id, "main").unwrap();
     assert!(matches!(s.started(id, epoch + 1), Err(Error::Stale { .. })));
     s.started(id, epoch).unwrap();
     let art = Artifact {
-        host: "freya".into(),
+        host: "main".into(),
         path: "/s/00000.mkv".into(),
         size: 10,
         xxh3: "ab".into(),
@@ -259,10 +264,10 @@ fn a_task_lives_through_lease_run_return_and_verify() {
     let task = s.task(id).unwrap();
     assert_eq!(
         (task.state, task.host.as_deref()),
-        (TaskState::Verified, Some("freya"))
+        (TaskState::Verified, Some("main"))
     );
     // A verified task cannot be leased again without being replanned.
-    assert!(s.lease(id, "freya").is_err());
+    assert!(s.lease(id, "main").is_err());
     s.replan(job, &[id], false).unwrap();
     assert_eq!(s.task(id).unwrap().state, TaskState::Planned);
     assert_eq!(s.artifact(id).unwrap(), None);
@@ -303,7 +308,7 @@ fn failures_count_by_class_and_releases_do_not() {
 #[test]
 fn a_stale_capability_report_cannot_exclude_the_next_host() {
     let (_dir, mut store) = store();
-    for name in ["freya", "apollo"] {
+    for name in ["main", "laptop"] {
         store
             .ensure_host(&HostRow {
                 name: name.into(),
@@ -321,11 +326,11 @@ fn a_stale_capability_report_cannot_exclude_the_next_host() {
         .id();
     store.ensure_tasks(job, &[encode(0)]).unwrap();
     let task = store.tasks(job).unwrap()[0].id;
-    let old_epoch = store.lease(task, "freya").unwrap();
+    let old_epoch = store.lease(task, "main").unwrap();
     store
         .reject_capability(task, old_epoch, "missing encoder")
         .unwrap();
-    let epoch = store.lease(task, "apollo").unwrap();
+    let epoch = store.lease(task, "laptop").unwrap();
 
     assert!(matches!(
         store.reject_capability(task, old_epoch, "stale report"),
@@ -333,7 +338,7 @@ fn a_stale_capability_report_cannot_exclude_the_next_host() {
     ));
     assert_eq!(
         store.capability_failures().unwrap()[&task],
-        [("freya".into(), "missing encoder".into())].into()
+        [("main".into(), "missing encoder".into())].into()
     );
     assert_eq!(store.task(task).unwrap().attempts, 0);
     store.started(task, epoch).unwrap();
@@ -372,10 +377,10 @@ fn queue_sizes_come_from_checked_chunks_and_published_files() {
     s.set_job_state(gone, JobState::Withdrawn, None).unwrap();
     s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
     for (task, verify) in s.tasks(job).unwrap().iter().zip([true, false]) {
-        let epoch = s.lease(task.id, "freya").unwrap();
+        let epoch = s.lease(task.id, "main").unwrap();
         s.started(task.id, epoch).unwrap();
         let chunk = Artifact {
-            host: "freya".into(),
+            host: "main".into(),
             path: "/s/chunk.mkv".into(),
             size: 10,
             xxh3: "ab".into(),
@@ -889,10 +894,10 @@ fn an_episode_much_larger_than_the_others_is_found() {
         let job = s.add_job(t, &spec(&output), &output, &output).unwrap().id();
         s.ensure_tasks(job, &[encode(0), encode(1)]).unwrap();
         for (task, size) in s.tasks(job).unwrap().iter().zip(sizes) {
-            let epoch = s.lease(task.id, "freya").unwrap();
+            let epoch = s.lease(task.id, "main").unwrap();
             s.started(task.id, epoch).unwrap();
             let chunk = Artifact {
-                host: "freya".into(),
+                host: "main".into(),
                 path: "/s/chunk.mkv".into(),
                 size,
                 xxh3: "ab".into(),

@@ -4,22 +4,29 @@
 //! and other apps see it. The same channel works the other way: other apps' downloads and copies
 //! into a folder can be watched, so xxplorer can show them.
 //!
-//! Off macOS these do nothing: Linux has logind's inhibitor and Plasma's job tray instead.
+//! Linux has logind's inhibitor and Plasma's job tray instead. Windows has the progress on the
+//! taskbar buttons (WIN-S10), and stays awake too.
 
 use std::path::{Path, PathBuf};
 
 /// Keeps the system from idle sleep and the app out of App Nap until dropped. On a Mac,
-/// `pmset -g assertions` lists it under xxplorer with its reason.
+/// `pmset -g assertions` lists it under xxplorer with its reason, on Windows
+/// `powercfg /requests`.
 pub struct Activity {
     #[cfg(target_os = "macos")]
     _token: mac::Token,
+    /// Without it the PC may sleep during the work.
+    #[cfg(windows)]
+    _request: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl Activity {
     pub fn begin(reason: &str) -> Self {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let _ = reason;
         Self {
+            #[cfg(windows)]
+            _request: xx_winapi::awake::stay_awake(reason).ok(),
             #[cfg(target_os = "macos")]
             _token: mac::Token::begin(reason),
         }
@@ -28,11 +35,20 @@ impl Activity {
 
 /// Show running jobs on the Dock tile: a progress bar when `fraction` is known, and the number
 /// of jobs as a badge when there is more than one. `None` and zero clear both. Call it on the
-/// main thread; elsewhere it does nothing.
+/// main thread; elsewhere it does nothing. On Windows the taskbar buttons show the progress.
 pub fn dock(fraction: Option<f64>, jobs: usize) {
     #[cfg(target_os = "macos")]
     mac::dock(fraction, jobs);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use xx_winapi::taskbar::{Progress, show};
+        show(match fraction {
+            _ if jobs == 0 => Progress::None,
+            None => Progress::Unknown,
+            Some(part) => Progress::Part(part),
+        });
+    }
+    #[cfg(target_os = "linux")]
     let _ = (fraction, jobs);
 }
 

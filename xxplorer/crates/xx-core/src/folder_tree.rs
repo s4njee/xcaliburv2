@@ -81,11 +81,11 @@ pub struct Subfolder {
     pub has_children: Option<bool>,
 }
 
-/// A tree root: Home, and Root (`/`).
+/// A tree root: Home, and Root (`/`) or, on Windows, each drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
     pub path: PathBuf,
-    pub label: &'static str,
+    pub label: String,
     /// The sidebar icon, as Places draws it.
     pub icon: &'static str,
 }
@@ -134,21 +134,24 @@ pub struct FolderTree {
 }
 
 impl FolderTree {
-    /// Home and Root, with Home expanded (Root alone when home is `/`).
+    /// Home and Root, with Home expanded (Root alone when home is `/`). On Windows the drives come
+    /// from [`set_drives`](Self::set_drives).
     pub fn new(home: PathBuf) -> Self {
         let mut roots = Vec::new();
         if home != Path::new("/") {
             roots.push(Root {
                 path: home.clone(),
-                label: "Home",
+                label: "Home".into(),
                 icon: "home",
             });
         }
-        roots.push(Root {
-            path: PathBuf::from("/"),
-            label: "Root",
-            icon: "drive",
-        });
+        if cfg!(not(windows)) {
+            roots.push(Root {
+                path: PathBuf::from("/"),
+                label: "Root".into(),
+                icon: "drive",
+            });
+        }
         let expanded = HashSet::from([roots[0].path.clone()]);
         Self {
             roots,
@@ -156,6 +159,27 @@ impl FolderTree {
             listed: HashMap::new(),
             loading: HashSet::new(),
         }
+    }
+
+    /// The roots after Home. Returns whether that changes anything.
+    pub fn set_drives(&mut self, drives: Vec<Root>) -> bool {
+        if self.roots[1..] == drives[..] {
+            return false;
+        }
+        for gone in &self.roots[1..] {
+            if !drives.iter().any(|drive| drive.path == gone.path) {
+                // Another disk can get the letter next.
+                self.expanded.retain(|dir| {
+                    !dir.starts_with(&gone.path) || dir.starts_with(&self.roots[0].path)
+                });
+                self.listed.retain(|dir, _| {
+                    !dir.starts_with(&gone.path) || dir.starts_with(&self.roots[0].path)
+                });
+            }
+        }
+        self.roots.truncate(1);
+        self.roots.extend(drives);
+        true
     }
 
     pub fn roots(&self) -> &[Root] {
@@ -299,7 +323,7 @@ impl FolderTree {
     pub fn rows(&self, location: &Path) -> Vec<Row> {
         let mut rows = Vec::new();
         for root in &self.roots {
-            let label = root.label.to_string();
+            let label = root.label.clone();
             self.push_row(
                 &mut rows,
                 &root.path,
@@ -898,5 +922,36 @@ mod tests {
         std::fs::write(&file, "bogus").unwrap();
         assert_eq!(SidebarMode::load(&file), SidebarMode::Places);
         assert_eq!(SidebarMode::Places.toggled(), SidebarMode::Folders);
+    }
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+
+    #[test]
+    fn drives_come_and_go_after_home() {
+        let home = PathBuf::from("/media/a/home");
+        let mut tree = FolderTree::new(home.clone());
+        let drive = |path: &str| Root {
+            path: path.into(),
+            label: path.to_uppercase(),
+            icon: "drive",
+        };
+        assert!(tree.set_drives(vec![drive("/media/a"), drive("/media/b")]));
+        assert!(!tree.set_drives(vec![drive("/media/a"), drive("/media/b")]));
+        let labels: Vec<_> = tree
+            .roots()
+            .iter()
+            .map(|root| root.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Home", "/MEDIA/A", "/MEDIA/B"]);
+        tree.reveal(Path::new("/media/b/x/y"));
+        tree.reveal(Path::new("/media/a/x/y"));
+        assert!(tree.set_drives(vec![drive("/media/a")]));
+        assert!(!tree.is_expanded(Path::new("/media/b")));
+        assert!(!tree.is_expanded(Path::new("/media/b/x")));
+        assert!(tree.is_expanded(Path::new("/media/a/x")) && tree.is_expanded(&home));
+        assert_eq!(tree.root_for(Path::new("/media/b/x")), None);
     }
 }

@@ -294,3 +294,105 @@ fn rekeying_keeps_both_manifests_right() {
     fails(root, "ann", &fresh, "does not describe");
     assert!(!xc(root, "zoe", &["verify", A]).status.success());
 }
+
+/// DD3.1: `add`, `rm` and `mv` keep who can open an archive, and the manifests right.
+#[test]
+fn an_archive_inside_age_can_be_changed() {
+    let (_dir, root) = root();
+    let root = root.as_path();
+    for name in ["ann", "bob"] {
+        person(root, name, false);
+    }
+    fs::write(root.join("extra"), "more").unwrap();
+    let file = member();
+    let formats: &[&str] = if cfg!(feature = "libarchive") {
+        &["tar.zst", "tar.gz", "zip"]
+    } else {
+        &["tar.zst", "tar.gz"]
+    };
+    for format in formats {
+        for options in [
+            &[][..],
+            &["--no-pad"],
+            &["--armor"],
+            &["--manifest", "--checksum"],
+        ] {
+            let archive = format!("a.{format}.age");
+            let mut args = vec!["create", &archive, "src", "--overwrite"];
+            args.extend(["-R", "ann.pub", "-R", "bob.pub"]);
+            args.extend(options);
+            ok(root, "ann", &args);
+            let before = fs::read(root.join(&archive)).unwrap();
+            fails(root, "zoe", &["rm", &archive, &file], "encrypted");
+            assert_eq!(fs::read(root.join(&archive)).unwrap(), before);
+
+            ok(root, "ann", &["add", &archive, "extra"]);
+            ok(root, "bob", &["mv", &archive, &file, "moved"]);
+            let said = ok(root, "ann", &["rm", &archive, "extra", "--json"]);
+            assert!(said.contains(r#""command":"rm","success":true"#), "{said}");
+            assert!(said.contains(r#""removed":1"#), "{said}");
+            let after = fs::read(root.join(&archive)).unwrap();
+            assert_ne!(after, before);
+            let text = b"-----BEGIN AGE";
+            assert_eq!(after.starts_with(text), before.starts_with(text));
+            if options.is_empty() && *format != "zip" {
+                assert_eq!(after.len(), before.len(), "both have the same padding");
+            }
+            for name in ["ann", "bob"] {
+                let listed = ok(root, name, &["list", &archive]);
+                assert!(listed.contains("moved"), "{listed}");
+                assert!(!listed.contains(MARKER) && !listed.contains("extra"));
+            }
+            assert!(!reads(root, "zoe", &archive));
+            if options.contains(&"--manifest") {
+                ok(root, "zoe", &["verify", &archive]);
+                let sum = fs::read_to_string(root.join(format!("{archive}.sha256"))).unwrap();
+                let now = ok(root, "zoe", &["manifest", &archive, "--hash", "sha256"]);
+                assert!(now.contains(sum.split(' ').next().unwrap()), "{sum} {now}");
+                if *format == "tar.zst" {
+                    ok(root, "ann", &["verify", &archive, "--members"]);
+                    let inside = ok(root, "ann", &["manifest", "--inside", &archive]);
+                    assert!(inside.contains("moved") && !inside.contains("extra"));
+                    assert!(inside.contains("blake3-keyed"), "{inside}");
+                }
+                for end in ["manifest", "sha256"] {
+                    fs::remove_file(root.join(format!("{archive}.{end}"))).unwrap();
+                }
+            }
+        }
+    }
+    // Nothing about the members is left on the disk in the clear.
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() && path.extension().is_some_and(|end| end == "age") {
+            let bytes = fs::read(&path).unwrap();
+            assert!(
+                !bytes
+                    .windows(MARKER.len())
+                    .any(|part| part == MARKER.as_bytes())
+            );
+        }
+    }
+
+    // A signature is for the archive as it was.
+    ok(root, "ann", &["key", "new", "sig", "--sign"]);
+    ok(
+        root,
+        "ann",
+        &[
+            "create",
+            "s.tar.zst.age",
+            "src",
+            "-R",
+            "ann.pub",
+            "--sign",
+            "sig",
+        ],
+    );
+    fails(
+        root,
+        "ann",
+        &["rm", "s.tar.zst.age", &file],
+        "signs the archive",
+    );
+}

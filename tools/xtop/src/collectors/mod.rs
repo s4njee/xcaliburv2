@@ -461,10 +461,7 @@ impl LiveSource {
         fdinfo: &HashMap<String, (f64, Option<u64>, Option<u64>)>,
     ) -> (Vec<Gpu>, Option<String>) {
         #[cfg(target_os = "macos")]
-        let readings: Result<Vec<(String, Gpu)>, String> = self
-            .gpu_probe
-            .sample()
-            .map(|gpu| vec![("iokit".to_string(), gpu)]);
+        let readings: Result<Vec<(String, Gpu)>, String> = self.gpu_probe.sample();
         #[cfg(target_os = "linux")]
         let readings: Result<Vec<(String, Gpu)>, String> = self
             .gpu_probe

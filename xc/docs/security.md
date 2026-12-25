@@ -105,7 +105,7 @@ While it extracts, xc can only
 - read the system's own files, such as `/usr` and `/etc`.
 
 There are three exceptions. For a URL it keeps the network. A dry run can see the names of files
-everywhere, not what is in them. For `lz4`, `lzop`, `lrzip` and `grzip` archives, and for a compressed
+everywhere, not what is in them. For `lzop`, `lrzip` and `grzip` archives, and for a compressed
 file from standard input, libarchive may start an installed program, which gets the same limits.
 
 Linux needs Landlock (kernel 5.19 or later) and seccomp; macOS uses the system's sandbox. Elsewhere,

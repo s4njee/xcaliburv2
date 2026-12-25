@@ -140,6 +140,35 @@ pub(crate) fn locate(text: &str, message: &str) -> String {
     }
 }
 
+/// The keys of `[host.xdis]`, `[[host.xdis.schedule]]` and `[host.xdis.busy]`.
+pub fn keys() -> [Vec<&'static str>; 3] {
+    [
+        xdis_core::keys::keys::<crate::host::Options>(),
+        xdis_core::keys::keys::<crate::schedule::Entry>(),
+        xdis_core::keys::keys::<crate::busy::Entry>(),
+    ]
+}
+
+/// Whether the coordinator would accept `text` as hosts.toml, machine by machine. A key of
+/// `[host.xdis]` that means nothing is an error here.
+pub fn check(text: &str) -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let defaults = crate::host::Defaults {
+        ssh: folder.path().into(),
+        scratch: "/scratch".into(),
+        slots: 2,
+        floor: 2048,
+    };
+    for host in x_hosts::Hosts::parse(text, "hosts.toml")?.iter() {
+        let known = &keys()[0];
+        for key in host.tool("xdis").into_iter().flat_map(|table| table.keys()) {
+            anyhow::ensure!(known.contains(&key.as_str()), "{key} means nothing");
+        }
+        crate::host::target(host.clone(), &defaults)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

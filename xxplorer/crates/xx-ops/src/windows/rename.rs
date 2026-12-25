@@ -469,6 +469,9 @@ pub(crate) struct Proof {
     pub(super) attributes: u32,
     pub(super) directory: bool,
     pub(super) reparse_tag: Option<u32>,
+    /// On FAT, exFAT or a network share, where a rename may change the ID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) in_place: bool,
 }
 
 impl Proof {
@@ -480,8 +483,8 @@ impl Proof {
     pub(super) fn capture(value: RenameStamp) -> io::Result<Self> {
         let stamp = value.stamp;
         if !stamp.delete_pending
-            && let (Reliability::Strong, Some(volume), FileId::Full { serial, id }) =
-                (stamp.reliability, stamp.volume_guid, stamp.file_id)
+            && stamp.reliability.is_tracked()
+            && let (Some(volume), FileId::Full { serial, id }) = (stamp.volume_guid, stamp.file_id)
         {
             return Ok(Self {
                 volume: volume.as_bytes(),
@@ -494,6 +497,7 @@ impl Proof {
                 attributes: stamp.attributes,
                 directory: stamp.directory,
                 reparse_tag: value.reparse_tag,
+                in_place: stamp.reliability == Reliability::InPlace,
             });
         }
         Err(invalid("Windows rename identity is not stable"))
@@ -508,7 +512,11 @@ impl Proof {
                     id: self.id,
                 },
                 volume_guid: Some(VolumeGuid::from_bytes(self.volume)),
-                reliability: Reliability::Strong,
+                reliability: if self.in_place {
+                    Reliability::InPlace
+                } else {
+                    Reliability::Strong
+                },
                 len: self.len,
                 directory: self.directory,
                 delete_pending: false,
@@ -521,6 +529,19 @@ impl Proof {
         }
     }
 
+    /// The same item after a rename of it or of a folder it is in, as far as its volume tells.
+    pub(super) fn same_after_move(self, live: Self) -> bool {
+        (self.volume, self.serial, self.created, self.directory)
+            == (live.volume, live.serial, live.created, live.directory)
+            && self.in_place == live.in_place
+            && (self.in_place || self.id == live.id)
+    }
+
+    /// Which item this is, on whatever way it was reached: a folder and a share of it say the same.
+    pub(super) fn anywhere(self) -> (u32, [u8; 8]) {
+        anywhere(self.serial, self.id)
+    }
+
     /// The same file or folder, whatever it holds now.
     pub(super) fn same_item(self, other: Self) -> bool {
         (self.volume, self.serial, self.id) == (other.volume, other.serial, other.id)
@@ -529,9 +550,8 @@ impl Proof {
     pub(super) fn valid(self, parent: &DirectoryIdentity) -> bool {
         self.volume == parent.volume_guid
             && self.serial == parent.volume_serial
-            && self.id != [0; 16]
-            && self.changed > 0
-            && self.created > 0
+            && self.in_place == parent.in_place
+            && (self.in_place || self.id != [0; 16] && self.changed > 0 && self.created > 0)
             && self.directory == (self.attributes & 0x10 != 0)
             && self.reparse_tag.is_some() == (self.attributes & 0x400 != 0)
     }
@@ -547,6 +567,7 @@ impl Proof {
                 == (Self {
                     changed: live.changed,
                     created: live.created,
+                    id: if self.in_place { live.id } else { self.id },
                     ..self
                 })
         {
@@ -557,6 +578,12 @@ impl Proof {
             ))
         }
     }
+}
+
+/// The part of an identity that Windows also gives through a network share.
+pub(super) fn anywhere(serial: u64, id: [u8; 16]) -> (u32, [u8; 8]) {
+    let (short, _) = id.split_first_chunk().expect("16 bytes");
+    (serial as u32, *short)
 }
 
 fn observe(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {

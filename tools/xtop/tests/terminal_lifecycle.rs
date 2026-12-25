@@ -555,6 +555,20 @@ fn live_sampler_keeps_keyboard_responsive_and_restores_terminal() {
 }
 
 #[test]
+fn without_a_terminal_it_says_what_an_installed_program_needs() {
+    let output = Command::new(env!("CARGO_BIN_EXE_xtop"))
+        .args(["--fixture", "--no-preferences"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(said.contains("a terminal is needed"), "{said}");
+    assert!(!said.contains("cargo"), "{said}");
+}
+
+#[test]
 fn normal_quit_restores_terminal_after_resize() {
     let mut pty = Pty::spawn(
         {

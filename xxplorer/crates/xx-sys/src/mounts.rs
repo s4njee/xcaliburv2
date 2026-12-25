@@ -491,10 +491,28 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
-/// Unmount an fstab `user`/`users` mount as this user, as `umount PATH` in a terminal would.
+/// Disconnect a mapped share, `Z:\\`.
 #[cfg(windows)]
-pub fn unmount_as_user(_path: &Path) -> anyhow::Result<()> {
-    anyhow::bail!("Disconnecting a drive isn't available on Windows yet")
+pub fn unmount_as_user(path: &Path) -> anyhow::Result<()> {
+    let letter = (path.to_str())
+        .and_then(|path| path.strip_suffix(":\\"))
+        .and_then(|letter| letter.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("It has no drive letter"))?;
+    // The window's own watch of the folder ends a moment after the window leaves it.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match xx_winapi::shares::disconnect(letter) {
+            Ok(()) => return Ok(()),
+            // ERROR_BUSY, ERROR_OPEN_FILES, ERROR_DEVICE_IN_USE
+            Err(error) if matches!(error.raw_os_error(), Some(170 | 2401 | 2404)) => {
+                if std::time::Instant::now() >= end {
+                    return Err(Busy.into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 /// Unmount an fstab `user`/`users` mount as this user, as `umount PATH` in a terminal would.
@@ -777,7 +795,7 @@ pub fn current_volumes() -> Vec<Volume> {
                 });
             let mut volume = Volume::mounted(kind, format!("{name} ({}:)", drive.letter), &entry);
             volume.removable = drive.kind == DriveKind::Removable;
-            volume.can_unmount = false;
+            volume.can_unmount = network;
             volume.can_eject = false;
             volume.media = media;
             volume.read_only = info.as_ref().is_some_and(|v| v.read_only);

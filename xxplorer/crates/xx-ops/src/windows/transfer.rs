@@ -4,7 +4,9 @@
 //! The plan is on disk before anything is changed. A copy is made in a hidden folder beside where
 //! it goes and gets its name by a rename that never replaces anything. A move to another drive
 //! removes the original only while that is still exactly what was copied. After a crash, items
-//! are recognised by file ID, never by name alone.
+//! are recognised by file ID, never by name alone. FAT, exFAT and network shares have no such ID, so there it is
+//! everything else that is known of the item: size, dates, attributes and kind, in the place where
+//! the job put it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
@@ -16,7 +18,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, anyhow, bail, ensure};
+use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::rename::RenameStamp;
@@ -25,8 +27,10 @@ use xx_winapi::file_identity::Stamp;
 use super::copy::{CopyError, MetadataDifference};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
-use super::rename::{Proof, decode, encode, json_line, parse};
+use super::redo::{self, Again};
+use super::rename::{Proof, anywhere, decode, encode, json_line, parse};
 use super::trash::Trash;
+use super::undo::Inverse;
 use super::{Dir, DirectoryIdentity, PinnedDir};
 use crate::Transfer;
 use crate::control::Reservation;
@@ -125,6 +129,9 @@ impl Item {
 #[serde(deny_unknown_fields)]
 struct Lost {
     streams: bool,
+    /// Only the mark that a file came from the internet, on a disk that can't hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mark: bool,
     attributes: bool,
     created: bool,
     modified: bool,
@@ -138,6 +145,11 @@ impl Lost {
         const STORAGE: u32 = 0x800 | 0x4000;
         for difference in differences {
             match difference {
+                MetadataDifference::NamedStream(name)
+                    if name.eq_ignore_ascii_case("Zone.Identifier") =>
+                {
+                    self.mark = true;
+                }
                 MetadataDifference::NamedStream(_) => self.streams = true,
                 MetadataDifference::Attributes { missing, added } => {
                     self.attributes |= (missing | added) & !STORAGE != 0;
@@ -151,6 +163,7 @@ impl Lost {
 
     fn merge(&mut self, other: Self) {
         self.streams |= other.streams;
+        self.mark |= other.mark;
         self.attributes |= other.attributes;
         self.created |= other.created;
         self.modified |= other.modified;
@@ -321,7 +334,11 @@ impl Job {
         let folder = encode(target.as_os_str())?;
         let target = to.pin()?;
         let case = to.name_case()?;
-        let unit = to.0.volume_space()?.allocation_unit.max(1);
+        let limits = Limits {
+            unit: to.0.volume_space()?.allocation_unit.max(1),
+            longest: to.0.longest_file()?,
+            links: to.0.holds_links()?,
+        };
         let above = folders_above(&target)?;
         let mut items: Vec<Item> = Vec::with_capacity(sources.len());
         let mut names: Vec<OsString> = Vec::with_capacity(sources.len());
@@ -357,14 +374,14 @@ impl Job {
                 "Choose a different destination folder"
             );
             ensure!(
-                !above.contains(&(original.serial, original.id)),
+                !above.contains(&original.anywhere()),
                 "Cannot transfer a folder into itself"
             );
             let before = tally;
             if operation == Transfer::Copy
                 || source.identity.volume_guid != target.identity.volume_guid
             {
-                scan(&dir, name, original, unit, 0, &mut tally, &mut report)
+                scan(&dir, name, original, limits, 0, &mut tally, &mut report)
                     .with_context(|| format!("Planning {}", path.display()))?;
             } else {
                 tally.entries += 1;
@@ -698,6 +715,7 @@ impl Job {
             (lost.modified, "modification dates"),
             (lost.attributes, "attributes"),
             (lost.streams, "extra data streams"),
+            (lost.mark, "the marks of downloaded files"),
         ]
         .into_iter()
         .filter_map(|(missing, name)| missing.then_some(name))
@@ -717,7 +735,7 @@ impl Job {
         };
         let original = self.plan.items[index].original;
         let present = Proof::capture(stamp?)?;
-        let same = present.id == original.id && present.serial == original.serial;
+        let same = present.anywhere() == original.anywhere();
         Ok(Some(Conflict {
             source: original.into(),
             destination: present.into(),
@@ -835,7 +853,7 @@ impl Job {
             lost: Lost::default(),
         };
         copier.copy(
-            (&source, &name, live.stamp),
+            (&source, &name, live),
             (&stage, OsStr::new(ITEM)),
             Path::new(""),
             Path::new(&name),
@@ -1074,7 +1092,7 @@ impl Job {
         }
         if let Some(live) = look(&stage, inside)? {
             ensure!(
-                live_id(live) == Some((item.original.serial, item.original.id)),
+                Proof::capture(live).is_ok_and(|live| item.original.same_after_move(live)),
                 "The original's temporary folder has something else in it"
             );
             stage
@@ -1105,7 +1123,7 @@ impl Job {
         let live = look(stage, OsStr::new(ITEM))?.context("The original is gone")?;
         item.original.after_rename(live, false)?;
         let mut seen = 1;
-        if item.original.directory {
+        if item.original.directory && item.original.reparse_tag.is_none() {
             let list = listing(stage, OsStr::new(ITEM), item.original)?;
             verify(&list, Path::new(""), copied, &mut seen, 0)?;
         }
@@ -1251,7 +1269,7 @@ impl Job {
             "Only folders can be merged"
         );
         ensure!(
-            present.id != item.original.id || present.serial != item.original.serial,
+            present.anywhere() != item.original.anywhere(),
             "Source and destination are the same folder"
         );
         let name = decode(&item.name)?;
@@ -1393,18 +1411,23 @@ impl Job {
         self.finish()
     }
 
-    fn can_undo(state: &State) -> bool {
-        state.done && !state.undone && state.overwrite.is_none() && state.published.is_some()
+    /// A copy is taken back through the Recycle Bin, which sticks and shares don't have.
+    fn can_undo(&self, state: &State) -> bool {
+        state.done
+            && !state.undone
+            && state.overwrite.is_none()
+            && (state.published)
+                .is_some_and(|at| !at.in_place || self.plan.operation == Transfer::Move)
     }
 
     /// When it finished, if something in it can still be undone.
     pub(super) fn undo_candidate(&self) -> Option<SystemTime> {
-        let some = !self.plan.internal && self.states.iter().any(Self::can_undo);
+        let some = !self.plan.internal && self.states.iter().any(|state| self.can_undo(state));
         self.finished.filter(|_| some)
     }
 
     pub(super) fn last_operation(&self) -> Option<LastOperation> {
-        let mut left = (0..self.states.len()).filter(|&at| Self::can_undo(&self.states[at]));
+        let mut left = (0..self.states.len()).filter(|&at| self.can_undo(&self.states[at]));
         let first = left.next()?;
         Some(LastOperation {
             kind: match self.plan.operation {
@@ -1417,6 +1440,23 @@ impl Job {
         })
     }
 
+    pub(super) fn nothing_undone(&self) -> bool {
+        self.states.iter().all(|state| !state.undone)
+    }
+
+    /// For Redo: this job again, with nothing in it yet.
+    pub(super) fn again(&self) -> Again {
+        if self.plan.operation == Transfer::Copy {
+            return Again::Steps(Vec::new());
+        }
+        Again::Moves {
+            target: self.plan.target.clone(),
+            folder: self.plan.folder.clone(),
+            made_for_it: false,
+            items: Vec::new(),
+        }
+    }
+
     /// The folder a move put its items in.
     pub(super) fn moved_into(&self) -> Option<&PinnedDir> {
         (self.plan.operation == Transfer::Move).then_some(&self.plan.target)
@@ -1426,6 +1466,16 @@ impl Job {
     /// go back. What replaced something, or changed since, is refused. Returns how many items
     /// were taken back; run it again to go on after an error.
     pub fn undo(&mut self, trash: &Trash) -> anyhow::Result<usize> {
+        self.undo_noting(trash, &mut None)
+    }
+
+    /// [`undo`](Self::undo), putting in `again` what does each item again. That becomes `None`
+    /// if it can't be told for one of them.
+    pub(super) fn undo_noting(
+        &mut self,
+        trash: &Trash,
+        again: &mut Option<Again>,
+    ) -> anyhow::Result<usize> {
         ensure!(
             self.finished.is_some() && !self.plan.internal,
             "Only a finished transfer can be undone"
@@ -1433,7 +1483,7 @@ impl Job {
         let mut undone = 0;
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
-            let Some(published) = state.published.filter(|_| Self::can_undo(state)) else {
+            let Some(published) = state.published.filter(|_| self.can_undo(state)) else {
                 continue;
             };
             let item = self.plan.items[index].clone();
@@ -1450,6 +1500,7 @@ impl Job {
                 && published.after_rename(back, true).is_ok()
             {
                 // Moved back just before a crash.
+                *again = None;
                 self.record(Record::Undone { index })?;
                 undone += 1;
                 continue;
@@ -1460,8 +1511,17 @@ impl Job {
                 "{} changed since",
                 there.display()
             );
-            if self.plan.operation == Transfer::Copy {
-                trash.recycle(target.prepare_trash(&to)?)?;
+            if self.plan.operation == Transfer::Copy && live.reparse_tag.is_some() {
+                // The Recycle Bin takes no links, and there is nothing in one to lose.
+                (target.0)
+                    .delete_confirmed(&to, live.stamp, ReadOnlyPolicy::DeleteConfirmed, |_, _| {
+                        Ok(())
+                    })
+                    .map_err(|failure| failure.source)?;
+                *again = None;
+            } else if self.plan.operation == Transfer::Copy {
+                let entry = trash.recycle(target.prepare_trash(&to)?)?;
+                redo::add_step(again, Inverse::trashed(&entry).ok());
             } else if self.copies(&item) {
                 let jobs = self.path.parent().context("Not a job")?;
                 let mut back = Self::create_named(
@@ -1488,6 +1548,9 @@ impl Job {
             }
             self.record(Record::Undone { index })?;
             undone += 1;
+            if self.plan.operation == Transfer::Move {
+                redo::add_move(again, &item.source, &item.folder, &item.name, &to);
+            }
         }
         Ok(undone)
     }
@@ -1521,12 +1584,6 @@ pub(super) fn look(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {
     }
 }
 
-fn live_id(live: RenameStamp) -> Option<(u64, [u8; 16])> {
-    Proof::capture(live)
-        .ok()
-        .map(|proof| (proof.serial, proof.id))
-}
-
 fn proof_of(stamp: Stamp) -> io::Result<Proof> {
     Proof::capture(RenameStamp {
         stamp,
@@ -1538,14 +1595,7 @@ fn proof_of(stamp: Stamp) -> io::Result<Proof> {
 fn listing(parent: &Dir, name: &OsStr, expected: Proof) -> io::Result<Dir> {
     let dir = parent.0.open_attribute_directory(name, |live| {
         let live = proof_of(live)?;
-        if (live.volume, live.serial, live.id, live.created)
-            == (
-                expected.volume,
-                expected.serial,
-                expected.id,
-                expected.created,
-            )
-        {
+        if expected.same_after_move(live) {
             Ok(())
         } else {
             Err(io::Error::other("A folder was replaced meanwhile"))
@@ -1555,13 +1605,13 @@ fn listing(parent: &Dir, name: &OsStr, expected: Proof) -> io::Result<Dir> {
 }
 
 /// The identities of a folder and those it is in.
-fn folders_above(target: &PinnedDir) -> io::Result<HashSet<(u64, [u8; 16])>> {
+fn folders_above(target: &PinnedDir) -> io::Result<HashSet<(u32, [u8; 8])>> {
     let mut above = HashSet::new();
     for path in target.path.ancestors() {
         if path.file_name().is_some() {
             let dir = xx_winapi::directory::Directory::open_verbatim(path)?;
             let identity = DirectoryIdentity::checked(dir.stamp()?)?;
-            above.insert((identity.volume_serial, identity.file_id));
+            above.insert(anywhere(identity.volume_serial, identity.file_id));
         }
     }
     Ok(above)
@@ -1574,11 +1624,28 @@ struct Tally {
     space: u64,
 }
 
-fn refuse_links(path: &Path) -> anyhow::Error {
-    anyhow!(
-        "{} is a link or an online-only file, which can't be copied yet",
-        path.display()
-    )
+/// The entry of a listing, which says of some only that they aren't ordinary: links can be
+/// copied, and files that are only online can't.
+fn observe(dir: &Dir, name: &OsStr, opaque: bool, shown: &Path) -> anyhow::Result<RenameStamp> {
+    if opaque {
+        return dir.0.inspect_rename(name).with_context(|| {
+            let shown = shown.display();
+            format!("{shown} is an online-only file or a special link, which can't be copied yet")
+        });
+    }
+    Ok(RenameStamp {
+        stamp: dir.0.observe_attributes(name)?,
+        reparse_tag: None,
+    })
+}
+
+/// What the target's format allows.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Files take whole clusters of this size.
+    unit: u64,
+    longest: Option<u64>,
+    links: bool,
 }
 
 /// Count what a copy will hold, and refuse what can't be copied before anything is written.
@@ -1586,19 +1653,35 @@ fn scan(
     parent: &Dir,
     name: &OsStr,
     proof: Proof,
-    unit: u64,
+    limits: Limits,
     depth: usize,
     tally: &mut Tally,
     report: &mut dyn FnMut(JobProgress) -> io::Result<()>,
 ) -> anyhow::Result<()> {
-    if proof.reparse_tag.is_some() {
-        return Err(refuse_links(Path::new(name)));
-    }
     ensure!(depth < MAX_DEPTH, "The folders in it go too deep");
     tally.entries += 1;
+    if proof.reparse_tag.is_some() {
+        let shown = Path::new(name).display();
+        ensure!(
+            limits.links && !proof.in_place,
+            "{shown} is a link, which can't be copied to or from this disk or share"
+        );
+        (parent.0.link_data(name, proof.stamp()))
+            .with_context(|| format!("The link {shown} can't be copied"))?;
+        return Ok(());
+    }
     tally.bytes = tally.bytes.saturating_add(proof.len_of_file());
-    let clusters = proof.len_of_file().div_ceil(unit).max(1);
-    tally.space = tally.space.saturating_add(clusters.saturating_mul(unit));
+    if let Some(longest) = limits.longest {
+        ensure!(
+            proof.len_of_file() <= longest,
+            "{} is larger than 4 GB, which this disk's format (FAT32) can't hold. exFAT can",
+            Path::new(name).display()
+        );
+    }
+    let clusters = proof.len_of_file().div_ceil(limits.unit).max(1);
+    tally.space = tally
+        .space
+        .saturating_add(clusters.saturating_mul(limits.unit));
     report(JobProgress::Planning {
         entries: tally.entries,
         bytes: tally.bytes,
@@ -1606,11 +1689,17 @@ fn scan(
     if proof.directory {
         let dir = listing(parent, name, proof)?;
         for child in dir.0.attribute_children(MAX_CHILDREN)? {
-            if child.opaque {
-                return Err(refuse_links(&Path::new(name).join(child.name)));
-            }
-            let stamp = proof_of(dir.0.observe_attributes(&child.name)?)?;
-            scan(&dir, &child.name, stamp, unit, depth + 1, tally, report)?;
+            let shown = Path::new(name).join(&child.name);
+            let stamp = observe(&dir, &child.name, child.opaque, &shown)?;
+            scan(
+                &dir,
+                &child.name,
+                Proof::capture(stamp)?,
+                limits,
+                depth + 1,
+                tally,
+                report,
+            )?;
         }
     }
     Ok(())
@@ -1629,18 +1718,25 @@ impl Copier<'_> {
     /// Copy one entry and all in it. `below` is its path in the item, `shown` the same for people.
     fn copy(
         &mut self,
-        (from, name, stamp): (&Dir, &OsStr, Stamp),
+        (from, name, seen): (&Dir, &OsStr, RenameStamp),
         (to, new): (&Dir, &OsStr),
         below: &Path,
         shown: &Path,
     ) -> anyhow::Result<()> {
         let index = self.index;
+        let stamp = seen.stamp;
         (self.report)(JobProgress::Entering {
             index,
             path: shown.to_owned(),
             file: !stamp.directory,
         })?;
-        let proof = proof_of(stamp)?;
+        let proof = Proof::capture(seen)?;
+        if seen.reparse_tag.is_some() {
+            to.0.copy_link_from(&from.0, name, seen, new)
+                .with_context(|| format!("Copying the link {}", shown.display()))?;
+            self.copied.push((below.to_owned(), proof));
+            return Ok(());
+        }
         if !stamp.directory {
             let before = self.bytes;
             let report = &mut *self.report;
@@ -1666,10 +1762,7 @@ impl Copier<'_> {
         let made = to.claim_folder(new)?;
         for child in source.0.attribute_children(MAX_CHILDREN)? {
             let shown = shown.join(&child.name);
-            if child.opaque {
-                return Err(refuse_links(&shown));
-            }
-            let stamp = source.0.observe_attributes(&child.name)?;
+            let stamp = observe(&source, &child.name, child.opaque, &shown)?;
             self.copy(
                 (&source, &child.name, stamp),
                 (&made, &child.name),
@@ -1704,8 +1797,15 @@ fn verify(
             let list = listing(dir, &child.name, *known)?;
             verify(&list, &path, copied, seen, depth + 1)?;
         } else {
-            let live = proof_of(dir.0.observe_attributes(&child.name)?)?;
-            ensure!(live == *known, "{} changed", path.display());
+            let live = Proof::capture(observe(dir, &child.name, child.opaque, &path)?)?;
+            let same = if known.in_place {
+                known.same_after_move(live)
+                    && (known.len, known.modified, known.attributes)
+                        == (live.len, live.modified, live.attributes)
+            } else {
+                live == *known
+            };
+            ensure!(same, "{} changed", path.display());
         }
     }
     Ok(())
@@ -1795,6 +1895,7 @@ mod tests {
             attributes: 0x20,
             directory: false,
             reparse_tag: None,
+            in_place: false,
         };
         let details = EntryDetails::from(proof);
         assert_eq!(details.size, Some(5));

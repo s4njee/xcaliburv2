@@ -72,7 +72,8 @@ Every `xc` command uses these. They come from the error's kind, so a script can 
 | 10 | The signature given with `--sig` is missing or not good |
 | 130 | Interrupted |
 
-`xc grep` also returns 1, without a message, when nothing matched.
+`xc grep` and `xc find` also return 1, without a message, when nothing matched, and `xc diff` when the
+two are not the same.
 
 With `--progress=json`, the `unknown_signer` and `signer_out_of_scope`
 error events also carry a `fingerprint` field.
@@ -152,7 +153,7 @@ depends on the format:
 | 7z, RAR | The files in that block. When solid, everything after it. | Yes |
 | age | Everything after it. | Yes |
 | Plain tar | The file, if it hits a header. | No |
-| `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.bz3`, small or other `.tar.zst` | Everything after it. | Only that there is some |
+| `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.bz3`, `.tar.lz4`, small or other `.tar.zst` | Everything after it. | Only that there is some |
 
 Where damage can go unseen, xc says that the contents need a check. A [manifest](manifest.md) beside
 the archive removes that doubt for every format: a file that does not match it is not written, and

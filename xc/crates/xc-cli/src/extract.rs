@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use xc_core::archive::{Format, NonTarStream};
 use xc_core::browse::{ArchiveIndex, EntryKind, OpenOptions};
-use xc_core::capabilities::{self, Availability, Build};
+use xc_core::capabilities::{Availability, Build};
 use xc_core::codec::Filter;
 use xc_core::error::Context;
 use xc_core::job::{
@@ -148,7 +148,7 @@ pub fn run(
         }
         request.limits.ask = true;
     }
-    let open = || File::open(&archive).with_context(|| format!("opening {}", show(&archive)));
+    let open = || xc_core::browse::volumes::open(&archive);
     if !automatic {
         let target = show(&request.destination);
         crate::report::output(&request.destination);
@@ -753,18 +753,7 @@ fn archive_stem(archive: &Path) -> OsString {
     let remote = archive.to_str().filter(|_| crate::remote::is_url(archive));
     let remote = remote.map(|url| PathBuf::from(crate::remote::file_name(url)));
     let archive = remote.as_deref().unwrap_or(archive);
-    let Some(name) = archive.file_name() else {
-        return "archive".into();
-    };
-    without_suffix(
-        name,
-        capabilities::formats()
-            .into_iter()
-            .flat_map(|format| format.suffixes().iter().copied()),
-    )
-    .or_else(|| archive.file_stem().filter(|stem| valid_base(stem)))
-    .unwrap_or(name)
-    .to_owned()
+    xc_core::job::archive_stem(archive)
 }
 
 fn reserve_directory(stem: &OsStr) -> Result<PathBuf> {

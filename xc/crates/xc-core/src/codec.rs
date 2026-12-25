@@ -3,6 +3,7 @@
 
 use crate::ErrorKind;
 use crate::error::{Result, fail};
+use crate::resources::Frames;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -11,10 +12,11 @@ pub(crate) mod blocks;
 #[cfg(feature = "experimental-bzip3")]
 mod bzip3;
 mod estimate;
+mod lz4;
 pub(crate) mod ordered;
 pub(crate) mod seekable;
-pub(crate) use estimate::estimate;
-pub use estimate::{Estimate, Throughput, calibrate, looks_incompressible};
+pub use estimate::{Choice, Estimate, Throughput, calibrate, looks_incompressible};
+pub(crate) use estimate::{estimate, fit};
 #[doc(hidden)]
 pub use seekable::ZstdSeekIndex;
 
@@ -48,6 +50,8 @@ pub enum Filter {
     Xz,
     /// Zstandard (`.zst`, `.zstd`, `.tzst`).
     Zstd,
+    /// LZ4 (`.lz4`, `.tlz4`). It takes no level.
+    Lz4,
 }
 
 /// Marks an error reading the compressed input, so that [`Decoded`] can tell
@@ -106,6 +110,7 @@ pub(crate) enum Decoder<R: Read> {
     Bzip3(bzip3::Reader<R>),
     Xz(xz2::read::XzDecoder<R>),
     Zstd(zstd::stream::read::Decoder<'static, io::BufReader<R>>),
+    Lz4(lz4::Reader<io::BufReader<R>>),
 }
 
 impl<R: Read> Read for Decoder<R> {
@@ -118,13 +123,21 @@ impl<R: Read> Read for Decoder<R> {
             Self::Bzip3(reader) => reader.read(buf),
             Self::Xz(reader) => reader.read(buf),
             Self::Zstd(reader) => reader.read(buf),
+            Self::Lz4(reader) => reader.read(buf),
         }
     }
 }
 
 impl Filter {
     /// Compression codecs for raw streams, excluding uncompressed input.
-    pub const STREAMS: [Self; 5] = [Self::Gzip, Self::Bzip2, Self::Bzip3, Self::Xz, Self::Zstd];
+    pub const STREAMS: [Self; 6] = [
+        Self::Gzip,
+        Self::Bzip2,
+        Self::Bzip3,
+        Self::Xz,
+        Self::Zstd,
+        Self::Lz4,
+    ];
 
     /// The filter whose signature `prefix` starts with; [`Filter::None`]
     /// when none matches. Eight bytes are enough.
@@ -143,6 +156,8 @@ impl Filter {
                 && prefix[1..4] == [0x2a, 0x4d, 0x18])
         {
             Self::Zstd
+        } else if prefix.starts_with(&lz4::MAGIC) || prefix.starts_with(&lz4::LEGACY) {
+            Self::Lz4
         } else {
             Self::None
         }
@@ -169,6 +184,7 @@ impl Filter {
             Self::Bzip3 => &[".bz3", ".tbz3"],
             Self::Xz => &[".xz", ".txz"],
             Self::Zstd => &[".zst", ".zstd", ".tzst"],
+            Self::Lz4 => &[".lz4", ".tlz4"],
         }
     }
 
@@ -204,9 +220,10 @@ impl Filter {
             }
             Self::Zstd => {
                 let mut decoder = zstd::stream::read::Decoder::new(reader)?;
-                decoder.window_log_max(27)?;
+                decoder.window_log_max(LONG_WINDOW)?;
                 Decoder::Zstd(decoder)
             }
+            Self::Lz4 => Decoder::Lz4(lz4::Reader::new(io::BufReader::new(reader))),
         })
     }
 
@@ -280,8 +297,13 @@ impl Filter {
             return Ok(None);
         }
         self.check_level(level)?;
-        if crate::resources::get().frames == crate::resources::Frames::Whole {
-            let mut encoder = self.encoder(output, level)?;
+        let frames = crate::resources::get().frames;
+        if matches!(frames, Frames::Whole | Frames::Long) {
+            let mut encoder = if frames == Frames::Long {
+                Encoder(Encoding::Zstd(long(output, level.unwrap_or(3))?))
+            } else {
+                self.encoder(output, level)?
+            };
             payload(&mut encoder)?;
             finalizing();
             encoder.finish()?.flush()?;
@@ -382,6 +404,7 @@ impl Filter {
             Self::Gzip => {
                 Encoding::Blocks(blocks::Writer::gzip(output, level.unwrap_or(6)).at_most(threads))
             }
+            Self::Lz4 => Encoding::Blocks(blocks::Writer::lz4(output).at_most(threads)),
             // bzip2 takes level 0 as 1.
             Self::Bzip2 => Encoding::Blocks(
                 blocks::Writer::bzip2(output, level.unwrap_or(6).max(1)).at_most(threads),
@@ -407,6 +430,21 @@ impl Filter {
             }
         }))
     }
+}
+
+/// The window that zstd's own program and other readers accept without an option, as a power of 2.
+const LONG_WINDOW: u32 = 27;
+
+/// One stream with a window of 128 MiB. The result doesn't depend on the number of threads.
+fn long<W: Write>(output: W, level: u32) -> Result<zstd::stream::write::Encoder<'static, W>> {
+    let mut encoder = zstd::stream::write::Encoder::new(output, level as i32)?;
+    encoder.include_checksum(true)?;
+    encoder.window_log(LONG_WINDOW)?;
+    encoder.long_distance_matching(true)?;
+    // Each thread has a part of the input, what is before it, and its tables.
+    let threads = crate::resources::threads_for(4 << LONG_WINDOW, 4 << LONG_WINDOW);
+    encoder.multithread(threads as u32)?;
+    Ok(encoder)
 }
 
 const PLAIN_BUFFER: usize = 128 << 10;

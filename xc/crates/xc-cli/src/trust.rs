@@ -31,6 +31,10 @@ impl Signer {
             slh_dsa: keys.slh_algorithm().filter(|_| include_slh),
         }
     }
+
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
 }
 
 impl fmt::Display for Signer {

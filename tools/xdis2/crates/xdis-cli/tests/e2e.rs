@@ -619,6 +619,27 @@ fn refuses_to_publish_over_a_file_it_did_not_make() {
 }
 
 #[test]
+fn a_missing_file_folder_or_recipe_is_not_found() {
+    let f = Fixture::new();
+    let there = f.root().join("library").display().to_string();
+    let out = f.root().join("out").display().to_string();
+    let gone = f.root().join("gone").display().to_string();
+    let recipe = format!("{gone}.toml");
+    for command in ["plan", "add"] {
+        for inputs in [&[&there, &gone, "-o", &out][..], &[&recipe]] {
+            let o = f.run(&[&[command][..], inputs].concat(), &[]);
+            assert_eq!(o.status.code(), Some(66), "{command} {inputs:?}");
+            let told = String::from_utf8_lossy(&o.stderr);
+            assert!(
+                told.contains("gone") && told.contains("not found"),
+                "{told}"
+            );
+        }
+    }
+    assert_eq!(f.run(&["job", "show", "1"], &[]).status.code(), Some(66));
+}
+
+#[test]
 fn a_changed_source_fails_the_job() {
     let f = Fixture::new();
     f.add();
@@ -4947,7 +4968,7 @@ fn one_host_indexes_and_the_other_copies_it() {
     assert!(copies[0].body["error"].is_null(), "{:?}", copies[0].body);
 }
 
-/// House S06E12 and all of season 7: over half the packets have no PTS, and BestSource takes a
+/// Some real sources: over half the packets have no PTS, and BestSource takes a
 /// wrong rate from the rest.
 #[test]
 fn restores_the_rate_of_a_source_with_missing_timestamps() {

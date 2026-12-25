@@ -80,6 +80,7 @@ const XS_ONLY: &[&str] = &[
     "lanes",
     "atomic",
     "clone",
+    "dedup",
     "defaults",
     "detect-renames",
     "eject",

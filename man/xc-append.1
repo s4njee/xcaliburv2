@@ -8,7 +8,7 @@ xc\-append \- Append members to an xc seekable tar.zst archive
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc append\fR [\fB\-\-level\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-fast\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-balanced\fR] [\fB\-\-strict\fR] [\fB\-\-smallest\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIPATHS\fR> 
+\fBxc append\fR [\fB\-\-level\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-\-fast\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-balanced\fR] [\fB\-\-strict\fR] [\fB\-\-smallest\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-T\fR|\fB\-\-threads\fR] [\fB\-\-memory\-limit\fR] [\fB\-\-no\-config\fR] [\fB\-\-error\-format\fR] [\fB\-\-json\fR] [\fB\-\-jsonl\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIARCHIVE\fR> <\fIPATHS\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -77,6 +77,12 @@ text
 .IP \(bu 2
 json
 .RE
+.TP
+\fB\-\-json\fR
+Write what was done as one JSON document on stdout. See docs/json.md
+.TP
+\fB\-\-jsonl\fR
+Write a JSON line for each entry and warning, and one for the whole at the end
 .TP
 \fB\-\-progress\fR \fI<MODE>\fR
 Control progress on stderr (default: auto)

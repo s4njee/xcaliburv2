@@ -92,7 +92,7 @@ impl Template {
     }
 }
 
-/// What a scene-style name says: `The.Vietnam.War.2017.S01E05.This.Is.What.We.Do.1080i.BluRay…`.
+/// What a scene-style name says: `A.Documentary.2017.S01E05.This.Is.What.We.Do.1080i.BluRay…`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SceneName {
     pub title: Option<String>,
@@ -217,7 +217,7 @@ pub fn check_output_name(name: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const KEN_BURNS: &str = "{title}.S{season:02}E{episode:02}.{episode_name}.{height}p.BluRay.AV1.Opus.{channels}-XDiS.mkv";
+    const PATTERN: &str = "{title}.S{season:02}E{episode:02}.{episode_name}.{height}p.BluRay.AV1.Opus.{channels}-XDiS.mkv";
 
     fn values(stem: &str, height: u32, channels: u32) -> BTreeMap<&'static str, String> {
         let n = SceneName::parse(stem);
@@ -242,22 +242,22 @@ mod tests {
 
     #[test]
     fn makes_the_names_legacy_published() {
-        let t = Template::parse(KEN_BURNS).unwrap();
-        let stem = "The.Vietnam.War.2017.S01E05.This.Is.What.We.Do.1080i.BluRay.REMUX.AVC.DTS-HD.MA.5.1-EPSiLON";
+        let t = Template::parse(PATTERN).unwrap();
+        let stem = "A.Documentary.2017.S01E05.This.Is.What.We.Do.1080i.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GROUP";
         assert_eq!(
             t.fill(&values(stem, 1080, 6)).unwrap(),
-            "The.Vietnam.War.2017.S01E05.This.Is.What.We.Do.1080p.BluRay.AV1.Opus.5.1-XDiS.mkv"
+            "A.Documentary.2017.S01E05.This.Is.What.We.Do.1080p.BluRay.AV1.Opus.5.1-XDiS.mkv"
         );
     }
 
     #[test]
     fn reads_space_separated_names_without_episodes() {
-        let n = SceneName::parse("The World at War 1973 1080p Remux AVC FLAC 1.0");
-        assert_eq!(n.title.as_deref(), Some("The.World.at.War.1973"));
+        let n = SceneName::parse("An Old Documentary 1973 1080p Remux AVC FLAC 1.0");
+        assert_eq!(n.title.as_deref(), Some("An.Old.Documentary.1973"));
         assert_eq!(n.episode, None);
-        let t = Template::parse(KEN_BURNS).unwrap();
+        let t = Template::parse(PATTERN).unwrap();
         let err = t
-            .fill(&values("The World at War 1973 1080p", 1080, 1))
+            .fill(&values("An Old Documentary 1973 1080p", 1080, 1))
             .unwrap_err();
         assert!(err.contains("{season}"), "{err}");
     }

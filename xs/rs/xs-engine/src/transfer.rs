@@ -110,6 +110,7 @@ pub(crate) mod fuzz;
 #[cfg(test)]
 mod lane_tests;
 mod sender;
+mod twin;
 
 pub(crate) use file::{abandon_temps, Writing};
 pub(crate) use receiver::ReceivedData;

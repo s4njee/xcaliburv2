@@ -42,11 +42,11 @@ Extracting p.tar.gz: scanning.
 
 [unknown archive suffix] exit 2
 xc: ./p.unknown: unknown archive suffix
-xc: hint: Use --format or one of these suffixes: .tar, .tar.gz (.tgz), .tar.bz2 (.tbz, .tbz2), .tar.bz3 (.tbz3), .tar.xz (.txz), .tar.zst (.tar.zstd, .tzst), .zip, .7z, .rar.
+xc: hint: Use --format or one of these suffixes: .tar, .tar.gz (.tgz), .tar.bz2 (.tbz, .tbz2), .tar.bz3 (.tbz3), .tar.xz (.txz), .tar.zst (.tar.zstd, .tzst), .tar.lz4 (.tlz4), .zip, .7z, .rar.
 
 [unknown compression suffix] exit 2
 xc: ./s.unknown: unknown compression suffix
-xc: hint: Use --format or one of these suffixes: .gz (.tgz), .bz2 (.tbz, .tbz2), .bz3 (.tbz3), .xz (.txz), .zst (.zstd, .tzst).
+xc: hint: Use --format or one of these suffixes: .gz (.tgz), .bz2 (.tbz, .tbz2), .bz3 (.tbz3), .xz (.txz), .zst (.zstd, .tzst), .lz4 (.tlz4).
 
 [tar level] exit 2
 xc: invalid compression level 30 for tar.zst
