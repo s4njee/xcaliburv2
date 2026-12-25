@@ -95,8 +95,9 @@ jobs:
           ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
           wsl -d $d -u root -- bash ./setup.sh | Out-Host
           echo "SETUP $LASTEXITCODE"
-          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '-u', 'root', '--', 'sh', '-c', '"pkill smbd; sleep 1; exec smbd -F --no-process-group"'
-          Start-Sleep 8
+          # Linux stops when nothing of it runs.
+          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+          wsl -d $d -u root -- bash -c 'systemctl restart smbd || smbd -D; sleep 3; ss -ltn; systemctl status smbd --no-pager | head -20' | Out-Host
           $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
           $open = Test-NetConnection $address -Port 445
           echo "SERVER $address $($open.TcpTestSucceeded)"
