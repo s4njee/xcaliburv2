@@ -314,11 +314,12 @@ tools/xdis2/
 
 **P2 · M.** Each one shows something that the text cannot, and has a description for people who don't see it.
 
-**DOC8.1 Pictures from the program.** P2 · M
+**DOC8.1 Pictures from the program.** P2 · M · **done** 2026-12-25
 - Done: `assets/monitor.svg`, `monitor-small.svg` and `monitor-settings.svg` (2026-12-25) are drawn by tests from an
   invented recording, and the tests fail when the screen has changed. `XCAL_BLESS=1 cargo test -p xdis-monitor picture`
   and `XCAL_BLESS=1 cargo test -p xdis-cli --bin xdis2 picture` draw them again. `plan` is text in the guide to titles.
-- Open: `doctor`, `fleet` and the page of `report --html`.
+- `doctor`, `fleet` and `report` are text in the guides, and `assets/report.svg` is the page of `report --html`. They come
+  from the program's own code with invented data: `XCAL_BLESS=1 cargo test -p xdis-cli --bin xdis2 the_guide_shows`.
 - AC: the monitor wide and narrow, a machine's settings in it, `plan`, `doctor`, `fleet` and the page of `report --html`.
 - AC: a script makes them again from recorded or invented data, so that a changed screen needs one command. No real names.
 
