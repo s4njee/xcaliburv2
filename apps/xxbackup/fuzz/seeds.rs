@@ -225,4 +225,17 @@ fn main() {
         "public",
         b"untrusted comment: minisign public key\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n",
     );
+    let lines = [
+        r#"{"id":1,"call":"hello","with":{"version":1,"client":"seed"}}"#,
+        r#"{"id":2,"call":"put_repository","with":{"name":"nas","url":"/repo","password-file":"/p"}}"#,
+        r#"{"id":3,"call":"start","with":{"request":{"op":"backup","repo":"nas","sources":["/home"],"options":{"tags":["a"]}}}}"#,
+        r#"{"id":3,"call":"start","with":{"request":{"op":"replicate","repo":"nas","destination":"other"}}}"#,
+        r#"{"id":3,"call":"start","with":{"request":{"op":"repair_snapshots","repo":"nas"}}}"#,
+        r#"{"id":5,"call":"put_plan","with":{"name":"home","sources":["/home"],"schedule":{"every":"1h"},"destination":[{"repository":"nas"}]}}"#,
+        r#"{"id":4,"call":"answer","with":{"job":1,"question":1,"answer":{"answer":"confirm","yes":true}}}"#,
+        r#"{"line":"push","push":"log","data":{"job":1,"level":"warning","message":"m"}}"#,
+        r#"{"line":"reply","id":4,"error":{"kind":"denied","message":"no"}}"#,
+        "",
+    ];
+    save("ipc", "lines", lines.join("\n").as_bytes());
 }

@@ -3,7 +3,7 @@
 
 use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
-use crate::dedup::MemoryIndex;
+use crate::dedup::{DedupIndex, MemoryIndex};
 use crate::files_cache::Mode as CacheMode;
 use crate::fs_snapshot::{self, Provider};
 use crate::hooks::Hooks;
@@ -12,11 +12,16 @@ use crate::job::{
     Result, Secret, Warning, is_default,
 };
 use crate::keys::{Identities, Prompts};
+use crate::ledger;
 use crate::lock::{Lease, Mode};
 use crate::password;
 use crate::prune::{self, PruneOptions};
+use crate::repair;
+use crate::replicate;
 use crate::repository::{self, Caches, Repository};
 use crate::restore::{self, RestoreOptions};
+use crate::retention;
+use crate::rewrite;
 use crate::scan::{InterimScanner, ScanOptions};
 use crate::select::{Excludes, Selection};
 use crate::signing;
@@ -27,6 +32,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use xb_format::snapshot::Snapshot;
+use xb_store::Backend;
 
 /// How to reach a repository: what every command has in common.
 #[derive(Clone, Debug, Default)]
@@ -222,6 +229,11 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             | Request::Restore { .. }
             | Request::Check { .. }
             | Request::Prune { .. }
+            | Request::Retain { .. }
+            | Request::RepairIndex { .. }
+            | Request::RepairSnapshots { .. }
+            | Request::Rewrite { .. }
+            | Request::Replicate { .. }
             | Request::ImportTar { .. }
     ) {
         return Err(Error::invalid_request("this request is not a job"));
@@ -276,6 +288,88 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         } => {
             let repo = access.open_for(&repo, ctx)?;
             run_prune(&access, &repo, dry_run, options, ctx)
+        }
+        Request::Retain {
+            repo,
+            filter,
+            group_by,
+            policy,
+            prune,
+        } => {
+            let repo = access.open_for(&repo, ctx)?;
+            let lease = access.lock(&repo, Mode::Shared, ctx)?;
+            let mut found = snapshots::list(&repo, access.caches(&repo).ok().as_ref())?;
+            found.retain(|snapshot| filter.matches(snapshot));
+            let plan = policy.plan(found, group_by, false)?;
+            let gone = retention::gone(&plan)?;
+            ctx.check_cancelled()?;
+            if !gone.is_empty() {
+                ledger::forget(&repo, &gone, lease.timestamp()?)?;
+            }
+            drop(lease);
+            let all: usize = plan.iter().map(|(_, decisions)| decisions.len()).sum();
+            ctx.emit(Event::Forgotten {
+                kept: (all - gone.len()) as u64,
+                forgotten: gone.len() as u64,
+            })?;
+            match prune {
+                Some(options) => run_prune(&access, &repo, false, options, ctx),
+                None => Ok(()),
+            }
+        }
+        Request::Replicate {
+            repo,
+            destination,
+            dry_run,
+            every,
+        } => {
+            let every = every
+                .filter(|_| !dry_run)
+                .map(|seconds| Duration::from_secs(seconds.max(1)));
+            run_replicate(&access, &repo.0, &destination.0, dry_run, every, ctx)
+        }
+        Request::RepairIndex { repo, dry_run } => {
+            let repo = access.open_for(&repo, ctx)?;
+            let lease = access.lock(&repo, Mode::Shared, ctx)?;
+            repair::index(&repo, dry_run, ctx, &lease).map(drop)
+        }
+        Request::RepairSnapshots {
+            repo,
+            dry_run,
+            options,
+        } => {
+            let signer = options.sign.as_ref();
+            let signer = signer.map(|file| signing::read(&file.0)).transpose()?;
+            let mut repo = access.open_for(&repo, ctx)?;
+            // Two repairs at the same time would do everything twice.
+            let mode = if dry_run {
+                Mode::Shared
+            } else {
+                Mode::Exclusive
+            };
+            let lease = access.lock(&repo, mode, ctx)?;
+            repair::snapshots(&mut repo, signer, &options, dry_run, ctx, &lease).map(drop)
+        }
+        Request::Rewrite {
+            repo,
+            snapshots,
+            filter,
+            dry_run,
+            options,
+        } => {
+            let signer = options.sign.as_ref();
+            let signer = signer.map(|file| signing::read(&file.0)).transpose()?;
+            let mut repo = access.open_for(&repo, ctx)?;
+            let mode = if dry_run {
+                Mode::Shared
+            } else {
+                Mode::Exclusive
+            };
+            let lease = access.lock(&repo, mode, ctx)?;
+            rewrite::rewrite(
+                &mut repo, signer, &snapshots, &filter, &options, dry_run, ctx, &lease,
+            )
+            .map(drop)
         }
         Request::ImportTar { repo, tar, options } => {
             run_import(&access, &repo, &tar.0, &options, ctx)
@@ -405,56 +499,193 @@ fn run_import(
     Ok(())
 }
 
-/// Copy a snapshot into another repository, whole and for `tar -x` alone.
-/// Both repositories are open already.
-pub fn start_export(
+/// What a copy of a snapshot is called.
+fn copied(snapshot: &Snapshot, standalone: bool) -> BackupSpec {
+    let sources = snapshot.paths.iter().map(|path| Source {
+        disk: path.0.clone(),
+        tree: PathBuf::new(),
+        from: None,
+    });
+    BackupSpec {
+        time: snapshot.time.clone(),
+        host: snapshot.host.clone(),
+        user: snapshot.user.clone(),
+        tags: snapshot.tags.clone(),
+        description: snapshot.description.clone(),
+        parent: None,
+        program: PROGRAM.into(),
+        sources: sources.collect(),
+        scan: ScanOptions::default(),
+        numeric_ids: true,
+        read_special: false,
+        standalone,
+        dry_run: false,
+        pace: backup::Pace::default(),
+    }
+}
+
+/// Copy a snapshot into another repository, whole and for `tar -x` alone, or
+/// copy snapshots so that they share what the repository has. Both
+/// repositories are open already.
+pub fn start_copy(
     request: Request,
     from: (Access, Repository),
     to: (Access, Repository),
     filter: Filter,
 ) -> Result<JobHandle> {
-    let Request::Export { snapshot, .. } = &request else {
-        return Err(Error::invalid_request("this request is not an export"));
+    let (names, standalone) = match &request {
+        Request::Export { snapshot, .. } => (vec![snapshot.clone()], true),
+        Request::Copy { snapshots, .. } => (snapshots.clone(), false),
+        _ => return Err(Error::invalid_request("this request is not a copy")),
     };
-    let name = snapshot.clone();
     job::start(request, move |_, ctx| {
         let (access, repo) = &from;
         let _lease = access.lock_to_read(repo, ctx)?;
         let mut known = snapshots::list(repo, access.caches(repo).ok().as_ref())?;
         known.retain(|snapshot| filter.matches(snapshot));
-        let id = snapshots::resolve(&known, &name)?.id.parse()?;
-        let snapshot = repo
-            .snapshot(&id)?
-            .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+        let mut chosen: Vec<&Summary> = Vec::new();
+        for name in &names {
+            let snapshot = snapshots::resolve(&known, name)?;
+            if !chosen.contains(&snapshot) {
+                chosen.push(snapshot);
+            }
+        }
+        if names.is_empty() {
+            chosen.extend(&known);
+        }
         let (access, to) = &to;
         let lease = access.lock(to, Mode::Shared, ctx)?;
-        let sources = snapshot.paths.iter().map(|path| Source {
-            disk: path.0.clone(),
-            tree: PathBuf::new(),
-            from: None,
-        });
-        let spec = BackupSpec {
-            time: snapshot.time.clone(),
-            host: snapshot.host.clone(),
-            user: snapshot.user.clone(),
-            tags: snapshot.tags.clone(),
-            description: snapshot.description.clone(),
-            parent: None,
-            program: PROGRAM.into(),
-            sources: sources.collect(),
-            scan: ScanOptions::default(),
-            numeric_ids: true,
-            read_special: false,
-            standalone: true,
-            dry_run: false,
-            pace: backup::Pace::default(),
-        };
-        let mut index = MemoryIndex::default();
-        backup::export(repo, &snapshot, to, &spec, &mut index, ctx, &mut || {
-            lease.check()
-        })?;
+        if standalone {
+            let mut index = MemoryIndex::default();
+            return copy_one(repo, to, chosen[0], true, &mut index, ctx, &lease);
+        }
+
+        if repo.config().repo_id == to.config().repo_id {
+            return Err(Error::invalid_request(
+                "this is a copy of the same repository. Use replicate to bring it up to date",
+            ));
+        }
+        let caches = access.caches(to)?;
+        let mut there = snapshots::list(to, Some(&caches))?;
+        let mut index = caches.index()?;
+        index.sync_where(to, |id| there.iter().any(|snapshot| snapshot.id == id))?;
+        let mut skipped = 0u64;
+        for snapshot in chosen {
+            ctx.check_cancelled()?;
+            // Each stands for one there, so two that look the same both go.
+            if let Some(at) = there.iter().position(|other| is_copy(other, snapshot)) {
+                there.swap_remove(at);
+                skipped += 1;
+                continue;
+            }
+            copy_one(repo, to, snapshot, false, &mut index, ctx, &lease)?;
+        }
+        if skipped > 0 {
+            ctx.report(Event::Warning(Warning {
+                path: None,
+                message: format!("{skipped} snapshots were there already"),
+            }))?;
+        }
         Ok(())
     })
+}
+
+fn copy_one(
+    from: &Repository,
+    to: &Repository,
+    snapshot: &Summary,
+    standalone: bool,
+    index: &mut dyn DedupIndex,
+    ctx: &mut JobContext,
+    lease: &Lease,
+) -> Result<()> {
+    let snapshot = from
+        .snapshot(&snapshot.id.parse()?)?
+        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+    let spec = copied(&snapshot, standalone);
+    backup::export(from, &snapshot, to, &spec, index, ctx, &mut || {
+        lease.check()
+    })
+    .map(drop)
+}
+
+/// Whether both are the same backup. IDs differ between repositories.
+fn is_copy(a: &Summary, b: &Summary) -> bool {
+    let key = |snapshot: &Summary| {
+        (
+            snapshot.instant(),
+            snapshot.entries,
+            snapshot.files,
+            snapshot.bytes,
+        )
+    };
+    key(a) == key(b)
+        && (&a.host, &a.user, &a.paths) == (&b.host, &b.user, &b.paths)
+        && (&a.tags, &a.description) == (&b.tags, &b.description)
+}
+
+fn run_replicate(
+    access: &Access,
+    from: &Path,
+    to: &Path,
+    dry_run: bool,
+    every: Option<Duration>,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let once = |ctx: &mut JobContext| -> Result<()> {
+        let (source, repo_id) = repository::storage(from)?;
+        let lock = |store: &Arc<dyn Backend>, ctx: &JobContext| {
+            Lease::acquire(
+                Arc::clone(store),
+                &repo_id,
+                &host_name(),
+                Mode::Shared,
+                access.retry_lock,
+                &mut || ctx.check_cancelled(),
+            )
+        };
+        let reading = (!access.no_lock).then(|| lock(&source, ctx)).transpose()?;
+        if dry_run && !repository::exists(to)? {
+            let nothing = tempfile::tempdir()?;
+            let target = repository::place(nothing.path(), None)?;
+            let check = || Ok(());
+            return replicate::replicate(&*source, &*target, true, ctx, &check).map(drop);
+        }
+        let target = repository::place(to, access.limit_upload)?;
+        replicate::begin(&*source, &*target, dry_run)?;
+        let writing = (!dry_run).then(|| lock(&target, ctx)).transpose()?;
+        let check = || {
+            for lease in [&reading, &writing].into_iter().flatten() {
+                lease.check()?;
+            }
+            Ok(())
+        };
+        replicate::replicate(&*source, &*target, dry_run, ctx, &check).map(drop)
+    };
+    let Some(every) = every else {
+        return once(ctx);
+    };
+    loop {
+        if let Err(error) = once(ctx) {
+            ctx.check_cancelled()?;
+            // A place that is another repository stays that. The rest may pass.
+            if matches!(
+                error.kind(),
+                job::ErrorKind::Conflict | job::ErrorKind::InvalidRequest
+            ) {
+                return Err(error);
+            }
+            ctx.report(Event::Warning(Warning {
+                path: None,
+                message: format!("this time it failed: {error}"),
+            }))?;
+        }
+        let next = std::time::Instant::now() + every;
+        while std::time::Instant::now() < next {
+            ctx.check_cancelled()?;
+            std::thread::sleep(Duration::from_millis(200).min(every));
+        }
+    }
 }
 
 fn run_backup(
@@ -629,6 +860,11 @@ fn run_restore(
     let snapshot = repo
         .snapshot(&id)?
         .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
-    restore::restore(&repo, &snapshot, target, options, ctx)?;
+    let options = RestoreOptions {
+        // An address is not a path that exists.
+        repository: path.0.canonicalize().ok(),
+        ..options.clone()
+    };
+    restore::restore(&repo, &snapshot, target, &options, ctx)?;
     Ok(())
 }

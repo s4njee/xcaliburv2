@@ -1,0 +1,58 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH XXBACKUPD 1  xcalibur "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH NAME
+xxbackupd \- Backup service
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SYNOPSIS
+\fBxxbackupd\fR [\fB\-\-system\fR] [\fB\-\-config\fR] [\fB\-\-socket\fR] [\fB\-\-state\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+.SH DESCRIPTION
+The backup service. It runs plans when their time has come and jobs that people ask for with
+\fBxxbackup daemon\fR or the desktop app, and it goes on when they leave.
+One service is for the user who starts it. With \fB\-\-system\fR it runs as root for the whole
+computer, and polkit decides who else may use it.
+.PP
+It is meant to be started by systemd, with the unit xxbackupd.service. SIGTERM ends it in order: jobs
+stop at a checkpoint, and the next start goes on from there.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH OPTIONS
+.TP
+\fB\-\-system\fR
+Serve the whole computer and not only the user who starts it
+.TP
+\fB\-\-config\fR \fI<DIR>\fR
+Where the settings are [/etc/xxbackup or ~/.config/xxbackup]
+.TP
+\fB\-\-socket\fR \fI<PATH>\fR
+Where to listen [/run/xxbackup or $XDG_RUNTIME_DIR/xxbackup, daemon.sock]
+.TP
+\fB\-\-state\fR \fI<DIR>\fR
+Where to remember what ran [/var/lib/xxbackup or ~/.local/state/xxbackup]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH FILES
+In the folder of the settings:
+.TP
+.B repositories/NAME.toml
+Where a repository is and where its password comes from. \fBxxbackup daemon add\fR writes it.
+.TP
+.B plans/NAME.toml
+What to back up, when, where to, and what to keep. The service reads changes within ten seconds.
+.TP
+.B notify.toml
+Who hears how backups went.
+.TP
+.B daemon.toml
+How many jobs run at the same time, and how long the history is.
+.PP
+docs/daemon.md describes them all.
+.SH SEE ALSO
+.BR xxbackup-daemon (1)

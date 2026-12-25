@@ -14854,6 +14854,12 @@ dependencies = [
 [[package]]
 name = "xb-proto"
 version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "xb-store"
@@ -14884,11 +14890,17 @@ dependencies = [
 name = "xb-ui"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "blackbird",
  "gpui-pre",
+ "jiff 0.2.46",
  "mkit",
  "resvg",
  "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "x-time",
  "xb-proto",
 ]
 
@@ -16383,6 +16395,7 @@ dependencies = [
  "xb-core",
  "xb-format",
  "xb-fuse",
+ "xb-proto",
  "xc-core",
  "zstd 0.13.6",
 ]
@@ -16400,7 +16413,20 @@ dependencies = [
 name = "xxbackupd"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "x-docs",
+ "x-time",
  "xb-core",
+ "xb-format",
  "xb-proto",
 ]
 
