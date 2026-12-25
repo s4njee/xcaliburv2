@@ -77,11 +77,15 @@ jobs:
           New-LocalUser xxshare -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Host
           icacls $folder /grant 'xxshare:(OI)(CI)F' | Out-Host
           New-SmbShare -Name xxprivate -Path $folder -FullAccess "$env:COMPUTERNAME\xxshare" | Out-Host
-          $env:XXPLORER_TEST_SMB_USER = "smb://127.0.0.1/xxprivate;xxshare;$password"
+          $env:XXPLORER_TEST_SMB_USER = "smb://xxnas.test/xxprivate;xxshare;$password"
           $n = $env:COMPUTERNAME
-          klist sessions | Select-Object -First 5 | Out-Host
-          foreach ($target in '127.0.0.1', 'localhost', $n) {
-            foreach ($user in 'xxshare', "$target\xxshare", "$n\xxshare", ".\xxshare") {
+          Add-Content "$env:windir\System32\drivers\etc\hosts" "`n127.0.0.1 xxnas.test`n127.0.0.1 xxnas"
+          Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa DisableLoopbackCheck 1 -Type DWord
+          Set-SmbServerConfiguration -EnableStrictNameChecking $false -Force -ErrorAction Continue
+          ipconfig /flushdns | Out-Null
+          Restart-Service LanmanServer -Force
+          foreach ($target in 'xxnas.test', 'xxnas') {
+            foreach ($user in 'xxshare', "$target\xxshare", "$n\xxshare", "none") {
               cmdkey "/add:$target" "/user:$user" "/pass:$password" | Out-Null
               $added = $LASTEXITCODE
               Restart-Service LanmanWorkstation -Force
