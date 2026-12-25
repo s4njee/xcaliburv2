@@ -6,11 +6,12 @@
 //! for an image of a disk.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -27,6 +28,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     BusTypeFileBackedVirtual, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+use windows_sys::Win32::Storage::Vhd::{
+    DETACH_VIRTUAL_DISK_FLAG_NONE, DetachVirtualDisk, GET_STORAGE_DEPENDENCY_FLAG_HOST_VOLUMES,
+    GetStorageDependencyInformation, OPEN_VIRTUAL_DISK_FLAG_NONE, OpenVirtualDisk,
+    STORAGE_DEPENDENCY_INFO, STORAGE_DEPENDENCY_INFO_VERSION_2, VIRTUAL_DISK_ACCESS_DETACH,
+    VIRTUAL_STORAGE_TYPE,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{
@@ -259,7 +266,7 @@ pub fn eject(letter: char) -> Result<(), Refused> {
     let hardware = hardware(letter)?;
     match hardware.device {
         Some(device) => remove_device(device),
-        None => eject_medium(letter, hardware.disk),
+        None => eject_medium(letter, &hardware),
     }
 }
 
@@ -292,8 +299,8 @@ fn remove_device(device: u32) -> Result<(), Refused> {
     }
 }
 
-/// Lock and unmount every volume on the disk, then eject it from its drive.
-fn eject_medium(letter: char, disk: (u32, u32)) -> Result<(), Refused> {
+/// Lock and unmount every volume on the disk, then eject it from its drive, or detach its image.
+fn eject_medium(letter: char, hardware: &Hardware) -> Result<(), Refused> {
     let mut volumes = Vec::new();
     let letters = crate::volumes::letters();
     let others = (0..26u8)
@@ -301,7 +308,9 @@ fn eject_medium(letter: char, disk: (u32, u32)) -> Result<(), Refused> {
         .map(|bit| char::from(b'A' + bit))
         .filter(|other| !other.eq_ignore_ascii_case(&letter));
     for other in std::iter::once(letter).chain(others) {
-        if other != letter && !volume(other, 0).is_ok_and(|v| disk_of(&v).ok() == Some(disk)) {
+        if other != letter
+            && !volume(other, 0).is_ok_and(|v| disk_of(&v).ok() == Some(hardware.disk))
+        {
             continue;
         }
         // A disc and a card with its lock on can't be written.
@@ -319,7 +328,83 @@ fn eject_medium(letter: char, disk: (u32, u32)) -> Result<(), Refused> {
     for volume in &volumes {
         ask::<(), ()>(volume, FSCTL_DISMOUNT_VOLUME, None)?;
     }
+    if hardware.bus == Bus::Image {
+        // Windows says yes to ejecting an image of a disk, and leaves it there.
+        return Ok(detach(&image_of(&volumes[0])?)?);
+    }
     Ok(ask::<(), ()>(&volumes[0], IOCTL_STORAGE_EJECT_MEDIA, None)?)
+}
+
+/// The file that a volume's disk image is.
+fn image_of(volume: &File) -> io::Result<PathBuf> {
+    // The records, with their text behind them. In words, for their alignment.
+    let mut found = vec![0u64; 1024];
+    let information = found.as_mut_ptr().cast::<STORAGE_DEPENDENCY_INFO>();
+    // SAFETY: the buffer is far larger than the header that is written, and as long as it says.
+    // Windows fills in the records that it counts, with pointers into the same buffer to text that
+    // ends in NUL.
+    unsafe {
+        (*information).Version = STORAGE_DEPENDENCY_INFO_VERSION_2;
+        check(GetStorageDependencyInformation(
+            volume.as_raw_handle(),
+            GET_STORAGE_DEPENDENCY_FLAG_HOST_VOLUMES,
+            (found.len() * 8) as u32,
+            information,
+            null_mut(),
+        ))?;
+        let entry = (*information).Anonymous.Version2Entries[0];
+        let named = !entry.HostVolumeName.is_null() && !entry.DependentVolumeRelativePath.is_null();
+        if (*information).NumberEntries == 0 || !named {
+            return Err(io::Error::other("Windows doesn't say which file it is"));
+        }
+        let folder = OsString::from_wide(wide_text(entry.HostVolumeName));
+        // It begins with a backslash, which would make it a path of its own.
+        let path = wide_text(entry.DependentVolumeRelativePath);
+        let path = path.strip_prefix(&[u16::from(b'\\')]).unwrap_or(path);
+        Ok(PathBuf::from(folder).join(OsString::from_wide(path)))
+    }
+}
+
+/// # Safety
+/// `text` points to units that end in NUL and stay as they are while the answer is used.
+unsafe fn wide_text<'a>(text: *const u16) -> &'a [u16] {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+        std::slice::from_raw_parts(text, length)
+    }
+}
+
+fn detach(image: &Path) -> io::Result<()> {
+    let path: Vec<u16> = image.as_os_str().encode_wide().chain([0]).collect();
+    // Windows tells its kind from the file.
+    let kind = VIRTUAL_STORAGE_TYPE::default();
+    let mut handle = null_mut();
+    // SAFETY: `path` ends in NUL, every pointer outlives its call, and the handle is ours alone
+    // once it is opened.
+    unsafe {
+        check(OpenVirtualDisk(
+            &kind,
+            path.as_ptr(),
+            VIRTUAL_DISK_ACCESS_DETACH,
+            OPEN_VIRTUAL_DISK_FLAG_NONE,
+            null(),
+            &mut handle,
+        ))?;
+        let disk = OwnedHandle::from_raw_handle(handle);
+        check(DetachVirtualDisk(
+            disk.as_raw_handle(),
+            DETACH_VIRTUAL_DISK_FLAG_NONE,
+            0,
+        ))
+    }
+}
+
+fn check(code: u32) -> io::Result<()> {
+    match code {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
 }
 
 /// The programs that have something open below `folders`, by number and name. It looks at every

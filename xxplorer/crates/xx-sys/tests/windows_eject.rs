@@ -61,9 +61,5 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     assert!(busy.iter().any(|(id, _)| *id == child.id()), "{busy:?}");
 
     xx_sys::drives::eject(&block, Some(first.as_ref())).unwrap();
-    for _ in 0..20 {
-        eprintln!("{:?} {:?}", volume(first).map(|v| v.source), volume(second).map(|v| v.source));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
     assert!(volume(first).is_none() && volume(second).is_none());
 }

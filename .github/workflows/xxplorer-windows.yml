@@ -63,6 +63,32 @@ jobs:
         if: success() || failure()
         shell: pwsh
         run: |
+          $n = 0
+          $env:XXPLORER_TEST_FAT = (@(@('fat32', 'S'), @('exfat', 'T')) | ForEach-Object {
+            $n += 1
+            $image = Join-Path $env:RUNNER_TEMP "stick$n.vhdx"
+            @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+              'create partition primary', "format fs=$($_[0]) label=XXTEST quick",
+              "assign letter=$($_[1])") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            "$($_[1]):\"
+          }) -join ';'
+          $env:XXPLORER_TEST_COPY_FAT = 'S:\'
+          $env:XXPLORER_TEST_DUR_FAT = 'T:\'
+          # More than once: what exFAT does when a file is closed depends on the moment.
+          $failed = 0
+          1..5 | ForEach-Object {
+            cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick fat32
+            $failed += $LASTEXITCODE
+          }
+          cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
+          $failed += $LASTEXITCODE
+          exit $failed
+      - name: Eject
+        # Two volumes on one disk image, which the test ejects.
+        if: success() || failure()
+        shell: pwsh
+        run: |
           $image = Join-Path $env:RUNNER_TEMP 'eject.vhdx'
           @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
             'create partition primary size=100', 'format fs=ntfs label=XXONE quick', 'assign letter=U',
@@ -71,7 +97,34 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored
-          Get-Disk | Out-Host
-          Get-Volume | Out-Host
-          Get-DiskImage $image | Out-Host
-          exit 1
+      - name: Share
+        # A network share of this machine, through the same tests as the sticks.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
+          New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
+          $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
+          $env:XX_T03_SMB = '\\localhost\xxtest'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-sys --test windows_share -- --ignored
+          $failed += $LASTEXITCODE
+          exit $failed
+      - name: App
+        # Opens the app's real windows: a later start hands its folder to the first.
+        if: success() || failure()
+        env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+      - name: Pictures
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
