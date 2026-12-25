@@ -21,6 +21,7 @@ use crate::repair::{self, RepairOptions};
 use crate::replicate;
 use crate::restore::RestoreOptions;
 use crate::retention::Policy;
+use crate::rewrite::{self, RewriteOptions};
 use crate::snapshots::{Filter, GroupBy};
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +102,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_default")]
         options: RepairOptions,
     },
+    /// Take files out of snapshots. All that fit if none is named.
+    Rewrite {
+        repo: JobPath,
+        #[serde(default)]
+        snapshots: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default)]
+        dry_run: bool,
+        options: Box<RewriteOptions>,
+    },
     /// Copy a snapshot into another repository as a standalone one.
     Export {
         repo: JobPath,
@@ -178,7 +190,9 @@ impl Request {
             Self::Forget { snapshots, .. } if snapshots.is_empty() => {
                 return Err(Error::invalid_request("forget needs at least one snapshot"));
             }
-            Self::Copy { snapshots, .. } | Self::Forget { snapshots, .. }
+            Self::Copy { snapshots, .. }
+            | Self::Forget { snapshots, .. }
+            | Self::Rewrite { snapshots, .. }
                 if snapshots.iter().any(String::is_empty) =>
             {
                 return Err(Error::invalid_request("empty snapshot identifier"));
@@ -193,6 +207,7 @@ impl Request {
             | Self::Retain { repo, .. }
             | Self::RepairIndex { repo, .. }
             | Self::RepairSnapshots { repo, .. }
+            | Self::Rewrite { repo, .. }
             | Self::Export { repo, .. }
             | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
@@ -270,8 +285,8 @@ pub enum Event {
         path: JobPath,
         size: u64,
     },
-    /// A repair has written `new` in the place of `old`. A dry run gives no
-    /// new ID.
+    /// A repair or a rewrite has written `new` in the place of `old`, without
+    /// these files. A dry run gives no new ID.
     Replaced {
         old: String,
         new: Option<String>,
@@ -279,6 +294,7 @@ pub enum Event {
         lost_bytes: u64,
     },
     Repaired(repair::Report),
+    Rewritten(rewrite::Report),
     Replicated(replicate::Report),
     /// What a dry run of a backup found.
     Estimated(Estimate),

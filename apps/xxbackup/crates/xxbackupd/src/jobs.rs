@@ -56,8 +56,9 @@ impl Use {
             Request::Prune { dry_run: true, .. }
             | Request::RepairIndex { dry_run: true, .. }
             | Request::RepairSnapshots { dry_run: true, .. }
+            | Request::Rewrite { dry_run: true, .. }
             | Request::Replicate { .. } => Self::Read,
-            Request::RepairSnapshots { .. } => Self::Alone,
+            Request::RepairSnapshots { .. } | Request::Rewrite { .. } => Self::Alone,
             Request::Prune { .. } | Request::Retain { prune: Some(_), .. } => Self::Alone,
             _ => Self::Write,
         }
@@ -750,6 +751,7 @@ fn kind(request: &Request) -> &'static str {
         Request::Retain { .. } => "retain",
         Request::ImportTar { .. } => "import_tar",
         Request::RepairIndex { .. } | Request::RepairSnapshots { .. } => "repair",
+        Request::Rewrite { .. } => "rewrite",
         Request::Replicate { .. } => "replicate",
         _ => "other",
     }

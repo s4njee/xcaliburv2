@@ -37,7 +37,6 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -s v -l verbose -d 'Show
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -s V -l version -d 'Print version'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "mount" -d 'Mount snapshots read-only with FUSE (not yet implemented)'
-complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "rewrite" -d 'Create a revised snapshot with selected paths removed (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "drill" -d 'Run a verification restore (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "plan" -d 'Validate, import, export or compare backup plans (not yet implemented)'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "init" -d 'Create a repository'
@@ -49,6 +48,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "diff" -d 'Compare
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "dump" -d 'Write a file or directory from a snapshot to standard output'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "restore" -d 'Restore a snapshot or selected paths'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "export" -d 'How to open the repository that gets a copy'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "rewrite" -d 'Take files out of snapshots, such as a password that was saved by accident'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "copy" -d 'How to open the repository that gets a copy'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "replicate" -d 'Keep a second copy of the whole repository up to date'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "import-tar" -d 'Make a snapshot of what is in a tar'
@@ -74,17 +74,6 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -l json -d 'Pri
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand mount" -s h -l help -d 'Print help'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s q -l quiet -d 'Suppress human-readable progress and summaries'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
-complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand drill" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
@@ -323,6 +312,29 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s e -l exclude -d 'Take out what matches the pattern, as with backup' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l iexclude -d 'The same without regard to case' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l exclude-file -d 'Take out what the patterns in FILE match' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l exclude-larger-than -d 'Take out files larger than SIZE' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l sign -d 'Rewrite the snapshots that the key in FILE has signed, and not the others' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l host -d 'Only snapshots of this host' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l tag -d 'Only snapshots with all of these tags ("" for those without)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l path -d 'Only snapshots of this path' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l after -d 'Only snapshots made at TIME or later' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l before -d 'Only snapshots made at TIME or earlier' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s n -l dry-run -d 'Show how much would go from each snapshot'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l forget -d 'Forget the snapshots that were replaced. Without this they stay'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand rewrite" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l encryption -d 'How a new repository is encrypted' -r -f -a "age\t'Encrypt with age and open with a password'
 off\t'Anyone who can read the repository can read the backups'"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand copy" -l compression -d 'How the parts of a new repository are compressed' -r -f -a "auto\t'Compress unless the content does not get smaller'

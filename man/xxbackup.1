@@ -64,9 +64,6 @@ Print version
 xxbackup\-mount(1)
 Mount snapshots read\-only with FUSE (not yet implemented)
 .TP
-xxbackup\-rewrite(1)
-Create a revised snapshot with selected paths removed (not yet implemented)
-.TP
 xxbackup\-drill(1)
 Run a verification restore (not yet implemented)
 .TP
@@ -99,6 +96,9 @@ Restore a snapshot or selected paths
 .TP
 xxbackup\-export(1)
 How to open the repository that gets a copy
+.TP
+xxbackup\-rewrite(1)
+Take files out of snapshots, such as a password that was saved by accident
 .TP
 xxbackup\-copy(1)
 How to open the repository that gets a copy
@@ -205,4 +205,11 @@ Keep a second copy of the repository somewhere else. The copy has the same passw
 .PP
 .nf
 xxbackup replicate ssh://server/srv/backup/repo
+.fi
+.PP
+Take a file out of all snapshots and delete its data now.
+.PP
+.nf
+xxbackup rewrite \-\-exclude /home/me/keys.txt \-\-forget
+xxbackup prune \-\-max\-unused 0% \-\-grace 0s
 .fi

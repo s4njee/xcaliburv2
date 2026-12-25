@@ -30,6 +30,7 @@ fn kind(job: &Job) -> &'static str {
         "retain" => "Retention",
         "import_tar" => "Import",
         "repair" => "Repair",
+        "rewrite" => "Rewrite",
         "replicate" => "Replication",
         _ => "Job",
     }

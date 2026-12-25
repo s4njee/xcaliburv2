@@ -528,6 +528,37 @@ pub struct Other {
 }
 
 #[derive(Args)]
+#[command(group = clap::ArgGroup::new("out").required(true).multiple(true))]
+pub struct Rewrite {
+    /// Snapshot IDs, how they start, or latest. Without any, all that the other options select
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshots: Vec<String>,
+    /// Take out what matches the pattern, as with backup
+    #[arg(long, short = 'e', value_name = "PATTERN", group = "out")]
+    pub exclude: Vec<String>,
+    /// The same without regard to case
+    #[arg(long, value_name = "PATTERN", group = "out")]
+    pub iexclude: Vec<String>,
+    /// Take out what the patterns in FILE match
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, group = "out")]
+    pub exclude_file: Vec<PathBuf>,
+    /// Take out files larger than SIZE
+    #[arg(long, value_name = "SIZE", value_parser = size, group = "out")]
+    pub exclude_larger_than: Option<u64>,
+    /// Show how much would go from each snapshot
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    /// Forget the snapshots that were replaced. Without this they stay
+    #[arg(long)]
+    pub forget: bool,
+    /// Rewrite the snapshots that the key in FILE has signed, and not the others
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub sign: Option<PathBuf>,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
 pub struct Copy {
     /// The repository that gets the snapshots. It is created if it is not there
     #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
@@ -895,10 +926,6 @@ pub enum Outcome {
 
 const STUBS: &[(&str, &str)] = &[
     ("mount", "Mount snapshots read-only with FUSE"),
-    (
-        "rewrite",
-        "Create a revised snapshot with selected paths removed",
-    ),
     ("drill", "Run a verification restore"),
     ("plan", "Validate, import, export or compare backup plans"),
 ];
@@ -942,6 +969,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Export::augment_args(Command::new("export").about(
             "Copy a snapshot into another repository, for tar alone",
+        )))
+        .subcommand(Rewrite::augment_args(Command::new("rewrite").about(
+            "Take files out of snapshots, such as a password that was saved by accident",
         )))
         .subcommand(Copy::augment_args(Command::new("copy").about(
             "Copy snapshots into another repository, which keeps its own keys",

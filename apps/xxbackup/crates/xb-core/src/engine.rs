@@ -21,6 +21,7 @@ use crate::replicate;
 use crate::repository::{self, Caches, Repository};
 use crate::restore::{self, RestoreOptions};
 use crate::retention;
+use crate::rewrite;
 use crate::scan::{InterimScanner, ScanOptions};
 use crate::select::{Excludes, Selection};
 use crate::signing;
@@ -231,6 +232,7 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             | Request::Retain { .. }
             | Request::RepairIndex { .. }
             | Request::RepairSnapshots { .. }
+            | Request::Rewrite { .. }
             | Request::Replicate { .. }
             | Request::ImportTar { .. }
     ) {
@@ -347,6 +349,27 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             };
             let lease = access.lock(&repo, mode, ctx)?;
             repair::snapshots(&mut repo, signer, &options, dry_run, ctx, &lease).map(drop)
+        }
+        Request::Rewrite {
+            repo,
+            snapshots,
+            filter,
+            dry_run,
+            options,
+        } => {
+            let signer = options.sign.as_ref();
+            let signer = signer.map(|file| signing::read(&file.0)).transpose()?;
+            let mut repo = access.open_for(&repo, ctx)?;
+            let mode = if dry_run {
+                Mode::Shared
+            } else {
+                Mode::Exclusive
+            };
+            let lease = access.lock(&repo, mode, ctx)?;
+            rewrite::rewrite(
+                &mut repo, signer, &snapshots, &filter, &options, dry_run, ctx, &lease,
+            )
+            .map(drop)
         }
         Request::ImportTar { repo, tar, options } => {
             run_import(&access, &repo, &tar.0, &options, ctx)

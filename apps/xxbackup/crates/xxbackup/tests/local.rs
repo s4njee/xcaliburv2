@@ -1646,3 +1646,89 @@ fn a_replica_follows_until_it_is_stopped() {
     place.run(&["prune", "-q", "--retry-lock", "0s"], 0);
     place.run(&["check", "--read-data", "-q", "--repo", "second"], 0);
 }
+
+/// RET-7: what was saved by accident is gone from every part, and its other
+/// names and copies are not.
+#[test]
+fn a_rewrite_takes_files_out_of_all_snapshots() {
+    let place = Place::new();
+    let secret = place.path("src/docs/secret");
+    fs::create_dir_all(&secret).unwrap();
+    fs::write(secret.join("password"), "correct horse battery staple").unwrap();
+    fs::write(secret.join("large"), &noise(20 << 20)[7 << 20..]).unwrap();
+    // The first of three names goes, and of two names one.
+    fs::write(secret.join("shared"), "three names").unwrap();
+    fs::hard_link(secret.join("shared"), place.path("src/z1")).unwrap();
+    fs::hard_link(secret.join("shared"), place.path("src/z2")).unwrap();
+    fs::write(place.path("src/pair"), "two names").unwrap();
+    fs::hard_link(place.path("src/pair"), secret.join("pair")).unwrap();
+    two_backups(&place, &["--encryption", "off"]);
+    let digests: Vec<String> = ["password", "large"]
+        .iter()
+        .map(|name| blake3::hash(&fs::read(secret.join(name)).unwrap()).to_string())
+        .collect();
+    let ids = |place: &Place| -> Vec<String> {
+        let listed = place.json(&["snapshots", "--json"]);
+        let listed = listed.as_array().unwrap().iter();
+        listed
+            .map(|snapshot| snapshot["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let old = ids(&place);
+
+    place.run(&["rewrite"], 1);
+    let shown = stdout(place.run(&["rewrite", "-e", "nothing-like-this"], 0));
+    assert_eq!(shown, "No snapshot has such files\n");
+    place.run(&["rewrite", "latest", "-e", "/**"], 3);
+    let shown = stdout(place.run(&["rewrite", "-e", "docs/secret", "-n"], 0));
+    assert!(
+        shown.contains("Would replace 2 snapshots, without 8 files"),
+        "{shown}"
+    );
+    assert_eq!(ids(&place), old);
+
+    place.run(&["rewrite", "-e", "docs/secret", "--forget"], 0);
+    let new = ids(&place);
+    assert_eq!(new.len(), 2);
+    assert!(new.iter().all(|id| !old.contains(id)));
+    place.run(&["prune", "--max-unused", "0%", "--grace", "0s", "-q"], 0);
+    place.run(&["check", "--read-data", "-q"], 0);
+    for file in files(&place.path("repo")).into_values() {
+        let there = |what: &[u8]| file.windows(what.len()).any(|bytes| bytes == what);
+        assert!(!there(b"correct horse"));
+        // The parts are compressed, and their indexes are not.
+        assert!(!digests.iter().any(|digest| there(digest.as_bytes())));
+    }
+    let mut left = 0;
+    for part in parts(&place, ".tar") {
+        let data = fs::read(part).unwrap();
+        let data = zstd::decode_all(&data[..]).unwrap_or(data);
+        let there = |what: &[u8]| data.windows(what.len()).any(|bytes| bytes == what);
+        assert!(!there(b"correct horse") && !there(b"secret/password"));
+        left += usize::from(there(b"three names"));
+    }
+    assert_eq!(left, 1);
+
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+    fs::remove_dir_all(&secret).unwrap();
+    let out = place.below("out", "src");
+    assert_eq!(files(&out), files(&place.path("src")));
+    let links = |path: &str| out.join(path).metadata().unwrap().nlink();
+    assert_eq!([links("z1"), links("z2"), links("pair")], [2, 2, 1]);
+}
+
+#[test]
+fn a_rewrite_signs_only_what_was_signed() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let key = stdout(place.run(&["key", "signing", "key"], 0));
+    fs::write(place.path("trusted"), key).unwrap();
+    place.run(&["backup", "src", "-q", "--sign", "key"], 0);
+    let args = ["rewrite", "latest", "-e", "large", "--forget"];
+    let error = String::from_utf8(place.run(&args, 3).stderr).unwrap();
+    assert!(error.contains("it is signed"), "{error}");
+    place.run(&[&args[..], &["--sign", "key"]].concat(), 0);
+    place.run(&["check", "--signatures", "trusted", "-q"], 0);
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+    assert!(!place.below("out", "src/large").exists());
+}

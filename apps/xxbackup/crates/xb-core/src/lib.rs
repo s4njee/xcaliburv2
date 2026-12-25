@@ -27,6 +27,7 @@ pub mod replicate;
 pub mod repository;
 pub mod restore;
 pub mod retention;
+pub mod rewrite;
 pub mod role;
 pub mod scan;
 pub mod select;

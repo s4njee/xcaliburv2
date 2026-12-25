@@ -613,6 +613,31 @@ impl Repair<'_> {
     }
 }
 
+/// Why there can be no successor. Nobody may sign what another key has signed,
+/// and a signature must not get lost.
+pub(crate) fn cannot_sign(
+    repo: &Repository,
+    snapshot: &Snapshot,
+    key: Option<&TrustedKeys>,
+) -> Result<Option<String>> {
+    Ok(match (key, snapshot.signed) {
+        (None, true) => {
+            Some("it is signed, so --sign with the key that signed it is necessary".to_owned())
+        }
+        (Some(_), false) => Some("it is not signed, so --sign is not for it".to_owned()),
+        (None, false) => None,
+        (Some(trusted), true) => match repo.signer(snapshot, trusted) {
+            Ok(_) => None,
+            Err(error)
+                if is_unusable(&error) || error.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                Some(format!("it cannot be signed again: {error}"))
+            }
+            Err(error) => return Err(error.into()),
+        },
+    })
+}
+
 /// Whether `new` stands in the place of `old`.
 fn replaces(new: &Snapshot, old: &Snapshot) -> bool {
     new.snapshot_id != old.snapshot_id
@@ -699,22 +724,7 @@ pub fn snapshots(
             old.push(snapshot.snapshot_id);
             continue;
         }
-        let problem = match (&trusted, snapshot.signed) {
-            (None, true) => {
-                Some("it is signed, so --sign with the key that signed it is necessary".to_owned())
-            }
-            (Some(_), false) => Some("it is not signed, so repair it without --sign".to_owned()),
-            (None, false) => None,
-            (Some(trusted), true) => match repo.signer(&snapshot, trusted) {
-                Ok(_) => None,
-                Err(error)
-                    if is_unusable(&error) || error.kind() == io::ErrorKind::PermissionDenied =>
-                {
-                    Some(format!("it cannot be signed again: {error}"))
-                }
-                Err(error) => return Err(error.into()),
-            },
-        };
+        let problem = cannot_sign(repo, &snapshot, trusted.as_ref())?;
         let problem = match problem {
             Some(problem) => Some(problem),
             None => match repair.needs(&snapshot, &mut needs) {

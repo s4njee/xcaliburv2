@@ -30,6 +30,7 @@ use xb_core::repair::RepairOptions;
 use xb_core::repository::Repository;
 use xb_core::restore::{Overwrite, RestoreOptions};
 use xb_core::retention::{self, Policy};
+use xb_core::rewrite::RewriteOptions;
 use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
@@ -102,6 +103,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "check" => check(&parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
+        "rewrite" => rewrite(parsed(args), options),
         "repair" => repair(parsed(args), options),
         "key" => key(&parsed(args), options),
         "serve" => serve(parsed(args)),
@@ -874,6 +876,27 @@ fn repair(args: cli::Repair, options: &Options) -> Result<ExitCode> {
                 sign: sign.map(Into::into),
             },
         },
+    };
+    follow(engine::start(request, access(options, false))?, options)
+}
+
+fn rewrite(args: cli::Rewrite, options: &Options) -> Result<ExitCode> {
+    let request = Request::Rewrite {
+        repo: repo(options)?.into(),
+        filter: Box::new(filter(&args.select)?),
+        snapshots: args.snapshots,
+        dry_run: args.dry_run,
+        options: Box::new(RewriteOptions {
+            excludes: Excludes {
+                patterns: args.exclude,
+                ignore_case: args.iexclude,
+                files: job_paths(args.exclude_file),
+                larger_than: args.exclude_larger_than,
+                ..Excludes::default()
+            },
+            forget: args.forget,
+            sign: args.sign.map(Into::into),
+        }),
     };
     follow(engine::start(request, access(options, false))?, options)
 }

@@ -292,6 +292,15 @@ impl Selection {
     pub fn covers(&self, directory: &Path) -> bool {
         self.patterns.covers(directory, true)
     }
+
+    /// The same for something that is already in a snapshot. `size` is that of
+    /// a file. Markers do not count.
+    pub fn leaves_out(&self, path: &Path, directory: bool, size: Option<u64>) -> bool {
+        self.patterns.covers(path, directory)
+            || self
+                .larger_than
+                .is_some_and(|max| size.is_some_and(|size| size > max))
+    }
 }
 
 impl Filter for Selection {

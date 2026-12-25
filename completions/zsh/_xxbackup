@@ -59,25 +59,6 @@ _arguments "${_arguments_options[@]}" : \
 '*::OPERAND -- Reserved command arguments:_default' \
 && ret=0
 ;;
-(rewrite)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
-'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
-'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
-'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
-'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
-'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
-'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
 (drill)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -415,6 +396,39 @@ off\:""))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':snapshot -- A snapshot ID, how it starts, or latest:_default' \
 ':destination -- The repository that gets the snapshot. It is created if it is not there:_files -/' \
+&& ret=0
+;;
+(rewrite)
+_arguments "${_arguments_options[@]}" : \
+'*-e+[Take out what matches the pattern, as with backup]:PATTERN:_default' \
+'*--exclude=[Take out what matches the pattern, as with backup]:PATTERN:_default' \
+'*--iexclude=[The same without regard to case]:PATTERN:_default' \
+'*--exclude-file=[Take out what the patterns in FILE match]:FILE:_files' \
+'--exclude-larger-than=[Take out files larger than SIZE]:SIZE:_default' \
+'--sign=[Rewrite the snapshots that the key in FILE has signed, and not the others]:FILE:_files' \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Show how much would go from each snapshot]' \
+'--dry-run[Show how much would go from each snapshot]' \
+'--forget[Forget the snapshots that were replaced. Without this they stay]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::snapshots -- Snapshot IDs, how they start, or latest. Without any, all that the other options select:_default' \
 && ret=0
 ;;
 (copy)
@@ -1216,7 +1230,6 @@ esac
 _xxbackup_commands() {
     local commands; commands=(
 'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
-'rewrite:Create a revised snapshot with selected paths removed (not yet implemented)' \
 'drill:Run a verification restore (not yet implemented)' \
 'plan:Validate, import, export or compare backup plans (not yet implemented)' \
 'init:Create a repository' \
@@ -1228,6 +1241,7 @@ _xxbackup_commands() {
 'dump:Write a file or directory from a snapshot to standard output' \
 'restore:Restore a snapshot or selected paths' \
 'export:How to open the repository that gets a copy' \
+'rewrite:Take files out of snapshots, such as a password that was saved by accident' \
 'copy:How to open the repository that gets a copy' \
 'replicate:Keep a second copy of the whole repository up to date' \
 'import-tar:Make a snapshot of what is in a tar' \

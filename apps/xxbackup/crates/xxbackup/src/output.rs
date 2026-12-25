@@ -10,7 +10,7 @@ use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
 use xb_core::stats::{Stats, Totals};
-use xb_core::{repair, replicate};
+use xb_core::{repair, replicate, rewrite};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -402,6 +402,33 @@ fn replicated(report: &replicate::Report) -> String {
     )
 }
 
+fn rewritten(report: &rewrite::Report) -> String {
+    if report.replaced == 0 {
+        return if report.skipped == 0 {
+            "No snapshot has such files\n".into()
+        } else {
+            String::new()
+        };
+    }
+    let snapshots = count(report.replaced, "snapshot");
+    let went = format!(
+        "{}, {}, counted for each snapshot that had them",
+        count(report.files, "file"),
+        size(report.bytes)
+    );
+    if report.dry_run {
+        return format!("Would replace {snapshots}, without {went}\n");
+    }
+    let mut text = format!("Replaced {snapshots}, without {went}\n");
+    text.push_str(if report.forgotten > 0 {
+        "Forgot the old ones. Their data goes when nothing else needs it, and at once with \
+         prune --max-unused 0% --grace 0s\n"
+    } else {
+        "The old ones are still there. Forget them, which --forget does, to get rid of the data\n"
+    });
+    text
+}
+
 fn repaired(report: &repair::Report) -> String {
     let (made, replaced, forgot) = if report.dry_run {
         ("Would make", "Would replace", "Would forget")
@@ -614,6 +641,11 @@ impl<'a> Events<'a> {
                 self.clear();
                 self.reported = true;
                 io::stdout().write_all(replicated(report).as_bytes())?;
+            }
+            Event::Rewritten(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(rewritten(report).as_bytes())?;
             }
             Event::Repaired(report) => {
                 self.clear();

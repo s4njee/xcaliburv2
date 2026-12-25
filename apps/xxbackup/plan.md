@@ -1903,6 +1903,17 @@ accident, GDPR erasure), optionally forgetting the originals; prune then removes
 **Done when:** after rewrite + prune, no part contains the excluded content (grep with plain
 BLAKE3 of the file).
 
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- [`rewrite [SNAPSHOT...] -e PATTERN`](crates/xb-core/src/rewrite.rs) gives each snapshot that has such
+  files a successor without them. It takes the patterns of `backup`, `--exclude-larger-than` and `-n`. If the
+  first of several hard links goes, the next one takes its place.
+- `--forget` forgets the old snapshots, and `prune --max-unused 0% --grace 0s` then packs all parts again that
+  held the files. A [test](crates/xxbackup/tests/local.rs) looks for content, digests and names in what is left.
+- **Open:** prune does not pack the parts of signed snapshots again, so what was taken out of these stays in
+  parts that they share. The same content under a name that was not excluded stays, and so does everything
+  in copies and replicas until it is taken out there. A rewrite cannot change the host or tags.
+
 **RET-8 — Locks** · M1 · S · STO-1
 Shared (backup) and exclusive (prune) lock objects with host, pid, time, refreshed every 5 min,
 stale after 30 min; `unlock`, `unlock --remove-all`, `--retry-lock 10m`.
@@ -2431,6 +2442,7 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
+| 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |
 | 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |
 | 2026-12-25 | RET-4: a repair changes and deletes nothing. `--sign` repairs only what the same key has signed, so nobody vouches for snapshots of others. `latest` prefers a successor to what it replaces. |
 | 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |

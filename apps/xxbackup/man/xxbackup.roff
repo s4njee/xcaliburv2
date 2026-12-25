@@ -72,3 +72,10 @@ Keep a second copy of the repository somewhere else. The copy has the same passw
 .nf
 xxbackup replicate ssh://server/srv/backup/repo
 .fi
+.PP
+Take a file out of all snapshots and delete its data now.
+.PP
+.nf
+xxbackup rewrite \-\-exclude /home/me/keys.txt \-\-forget
+xxbackup prune \-\-max\-unused 0% \-\-grace 0s
+.fi

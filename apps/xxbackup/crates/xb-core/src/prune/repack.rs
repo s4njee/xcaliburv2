@@ -40,7 +40,8 @@ impl Used {
             all += size;
             unused += if *used { 0 } else { size };
         }
-        Ok((u128::from(self.info.size) * unused / all.max(1)) as u64)
+        // Never nothing, or `--max-unused 0%` would leave it.
+        Ok(((u128::from(self.info.size) * unused / all.max(1)) as u64).max(1))
     }
 }
 
