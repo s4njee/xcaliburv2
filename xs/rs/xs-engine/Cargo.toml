@@ -20,6 +20,7 @@ aws-lc-rs.workspace = true
 # The direct transport allocates AWS-LC's AEAD context in protected pages.
 aws-lc-sys = { version = "=0.47.0", default-features = false }
 blake3.workspace = true
+kamadak-exif.workspace = true
 libc.workspace = true
 percent-encoding.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum"] }

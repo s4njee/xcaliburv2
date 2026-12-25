@@ -5,6 +5,7 @@
 pub mod bandwidth;
 pub mod config;
 pub mod decide;
+pub mod keys;
 pub mod naming;
 pub mod path_serde;
 pub mod piece;

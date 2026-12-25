@@ -13,7 +13,7 @@ use xdis_store::Store;
     version,
     about = "Queues of distributed video encodes (the rebuild of xdis)"
 )]
-struct Cli {
+pub(crate) struct Cli {
     /// The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
@@ -185,12 +185,15 @@ enum JobCommand {
     Add(JobAddArgs),
     /// List jobs.
     List {
+        /// Output JSON
         #[arg(long)]
         json: bool,
     },
     /// Everything about one job: its spec, its tasks and where its output goes.
     Show {
+        /// The job's number, as `xdis2 job list` shows it
         job: i64,
+        /// Output JSON
         #[arg(long)]
         json: bool,
     },
@@ -201,28 +204,60 @@ enum JobCommand {
     /// Attach to an encode on the fleet, starting the coordinator if needed.
     Run(RunArgs),
     /// Stop an encode on the fleet and keep its checked chunks.
-    Stop { job: i64 },
+    Stop {
+        /// The job's number, as `xdis2 job list` shows it
+        job: i64,
+    },
     /// Change an unpublished job's output filename and keep its checked chunks.
-    Rename { job: i64, name: String },
+    Rename {
+        /// The job's number, as `xdis2 job list` shows it
+        job: i64,
+        /// The new file name, which ends in .mkv
+        name: String,
+    },
     /// Pause an active job through xq.
-    Pause { job: i64 },
+    Pause {
+        /// The job's number, as `xdis2 job list` shows it
+        job: i64,
+    },
     /// Resume a paused job through xq.
-    Resume { job: i64 },
+    Resume {
+        /// The job's number, as `xdis2 job list` shows it
+        job: i64,
+    },
     /// Retry a finished xq job with its checked chunks.
-    Retry { job: i64 },
+    Retry {
+        /// The job's number, as `xdis2 job list` shows it
+        job: i64,
+    },
     #[command(hide = true)]
     Piece(crate::piece::PieceArgs),
     /// Change a queued job's start order in xq.
     Move {
+        /// The job's number, as `xdis2 job list` shows it
         job: i64,
-        #[arg(long, conflicts_with = "after", required_unless_present = "after")]
+        /// Start it before this job
+        #[arg(
+            long,
+            value_name = "JOB",
+            conflicts_with = "after",
+            required_unless_present = "after"
+        )]
         before: Option<i64>,
-        #[arg(long, conflicts_with = "before", required_unless_present = "before")]
+        /// Start it after this job
+        #[arg(
+            long,
+            value_name = "JOB",
+            conflicts_with = "before",
+            required_unless_present = "before"
+        )]
         after: Option<i64>,
     },
     /// Print the saved output from this job's xq client.
     Log {
+        /// The job's number, as `xdis2 job list` shows it
         job: i64,
+        /// How many lines, counted from the end
         #[arg(short = 'n', long, default_value_t = 80)]
         lines: usize,
     },
@@ -230,6 +265,7 @@ enum JobCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
+    /// The job's number, as `xdis2 job list` shows it
     pub job: i64,
     /// Run the original single-host pipeline without a fleet daemon.
     #[arg(long)]
@@ -274,6 +310,7 @@ enum RuntimeCommand {
     Pin(crate::runtime::Inputs),
     /// Transfer, verify and activate a built runtime on a fleet host.
     Push {
+        /// The machine, as hosts.toml names it
         host: String,
         /// The installed runtime to send [default: [tools] runtime, else ~/.local/share/xdis-runtime]
         #[arg(long, value_name = "DIR")]
@@ -286,6 +323,7 @@ enum RuntimeCommand {
     Manifest {
         /// The bundle [default: [tools] runtime, else ~/.local/share/xdis-runtime]
         dir: Option<PathBuf>,
+        /// Output JSON
         #[arg(long)]
         json: bool,
     },
