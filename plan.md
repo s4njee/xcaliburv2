@@ -133,7 +133,7 @@ xcalibur/
   xtop/        xtop
   xxplorer/    xxplorer and its 15 headless xx-* crates
   xxtract/     xxtract
-  xxbackup/    plan and design only
+  xxbackup/    engine, CLI, daemon and desktop app
 ```
 
 On the owner's machine, `~/Projects/<name>` is a symlink to `~/Projects/xcalibur/<name>`, so every
@@ -211,7 +211,7 @@ CI enforces this with `cargo deny` bans or a small check of `cargo metadata`.
 | `xtop` | `tools/xtop/` | btop | Rust | M1–M3 done |
 | `xxplorer` | `xxplorer/` | Dolphin with a Finder look | Rust, GPUI | M6 current |
 | `xxtract` | `apps/xxtract/` | Ark, 7-Zip, WinRAR | Rust, GPUI | M4 (desktop and polish) |
-| `xxbackup` | `apps/xxbackup/` | restic, borg | Rust, GPUI | plan and design |
+| `xxbackup` | `apps/xxbackup/` | restic, borg | Rust, GPUI | M3 (daemon and desktop) |
 | `xxv` | `apps/xxv/` | Remote desktop apps, as the window to `xv` | Rust, GPUI | plan and design |
 
 ### 4.2 Tools this plan adds

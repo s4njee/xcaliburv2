@@ -132,6 +132,8 @@ pub struct Output {
     log_format: Option<Vec<u8>>,
     /// rsync logs a deletion only when `-v` or `-i` shows it.
     log_deletions: bool,
+    /// `--fileflags`: codes have a column more.
+    file_flags: bool,
     dry_run: bool,
     /// A pulling client's destination: where its copy of each item is.
     destination: Option<PathBuf>,
@@ -237,6 +239,7 @@ impl Output {
             deletions: options.stdout_events(verbose) && !silent,
             log_format: options.log_format.clone().filter(|_| crate::logfile::active()),
             log_deletions: verbose > 0 || options.itemize_level > 0,
+            file_flags: options.fileflags,
             dry_run: options.dry_run,
             destination: None,
             chmod_rules: options.chmod_rules.clone(),
@@ -255,6 +258,9 @@ impl Output {
     }
 
     pub fn push(&mut self, mut event: OutputEvent) {
+        if self.file_flags {
+            event.widen();
+        }
         crate::progress::file_event(&event);
         let shown = if event.code.starts_with(b"*deleting") { self.deletions } else { self.names };
         if !shown && self.log_format.is_none() {

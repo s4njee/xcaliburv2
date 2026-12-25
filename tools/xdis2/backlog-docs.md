@@ -250,8 +250,9 @@ tools/xdis2/
 - AC: every key of a recipe, and every field of a name template with its format (`{season:02}`) and where its value
   comes from.
 
-**DOC5.5 Events.** P2 · M
-- Moved to `docs/reference/events.md` and split (2026-12-24). A real record for each kind and the example scripts are open.
+**DOC5.5 Events.** P2 · M · **done** 2026-12-25
+- `docs/reference/events.md`. Test: `the_scripts_of_the_events_page_follow_a_fleet`, which also compares the records with
+  real ones.
 - AC: docs/events.md without the monitor, sensors and notifications. One real, shortened record for each kind.
 - AC: what a script may rely on: which fields stay, and how to go on after an interruption. Two short example scripts
   that a test runs.
@@ -313,14 +314,18 @@ tools/xdis2/
 
 **P2 · M.** Each one shows something that the text cannot, and has a description for people who don't see it.
 
-**DOC8.1 Pictures from the program.** P2 · M
-- Done: `assets/monitor.svg` is drawn by a test from an invented recording, and the test fails when the screen has changed
-  (`XCAL_BLESS=1 cargo test -p xdis-monitor picture` draws it again). The others are open.
+**DOC8.1 Pictures from the program.** P2 · M · **done** 2026-12-25
+- Done: `assets/monitor.svg`, `monitor-small.svg` and `monitor-settings.svg` (2026-12-25) are drawn by tests from an
+  invented recording, and the tests fail when the screen has changed. `XCAL_BLESS=1 cargo test -p xdis-monitor picture`
+  and `XCAL_BLESS=1 cargo test -p xdis-cli --bin xdis2 picture` draw them again. `plan` is text in the guide to titles.
+- `doctor`, `fleet` and `report` are text in the guides, and `assets/report.svg` is the page of `report --html`. They come
+  from the program's own code with invented data: `XCAL_BLESS=1 cargo test -p xdis-cli --bin xdis2 the_guide_shows`.
 - AC: the monitor wide and narrow, a machine's settings in it, `plan`, `doctor`, `fleet` and the page of `report --html`.
 - AC: a script makes them again from recorded or invented data, so that a changed screen needs one command. No real names.
 
-**DOC8.2 Diagrams.** P2 · S
-- The order of settings and the states of a chunk are in ARCHITECTURE (2026-12-24). What is on which machine is open.
+**DOC8.2 Diagrams.** P2 · S · **done** 2026-12-25
+- The order of settings and the states of a chunk are in ARCHITECTURE, and what is on which machine in the guide to
+  machines.
 - AC: in Mermaid: a chunk from plan to checked, what is on which machine, and which setting wins (DOC4.2).
 
 **DOC8.3 A short recording.** P3 · S

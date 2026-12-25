@@ -64,7 +64,38 @@ helps against that.
 | Terminal control characters in names are shown, not sent. | RES-2 | `files_are_listed_found_and_compared` in [local](../crates/xxbackup/tests/local.rs) |
 | Every parser is fuzzed. | QA-2 | planned |
 
+### The backup service
+
+`xxbackupd --system` runs as root, because it reads all files. It listens only on a socket in the file
+system, never on the network.
+
+| Protection | Story | Test |
+|---|---|---|
+| The kernel says who is at the other end of the socket. The service of a user obeys this user and root. That of the computer asks polkit about everybody else, and both actions ask for the password of an administrator. | DMN-2 | `a_folder_that_others_can_change_is_refused` in [daemon](../crates/xxbackupd/tests/daemon.rs) for the place of the socket, and users with each right in [test-systemd.sh](../scripts/test-systemd.sh) |
+| The systemd unit gives it only the capabilities to read and to restore, and lets it write only in its own folders. | DMN-1 | [test-systemd.sh](../scripts/test-systemd.sh) |
+| Settings are readable only for the user of the service. Passwords are in files that they name. Messages, errors and logs do not repeat the addresses of channels, which can be secret. | DMN-5 | the tests in [notify](../crates/xxbackupd/src/notify.rs) |
+| The desktop app speaks to the service and never opens a repository or sees a password of one. | GUI-1 | `dependencies` in [xb-ui](../crates/xb-ui/tests/dependencies.rs) |
+
+### Losing one place
+
+| Protection | Story | Test |
+|---|---|---|
+| A replica gets only parts whose bytes match their names, and replication deletes nothing in it. | RET-5 | `a_repository_is_replicated_without_its_password` in [local](../crates/xxbackup/tests/local.rs) |
+| A repair changes nothing that is stored, names each file that is lost, and signs again only what the same key had signed. | RET-4 | `a_repair_saves_what_a_lost_part_did_not_have` and `a_repair_makes_new_lists_and_signs_only_what_was_signed` in [local](../crates/xxbackup/tests/local.rs) |
+
 ## What we do not protect
+
+- **Who may manage the service of the computer is root.** Plans have commands that run before and after a
+  backup, and a restore can write anywhere the unit allows. Give the polkit action
+  `dev.xxbackup.daemon.manage` only to people who may be root anyway. The action to read shows names of
+  files and folders of all users.
+- **Programs of the same user** can do all that the user can with the service of that user. So can a
+  plan file that someone else can change.
+- **Messages leave the computer.** They have the names of the plan, the repository and the host, and
+  what went wrong. Use a topic or an address that nobody can guess.
+- **A replica has the same keys.** A password that opens one opens the other, and a key that was removed
+  from one stays in the other until somebody removes it there. Indexes, manifests and other small objects are
+  not checked on their way, because that needs the password. Run `check` on the replica now and then.
 
 - **A compromised client can delete the repository** if its storage credentials allow it, unless
   the repository has locks. `role print backup` makes credentials that only add. With them a

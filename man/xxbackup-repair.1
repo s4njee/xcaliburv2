@@ -4,15 +4,15 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-repair \- Rebuild an index or repair damaged snapshots (not yet implemented)
+xxbackup\-repair \- Bring a damaged repository back to use
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup repair\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup repair\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Rebuild an index or repair damaged snapshots (not yet implemented)
+Bring a damaged repository back to use
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -49,8 +49,14 @@ Show job phases (\-vv also shows individual entries)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
 .TP
-[\fIOPERAND\fR]
-Reserved command arguments
+xxbackup\-repair\-index(1)
+Make lost indexes of parts again
+.TP
+xxbackup\-repair\-snapshots(1)
+Replace damaged snapshots by some that have all that can be saved, and list the files that cannot
 .SH "SEE ALSO"
 .BR xxbackup (1)

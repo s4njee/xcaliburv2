@@ -59,14 +59,16 @@ if [[ -n $pdfium || -f $library ]]; then
     pdf_mime+='application/msword;application/vnd.openxmlformats-officedocument.wordprocessingml.document;'
   fi
 fi
+# HEIC, AVIF and camera RAW open only with this system's libheif and LibRaw.
+extra_mime=$pdf_mime$("$bin" --photo-mime-types)
 scratch=$(mktemp -d)
 stage=
 trap 'if [[ -n $stage ]]; then rm -f -- "$stage"; fi; rm -f -- "$scratch/$id.desktop"; rmdir -- "$scratch"' EXIT
-python3 - "$root/assets/$id.desktop" "$scratch/$id.desktop" "$destination" "$pdf_mime" <<'PY'
+python3 - "$root/assets/$id.desktop" "$scratch/$id.desktop" "$destination" "$extra_mime" <<'PY'
 import sys
 from pathlib import Path
 
-source, target, program, pdf_mime = sys.argv[1:]
+source, target, program, extra_mime = sys.argv[1:]
 if any(ord(c) < 32 or c == "=" for c in program):
     raise SystemExit("The install path cannot be represented in a desktop Exec entry.")
 escaped = "".join("\\" + c if c in '\\"\x60$' else c for c in program)
@@ -74,7 +76,7 @@ escaped = escaped.replace("%", "%%").replace("\\", "\\\\")
 lines = Path(source).read_text().splitlines()
 lines = [
     f'Exec="{escaped}" -- %F' if line == "Exec=xview -- %F"
-    else line + pdf_mime if line.startswith("MimeType=")
+    else line + extra_mime if line.startswith("MimeType=")
     else line
     for line in lines if line != "TryExec=xview"
 ]

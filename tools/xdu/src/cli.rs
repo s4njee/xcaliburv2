@@ -65,6 +65,10 @@ struct Cli {
     /// Use colours: auto, always or never
     #[arg(long, value_name = "WHEN", default_value = "auto")]
     color: ColorChoice,
+
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
 }
 
 /// A failure with an exit code of its own.
@@ -99,6 +103,9 @@ fn pattern(text: &str) -> Result<String, String> {
 
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.help_llm {
+        return ExitCode::from(x_term::llm::print(include_str!("../../../docs/llm/xdu.md")) as u8);
+    }
     let mut status = Status::new(cli.progress, cli.color, VERSION);
     let result = run(&cli, &mut status);
     ExitCode::from(status.finish(result) as u8)

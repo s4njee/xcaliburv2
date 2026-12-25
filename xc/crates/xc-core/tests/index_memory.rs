@@ -45,8 +45,9 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 /// Index a ZIP of `count` empty files, and return the index's heap bytes
-/// per entry, not counting names, and how long a cached open took.
-fn measure(count: usize) -> (f64, Duration) {
+/// per entry, not counting names, and how long it took to open without the
+/// cache and from it.
+fn measure(count: usize) -> (f64, Duration, Duration) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("many.zip");
     let mut names = 0usize;
@@ -80,28 +81,40 @@ fn measure(count: usize) -> (f64, Duration) {
             .unwrap()
             .is_cached()
     );
-    let started = Instant::now();
-    let cached = ArchiveIndex::open_with(&path, &options).unwrap();
-    let elapsed = started.elapsed();
-    assert!(cached.is_cached());
-    assert_eq!(cached.len(), count);
-    (per_entry, elapsed)
+    // The best of a few, because other programs can only make one slower.
+    let best = |options: &OpenOptions, from_cache: bool| {
+        let open = |_| {
+            let started = Instant::now();
+            let index = ArchiveIndex::open_with(&path, options).unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(index.is_cached(), from_cache);
+            assert_eq!(index.len(), count);
+            elapsed
+        };
+        (0..5).map(open).min().unwrap()
+    };
+    let (plain, cached) = (best(&OpenOptions::new(), false), best(&options, true));
+    (per_entry, plain, cached)
 }
 
 #[test]
 fn an_index_holds_under_200_bytes_per_entry_and_reopens_from_its_cache_quickly() {
-    let (per_entry, cached) = measure(100_000);
+    let (per_entry, plain, cached) = measure(100_000);
     assert!(per_entry < 200.0, "{per_entry:.1} bytes per entry");
+    // About a twelfth on the Mac this was measured on, 6 ms. A limit in milliseconds would say more
+    // about the machine than about the cache.
     assert!(
-        cached < Duration::from_millis(50),
-        "cached open took {cached:?}"
+        cached * 4 < plain,
+        "{cached:?} from the cache, {plain:?} without it"
     );
 }
 
 #[test]
 #[ignore = "builds a 100 MB fixture; run with --release --ignored"]
 fn a_million_entries() {
-    let (per_entry, cached) = measure(1_000_000);
-    println!("1,000,000 entries: {per_entry:.1} bytes per entry, cached open {cached:?}");
+    let (per_entry, plain, cached) = measure(1_000_000);
+    println!(
+        "1,000,000 entries: {per_entry:.1} bytes per entry, open {plain:?}, from the cache {cached:?}"
+    );
     assert!(per_entry < 200.0, "{per_entry:.1} bytes per entry");
 }

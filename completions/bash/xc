@@ -170,7 +170,7 @@ _xc() {
 
     case "${cmd}" in
         xc)
-            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --error-format --progress --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep sum diff find catalog desktop list l ls info i cat view browse extract x compress decompress test t worker config doctor help"
+            opts="-q -v -h -V --quiet --verbose --strict --warnings-file --color --no-config --error-format --progress --help-llm --help --version create c verify sign key rekey manifest convert recompress append add rm mv grep sum diff find catalog desktop list l ls info i cat view browse extract x compress decompress test t worker config doctor help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -266,13 +266,29 @@ _xc() {
             return 0
             ;;
         xc__subcmd__append)
-            opts="-T -q -v -h --level --fast --balanced --smallest --threads --memory-limit --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
+            opts="-T -q -v -h --level --password-file --password-fd --identity --identity-fd --fast --balanced --smallest --threads --memory-limit --json --jsonl --progress --quiet --verbose --strict --warnings-file --color --no-config --error-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --level)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --password-fd)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --identity-fd)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

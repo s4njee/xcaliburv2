@@ -53,7 +53,7 @@ _xsum() {
 
     case "${cmd}" in
         xsum)
-            opts="-r -c -q -v -h -V --recursive --check --root --listed-only --signature --public-key --algo --quiet --verbose --progress --color --help --version diff keygen sign verify-signature help"
+            opts="-r -c -q -v -h -V --recursive --check --root --listed-only --signature --public-key --algo --quiet --verbose --progress --color --help-llm --help --version diff keygen sign verify-signature help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

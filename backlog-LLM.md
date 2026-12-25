@@ -132,9 +132,12 @@ unfinished replacement for `xdis`. Use it only when someone asks for it by name,
 model choosing tools) or LLM-E4 (a model refusing instructions in data). `scripts/llm-docs.py` does LLM-E1
 and most of LLM-D1: it checks length, links, options and exit codes, runs the examples, and writes
 `llms.txt` and `docs/llm/all.md`. It is a script beside `gen-docs.sh` rather than a part of `x-docs`,
-because it reads the finished man pages and needs nothing from the tools' code. Left of LLM-D1: running it
-in CI, and the skill (LLM-D3). LLM-E2 and E3 wait for the accounts to run models with. The tables of §1.3 were
-checked in December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/results.md`.
+because it reads the finished man pages and needs nothing from the tools' code. CI runs it with the
+multicall binary. LLM-B4, B5, B6 and the page for `xdu` are written, and LLM-G10 is fixed. `--help-llm`
+(LLM-D2) is in every tool that has a page, which now includes `xtop`, `xdis2`, `xxbackup` and
+`xxplorer`. The other tools get the option together with their page. Left of LLM-D1: the skill
+(LLM-D3). LLM-E2 and E3 wait for the accounts to run models with. The tables of §1.3 were checked in
+December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/results.md`.
 
 ### A — Shared pages
 

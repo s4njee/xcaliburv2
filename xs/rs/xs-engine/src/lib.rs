@@ -469,6 +469,7 @@ const SUPPORTED: u64 = feature::CORE
     | feature::EXECUTABILITY
     | feature::ATIMES
     | if ffi::HAS_CRTIMES { feature::CRTIMES } else { 0 }
+    | if ffi::HAS_FILE_FLAGS { feature::FILEFLAGS } else { 0 }
     | feature::OPEN_NOATIME
     | feature::SPARSE
     | feature::FSYNC
@@ -590,6 +591,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     if !options.crtimes {
         features &= !feature::CRTIMES;
     }
+    if !options.fileflags {
+        features &= !feature::FILEFLAGS;
+    }
     if !options.open_noatime {
         features &= !feature::OPEN_NOATIME;
     }
@@ -652,27 +656,34 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     features
 }
 
-/// What an `s3://` address may be part of: a push of local sources into it, or a pull of
-/// it alone into a local directory.
+/// What an `s3://` address may be part of: a push of sources on one computer into it, or a pull of
+/// it alone, into a directory or another such address.
 fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), String> {
     let objects: Vec<bool> = cli.paths.iter().map(|path| cli::object_url(path)).collect();
     let last = objects.len() - 1;
     if cli.options.list_only {
-        return Err("listing an s3:// address is not supported yet".into());
+        if last != 0 {
+            return Err("list one s3:// address at a time: xs s3://BUCKET/PREFIX/".into());
+        }
+    } else if last == 0 {
+        return Err("an s3:// address needs a local source or destination".into());
     }
-    let others_local = specs.iter().zip(&objects).all(|(spec, &object)| object || !spec.remote);
-    if !others_local {
-        return Err("an s3:// address can be copied to or from local paths only".into());
+    if specs.iter().any(|spec| spec.xsh || spec.iroh) {
+        return Err(
+            "an s3:// address can be copied to or from a local path, a host reached over ssh, or another s3:// address".into()
+        );
     }
-    if objects[last] {
+    if cli.options.list_only {
+        // One address, and nothing is written.
+    } else if objects[last] {
         if cli.options.inplace {
             return Err("--inplace needs a filesystem destination".into());
         }
         if cli.trash {
             return Err("--trash needs a filesystem destination; a bucket can keep versions of its own".into());
         }
-        if objects[..last].iter().any(|&object| object) {
-            return Err("copying from one s3:// address to another is not supported".into());
+        if last != 1 && objects[..last].iter().any(|&object| object) {
+            return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
         }
     } else if last != 1 || !objects[0] {
         return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
@@ -683,8 +694,8 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     if cli.iconv.is_some() {
         return Err("--iconv does not work with an s3:// address: names there are UTF-8".into());
     }
-    if cli.options.relative || cli.options.files_from_set {
-        return Err("--relative and --files-from do not work with an s3:// address yet".into());
+    if cli.options.files_from_set && !cli.options.relative && objects[0] {
+        return Err("--no-relative does not work with --files-from and a copy from s3://".into());
     }
     if cli.watch || cli.watch_child {
         return Err("--watch does not work with an s3:// address yet".into());
@@ -735,6 +746,8 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--atimes")
     } else if options.crtimes && features & feature::CRTIMES == 0 {
         Some("--crtimes")
+    } else if options.fileflags && features & feature::FILEFLAGS == 0 {
+        Some("--fileflags")
     } else if options.open_noatime && features & feature::OPEN_NOATIME == 0 {
         Some("--open-noatime")
     } else if options.sparse && role == b'R' && features & feature::SPARSE == 0 {
@@ -1123,6 +1136,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     hello.options.executability = features & feature::EXECUTABILITY != 0;
     hello.options.atimes = u8::from(features & feature::ATIMES != 0);
     hello.options.crtimes = features & feature::CRTIMES != 0;
+    hello.options.fileflags = features & feature::FILEFLAGS != 0;
     hello.options.open_noatime = features & feature::OPEN_NOATIME != 0;
     hello.options.fsync = features & feature::FSYNC != 0;
     hello.options.preallocate = features & feature::PREALLOCATE != 0;
@@ -1230,7 +1244,9 @@ fn server<R: Read, W: Write + Send + 'static>(
             writer.flush()?;
             return Ok(4);
         }
-        return if hello.role == b'R' {
+        return if list_only {
+            transfer::objstore::list(writer, &hello.options, features, url, control)
+        } else if hello.role == b'R' {
             transfer::objstore::receive(&mut input, writer, &hello.options, features, url, control)
         } else {
             transfer::objstore::send(&mut input, writer, &hello.options, features, url, control)
@@ -1662,6 +1678,8 @@ type StartedPeer = (Child, Option<UnixDatagram>);
 
 enum PeerTransport {
     Local,
+    /// An `s3://` address, kept by a server on this computer (F12).
+    Objects,
     Ssh,
     Iroh,
     Xsh,
@@ -1712,7 +1730,7 @@ fn try_xsh(cli: &cli::Cli, host: &[u8]) -> io::Result<Option<StartedPeer>> {
 
 fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Result<StartedPeer> {
     let iroh = match selected {
-        PeerTransport::Local => {
+        PeerTransport::Local | PeerTransport::Objects => {
             let program = match context::with(|context| context.library.then(|| context.program.clone())) {
                 Some(Some(program)) => program,
                 Some(None) => {
@@ -1725,7 +1743,11 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
             };
             let mut command = Command::new(program);
             // An object store (F12) pushes and pulls as a remote server does: no --local-peer.
-            command.arg("--server").arg(if cli.options.object_store { "--object-store" } else { "--local-peer" });
+            command.arg("--server").arg(if matches!(selected, PeerTransport::Objects) {
+                "--object-store"
+            } else {
+                "--local-peer"
+            });
             return start_peer(&mut command, false).map(|child| (child, None));
         }
         PeerTransport::Xsh => return start_xsh(cli, host, false),
@@ -1856,7 +1878,7 @@ fn open_peer(
 ) -> io::Result<Result<Peer, i32>> {
     let xsh = matches!(selected, PeerTransport::Xsh | PeerTransport::ConnectedXsh(_));
     let ssh = matches!(selected, PeerTransport::Ssh);
-    let local = matches!(selected, PeerTransport::Local);
+    let local = matches!(selected, PeerTransport::Local | PeerTransport::Objects);
     let push = role == b'R';
     let hello = client_hello(cli, role, paths, advertised);
     let list_only = cli.options.list_only;
@@ -2687,7 +2709,8 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     // F11: both ends on other hosts. rsync refuses this; relay.rs runs one server on each.
-    let between_hosts = !object_store && !list_only && remote_indices.len() > 1 && specs.last().is_some_and(|spec| spec.remote);
+    // So does an s3:// address with another, or with a host.
+    let between_hosts = !list_only && remote_indices.len() > 1 && specs.last().is_some_and(|spec| spec.remote);
     let push = !list_only && !between_hosts && (local || remote_indices.iter().all(|&i| i + 1 == cli.paths.len()));
     // `iroh:ID/PATH` (F8): xs-helper carries the session, so there is no remote shell to name
     // and no rsync to fall back to.
@@ -2716,8 +2739,8 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             eprintln!("xs: --journal and --watch run on the source's host: run them there, as a push");
             return Ok(1);
         }
-        if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) {
-            eprintln!("xs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
+        if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes || cli.options.fileflags) {
+            eprintln!("xs: --dest-index does not work with -U (--atimes), -N (--crtimes) or --fileflags");
             return Ok(1);
         }
         if cli.options.direct && iroh {
@@ -2756,9 +2779,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             progress::stderr_line(&warning);
         }
     }
-    if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) && !list_only {
+    if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes || cli.options.fileflags) && !list_only {
         // Access times change whenever a file is read: an index cannot keep them.
-        eprintln!("xs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
+        eprintln!("xs: --dest-index does not work with -U (--atimes), -N (--crtimes) or --fileflags");
         return Ok(1);
     }
     if cli.options.journal && !list_only {
@@ -2792,7 +2815,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         eprintln!("xs: --lanes needs an xsh peer");
         return Ok(1);
     }
-    let selected = if local || object_store {
+    let selected = if object_store {
+        PeerTransport::Objects
+    } else if local {
         PeerTransport::Local
     } else if iroh {
         PeerTransport::Iroh
@@ -2826,7 +2851,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     if matches!(selected, PeerTransport::Xsh) {
         DataStreams::for_xsh(cli, list_only)?;
-    } else if !matches!(selected, PeerTransport::Local | PeerTransport::Xsh | PeerTransport::ConnectedXsh(_)) {
+    } else if !matches!(
+        selected,
+        PeerTransport::Local | PeerTransport::Objects | PeerTransport::Xsh | PeerTransport::ConnectedXsh(_)
+    ) {
         DataStreams::for_client()?;
     }
     // Paths and the list go to the far side whole, in its charset.
@@ -2979,6 +3007,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     result
 }
 
+/// Prints the page for language models, docs/llm/xs.md. rsync has no such option.
+pub(crate) const HELP_LLM: &str = "--help-llm";
+
 /// `xs`: the whole program, as the `xs` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     buffers::limit_arenas();
@@ -2992,6 +3023,9 @@ pub fn main() {
     // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
+    }
+    if args.len() == 1 && args[0] == HELP_LLM && !cli::as_rsync() {
+        std::process::exit(x_term::llm::print(include_str!("../../../../docs/llm/xs.md")));
     }
     // The far end of `xs backup`. It outlives a signal, to finish what it has begun.
     if args.first().is_some_and(|arg| arg == backup::KEEPER) {
@@ -3278,6 +3312,7 @@ usage: xs [options] SRC... DEST
        xs /dev/DISK BACKUP.img.zst
        xs --server
        xs --browse
+       xs --help-llm
 
   -a, --archive             archive mode
   -n, --dry-run             show what would change and write nothing
@@ -3395,6 +3430,7 @@ usage: xs [options] SRC... DEST
       --lanes=N             fix the xsh data lane count (0 to use QUIC control only, default adaptive)
       --server              speak the server side on stdin/stdout
       --browse              serve a read-only browse session on stdin/stdout (file managers)
+      --help-llm            print how to use xs, written for a language model
 
 HTTP(S) downloads:
   -s, --split=N             connections per download (also -jN)
@@ -3521,6 +3557,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "no-verify", "skip reading the written device back (Linux)"),
     x_docs::Opt::flag(None, "server", "speak the server side on stdin/stdout"),
     x_docs::Opt::flag(None, "browse", "serve a read-only browse session on stdin/stdout (file managers)"),
+    x_docs::Opt::flag(None, "help-llm", "print how to use xs, written for a language model"),
 ];
 
 // These are mode-specific: for example, rsync's -x still means one filesystem.

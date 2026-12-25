@@ -170,6 +170,26 @@ mod queue_tests {
         });
     }
 
+    /// OPT-W3: what a stalled writer holds counts as waiting too, and nothing does once it is written.
+    #[test]
+    fn what_waits_for_a_slow_link_is_known() {
+        let (reader, writer) = crate::ffi::make_pipe().unwrap();
+        let out = FrameOut::new(writer, None, Arc::new(IoControl::default()));
+        let tx = out.tx();
+        assert_eq!(tx.waiting(), 0);
+        tx.send_bounded(frame_type::DATA, vec![0; 4 << 20]).unwrap();
+        assert!(tx.waiting() >= 4 << 20);
+        let drain = std::thread::spawn(move || io::copy(&mut { reader }, &mut io::sink()));
+        let start = Instant::now();
+        while tx.waiting() != 0 {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(tx);
+        out.finish().unwrap();
+        assert!(drain.join().unwrap().unwrap() >= 4 << 20);
+    }
+
     /// The writer wakes one waiting thread, which wakes the next: none may be left asleep, whatever
     /// the frames' sizes, or the copy hangs.
     #[test]
@@ -220,6 +240,11 @@ impl FrameTx {
 
     pub(crate) fn send_bounded(&self, kind: u8, payload: Vec<u8>) -> io::Result<()> {
         self.outbox.push(kind, payload, true, true)
+    }
+
+    /// Bytes that the writer has still to write.
+    pub(super) fn waiting(&self) -> usize {
+        self.outbox.queue.lock().unwrap().bytes
     }
 
     /// Stop the stream: queued frames are still written, and waiting or later sends fail.

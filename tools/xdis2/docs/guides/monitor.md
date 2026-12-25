@@ -5,7 +5,7 @@ xdis2 monitor
 ```
 
 It shows the whole fleet and lets you change it. `q` leaves, and the encodes go on. It needs a terminal of at least 28
-rows for everything; on a small one, parts give way.
+rows for everything; on a small one, [parts give way](#in-a-small-terminal).
 
 <img src="../../assets/monitor.svg" alt="The monitor with its four parts: queues at the top, encodes and the log in the middle, and a panel for each machine" width="100%">
 
@@ -64,6 +64,14 @@ A panel for each machine:
 
 In the settings of a machine, `←` and `→` change a value, and leaving the line applies it. What each setting does is in
 [Use a machine while it encodes](limits.md).
+
+<img src="../../assets/monitor-settings.svg" alt="The settings of a machine over the monitor: slots is being changed from 6 to 7, with cores, cpu, yield and min-free below it" width="100%">
+
+## In a small terminal
+
+This one has 80 columns and 40 rows. The parts are below each other, and each core is a dash instead of a bar:
+
+<img src="../../assets/monitor-small.svg" alt="The monitor with 80 columns: queues, encodes, the log and the fleet below each other" width="75%">
 
 ## From another computer
 

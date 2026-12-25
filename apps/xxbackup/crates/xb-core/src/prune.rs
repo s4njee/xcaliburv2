@@ -8,7 +8,7 @@
 //! Parts that hold too much unused data are packed again: prune writes the
 //! rest to new parts and commits successors of the snapshots that used them.
 
-mod repack;
+pub(crate) mod repack;
 
 use crate::dedup::is_unusable;
 use crate::job::{self, Error, Event, Phase, Reporter, Result};

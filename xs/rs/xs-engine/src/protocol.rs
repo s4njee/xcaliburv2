@@ -173,6 +173,8 @@ pub struct Attrs {
     pub atime: i64,
     /// When it was made (a Mac's), sent with `PF_CRTIMES`.
     pub crtime: i64,
+    /// Its flags (a Mac's `chflags`), sent with `PF_FILEFLAGS`.
+    pub flags: u32,
     /// `st_size`, sent for directories and non-regular entries with `PF_OUTPUT`.
     pub size: i64,
     /// The source inode fields `PF_HLINK` carries, in `put_file_attrs` order.
@@ -296,6 +298,15 @@ pub struct EntryMeta {
     pub sum: [u64; 2],
 }
 
+/// A file's flags: only those that are kept, whatever the other side sent.
+fn get_flags(d: &mut Decoder<'_>, features: u64) -> Res<u32> {
+    if features & feature::FILEFLAGS == 0 {
+        return Ok(0);
+    }
+    let flags = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("file flags"))?;
+    Ok(flags & crate::ffi::KEPT_FILE_FLAGS)
+}
+
 /// DIR header attributes, in `put_var(mode), put_svar(mtime), put_var(mtime_ns), uid, gid` order.
 pub fn put_dir_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     e.var(a.mode as u64).svar(a.mtime).var(a.mtime_ns as u64).var(a.uid as u64).var(a.gid as u64);
@@ -304,6 +315,9 @@ pub fn put_dir_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     }
     if features & feature::CRTIMES != 0 {
         e.svar(a.crtime);
+    }
+    if features & feature::FILEFLAGS != 0 {
+        e.var(u64::from(a.flags));
     }
 }
 
@@ -315,7 +329,8 @@ pub fn get_dir_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     let gid = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("directory gid"))?;
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
     let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    Ok(Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() })
+    let flags = get_flags(d, features)?;
+    Ok(Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, flags, size: 0, ..Attrs::default() })
 }
 
 /// `source` is the entry's source path, sent as its output and filter source when those are
@@ -339,6 +354,9 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
     }
     if features & feature::CRTIMES != 0 {
         e.svar(entry.attrs.crtime);
+    }
+    if features & feature::FILEFLAGS != 0 {
+        e.var(u64::from(entry.attrs.flags));
     }
     match entry.kind {
         T_REG => {
@@ -400,7 +418,8 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
     };
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
     let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() };
+    let flags = get_flags(d, features)?;
+    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, flags, size: 0, ..Attrs::default() };
     let mut size = 0i64;
     let mut link = Vec::new();
     let mut rdev = 0u64;
@@ -480,6 +499,9 @@ pub fn put_file_attrs(e: &mut Encoder, a: &Attrs, features: u64) {
     if features & feature::CRTIMES != 0 {
         e.svar(a.crtime);
     }
+    if features & feature::FILEFLAGS != 0 {
+        e.var(u64::from(a.flags));
+    }
     if features & feature::HLINK != 0 {
         put_hlink(e, a);
     }
@@ -493,7 +515,8 @@ pub fn get_file_attrs(d: &mut Decoder<'_>, features: u64) -> Res<Attrs> {
     let mtime_ns = u32::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("file mtime nanoseconds"))?;
     let atime = if features & feature::ATIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
     let crtime = if features & feature::CRTIMES != 0 { d.svar().map_err(decode_err)? } else { 0 };
-    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, size: 0, ..Attrs::default() };
+    let flags = get_flags(d, features)?;
+    let mut attrs = Attrs { mode, uid, gid, mtime, mtime_ns, atime, crtime, flags, size: 0, ..Attrs::default() };
     if features & feature::HLINK != 0 {
         (attrs.hdev, attrs.ino, attrs.nlink, attrs.ctime, attrs.ctime_ns) = get_hlink(d)?;
     }
@@ -707,6 +730,8 @@ pub struct Options {
     pub xattrs: u8,
     /// `-N/--crtimes`, on a Mac.
     pub crtimes: bool,
+    /// `--fileflags`, on a Mac.
+    pub fileflags: bool,
     /// The client wants a Mac's ACLs of another Mac; agreed in `extended`.
     pub want_mac_acls: bool,
     /// The other end keeps ACLs of another sort, so those here are left alone.
@@ -922,6 +947,7 @@ impl Default for Options {
             executability: false,
             atimes: 0,
             crtimes: false,
+            fileflags: false,
             want_mac_acls: false,
             foreign_acls: false,
             open_noatime: false,

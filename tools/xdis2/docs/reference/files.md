@@ -21,7 +21,8 @@ they take the place of `~/.config`, `~/.local/state`, `~/.cache` and `~/.local/s
 | `~/.local/bin/xdis2`, `xq` | The programs, where you installed them | |
 
 **In the output folder**, a file that is being published is called `.NAME.xdis2-part` until it is complete and checked.
-The next start of the coordinator finishes or removes one that a power cut left.
+The next start of the coordinator finishes or removes one that a power cut left. On a disk without hard links, such as
+ExFAT, there is also an empty file with the final name for a moment.
 
 An old file that `--replace` takes the place of goes to your trash, or to the folder of `--keep-old`.
 

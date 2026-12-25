@@ -2354,7 +2354,6 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix 1.1.6",
@@ -14854,6 +14853,12 @@ dependencies = [
 [[package]]
 name = "xb-proto"
 version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "xb-store"
@@ -14884,11 +14889,17 @@ dependencies = [
 name = "xb-ui"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "blackbird",
  "gpui-pre",
+ "jiff 0.2.46",
  "mkit",
  "resvg",
  "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "x-time",
  "xb-proto",
 ]
 
@@ -15563,6 +15574,7 @@ dependencies = [
  "xc-core",
  "xs-browse",
  "xs-download",
+ "xs-scan",
  "xs-wire",
  "xx-image",
  "xxhash-rust",
@@ -15581,6 +15593,7 @@ dependencies = [
  "noq",
  "qrcode",
  "rustls",
+ "tempfile",
  "tokio",
  "xs-access",
  "xs-wire",
@@ -15589,6 +15602,14 @@ dependencies = [
 [[package]]
 name = "xs-rs-workspace"
 version = "0.0.0"
+
+[[package]]
+name = "xs-scan"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "xs-wire"
@@ -15766,7 +15787,6 @@ name = "xtop"
 version = "0.1.0"
 dependencies = [
  "crossterm",
- "futures-core",
  "libc",
  "libloading",
  "ratatui",
@@ -15784,6 +15804,7 @@ dependencies = [
  "x-config",
  "x-docs",
  "x-hosts",
+ "x-term",
 ]
 
 [[package]]
@@ -15944,6 +15965,7 @@ name = "xview"
 version = "0.0.1"
 dependencies = [
  "gpui-pre-platform",
+ "image",
  "tempfile",
  "xview-core",
  "xview-ui",
@@ -15985,6 +16007,7 @@ version = "0.0.1"
 dependencies = [
  "cfb",
  "image",
+ "libloading",
  "pdfium-render",
  "rustix 1.1.6",
  "tempfile",
@@ -16070,7 +16093,7 @@ dependencies = [
 
 [[package]]
 name = "xx-du"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "glob",
  "image",
@@ -16305,7 +16328,7 @@ dependencies = [
 
 [[package]]
 name = "xx-ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -16378,9 +16401,11 @@ dependencies = [
  "tar",
  "tempfile",
  "x-docs",
+ "x-term",
  "xb-core",
  "xb-format",
  "xb-fuse",
+ "xb-proto",
  "xc-core",
  "zstd 0.13.6",
 ]
@@ -16398,7 +16423,20 @@ dependencies = [
 name = "xxbackupd"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "clap",
+ "ctrlc",
+ "jiff 0.2.46",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "x-docs",
+ "x-time",
  "xb-core",
+ "xb-format",
  "xb-proto",
 ]
 
@@ -16410,7 +16448,7 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "xxplorer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -16421,6 +16459,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "windows-sys 0.61.2",
+ "x-term",
  "xx-core",
  "xx-du",
  "xx-ops",

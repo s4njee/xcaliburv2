@@ -318,6 +318,111 @@ pub struct Key {
     pub command: KeyCommand,
 }
 
+#[derive(Args)]
+pub struct Repair {
+    #[command(subcommand)]
+    pub command: RepairCommand,
+}
+
+#[derive(Subcommand)]
+pub enum RepairCommand {
+    /// Make lost indexes of parts again
+    Index {
+        /// Show what would be done
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+    },
+    /// Replace damaged snapshots by some that have all that can be saved, and list the files that cannot
+    Snapshots {
+        /// Show what would be done, and which files are lost
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+        /// Read all parts in full, to also find data that has changed
+        #[arg(long)]
+        read_data: bool,
+        /// Forget the damaged snapshots. Without this they stay
+        #[arg(long)]
+        forget: bool,
+        /// Repair the snapshots that the key in FILE has signed, and not the others
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        sign: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+pub struct Daemon {
+    /// Speak to the daemon of the whole computer, not to that of this user
+    #[arg(long)]
+    pub system: bool,
+    #[command(subcommand)]
+    pub command: DaemonCommand,
+}
+
+#[derive(Subcommand)]
+pub enum DaemonCommand {
+    /// Show whether the daemon runs and what it does
+    Status,
+    /// List the repositories that the daemon knows
+    Repositories,
+    /// Save the repository of --repo and its password options under NAME
+    Add {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Forget a repository. Nothing in it changes
+    Remove {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Start a backup that goes on without this command
+    Backup {
+        /// The name of a repository that the daemon knows
+        #[arg(value_name = "REPOSITORY")]
+        repository: String,
+        #[arg(value_name = "PATH", required = true, value_hint = ValueHint::AnyPath)]
+        paths: Vec<PathBuf>,
+        /// Show what the backup does until it ends
+        #[arg(long)]
+        follow: bool,
+    },
+    /// List the plans, when they run next and when their backups last succeeded
+    Plans,
+    /// Run a plan now, whatever its schedule and conditions
+    Run {
+        #[arg(value_name = "PLAN")]
+        plan: String,
+        /// Show what the backups do until they end
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Send a test message to a channel of notify.toml
+    Notify {
+        #[arg(value_name = "CHANNEL")]
+        channel: String,
+    },
+    /// List the jobs that wait or run and the last that ended
+    Jobs,
+    /// List jobs that ended, the newest first
+    History {
+        /// Only those of this plan
+        #[arg(value_name = "PLAN")]
+        plan: Option<String>,
+        /// No more than this
+        #[arg(long, value_name = "N", default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=500))]
+        limit: u16,
+    },
+    /// Show what jobs do. With JOB until that one ends
+    Watch {
+        #[arg(value_name = "JOB")]
+        job: Option<u64>,
+    },
+    /// Stop a job. A backup goes on from there the next time
+    Cancel {
+        #[arg(value_name = "JOB")]
+        job: u64,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum KeyCommand {
     /// List the keys that open the repository
@@ -399,6 +504,15 @@ pub struct Export {
     /// Store every file whole, so that tar alone unpacks each part. This is always so
     #[arg(long)]
     pub standalone: bool,
+    #[command(flatten)]
+    pub other: Other,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+/// How to open the repository that gets a copy.
+#[derive(Args)]
+pub struct Other {
     /// How a new repository is encrypted
     #[arg(long, value_name = "HOW", default_value = "age")]
     pub encryption: Encryption,
@@ -411,8 +525,67 @@ pub struct Export {
     /// Do not lock the repository that is read, for one that cannot be written to
     #[arg(long)]
     pub no_lock: bool,
+}
+
+#[derive(Args)]
+#[command(group = clap::ArgGroup::new("out").required(true).multiple(true))]
+pub struct Rewrite {
+    /// Snapshot IDs, how they start, or latest. Without any, all that the other options select
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshots: Vec<String>,
+    /// Take out what matches the pattern, as with backup
+    #[arg(long, short = 'e', value_name = "PATTERN", group = "out")]
+    pub exclude: Vec<String>,
+    /// The same without regard to case
+    #[arg(long, value_name = "PATTERN", group = "out")]
+    pub iexclude: Vec<String>,
+    /// Take out what the patterns in FILE match
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, group = "out")]
+    pub exclude_file: Vec<PathBuf>,
+    /// Take out files larger than SIZE
+    #[arg(long, value_name = "SIZE", value_parser = size, group = "out")]
+    pub exclude_larger_than: Option<u64>,
+    /// Show how much would go from each snapshot
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    /// Forget the snapshots that were replaced. Without this they stay
+    #[arg(long)]
+    pub forget: bool,
+    /// Rewrite the snapshots that the key in FILE has signed, and not the others
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub sign: Option<PathBuf>,
     #[command(flatten)]
     pub select: Select,
+}
+
+#[derive(Args)]
+pub struct Copy {
+    /// The repository that gets the snapshots. It is created if it is not there
+    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
+    pub destination: PathBuf,
+    /// Snapshot IDs, how they start, or latest. Without any, all that the other options select
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshots: Vec<String>,
+    #[command(flatten)]
+    pub other: Other,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
+pub struct Replicate {
+    /// The place of the copy. It is created if it is not there
+    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
+    pub destination: PathBuf,
+    /// Go on until interrupted, and look for new snapshots after each TIME (30s, 10m, 1h)
+    #[arg(long, value_name = "TIME", value_parser = duration, conflicts_with = "dry_run")]
+    pub every: Option<Duration>,
+    /// Show what would be copied
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    /// Do not lock the repository that is read, for one that cannot be written to
+    #[arg(long)]
+    pub no_lock: bool,
 }
 
 #[derive(Args)]
@@ -753,15 +926,7 @@ pub enum Outcome {
 
 const STUBS: &[(&str, &str)] = &[
     ("mount", "Mount snapshots read-only with FUSE"),
-    ("repair", "Rebuild an index or repair damaged snapshots"),
-    ("copy", "Copy snapshots between repositories"),
-    ("replicate", "Continuously replicate a repository"),
-    (
-        "rewrite",
-        "Create a revised snapshot with selected paths removed",
-    ),
     ("drill", "Run a verification restore"),
-    ("daemon", "Control the backup daemon"),
     ("plan", "Validate, import, export or compare backup plans"),
 ];
 
@@ -805,6 +970,15 @@ pub fn command() -> Command {
         .subcommand(Export::augment_args(Command::new("export").about(
             "Copy a snapshot into another repository, for tar alone",
         )))
+        .subcommand(Rewrite::augment_args(Command::new("rewrite").about(
+            "Take files out of snapshots, such as a password that was saved by accident",
+        )))
+        .subcommand(Copy::augment_args(Command::new("copy").about(
+            "Copy snapshots into another repository, which keeps its own keys",
+        )))
+        .subcommand(Replicate::augment_args(Command::new("replicate").about(
+            "Keep a second copy of the whole repository up to date",
+        )))
         .subcommand(ImportTar::augment_args(Command::new("import-tar").about(
             "Make a snapshot of what is in a tar",
         )))
@@ -816,6 +990,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Prune::augment_args(Command::new("prune").about(
             "Free the space of data that no snapshot needs",
+        )))
+        .subcommand(Repair::augment_args(Command::new("repair").about(
+            "Bring a damaged repository back to use",
         )))
         .subcommand(Key::augment_args(
             Command::new("key").about("List, add, remove and export keys, and change the password"),
@@ -829,6 +1006,9 @@ pub fn command() -> Command {
         .subcommand(Stats::augment_args(Command::new("stats").about(
             "Show what snapshots take, save and add",
         )))
+        .subcommand(Daemon::augment_args(
+            Command::new("daemon").about("Run backups in the background with xxbackupd"),
+        ))
         .subcommand(Unlock::augment_args(Command::new("unlock").about(
             "Remove stale repository locks",
         )))
@@ -841,6 +1021,11 @@ pub fn command() -> Command {
                     .default_value("success").value_parser(value_parser!(Outcome))),
         );
     Options::augment_args(cmd)
+        // `main` answers this one before the command line is read.
+        .arg(
+            arg!(--"help-llm" "Print how to use xxbackup, written for a language model")
+                .exclusive(true),
+        )
 }
 
 #[cfg(test)]

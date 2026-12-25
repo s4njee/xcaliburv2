@@ -43,6 +43,7 @@ members = [
     "xs/rs/xs-engine",
     "xs/rs/xs-helper",
     "xs/rs/xs-rs",
+    "xs/rs/xs-scan",
     "xs/rs/xs-wire",
     "xs/rs/xsfs",
     "tools/xdu",
@@ -137,6 +138,7 @@ default-members = [
     "xs/rs/xs-download",
     "xs/rs/xs-engine",
     "xs/rs/xs-rs",
+    "xs/rs/xs-scan",
     "xs/rs/xs-wire",
     "xs/rs/xsfs",
     "tools/xdu",
@@ -237,7 +239,6 @@ ffmpeg-sys-next = { version = "9", default-features = false }
 filetime = { version = "0.2" }
 flate2 = { version = "1" }
 fuser = { version = "0.19" }
-futures-core = { version = "0.3.31", default-features = false }
 futures-lite = { version = "2" }
 futures-util = { version = "0.3.31", default-features = false }
 gethostname = { version = "1" }
@@ -376,6 +377,7 @@ xb-proto = { path = "apps/xxbackup/crates/xb-proto" }
 xb-store = { path = "apps/xxbackup/crates/xb-store" }
 xb-ui = { path = "apps/xxbackup/crates/xb-ui" }
 xs-download = { path = "xs/rs/xs-download" }
+xs-scan = { path = "xs/rs/xs-scan" }
 xs-wire = { path = "xs/rs/xs-wire" }
 xt-core = { path = "apps/xxtract/crates/xt-core" }
 xt-ui = { path = "apps/xxtract/crates/xt-ui" }

@@ -26,7 +26,7 @@ env:
 jobs:
   fuzz:
     runs-on: ubuntu-24.04
-    # Ten targets on four processors: three times an hour, and the build.
+    # Eleven targets on four processors: three times an hour, and the build.
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-fs-snapshot.sh]
+        script: [test-ssh.sh, test-s3.sh, test-fs-snapshot.sh, test-systemd.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies

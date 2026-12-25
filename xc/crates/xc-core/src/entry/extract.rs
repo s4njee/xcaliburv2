@@ -100,6 +100,8 @@ pub struct Extractor {
     /// Dropped before the folder that they write to is removed.
     writers: Option<Writers>,
     keep_set_id: bool,
+    /// Whether symlinks may lead out of the destination. Nothing is reached through them either way.
+    links_out: bool,
     staged: Option<Transaction>,
     /// The folder of the last entry. Opening every folder on the way to each file again took more
     /// time than writing small files.
@@ -788,6 +790,13 @@ impl Extractor {
         self.keep_set_id = keep;
     }
 
+    /// Whether the next symlinks may be absolute or lead out of the destination. Only for a confined
+    /// destination, whose folders are opened without leaving it whatever links are there.
+    pub(crate) fn allow_links_out(&mut self, allow: bool) {
+        debug_assert!(matches!(self.root, Destination::Confined(_)));
+        self.links_out = allow;
+    }
+
     pub fn new(
         root: &Path,
         overwrite: bool,
@@ -882,6 +891,7 @@ impl Extractor {
             transaction: None,
             writers: None,
             keep_set_id: false,
+            links_out: false,
             staged: None,
             folder: None,
             mark: None,
@@ -1101,7 +1111,7 @@ impl Extractor {
         }
         let hardlink = match &entry.kind {
             Kind::Symlink(target) => {
-                if !self.policy.absolute_names {
+                if !self.policy.absolute_names && !self.links_out {
                     check_symlink(&path, target)?;
                 }
                 None

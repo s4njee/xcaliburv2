@@ -24,6 +24,7 @@ It needs the pinned toolchain only; `cargo fuzz` is not required. The setup is t
 | `client` | What a server answers |
 | `tar` | `import-tar`. The repository is whole afterwards, whatever came in |
 | `text` | Keys, and the rules that people type |
+| `ipc` | What clients and `xxbackupd` say to each other, and the requests for jobs |
 
 `seeds` writes the starting inputs: pieces of a real repository, and a conversation of a real client and
 server. When xxbackup learns to read something new, add an example there.

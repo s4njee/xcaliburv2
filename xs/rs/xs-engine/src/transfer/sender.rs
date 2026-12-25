@@ -64,8 +64,17 @@ impl DataLaneLimit {
     }
 }
 
-/// Automatic compression skips listings smaller than this (explicit `-z` does not).
-const AUTO_LISTING_MIN: usize = 16 << 10;
+/// The smallest listing worth compressing without `-z` (OPT-W3). Most are a kilobyte or two, where
+/// a zstd frame costs more CPU than it saves on the wire. With this much waiting to be written the
+/// link is what the copy waits for, and the CPU has time. The link's measured rate says so too late:
+/// a tree that is up to date is listed before a slow link has carried enough to be measured.
+fn listing_minimum(waiting: usize) -> usize {
+    if waiting >= 128 << 10 {
+        512
+    } else {
+        16 << 10
+    }
+}
 /// A worker carries a partial DATA block across NEEDs up to this size, then sends it:
 /// four workers can pack many one-file directories without a tiny frame each.
 const DATA_BATCH: usize = 256 << 10;
@@ -720,10 +729,9 @@ fn send_part(
     let flag_at = frame.bytes.len();
     frame.byte(flags);
     let level = s.level();
-    // Automatic compression is our choice, not the peer's `-z`: a listing is usually a
-    // kilobyte or two, where a zstd frame costs more CPU than it saves on the wire.
-    // With `-z`, every listing is compressed as the C++ does.
-    let compress = s.compressing() && (opts.compress || body.bytes.len() >= AUTO_LISTING_MIN);
+    // Automatic compression is our choice, not the peer's `-z`: small listings are left out
+    // unless the link is what holds the copy up. With `-z`, every listing is compressed as the C++ does.
+    let compress = s.compressing() && (opts.compress || body.bytes.len() >= listing_minimum(s.tx.waiting()));
     if protocol::pack_body(&mut frame, &body.bytes, compress, level) {
         frame.bytes[flag_at] |= protocol::DF_ZSTD;
         s.link.set_last_level(level);

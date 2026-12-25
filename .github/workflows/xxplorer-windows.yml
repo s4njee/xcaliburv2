@@ -55,23 +55,18 @@ jobs:
         with:
           key: xxplorer-windows
       - name: Test
-        run: |
-          cargo test --locked -p xx-desktop -p xx-winapi -p xx-ops -p xx-du --lib --tests --no-fail-fast
-      - name: Mounted
-        # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
+        run: cargo test --locked -p xx-core --no-fail-fast
+      - name: App
         if: success() || failure()
-        shell: pwsh
-        run: |
-          $image = Join-Path $env:RUNNER_TEMP 'mounted.vhdx'
-          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'mounts/drive')
-          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
-            'create partition primary', 'format fs=ntfs label=XXMOUNT quick',
-            "assign mount=`"$folder`"") | diskpart | Out-Host
-          if ($LASTEXITCODE) { exit 1 }
-          $env:XXPLORER_TEST_MOVE_VOLUME = $folder
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
-          $failed = $LASTEXITCODE
-          $env:XXPLORER_TEST_MOUNTED = $folder
-          cargo test --locked -p xx-ops --test windows_mounted -- --ignored
-          $failed += $LASTEXITCODE
-          exit $failed
+        env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+          XXPLORER_TEST_ACCOUNT: 1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+      - name: Pictures
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7

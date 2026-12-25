@@ -4,8 +4,10 @@
 on its own or take a file from xxplorer into a full viewer without losing your place in the
 file manager. The same window, rendering engine and shortcuts serve both routes.
 
-**Status** — M0 through M4 complete. M5 is current. The first release targets Linux
-on KDE Plasma and Wayland, following xxplorer. macOS Preview is the interaction reference.
+**Status** — M0 through M4 and the stories after v1 (21–24) are complete. M5 is current: what
+is left is the [release checklist](#release-checklist), which needs a clean Linux desktop.
+The first release targets Linux on KDE Plasma and Wayland, following xxplorer. macOS Preview
+is the interaction reference.
 
 ## 1. What the first release feels like
 
@@ -30,8 +32,8 @@ on KDE Plasma and Wayland, following xxplorer. macOS Preview is the interaction 
 | PDF | All pages, continuous scroll, page thumbnails, jump to page, fit width, find, select and copy available text, password prompt | Image-only scans remain viewable. Explain when there is no searchable text. |
 | Word `.doc` and `.docx` | Local, paginated, read-only preview with the same navigation and text tools as PDF | Layout can vary with fonts and conversion. Identify the original file and offer to open it in an editor. |
 
-Viewing must leave the original untouched. Printing, saving edited copies, markup and extra
-formats have follow-up stories. Word editing, OCR, cloud conversion and direct remote URI
+Viewing must leave the original untouched. Printing, saving edited copies, markup, page
+organizing, animation, TIFF pages and extra photo formats came after this scope, in E8. Word editing, OCR, cloud conversion and direct remote URI
 handling are outside v1. Files available through a mounted filesystem use the local path flow.
 
 ## 2. Architecture and integration
@@ -230,15 +232,41 @@ records the remaining release checks.
 | ID | Story | Done when |
 |---|---|---|
 | XVW-21 ✅ | As a reader, I can print the current file. | Print through the desktop dialog. Verify page ranges, scaling and cancellation for images, PDFs and rendered Word pages. |
-| XVW-22 | As a reviewer, I can mark up and export a copy. | Highlight PDF text, draw, add notes, crop or rotate images, undo and redo, then reopen an exported copy. Confirm any replacement and preserve the source on failure. |
-| XVW-23 | As a reader, I can organize PDF pages. | Reorder, rotate, remove and combine pages into a new PDF. Verify page order and orientation after reopening. |
-| XVW-24 | As a photographer, I can browse more image formats. | Evaluate HEIC, AVIF, RAW, animation and multi-page TIFF separately. Advertise each capability only after its decoding, navigation and packaging tests pass. |
+| XVW-22 ✅ | As a reviewer, I can mark up and export a copy. | Highlight PDF text, draw, add notes, crop or rotate images, undo and redo, then reopen an exported copy. Confirm any replacement and preserve the source on failure. |
+| XVW-23 ✅ | As a reader, I can organize PDF pages. | Reorder, rotate, remove and combine pages into a new PDF. Verify page order and orientation after reopening. |
+| XVW-24 ✅ | As a photographer, I can browse more image formats. | Evaluate HEIC, AVIF, RAW, animation and multi-page TIFF separately. Advertise each capability only after its decoding, navigation and packaging tests pass. |
 
 **XVW-21 complete** — Ctrl+P uses the desktop print portal. A private test
 portal received one Letter page at 50% from each of PNG, PDF and DOCX. It
 received no print request after cancellation for any of the three inputs.
 Reopening the selected PDF page confirmed its rotated text and the expected
 2× size change between 50% and 100%. Preparing a print PDF requires PDFium.
+
+**XVW-22 complete** — In the window, a highlight, a drawing and a note were added, undone and
+redone, saved and seen again in the reopened copy. A photo was cropped, rotated, saved and
+undone. Saving over the open file was refused, and a failed or late save leaves an existing
+file as it was. Closing the file, opening another or closing the window asks before it drops
+unsaved PDF changes. Placing a note now puts the cursor in its text field.
+
+**XVW-23 complete** — Pages were moved with the keyboard and by dragging, rotated, removed
+and combined with a second PDF in the window. The reopened copy had the new order and
+orientation, which a worker test also checks with annotations. A copy cannot replace any
+file that it takes pages from, and protected PDFs are not combined.
+
+**XVW-24 complete** — Each capability was evaluated on its own:
+
+- **HEIC and AVIF** use the system's libheif and **RAW** uses its LibRaw. Both are loaded only
+  inside the decoding worker, so xview has no hard dependency on them. The installer
+  registers their types only when the libraries are present. A RAW photo that LibRaw cannot
+  develop shows the camera's own JPEG, labeled as such.
+- **Animation** plays GIF, APNG and WebP from a worker with a bounded frame cache, with
+  pause and frame steps. AVIF and HEIC sequences show their main photo.
+- **Multi-page TIFF**, BigTIFF included, has page navigation. Rotation and crop stay per page.
+
+These checks ran on Linux arm64 (Debian 13) under X11 with software rendering. The RAW inputs
+are synthetic, so photos from real cameras are still to be tried. A 49 MP HEIC took up to
+400 MiB of worker memory and a 60 MP RAW about 1 GiB, under a limit of 1.5 GiB. HDR and
+embedded color profiles are not handled.
 
 ## 4. Delivery order and exit checks
 
@@ -250,7 +278,7 @@ Reopening the selected PDF page confirmed its rotated text and the expected
 | M3 · Complete — PDF reader | 09–11 | Read, search and copy from a long PDF launched through either route. Verify scans and password prompts. |
 | M4 · Complete — Word reader | 12–13 | Open DOC and DOCX offline alongside an image and PDF. Verify fidelity, cancellation and cleanup. |
 | **M5 · Current — v1 release** | 19–20 and regression checks for 01–18 | Install on a clean machine and pass the complete matrix below. |
-| Later | 21–24 | Deliver independently after v1. |
+| After v1 · Complete | 21–24 | Print, mark up, organize pages, and open animations, TIFF pages, HEIC, AVIF and RAW. |
 
 ### M1 verification
 

@@ -94,6 +94,7 @@ pub(crate) fn record_deleted(deleted: u64) {
 
 mod event;
 mod file;
+pub(crate) use file::FlagsLater;
 mod hardlink;
 mod local;
 mod moving;

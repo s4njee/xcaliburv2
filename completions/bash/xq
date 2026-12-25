@@ -173,7 +173,7 @@ _xq() {
 
     case "${cmd}" in
         xq)
-            opts="-j -a -W -q -v -h -V --queue-host --parallel --max-total --json --all --state --since --format --watch --quiet --verbose --color --help --version add list run top status edit history grep graph timers hosts show log start stop ps logs up down signal env metrics pause resume kill restart stats config reload remove clean wait first move bump priority events daemon shutdown service"
+            opts="-j -a -W -q -v -h -V --queue-host --parallel --max-total --json --all --state --since --format --watch --quiet --verbose --color --help-llm --help --version add list run top status edit history grep graph timers hosts show log start stop ps logs up down signal env metrics pause resume kill restart stats config reload remove clean wait first move bump priority events daemon shutdown service"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

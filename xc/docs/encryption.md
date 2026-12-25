@@ -302,10 +302,10 @@ most, and 4 KiB at least.
 
 | Limitation | Planned in |
 | --- | --- |
-| xc makes no 7z or RAR inside age, because their writers need a copy on the disk. It reads them. | |
+| xc makes no 7z or RAR inside age and changes none, because their writers need a copy on the disk. It reads them. | |
 | `--split-size`, `--for` and `--outboard` are refused with `.age`, and so is `xc cat --verify`: age already authenticates every byte that is read. | |
 | Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. | |
-| Jobs that run through the engine without a terminal, such as xxtract, can't be given a key yet. | API-6 |
+| xxtract can't be given a key yet. The engine can: a job takes the keys of the thread that starts it, or a passphrase as its password. A job in a worker process takes only a passphrase. | API-6 |
 
 ## 7z passwords
 

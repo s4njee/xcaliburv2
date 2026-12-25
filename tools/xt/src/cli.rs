@@ -146,6 +146,10 @@ pub struct Cli {
     /// Choose when to use color
     #[arg(long, default_value = "auto")]
     pub color: ColorChoice,
+
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    pub help_llm: bool,
 }
 
 #[derive(Debug)]

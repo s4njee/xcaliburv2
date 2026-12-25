@@ -111,6 +111,10 @@ struct Cli {
     error_format: ErrorFormat,
     #[command(flatten)]
     progress: ProgressOptions,
+    /// Print how to use xc, written for a language model.
+    #[arg(long, exclusive = true)]
+    #[expect(dead_code, reason = "main answers it before the command line is read")]
+    help_llm: bool,
     #[command(subcommand)]
     command: Action,
 }
@@ -509,6 +513,10 @@ enum Action {
         /// Zstandard level for the new frames.
         #[arg(long)]
         level: Option<u32>,
+        #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
         #[command(flatten)]
         preset: PresetArgs,
         #[command(flatten)]
@@ -1129,6 +1137,11 @@ pub fn main() {
     if let Some(status) = complete::run(&args) {
         std::process::exit(status);
     }
+    if x_term::llm::asked() {
+        std::process::exit(x_term::llm::print(include_str!(
+            "../../../../docs/llm/xc.md"
+        )));
+    }
     extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();
     let _plugins = keys::plugin::allow();
@@ -1569,9 +1582,14 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             paths,
             level,
+            password,
+            open,
             progress,
             ..
-        } => return logs::append(archive, &paths, level, progress.mode(root)),
+        } => {
+            let keys = (&open, &password);
+            return logs::append(archive, &paths, level, keys, progress.mode(root));
+        }
         Action::Find {
             wanted,
             places,

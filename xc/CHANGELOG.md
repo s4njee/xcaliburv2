@@ -90,6 +90,8 @@ These change what existing commands do.
   order and under any names, with the same protections and conflict policies as extraction. It can also
   restore owners, exact permissions, setuid bits, labels, pipes and devices, and counts what the system
   didn't allow. A file that doesn't get its owner doesn't get its setuid or setgid bit.
+  `RestorePolicy::links_out` restores symlinks that are absolute or lead out of the folder, which are
+  otherwise refused; nothing is written through one.
 - **Engine: the streaming layer is supported.** `stream` and `restore` are part of the stable API, with a
   guide in `docs/integration.md` and a backup program in small in `examples/mini_backup.rs`. A build with
   `--no-default-features` has all of it, without libarchive, and its tests run in CI.

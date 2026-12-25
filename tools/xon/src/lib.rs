@@ -33,8 +33,8 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("XON_GIT"), 
 )]
 struct Cli {
     /// Host selector from hosts.toml
-    #[arg(value_name = "HOSTS", allow_hyphen_values = true)]
-    selector: String,
+    #[arg(value_name = "HOSTS", required = true, allow_hyphen_values = true)]
+    selector: Option<String>,
 
     /// Executable and arguments passed after --
     #[arg(last = true, value_name = "COMMAND", num_args = 1.., required_unless_present = "check")]
@@ -67,6 +67,10 @@ struct Cli {
     /// Report staging and completion as each host finishes
     #[arg(short, long)]
     verbose: bool,
+
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
 }
 
 impl Cli {
@@ -97,6 +101,9 @@ pub fn main() -> ExitCode {
             return ExitCode::from(error.exit_code() as u8);
         }
     };
+    if cli.help_llm {
+        return ExitCode::from(x_term::llm::print(include_str!("../../../docs/llm/xon.md")) as u8);
+    }
     if let Err(error) = cli.validate() {
         return ExitCode::from(report_error(&cli, 2, &format!("{error:#}")) as u8);
     }
@@ -122,13 +129,14 @@ fn run(cli: &Cli) -> Result<i32> {
             .map_or_else(|| "hosts.toml".into(), |p| p.display().to_string());
         format!("no host configuration at {where_}")
     })?;
-    let picked = match hosts.select(&cli.selector) {
+    let selector = cli.selector.as_deref().unwrap_or_default();
+    let picked = match hosts.select(selector) {
         Ok(picked) if !picked.is_empty() => picked,
         Ok(_) => {
             return Ok(report_error(
                 cli,
                 2,
-                &format!("selector {:?} matches no hosts", cli.selector),
+                &format!("selector {selector:?} matches no hosts"),
             ));
         }
         Err(error) => return Ok(report_error(cli, 2, &error.to_string())),
