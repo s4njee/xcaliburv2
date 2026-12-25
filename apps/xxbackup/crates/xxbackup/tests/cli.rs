@@ -29,15 +29,7 @@ fn events(out: &Output) -> Vec<Event> {
 #[test]
 fn help_lists_the_commands_and_each_stub_fails_closed() {
     let help = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
-    for name in [
-        "mount",
-        "repair",
-        "copy",
-        "replicate",
-        "rewrite",
-        "drill",
-        "plan",
-    ] {
+    for name in ["mount", "rewrite", "drill", "plan"] {
         let line = help
             .lines()
             .find(|line| line.split_whitespace().next() == Some(name))
@@ -53,6 +45,9 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "backup",
         "export",
         "import-tar",
+        "copy",
+        "replicate",
+        "repair",
         "snapshots",
         "ls",
         "find",

@@ -457,6 +457,16 @@ fn a_served_repository_only_grows_for_an_append_only_client() {
 
     run(&client, &["check", "--read-data"], 0);
     run(&auditor, &["check", "--read-data", "--no-lock"], 0);
+    // A replica in both directions, where the server lets nobody delete.
+    run(&client, &["replicate", "replica"], 0);
+    let second = address.replace("served", "second");
+    let back = ["--repo", "replica", "replicate", &second];
+    let shown = run(&client, &back, 0);
+    assert!(shown.contains("Copied 2 snapshots"), "{shown}");
+    assert_eq!(
+        parts_in(&place.path("second")),
+        parts_in(&place.path("served"))
+    );
     let shown = run(&auditor, &["backup", "src"], 1);
     assert!(shown.contains("read-only"), "{shown}");
     fs::remove_dir_all(place.path("cache")).unwrap();
@@ -1246,4 +1256,393 @@ fn commands_run_around_a_backup() {
             .len(),
         2
     );
+}
+
+/// Objects of parts, `tar` or `idx`.
+fn parts(place: &Place, kind: &str) -> BTreeSet<PathBuf> {
+    let repo = place.path("repo");
+    files(&repo)
+        .into_keys()
+        .filter(|path| path.starts_with("parts") && path.to_str().unwrap().contains(kind))
+        .map(|path| repo.join(path))
+        .collect()
+}
+
+/// Two backups. Returns the part that only the second has. It holds two
+/// files, an empty one, a link and two directories.
+fn two_backups(place: &Place, init: &[&str]) -> PathBuf {
+    place.run(&[&["init", "-q"], init].concat(), 0);
+    place.run(&["backup", "src", "-q", "--time", "2026-01-05"], 0);
+    let before = parts(place, ".tar");
+    fs::create_dir_all(place.path("src/later/inner")).unwrap();
+    fs::write(place.path("src/later/inner/small"), "a new sentence").unwrap();
+    fs::write(place.path("src/later/large"), &noise(24 << 20)[12 << 20..]).unwrap();
+    fs::write(place.path("src/later/empty"), "").unwrap();
+    symlink("inner/small", place.path("src/later/link")).unwrap();
+    place.run(&["backup", "src", "-q", "--time", "2026-01-06"], 0);
+    let after = parts(place, ".tar");
+    let mut new = after.difference(&before);
+    let part = new.next().unwrap().clone();
+    assert!(new.next().is_none());
+    part
+}
+
+fn stdout(out: Output) -> String {
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// RET-4: without one part and all indexes only the files of that part are
+/// lost, and the repair names them.
+#[test]
+fn a_repair_saves_what_a_lost_part_did_not_have() {
+    for init in [&["--encryption", "off"][..], &[]] {
+        let place = Place::new();
+        let lost = two_backups(&place, init);
+        fs::remove_file(lost).unwrap();
+        for index in parts(&place, ".idx") {
+            fs::remove_file(index).unwrap();
+        }
+        place.run(&["check", "-q"], 1);
+        // One index has no part any more.
+        let shown = stdout(place.run(&["repair", "index"], 3));
+        let encrypted = init.is_empty();
+        assert_eq!(
+            shown.contains("Made the index of 1 part again"),
+            !encrypted,
+            "{shown}"
+        );
+
+        let stored = files(&place.path("repo"));
+        let shown = stdout(place.run(&["repair", "snapshots", "-n"], 3));
+        assert!(shown.contains("Would replace 1 snapshot\n"), "{shown}");
+        let same = |now: BTreeMap<PathBuf, Vec<u8>>| {
+            let objects = |all: &BTreeMap<PathBuf, Vec<u8>>| -> BTreeSet<PathBuf> {
+                let kept = |path: &&PathBuf| !path.starts_with("locks");
+                all.keys().filter(kept).cloned().collect()
+            };
+            objects(&now) == objects(&stored)
+        };
+        assert!(
+            same(files(&place.path("repo"))),
+            "a dry run wrote something"
+        );
+
+        let shown = stdout(place.run(&["repair", "snapshots"], 3));
+        let gone: Vec<_> = shown
+            .lines()
+            .filter(|line| line.starts_with("lost "))
+            .collect();
+        assert_eq!(gone.len(), 2, "{shown}");
+        assert!(gone[0].ends_with("src/later/inner/small"), "{shown}");
+        assert!(gone[1].ends_with("src/later/large"), "{shown}");
+        assert!(shown.contains("Lost 2 files, 12.0 MiB"), "{shown}");
+        // What was there stays as it was.
+        let now = files(&place.path("repo"));
+        for (path, content) in stored.iter().filter(|(path, _)| !path.starts_with("locks")) {
+            assert_eq!(now.get(path), Some(content), "{path:?}");
+        }
+        // A second time there is nothing to do.
+        let again = stdout(place.run(&["repair", "snapshots"], 0));
+        assert!(!again.contains("Replaced"), "{again}");
+
+        // `latest` is the new one, and it has everything else.
+        place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+        let mut expected = files(&place.path("src"));
+        expected.remove(Path::new("later/inner/small")).unwrap();
+        expected.remove(Path::new("later/large")).unwrap();
+        let out = place.below("out", "src");
+        assert_eq!(files(&out), expected);
+        assert!(out.join("later/inner").is_dir());
+        assert_eq!(
+            fs::read_link(out.join("later/link")).unwrap(),
+            Path::new("inner/small")
+        );
+
+        // Once the damaged one is forgotten, everything works again.
+        place.run(&["backup", "src", "-q"], 1);
+        let shown = stdout(place.run(&["repair", "snapshots", "--forget"], 0));
+        assert!(shown.contains("Forgot 1 damaged snapshot"), "{shown}");
+        place.run(&["backup", "src", "-q"], 0);
+        place.run(&["restore", "latest", "-t", "all", "-q"], 0);
+        assert_eq!(files(&place.below("all", "src")), files(&place.path("src")));
+        place.run(&["prune", "--grace", "0s", "-q"], 0);
+        place.run(&["prune", "--grace", "0s", "-q"], 0);
+        place.run(&["check", "--read-data", "-q"], 0);
+    }
+}
+
+/// Change one byte in the middle of a file that is read-only.
+fn flip(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::remove_file(path).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_repair_keeps_the_good_files_of_a_damaged_part() {
+    for init in [&["--encryption", "off"][..], &[]] {
+        let place = Place::new();
+        let part = two_backups(&place, init);
+        // In the middle of the large file.
+        flip(&part);
+        // Only reading shows it.
+        let shown = stdout(place.run(&["repair", "snapshots"], 0));
+        assert_eq!(shown, "There is nothing to repair\n");
+        let args = ["repair", "snapshots", "--read-data", "--forget"];
+        let shown = stdout(place.run(&args, 3));
+        let gone: Vec<_> = shown
+            .lines()
+            .filter(|line| line.starts_with("lost "))
+            .collect();
+        assert_eq!(gone.len(), 1, "{shown}");
+        assert!(gone[0].ends_with("src/later/large"), "{shown}");
+        place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+        let mut expected = files(&place.path("src"));
+        expected.remove(Path::new("later/large")).unwrap();
+        assert_eq!(files(&place.below("out", "src")), expected);
+        place.run(&["prune", "--grace", "0s", "-q"], 0);
+        place.run(&["prune", "--grace", "0s", "-q"], 0);
+        place.run(&["check", "--read-data", "-q"], 0);
+    }
+}
+
+#[test]
+fn a_repair_finds_the_same_content_elsewhere() {
+    let place = Place::new();
+    let lost = two_backups(&place, &["--encryption", "off"]);
+    // A standalone snapshot has parts of its own with everything.
+    let args = [
+        "backup",
+        "src",
+        "-q",
+        "--standalone",
+        "--time",
+        "2026-01-04",
+    ];
+    place.run(&args, 0);
+    let own = parts(&place, ".tar");
+    fs::remove_file(&lost).unwrap();
+    let shown = stdout(place.run(&["repair", "snapshots", "--forget"], 3));
+    // The small file is in it as it is. The large one is not in chunks there.
+    assert!(shown.contains("Lost 1 file, "), "{shown}");
+    assert!(shown.contains("src/later/large"), "{shown}");
+    assert!(own.len() >= 3);
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    place.run(&["check", "--read-data", "-q"], 0);
+}
+
+#[test]
+fn a_repair_makes_new_lists_and_signs_only_what_was_signed() {
+    let place = Place::new();
+    place.run(&["init", "-q", "--encryption", "off"], 0);
+    let key = stdout(place.run(&["key", "signing", "key"], 0));
+    fs::write(place.path("trusted"), key).unwrap();
+    place.run(&["key", "signing", "other"], 0);
+    place.run(&["backup", "src", "-q", "--sign", "key"], 0);
+    let repo = place.path("repo");
+    let kit = files(&repo)
+        .into_keys()
+        .find(|path| path.ends_with("restore-kit.tar"))
+        .unwrap();
+    fs::remove_file(repo.join(kit)).unwrap();
+    place.run(&["check", "-q"], 1);
+    let refused = |args: &[&str], why: &str| {
+        let error = String::from_utf8(place.run(args, 3).stderr).unwrap();
+        assert!(error.contains(why), "{error}");
+    };
+    refused(&["repair", "snapshots"], "it is signed");
+    refused(
+        &["repair", "snapshots", "--sign", "other"],
+        "cannot be signed again",
+    );
+    let args = ["repair", "snapshots", "--sign", "key", "--forget"];
+    let shown = stdout(place.run(&args, 0));
+    assert!(shown.contains("No file is lost"), "{shown}");
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    place.run(
+        &["check", "--read-data", "--signatures", "trusted", "-q"],
+        0,
+    );
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+}
+
+#[test]
+fn a_damaged_index_does_not_stop_a_restore() {
+    let place = Place::new();
+    two_backups(&place, &["--encryption", "off"]);
+    let index = parts(&place, ".idx").pop_first().unwrap();
+    flip(&index);
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+    let error = String::from_utf8(place.run(&["repair", "index"], 3).stderr).unwrap();
+    assert!(error.contains("Delete this object"), "{error}");
+    fs::remove_file(&index).unwrap();
+    place.run(&["repair", "index"], 0);
+    assert!(index.exists());
+    place.run(&["check", "--read-data", "-q"], 0);
+}
+
+/// RET-5: the copy has other keys and other names for everything, and the
+/// same files.
+#[test]
+fn snapshots_are_copied_into_another_repository() {
+    let place = Place::new();
+    two_backups(&place, &["--encryption", "off"]);
+    fs::write(place.path("second"), "another password\n").unwrap();
+    let args = ["copy", "there", "--dest-password-file", "second", "-q"];
+    // Only one, and then the rest.
+    place.run(&[&args[..], &["latest"]].concat(), 0);
+    let error = String::from_utf8(place.run(&args[..4], 0).stderr).unwrap();
+    assert!(error.contains("1 snapshots were there already"), "{error}");
+    let there = |args: &[&str], code| {
+        let other = ["--repo", "there", "--password-file", "second"];
+        place.run(&[args, &other].concat(), code)
+    };
+    let listed: serde_json::Value =
+        serde_json::from_slice(&there(&["snapshots", "--json"], 0).stdout).unwrap();
+    let listed = listed.as_array().unwrap();
+    let origin = place.json(&["snapshots", "--json"]);
+    let times = |all: &[serde_json::Value]| -> Vec<String> {
+        let time = |snapshot: &serde_json::Value| snapshot["time"].to_string();
+        all.iter().map(time).collect()
+    };
+    assert_eq!(times(listed), times(origin.as_array().unwrap()));
+
+    there(&["check", "--read-data", "-q"], 0);
+    // Both have the first large file, and it is there once.
+    let size = |name: &str| -> usize { files(&place.path(name)).values().map(Vec::len).sum() };
+    assert!(size("there") < 25 << 20, "{}", size("there"));
+    there(&["restore", "latest", "-t", "out", "-q"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+    let links = |path: &str| place.below("out", path).metadata().unwrap().nlink();
+    assert_eq!(links("src/hard"), 2);
+
+    // Again there is nothing to do.
+    let before = parts_in(&place.path("there"));
+    place.run(&args, 0);
+    assert_eq!(parts_in(&place.path("there")), before);
+    // A backup into the other one goes on from there.
+    there(&["backup", "src", "-q"], 0);
+    assert!(size("there") < 25 << 20, "{}", size("there"));
+    let error = place.run(&["replicate", "there"], 1).stderr;
+    assert!(
+        String::from_utf8(error)
+            .unwrap()
+            .contains("another repository")
+    );
+}
+
+fn parts_in(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = files(repo);
+    all.retain(|path, _| path.starts_with("parts") || path.starts_with("snapshots"));
+    all
+}
+
+#[test]
+fn a_repository_is_replicated_without_its_password() {
+    let place = Place::new();
+    let part = two_backups(&place, &[]);
+    fs::rename(place.path("password"), place.path("hidden")).unwrap();
+    let shown = stdout(place.run(&["replicate", "second", "-n"], 0));
+    assert!(shown.starts_with("Would copy 2 snapshots, "), "{shown}");
+    assert!(!place.path("second").exists());
+
+    // A damaged part keeps its snapshot out, and the other one goes.
+    let good = fs::read(&part).unwrap();
+    flip(&part);
+    let out = place.run(&["replicate", "second"], 3);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("does not have the digest in its name"),
+        "{error}"
+    );
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(shown.starts_with("Copied 1 snapshot, "), "{shown}");
+    let name = part.strip_prefix(place.path("repo")).unwrap();
+    assert!(!place.path("second").join(name).exists());
+
+    // What is there already does not go again.
+    fs::remove_file(&part).unwrap();
+    fs::write(&part, good).unwrap();
+    let shown = stdout(place.run(&["replicate", "second"], 0));
+    assert!(shown.starts_with("Copied 1 snapshot, 12."), "{shown}");
+    let shown = stdout(place.run(&["replicate", "second"], 0));
+    assert_eq!(shown, "Copied 0 snapshots, 0 B in 0 objects\n");
+    assert_eq!(
+        parts_in(&place.path("second")),
+        parts_in(&place.path("repo"))
+    );
+
+    fs::rename(place.path("hidden"), place.path("password")).unwrap();
+    let second = ["--repo", "second"];
+    place.run(&[&["check", "--read-data", "-q"][..], &second].concat(), 0);
+    place.run(
+        &[&["restore", "latest", "-t", "out", "-q"][..], &second].concat(),
+        0,
+    );
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+
+    // A new password goes along, and the old one stays until it is removed.
+    fs::write(place.path("new"), "a new password\n").unwrap();
+    place.run(&["key", "passwd", "--new-password-file", "new", "-q"], 0);
+    let error = String::from_utf8(place.run(&["replicate", "second"], 0).stderr).unwrap();
+    assert!(error.contains("the copy has 1 keys"), "{error}");
+    let with_new = [&second[..], &["--password-file", "new"]].concat();
+    place.run(&[&["check", "-q"][..], &with_new].concat(), 0);
+
+    // Nothing is written over what is something else.
+    fs::create_dir(place.path("photos")).unwrap();
+    fs::write(place.path("photos/one"), "1").unwrap();
+    place.run(&["replicate", "photos"], 1);
+    assert_eq!(files(&place.path("photos")).len(), 1);
+}
+
+#[test]
+fn a_replica_follows_until_it_is_stopped() {
+    let place = Place::new();
+    two_backups(&place, &["--encryption", "off"]);
+    let mut following = place
+        .cli()
+        .args(["replicate", "second", "--every", "1s", "-q"])
+        .spawn()
+        .unwrap();
+    let commits = || {
+        // Temporary files come and go beside them.
+        let Ok(all) = fs::read_dir(place.path("second/snapshots")) else {
+            return 0;
+        };
+        all.filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .join("snapshot.json")
+                .exists()
+        })
+        .count()
+    };
+    let wait = |count| {
+        let start = std::time::Instant::now();
+        while commits() < count {
+            assert!(start.elapsed().as_secs() < 60, "nothing came");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    wait(2);
+    assert!(following.try_wait().unwrap().is_none());
+    place.run(&["backup", "src", "-q"], 0);
+    wait(3);
+    Command::new("kill")
+        .args(["-INT", &following.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(!following.wait().unwrap().success());
+    // It leaves no lock.
+    place.run(&["prune", "-q", "--retry-lock", "0s"], 0);
+    place.run(&["check", "--read-data", "-q", "--repo", "second"], 0);
 }

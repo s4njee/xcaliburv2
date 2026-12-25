@@ -57,3 +57,18 @@ See what a restore would do, then do it.
 xxbackup restore latest \-\-target /tmp/restored \-n
 xxbackup restore latest \-\-target /tmp/restored
 .fi
+.PP
+See what a damaged repository has lost, then make snapshots of the rest and back up again.
+.PP
+.nf
+xxbackup check \-\-read\-data
+xxbackup repair snapshots \-\-read\-data \-n
+xxbackup repair snapshots \-\-read\-data \-\-forget
+xxbackup backup ~/Documents
+.fi
+.PP
+Keep a second copy of the repository somewhere else. The copy has the same passwords.
+.PP
+.nf
+xxbackup replicate ssh://server/srv/backup/repo
+.fi

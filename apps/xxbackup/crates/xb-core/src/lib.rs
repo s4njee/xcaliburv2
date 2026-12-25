@@ -22,6 +22,8 @@ pub mod password;
 pub mod preview;
 mod process;
 pub mod prune;
+pub mod repair;
+pub mod replicate;
 pub mod repository;
 pub mod restore;
 pub mod retention;

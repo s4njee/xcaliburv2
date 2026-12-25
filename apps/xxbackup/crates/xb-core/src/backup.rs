@@ -13,7 +13,7 @@ mod read;
 mod stream;
 
 use crate::attributes::{Attributes, Names};
-use crate::dedup::{DedupIndex, MemberKey, Span};
+use crate::dedup::{DedupIndex, MemberKey, Span, broken_part};
 use crate::files_cache::{Change, FilesCache, Stable, open_for_backup};
 use crate::fs_snapshot;
 use crate::job::{self, EntryOutcome, Error, ErrorKind, Estimate, Event, Phase, Reporter};
@@ -683,7 +683,8 @@ impl<S: Store> Run<'_, S> {
                 .index
                 .part(part)?
                 .ok_or_else(|| invalid("index names an unknown part"))?;
-            self.snap.reference_part(info)?;
+            let listed = self.snap.reference_part(info);
+            listed.map_err(|error| broken_part(part, error))?;
         }
         Ok(())
     }

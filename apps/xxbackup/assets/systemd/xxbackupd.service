@@ -10,7 +10,7 @@
 # CapabilityBoundingSet=CAP_SYS_ADMIN, PrivateDevices=no and SystemCallFilter=@mount for them.
 [Unit]
 Description=xxbackup backup service
-Documentation=man:xxbackup(1)
+Documentation=man:xxbackupd(1)
 Wants=network-online.target
 After=network-online.target
 

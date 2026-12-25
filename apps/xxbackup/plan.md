@@ -1841,12 +1841,47 @@ listing exactly which files are lost.
 **Done when:** after deleting one part and all idx files, repair yields restorable snapshots
 missing only that part's files, and reports them.
 
+**Status report · 2026-12-25 · Implemented**
+
+- [`repair snapshots`](crates/xb-core/src/repair.rs) commits a successor for each snapshot that needs
+  lost data, as prune does when it packs again. It names every file that is lost. Nothing that is
+  stored changes, and the damaged snapshot stays unless `--forget` retires it.
+- Before a file counts as lost, its content is looked for in all other parts and, with
+  `--read-data`, in what can still be read of a damaged part. Directories, links and empty files are
+  written anew from the manifest. A successor also gets new lists and a new restore kit.
+- `repair index` publishes lost indexes again, from the copy in the part or from its headers. Reading
+  no longer stops at a damaged index, because the copy in the part serves instead.
+- [Tests](crates/xxbackup/tests/local.rs): the case of the story, with and without encryption, a
+  flipped bit in a part, content that another part has, a lost restore kit of a signed snapshot, and
+  that backup, prune and `check --read-data` work afterwards.
+- **Open:** the lost index of an encrypted part cannot come back with the bytes that the snapshots
+  name, so `check` warns of it until prune packs the part again. A damaged index has to be deleted by
+  hand first, since objects are written once. Nothing repairs a snapshot whose commit or manifest is
+  damaged. Backups fail while a snapshot needs a lost part, and say to run `repair snapshots --forget`.
+
 **RET-5 — Copy and replication** · M3 · M · STO-1, XS-4
 `copy --from-repo A --to-repo B [snapshots]` (re-encrypts if keys differ, dedups against B);
 continuous replication of a repository to a second location (parts are immutable, so it is a
 name-diff + transfer, via xs for ssh/iroh targets).
 **Done when:** replicating 100 GiB to an xs target saturates a 1 Gb/s link; B passes `check
 --read-data` independently.
+
+**Status report · 2026-12-25 · Implemented over xxbackup's own storage; xs targets wait for LIB-5**
+
+- `copy DEST [SNAPSHOT...]` reads snapshots and writes them into another repository, which has its
+  own keys and shares what it has already. Snapshots that are there with the same time, host, paths
+  and contents are skipped. It is the code of `export` without `--standalone`.
+- [`replicate DEST`](crates/xb-core/src/replicate.rs) copies objects by name, eight at a time, and
+  needs no password. Each part is compared with the digest in its name before the copy gets it. A
+  snapshot goes after its parts and its commit goes last, so the copy is whole at any time and an
+  interrupted run goes on where it was. `--every 10m` goes on until it is stopped.
+- [Tests](crates/xxbackup/tests/local.rs): the copies pass `check --read-data` and restore the same
+  files, a damaged part does not get across, and a server that only appends can hold the replica.
+- On the Mac, 3 GiB went between two folders in 5.8 s, which is 4 times what a 1 Gb/s link carries.
+- **Open:** no run of 100 GiB over a real link. The replica has its own retention, and what is
+  forgotten only there comes back. Removed keys are reported and not removed. Signatures do not go
+  along with `copy`. Plans of the daemon cannot replicate yet, only single jobs can. `replicate` does not
+  notice when the replica has lost a part of a snapshot that it has: `check` there does.
 
 **RET-6 — Stats** · M2 · S · RES-2
 `stats` modes: restore size, raw data, dedup ratio, compression ratio, per snapshot/host/plan;
@@ -2396,4 +2431,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
+| 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |
+| 2026-12-25 | RET-4: a repair changes and deletes nothing. `--sign` repairs only what the same key has signed, so nobody vouches for snapshots of others. `latest` prefers a successor to what it replaces. |
 | 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |

@@ -286,14 +286,7 @@ impl<S: Store> Repository<S> {
             &part.sidecar,
             self.content_key.as_deref(),
         )?;
-        let compression = self.config.compression;
-        let mut sidecar = spooled_tempfile(1 << 20);
-        if compression == Compression::Off {
-            sidecar.write_all(&part.sidecar)?;
-        } else {
-            zstd::stream::copy_encode(part.sidecar.as_slice(), &mut sidecar, 3)?;
-        }
-        let sidecar = Stored::new(self.encrypt(sidecar)?)?;
+        let sidecar = self.encode_sidecar(&part.sidecar)?;
         let mut stored = self.seal(part.tar)?;
         let info = PartRef {
             id: stored.hash.clone(),
@@ -357,6 +350,38 @@ impl<S: Store> Repository<S> {
         })
     }
 
+    fn encode_sidecar(&self, index: &[u8]) -> io::Result<Stored> {
+        let mut sidecar = spooled_tempfile(1 << 20);
+        if self.config.compression == Compression::Off {
+            sidecar.write_all(index)?;
+        } else {
+            zstd::stream::copy_encode(index, &mut sidecar, 3)?;
+        }
+        Stored::new(self.encrypt(sidecar)?)
+    }
+
+    /// Publish the index of a part again after it was lost, from the copy in
+    /// the part or from the headers of its members. `false` if this cannot
+    /// give the bytes that the snapshots name. With encryption it never can,
+    /// because no two envelopes are the same.
+    pub fn rebuild_index(&self, part: &PartRef) -> io::Result<bool> {
+        if self.identity.is_some() {
+            return Ok(false);
+        }
+        let reader = PartReader::open_with_key(self.open_part(part)?, None)?;
+        let mut index = serde_json::to_vec(&Index {
+            format: 1,
+            members: reader.records().to_vec(),
+        })?;
+        index.push(b'\n');
+        let mut stored = self.encode_sidecar(&index)?;
+        if (stored.size, &stored.hash) != (part.idx_size, &part.idx_b3) {
+            return Ok(false);
+        }
+        stored.put(&self.store, &part.index_key_for(&self.config)?)?;
+        Ok(true)
+    }
+
     /// Publish the index of a part that no snapshot lists yet.
     pub fn publish_index(&self, part: NewPart) -> io::Result<PartRef> {
         let Part {
@@ -382,40 +407,76 @@ impl<S: Store> Repository<S> {
         layers::open_part(self.config.compression, self.decrypt(input)?)
     }
 
-    /// Open the decoded tar for range access. Member reads verify their
-    /// logical digest. Whole-object verification is separate.
-    pub fn part_reader(&self, part: &PartRef) -> io::Result<PartReader<Box<dyn Object>>> {
+    /// The decoded tar, after a look at its stored size.
+    fn open_part(&self, part: &PartRef) -> io::Result<Box<dyn Object>> {
         part.validate()?;
         let mut stored = self.store.open(&part.tar_key_for(&self.config)?)?;
         if stored.seek(SeekFrom::End(0))? != part.size {
             return Err(invalid("stored part length mismatch"));
         }
         stored.rewind()?;
-        let decoded = self.decode_part(stored)?;
-        let key = part.index_key_for(&self.config)?;
-        match self.store.open(&key) {
-            Ok(index) => PartReader::from_index(
-                decoded,
-                &self.read_sidecar(part, index)?,
-                self.content_key.is_some(),
-            ),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                PartReader::open_with_key(decoded, self.content_key.as_deref())
+        self.decode_part(stored)
+    }
+
+    /// Open the decoded tar for range access. Member reads verify their
+    /// logical digest. Whole-object verification is separate. The part has a
+    /// copy of its index, which serves when the sidecar is lost or damaged:
+    /// [`PartReader::index_source`] tells.
+    pub fn part_reader(&self, part: &PartRef) -> io::Result<PartReader<Box<dyn Object>>> {
+        let decoded = self.open_part(part)?;
+        match self.sidecar(part)? {
+            Some(index) => PartReader::from_index(decoded, &index, self.content_key.is_some()),
+            None => PartReader::open_with_key(decoded, self.content_key.as_deref()),
+        }
+    }
+
+    /// `None` if it is lost or damaged.
+    fn sidecar(&self, part: &PartRef) -> io::Result<Option<Vec<u8>>> {
+        let index = self
+            .store
+            .open(&part.index_key_for(&self.config)?)
+            .and_then(|index| self.read_sidecar(part, index));
+        match index {
+            Ok(index) => Ok(Some(index)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
+                ) =>
+            {
+                Ok(None)
             }
             Err(error) => Err(error),
         }
     }
 
     /// The part's index, from its verified sidecar without reading the tar.
-    /// A lost sidecar falls back to the index embedded in the part.
+    /// Without that it is the index embedded in the part.
     pub fn part_records(&self, part: &PartRef) -> io::Result<Vec<Record>> {
         Ok(self.part_reader(part)?.records().to_vec())
     }
 
-    /// Read the whole stored part and compare it with its name, its sidecar
-    /// and the digest of each member. `check --read-data` does this.
+    /// Read the whole stored part and compare it with its name, its index and
+    /// the digest of each member. `check --read-data` does this. A part whose
+    /// sidecar is lost or damaged has to be good without it.
     pub fn verify_part(&self, part: &PartRef) -> io::Result<()> {
-        let (mut reader, records) = self.verified_part(part)?;
+        let (mut reader, records) = match self.sidecar(part)? {
+            Some(_) => self.verified_part(part)?,
+            None => {
+                let stored = verified(
+                    self.store.open(&part.tar_key_for(&self.config)?)?,
+                    Some(part.size),
+                    &part.id,
+                )?;
+                let tar = self.decode_part(stored)?;
+                let reader = PartReader::open_with_key(tar, self.content_key.as_deref())?;
+                if reader.index_source() != IndexSource::Trailer {
+                    return Err(invalid("the index in the part is damaged"));
+                }
+                let records = reader.records().to_vec();
+                (reader, records)
+            }
+        };
         for record in &records {
             reader.read_at(record.header_offset, u64::MAX, io::sink())?;
         }

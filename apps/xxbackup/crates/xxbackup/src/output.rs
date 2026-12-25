@@ -10,6 +10,7 @@ use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
 use xb_core::stats::{Stats, Totals};
+use xb_core::{repair, replicate};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -387,6 +388,68 @@ fn estimated(estimate: &Estimate) -> String {
     )
 }
 
+fn replicated(report: &replicate::Report) -> String {
+    let made = if report.dry_run {
+        "Would copy"
+    } else {
+        "Copied"
+    };
+    format!(
+        "{made} {}, {} in {}\n",
+        count(report.snapshots, "snapshot"),
+        size(report.bytes),
+        count(report.objects, "object")
+    )
+}
+
+fn repaired(report: &repair::Report) -> String {
+    let (made, replaced, forgot) = if report.dry_run {
+        ("Would make", "Would replace", "Would forget")
+    } else {
+        ("Made", "Replaced", "Forgot")
+    };
+    let mut text = String::new();
+    if report.damaged_parts > 0 {
+        let parts = count(report.damaged_parts, "part");
+        let _ = writeln!(text, "{parts} missing or damaged");
+    }
+    if report.indexes > 0 {
+        let _ = writeln!(
+            text,
+            "{made} the index of {} again",
+            count(report.indexes, "part")
+        );
+    }
+    if report.replaced > 0 {
+        let _ = writeln!(text, "{replaced} {}", count(report.replaced, "snapshot"));
+        let _ = match report.lost_files {
+            0 => writeln!(text, "No file is lost"),
+            files => writeln!(
+                text,
+                "Lost {}, {}, counted for each snapshot that had them",
+                count(files, "file"),
+                size(report.lost_bytes)
+            ),
+        };
+    }
+    if report.forgotten > 0 {
+        let _ = writeln!(
+            text,
+            "{forgot} {}. Prune deletes them after a day, and check names them until then",
+            count(report.forgotten, "damaged snapshot")
+        );
+    } else if report.replaced > 0 && !report.dry_run {
+        text.push_str(
+            "The damaged snapshots are still there. Backups and prune can fail until they are \
+             forgotten, which --forget does\n",
+        );
+    }
+    if text.is_empty() && report.unrepaired == 0 {
+        text.push_str("There is nothing to repair\n");
+    }
+    text
+}
+
 fn pruned(report: &Report) -> String {
     let (delete, pack) = if report.dry_run {
         ("Would delete", "Would pack again")
@@ -523,6 +586,39 @@ impl<'a> Events<'a> {
                 self.clear();
                 self.reported = true;
                 io::stdout().write_all(pruned(report).as_bytes())?;
+            }
+            Event::Lost { snapshot, path, .. } => {
+                self.clear();
+                let path = clean(&path.0.to_string_lossy());
+                writeln!(io::stdout(), "lost {snapshot}:{path}")?;
+            }
+            Event::Replaced {
+                old,
+                new,
+                lost_files,
+                lost_bytes,
+            } => {
+                self.clear();
+                let new = new.as_deref().unwrap_or("a new snapshot");
+                let lost = match lost_files {
+                    0 => "all files".to_owned(),
+                    _ => format!(
+                        "all but {}, {}",
+                        count(*lost_files, "file"),
+                        size(*lost_bytes)
+                    ),
+                };
+                writeln!(io::stdout(), "{old} is replaced by {new} with {lost}")?;
+            }
+            Event::Replicated(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(replicated(report).as_bytes())?;
+            }
+            Event::Repaired(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(repaired(report).as_bytes())?;
             }
             Event::Estimated(estimate) => {
                 self.clear();

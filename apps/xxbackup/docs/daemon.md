@@ -68,6 +68,11 @@ role = "primary"                # or offsite, immutable
   and a Mac cannot tell.
 - `xxbackup daemon run home` runs a plan at once, whatever its schedule and conditions.
 
+- The daemon does not save a plan over a file that it cannot read, so a mistake made by hand is not lost
+  with the rest of the file.
+- The desktop app asks the daemon to try a plan before it saves it: what the patterns leave out, when it runs
+  next and which snapshots stay.
+
 ## Jobs
 
 A repository has one job at a time that writes, and a prune has it alone. A restore or a check may run

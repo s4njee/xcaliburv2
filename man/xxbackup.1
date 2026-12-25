@@ -64,15 +64,6 @@ Print version
 xxbackup\-mount(1)
 Mount snapshots read\-only with FUSE (not yet implemented)
 .TP
-xxbackup\-repair(1)
-Rebuild an index or repair damaged snapshots (not yet implemented)
-.TP
-xxbackup\-copy(1)
-Copy snapshots between repositories (not yet implemented)
-.TP
-xxbackup\-replicate(1)
-Continuously replicate a repository (not yet implemented)
-.TP
 xxbackup\-rewrite(1)
 Create a revised snapshot with selected paths removed (not yet implemented)
 .TP
@@ -107,7 +98,13 @@ xxbackup\-restore(1)
 Restore a snapshot or selected paths
 .TP
 xxbackup\-export(1)
-Copy a snapshot into another repository, for tar alone
+How to open the repository that gets a copy
+.TP
+xxbackup\-copy(1)
+How to open the repository that gets a copy
+.TP
+xxbackup\-replicate(1)
+Keep a second copy of the whole repository up to date
 .TP
 xxbackup\-import\-tar(1)
 Make a snapshot of what is in a tar
@@ -120,6 +117,9 @@ A snapshot stays if any of these wants it
 .TP
 xxbackup\-prune(1)
 Free the space of data that no snapshot needs
+.TP
+xxbackup\-repair(1)
+Bring a damaged repository back to use
 .TP
 xxbackup\-key(1)
 Manage keys
@@ -190,4 +190,19 @@ See what a restore would do, then do it.
 .nf
 xxbackup restore latest \-\-target /tmp/restored \-n
 xxbackup restore latest \-\-target /tmp/restored
+.fi
+.PP
+See what a damaged repository has lost, then make snapshots of the rest and back up again.
+.PP
+.nf
+xxbackup check \-\-read\-data
+xxbackup repair snapshots \-\-read\-data \-n
+xxbackup repair snapshots \-\-read\-data \-\-forget
+xxbackup backup ~/Documents
+.fi
+.PP
+Keep a second copy of the repository somewhere else. The copy has the same passwords.
+.PP
+.nf
+xxbackup replicate ssh://server/srv/backup/repo
 .fi

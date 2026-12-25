@@ -23,6 +23,7 @@ xb-core.workspace = true
 xb-proto.workspace = true
 
 [dev-dependencies]
+x-docs.workspace = true
 xb-format.workspace = true
 nix = { workspace = true, features = ["signal"] }
 

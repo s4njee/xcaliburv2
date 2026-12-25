@@ -53,7 +53,11 @@ impl Use {
     fn of(request: &Request) -> Self {
         match request {
             Request::Restore { .. } | Request::Check { .. } => Self::Read,
-            Request::Prune { dry_run: true, .. } => Self::Read,
+            Request::Prune { dry_run: true, .. }
+            | Request::RepairIndex { dry_run: true, .. }
+            | Request::RepairSnapshots { dry_run: true, .. }
+            | Request::Replicate { .. } => Self::Read,
+            Request::RepairSnapshots { .. } => Self::Alone,
             Request::Prune { .. } | Request::Retain { prune: Some(_), .. } => Self::Alone,
             _ => Self::Write,
         }
@@ -745,6 +749,8 @@ fn kind(request: &Request) -> &'static str {
         Request::Prune { .. } => "prune",
         Request::Retain { .. } => "retain",
         Request::ImportTar { .. } => "import_tar",
+        Request::RepairIndex { .. } | Request::RepairSnapshots { .. } => "repair",
+        Request::Replicate { .. } => "replicate",
         _ => "other",
     }
 }
@@ -757,6 +763,9 @@ fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)>
     };
     let repository = config.repository(&name)?;
     request["repo"] = repository.url.clone().into();
+    if let Some(Value::String(name)) = request.get("destination").cloned() {
+        request["destination"] = config.repository(&name)?.url.into();
+    }
     let request: Request =
         serde_json::from_value(request).map_err(|error| invalid(error.to_string()))?;
     let mut paths: Vec<&JobPath> = Vec::new();
@@ -777,6 +786,11 @@ fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)>
             "`{}` is not a path from the root",
             path.0.display()
         )));
+    }
+    if matches!(&request, Request::Replicate { every: Some(_), .. }) {
+        return Err(invalid(
+            "a job of the daemon ends, so it cannot replicate again and again".into(),
+        ));
     }
     if input.is_some_and(|input| input.command.is_empty()) {
         return Err(invalid(

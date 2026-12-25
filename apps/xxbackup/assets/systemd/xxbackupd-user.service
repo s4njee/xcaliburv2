@@ -2,7 +2,7 @@
 # /usr/lib/systemd/user/xxbackupd.service. It may do what the user may.
 [Unit]
 Description=xxbackup backup service
-Documentation=man:xxbackup(1)
+Documentation=man:xxbackupd(1)
 
 [Service]
 Type=notify

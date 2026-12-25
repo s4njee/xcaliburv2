@@ -204,3 +204,14 @@ fn run(options: Options) -> io::Result<ExitCode> {
     }
     Ok(ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod docs_tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn man_page_and_completions() {
+        let command = super::Options::command();
+        x_docs::check(command, include_str!("../../../man/xxbackupd.roff"));
+    }
+}

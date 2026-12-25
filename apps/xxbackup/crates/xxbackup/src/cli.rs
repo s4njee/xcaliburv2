@@ -319,6 +319,37 @@ pub struct Key {
 }
 
 #[derive(Args)]
+pub struct Repair {
+    #[command(subcommand)]
+    pub command: RepairCommand,
+}
+
+#[derive(Subcommand)]
+pub enum RepairCommand {
+    /// Make lost indexes of parts again
+    Index {
+        /// Show what would be done
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+    },
+    /// Replace damaged snapshots by some that have all that can be saved, and list the files that cannot
+    Snapshots {
+        /// Show what would be done, and which files are lost
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+        /// Read all parts in full, to also find data that has changed
+        #[arg(long)]
+        read_data: bool,
+        /// Forget the damaged snapshots. Without this they stay
+        #[arg(long)]
+        forget: bool,
+        /// Repair the snapshots that the key in FILE has signed, and not the others
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        sign: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
 pub struct Daemon {
     /// Speak to the daemon of the whole computer, not to that of this user
     #[arg(long)]
@@ -473,6 +504,15 @@ pub struct Export {
     /// Store every file whole, so that tar alone unpacks each part. This is always so
     #[arg(long)]
     pub standalone: bool,
+    #[command(flatten)]
+    pub other: Other,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+/// How to open the repository that gets a copy.
+#[derive(Args)]
+pub struct Other {
     /// How a new repository is encrypted
     #[arg(long, value_name = "HOW", default_value = "age")]
     pub encryption: Encryption,
@@ -485,8 +525,36 @@ pub struct Export {
     /// Do not lock the repository that is read, for one that cannot be written to
     #[arg(long)]
     pub no_lock: bool,
+}
+
+#[derive(Args)]
+pub struct Copy {
+    /// The repository that gets the snapshots. It is created if it is not there
+    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
+    pub destination: PathBuf,
+    /// Snapshot IDs, how they start, or latest. Without any, all that the other options select
+    #[arg(value_name = "SNAPSHOT")]
+    pub snapshots: Vec<String>,
+    #[command(flatten)]
+    pub other: Other,
     #[command(flatten)]
     pub select: Select,
+}
+
+#[derive(Args)]
+pub struct Replicate {
+    /// The place of the copy. It is created if it is not there
+    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
+    pub destination: PathBuf,
+    /// Go on until interrupted, and look for new snapshots after each TIME (30s, 10m, 1h)
+    #[arg(long, value_name = "TIME", value_parser = duration, conflicts_with = "dry_run")]
+    pub every: Option<Duration>,
+    /// Show what would be copied
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    /// Do not lock the repository that is read, for one that cannot be written to
+    #[arg(long)]
+    pub no_lock: bool,
 }
 
 #[derive(Args)]
@@ -827,9 +895,6 @@ pub enum Outcome {
 
 const STUBS: &[(&str, &str)] = &[
     ("mount", "Mount snapshots read-only with FUSE"),
-    ("repair", "Rebuild an index or repair damaged snapshots"),
-    ("copy", "Copy snapshots between repositories"),
-    ("replicate", "Continuously replicate a repository"),
     (
         "rewrite",
         "Create a revised snapshot with selected paths removed",
@@ -878,6 +943,12 @@ pub fn command() -> Command {
         .subcommand(Export::augment_args(Command::new("export").about(
             "Copy a snapshot into another repository, for tar alone",
         )))
+        .subcommand(Copy::augment_args(Command::new("copy").about(
+            "Copy snapshots into another repository, which keeps its own keys",
+        )))
+        .subcommand(Replicate::augment_args(Command::new("replicate").about(
+            "Keep a second copy of the whole repository up to date",
+        )))
         .subcommand(ImportTar::augment_args(Command::new("import-tar").about(
             "Make a snapshot of what is in a tar",
         )))
@@ -889,6 +960,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Prune::augment_args(Command::new("prune").about(
             "Free the space of data that no snapshot needs",
+        )))
+        .subcommand(Repair::augment_args(Command::new("repair").about(
+            "Bring a damaged repository back to use",
         )))
         .subcommand(Key::augment_args(
             Command::new("key").about("List, add, remove and export keys, and change the password"),

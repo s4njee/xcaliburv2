@@ -17,6 +17,8 @@ pub use xc_core::questions::{
 
 use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
+use crate::repair::{self, RepairOptions};
+use crate::replicate;
 use crate::restore::RestoreOptions;
 use crate::retention::Policy;
 use crate::snapshots::{Filter, GroupBy};
@@ -85,6 +87,20 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_default")]
         options: PruneOptions,
     },
+    /// Make the lost indexes of parts again.
+    RepairIndex {
+        repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Replace snapshots that need lost data by some that do not.
+    RepairSnapshots {
+        repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: RepairOptions,
+    },
     /// Copy a snapshot into another repository as a standalone one.
     Export {
         repo: JobPath,
@@ -98,10 +114,21 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_default")]
         options: Box<ImportOptions>,
     },
+    /// Copy snapshots into another repository. All that fit if none is named.
     Copy {
         repo: JobPath,
         destination: JobPath,
         snapshots: Vec<String>,
+    },
+    /// Bring a second copy of the repository up to date.
+    Replicate {
+        repo: JobPath,
+        destination: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        /// Do it again and again, with this many seconds between.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every: Option<u64>,
     },
     Unlock {
         repo: JobPath,
@@ -140,8 +167,10 @@ impl Request {
             Self::ImportTar { tar, .. } if tar.is_empty() => {
                 return Err(Error::invalid_request("import-tar needs a tar"));
             }
-            Self::Copy { destination, .. } if destination.is_empty() => {
-                return Err(Error::invalid_request("copy needs a destination"));
+            Self::Copy { destination, .. } | Self::Replicate { destination, .. }
+                if destination.is_empty() =>
+            {
+                return Err(Error::invalid_request("a copy needs a destination"));
             }
             Self::Retain { policy, .. } if policy.is_empty() => {
                 return Err(Error::invalid_request("the policy would keep nothing"));
@@ -162,9 +191,12 @@ impl Request {
             | Self::Forget { repo, .. }
             | Self::Prune { repo, .. }
             | Self::Retain { repo, .. }
+            | Self::RepairIndex { repo, .. }
+            | Self::RepairSnapshots { repo, .. }
             | Self::Export { repo, .. }
             | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
+            | Self::Replicate { repo, .. }
             | Self::Unlock { repo } => repo,
         };
         if repo.is_empty() {
@@ -232,6 +264,22 @@ pub enum Event {
         forgotten: u64,
     },
     Pruned(prune::Report),
+    /// A repair cannot bring back this file of a snapshot.
+    Lost {
+        snapshot: String,
+        path: JobPath,
+        size: u64,
+    },
+    /// A repair has written `new` in the place of `old`. A dry run gives no
+    /// new ID.
+    Replaced {
+        old: String,
+        new: Option<String>,
+        lost_files: u64,
+        lost_bytes: u64,
+    },
+    Repaired(repair::Report),
+    Replicated(replicate::Report),
     /// What a dry run of a backup found.
     Estimated(Estimate),
     Finished(Summary),

@@ -144,6 +144,18 @@ pub(crate) fn is_unusable(error: &io::Error) -> bool {
     )
 }
 
+/// Say what to do about a part that snapshots need and that is not there.
+pub(crate) fn broken_part(id: &str, error: io::Error) -> io::Error {
+    if !is_unusable(&error) {
+        return error;
+    }
+    let message = format!(
+        "the part {id} is missing or damaged, and new snapshots cannot use it. Repair the \
+         repository with: xxbackup repair snapshots --forget ({error})"
+    );
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
 /// What a backup that did not finish left behind.
 pub(crate) struct Leftover {
     pub id: String,
