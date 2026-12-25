@@ -66,7 +66,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Remote to remote | `xs -a hostA:src/ hostB:dst/` | Available | The data passes through this computer, unless `--direct` can connect the two hosts |
 | Archives as source or destination | `src/ host:backup.tar.zst` | Planned (F21) | |
 | Block devices and disk images | `xs --write-devices IMAGE /dev/DISK`, `xs /dev/DISK BACKUP.img.zst` | Partial (F23) | Linux. The written disk is read back unless `--no-verify`. An update from the previous image is planned |
-| Object storage (S3-compatible) | `s3://BUCKET/PATH` | Partial (F12) | Push, pull and list, with `-R` and `--files-from` too. Not `--watch`, nor from one bucket to another |
+| Object storage (S3-compatible) | `s3://BUCKET/PATH` | Partial (F12) | Push, pull and list, with `-R` and `--files-from` too. From one bucket to another, or between a bucket and an ssh host, the data passes through this computer, and both buckets are reached with the same keys. Not `--watch` |
 | Downloads over HTTP(S) | `xs URL... [DEST]` | Available | Several connections for each file, resumed, checked with `--checksum=sha256:HEX` |
 | The same path from many computers | `xs get HOST:PATH... FOLDER` | Available | Eight computers at a time; each has a folder of its own |
 

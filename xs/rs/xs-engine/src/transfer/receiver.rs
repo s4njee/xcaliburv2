@@ -1405,21 +1405,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
     }
     if opts.am_server && features & feature::TOTALS != 0 {
         // A client between two hosts (F11) sees neither end's files: these are its --stats.
-        let stats = crate::progress::stats();
-        let mut totals = Encoder::new();
-        for counter in [
-            &stats.files_seen,
-            &stats.dirs_seen,
-            &stats.links_seen,
-            &stats.specials_seen,
-            &stats.bytes_seen,
-            &stats.done_files,
-            &stats.done_bytes,
-            &stats.matched_bytes,
-        ] {
-            totals.var(counter.load(Ordering::Relaxed));
-        }
-        output.send(frame_type::TOTALS, &totals.bytes)?;
+        output.send(frame_type::TOTALS, &crate::progress::encoded_totals())?;
     }
     // Before the other end hears that the run is over, and may start another.
     if let Some(trash) = &opts.trash {
