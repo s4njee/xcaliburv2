@@ -15,7 +15,7 @@ use xb_format::snapshot::{Acl, ByteName, Entry, Xattr};
 use xc_core::diagnostics::{self, Warning};
 use xc_core::stream::meta::{Keep, MemberMeta};
 
-const SELINUX: &str = "security.selinux";
+pub(crate) const SELINUX: &str = "security.selinux";
 
 /// The part of an entry's metadata that takes more than a `stat` to read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

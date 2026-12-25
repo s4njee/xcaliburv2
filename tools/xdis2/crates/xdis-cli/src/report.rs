@@ -394,6 +394,15 @@ impl Report {
         ]
     }
 
+    fn text(&self) -> String {
+        let mut out = format!("{}\n", self.title);
+        for line in self.summary() {
+            let _ = writeln!(out, "  {line}");
+        }
+        self.tables().iter().for_each(|table| out += &lines(table));
+        out
+    }
+
     fn html(&self) -> String {
         let mut page = String::from(
             "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n\
@@ -442,9 +451,11 @@ pub(crate) fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn print(table: &Table) {
+/// The table as text, or nothing without rows.
+fn lines(table: &Table) -> String {
+    let mut out = String::new();
     if table.rows.is_empty() {
-        return;
+        return out;
     }
     let width = |text: &str| x_term::text::width(text);
     let mut widths: Vec<_> = table.columns.iter().map(|column| width(column)).collect();
@@ -453,18 +464,19 @@ fn print(table: &Table) {
             *widest = (*widest).max(width(cell));
         }
     }
-    println!("\n{}", table.heading);
-    let line = |cells: &mut dyn Iterator<Item = &str>| {
+    let _ = writeln!(out, "\n{}", table.heading);
+    let mut line = |cells: &mut dyn Iterator<Item = &str>| {
         let mut text = String::from(" ");
         for (cell, widest) in cells.zip(&widths) {
             let _ = write!(text, " {cell}{}", " ".repeat(widest - width(cell) + 1));
         }
-        println!("{}", text.trim_end());
+        let _ = writeln!(out, "{}", text.trim_end());
     };
     line(&mut table.columns.iter().copied());
     for row in &table.rows {
         line(&mut row.iter().map(String::as_str));
     }
+    out
 }
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -561,23 +573,26 @@ fn speeds(store: &Store, args: &Args) -> Result<i32> {
     } else if weeks.is_empty() {
         eprintln!("xdis2: nothing was encoded in that time");
     } else {
-        print(&Table {
-            heading: "Frames a second of one slot, the middle chunk of each week",
-            columns: &["machine", "picture", "week of", "fps", "chunks", "changed"],
-            rows: weeks
-                .into_iter()
-                .map(|week| {
-                    vec![
-                        week.host,
-                        format!("{}p", week.height),
-                        week.week,
-                        format!("{:.1}", week.speed),
-                        week.chunks.to_string(),
-                        week.changes.join(", "),
-                    ]
-                })
-                .collect(),
-        });
+        print!(
+            "{}",
+            lines(&Table {
+                heading: "Frames a second of one slot, the middle chunk of each week",
+                columns: &["machine", "picture", "week of", "fps", "chunks", "changed"],
+                rows: weeks
+                    .into_iter()
+                    .map(|week| {
+                        vec![
+                            week.host,
+                            format!("{}p", week.height),
+                            week.week,
+                            format!("{:.1}", week.speed),
+                            week.chunks.to_string(),
+                            week.changes.join(", "),
+                        ]
+                    })
+                    .collect(),
+            })
+        );
     }
     Ok(exit::OK)
 }
@@ -593,13 +608,7 @@ pub(crate) fn run(env: &Env, args: &Args) -> Result<i32> {
     } else if args.html {
         print!("{}", report.html());
     } else {
-        println!("{}", report.title);
-        for line in report.summary() {
-            println!("  {line}");
-        }
-        for table in report.tables() {
-            print(&table);
-        }
+        print!("{}", report.text());
     }
     Ok(exit::OK)
 }
@@ -650,6 +659,99 @@ mod tests {
         assert_eq!((found[1].speed, found[1].chunks), (50.0, 2));
         assert_eq!(found[1].changes, ["FFmpeg 8.0 → 8.1"]);
         assert!(found[2].changes[0].starts_with("settings now crf 28"));
+    }
+
+    #[test]
+    fn the_guide_shows_a_report() {
+        const HOUR: u64 = 3_600_000;
+        const GIB: u64 = 1 << 30;
+        let spent = |frames: u64, chunks, hours: f64, kwh| {
+            let encode_ms = (hours * HOUR as f64) as u64;
+            Spent {
+                frames,
+                chunks,
+                encode_ms,
+                index_ms: encode_ms / 90,
+                join_ms: encode_ms / 200,
+                copy_ms: encode_ms / 40,
+                idle_ms: encode_ms / 30,
+                kwh: Some(kwh),
+                work_ms: encode_ms,
+                power_ms: encode_ms,
+                ..Spent::default()
+            }
+        };
+        let episode = |number: i64, before, after, kwh| Episode {
+            job: number,
+            name: format!("My Show - S01E0{number}.mkv"),
+            state: JobState::Published,
+            before_bytes: before * GIB / 10,
+            after_bytes: Some(after * GIB / 10),
+            ms: Some(HOUR * (50 + number as u64) / 60),
+            frames: 64_800,
+            spent: spent(64_800, 27, 2.2, kwh),
+        };
+        let mut episodes = vec![
+            episode(1, 82, 21, 0.61),
+            episode(2, 79, 19, 0.58),
+            episode(3, 91, 26, 0.66),
+        ];
+        let mut machines: Vec<_> = [
+            ("workstation1", 0.58, spent(112_800, 47, 3.7, 1.02)),
+            ("main", 0.25, spent(48_600, 20, 1.7, 0.51)),
+            ("workstation2", 0.17, spent(33_000, 14, 1.2, 0.32)),
+        ]
+        .into_iter()
+        .map(|(host, share, spent)| Machine {
+            host: host.into(),
+            share,
+            spent,
+        })
+        .collect();
+        let mut total = Spent::default();
+        machines
+            .iter()
+            .for_each(|machine| total.add(&machine.spent));
+        let all = machines.iter_mut().map(|machine| &mut machine.spent);
+        let all = all.chain(episodes.iter_mut().map(|episode| &mut episode.spent));
+        all.chain([&mut total])
+            .for_each(|spent| spent.settle(Some(0.32)));
+        let report = Report {
+            title: "My Show, season 1".into(),
+            published: 3,
+            before_bytes: 252 * GIB / 10,
+            after_bytes: 66 * GIB / 10,
+            ms: Some(HOUR * 2),
+            frames_per_second: Some(194_400.0 / 7200.0),
+            total,
+            episodes,
+            machines,
+            failures: vec![Failures {
+                host: "workstation2".into(),
+                kind: TaskKind::Encode,
+                class: "transient",
+                message: "the machine went offline".into(),
+                times: 1,
+            }],
+        };
+        crate::pages::assert_shown("docs/guides/library.md", "report", &report.text());
+
+        // The page itself, as a picture that pages on GitHub can show.
+        let page = report.html();
+        let (_, rest) = page.split_once("<style>").unwrap();
+        let (style, rest) = rest.split_once("</style>").unwrap();
+        let (_, body) = rest.split_once("<body>").unwrap();
+        let (body, _) = body.split_once("</body>").unwrap();
+        let picture = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1120\" role=\"img\" \
+             aria-label=\"The page of xdis2 report\">\n\
+             <rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n\
+             <foreignObject width=\"1000\" height=\"1120\">\n\
+             <body xmlns=\"http://www.w3.org/1999/xhtml\">\n<style>{}</style>{body}</body>\n\
+             </foreignObject>\n</svg>\n",
+            style.replace("light dark", "light"),
+        );
+        crate::pages::assert_file("assets/report.svg", &picture);
     }
 
     #[test]

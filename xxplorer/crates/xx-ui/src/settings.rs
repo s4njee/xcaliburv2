@@ -134,7 +134,7 @@ fn loaded_from_disk((config, problem): (Config, Option<Problem>), cx: &mut App) 
 pub fn apply_new_folder_view(cx: &mut App) {
     let chosen = general(cx).new_folder_view();
     if cx.has_global::<crate::Views>() {
-        cx.update_global::<crate::Views, _>(|views, _| views.0.new_folders = chosen);
+        cx.update_global::<crate::Views, _>(|views, _| views.0.set_new_folders(chosen));
     }
 }
 

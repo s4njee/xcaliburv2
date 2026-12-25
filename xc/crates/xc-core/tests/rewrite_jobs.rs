@@ -566,3 +566,100 @@ fn links_to_a_removed_file_stay_linked() {
     let expected = ["first", "first", "second", "second", "third", "second"];
     assert_eq!(data.collect::<Vec<_>>(), expected);
 }
+
+/// DD3.1: an archive inside age stays there, for the same readers, with what describes it inside.
+#[test]
+fn an_archive_inside_age_is_changed_with_its_key_or_its_passphrase() {
+    use xc_core::envelope::{self, Seal, generate_identity, parse_identities, with_identities};
+    use xc_core::questions::Secret;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("a"), "first").unwrap();
+    fs::write(source.join("b"), "second").unwrap();
+    let (key, recipient) = generate_identity(false);
+    let keys = || {
+        use age_core::secrecy::ExposeSecret;
+        parse_identities(key.expose_secret().as_bytes()).unwrap()
+    };
+    let seals = [
+        Seal::Recipients(vec![recipient]),
+        Seal::Passphrase("correct horse".to_owned().into(), Some(2)),
+    ];
+    let edit = |archive: &Path, verify| {
+        Request::Edit(Edit {
+            archive: archive.into(),
+            add: vec![],
+            add_as: vec![SourceMapping {
+                source: source.join("b"),
+                member: "added".into(),
+            }],
+            remove: vec!["source/a".into()],
+            rename: vec![Renaming {
+                from: "source/b".into(),
+                to: "c".into(),
+            }],
+            comment: None,
+            verify,
+        })
+    };
+    let engine = Engine::new();
+    for format in formats() {
+        let plain = root.join(format!("a.{format}"));
+        create(&plain, &source);
+        for (seal, passphrase) in seals.iter().zip([false, true]) {
+            let archive = root.join(format!("a.{format}.age"));
+            let mut sealed = seal.wrap(fs::File::create(&archive).unwrap()).unwrap();
+            std::io::copy(&mut fs::File::open(&plain).unwrap(), &mut sealed).unwrap();
+            sealed.finish().unwrap();
+            let before = fs::read(&archive).unwrap();
+
+            let refused = engine.run(edit(&archive, false));
+            let kind = refused.error.expect("there is no key").kind;
+            assert_eq!(kind.code(), ErrorKind::PasswordRequired.code());
+            let wrong = engine.run_with_password(edit(&archive, false), Secret::new("wrong"));
+            let kind = wrong.error.expect("the passphrase is wrong").kind;
+            assert_eq!(kind.code(), ErrorKind::WrongPassword.code());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+
+            let go = |request: Request| {
+                let result = if passphrase {
+                    engine.run_with_password(request, Secret::new("correct horse"))
+                } else {
+                    with_identities(keys(), || engine.run(request))
+                };
+                assert_eq!(
+                    result.status,
+                    Status::Succeeded,
+                    "{format} {:?}",
+                    result.error
+                );
+                result
+            };
+            if format == "7z" {
+                // Its writer needs a file, which would not be encrypted.
+                let refused = with_identities(keys(), || engine.run(edit(&archive, false)));
+                assert!(passphrase || refused.error.unwrap().message.contains("no 7z"));
+                assert_eq!(fs::read(&archive).unwrap(), before);
+                continue;
+            }
+            go(edit(&archive, true));
+            let after = fs::read(&archive).unwrap();
+            assert!(envelope::is_age(&after) && after != before);
+            let listed = go(Request::List(List {
+                archive: archive.clone(),
+                print_names: false,
+            }));
+            let Some(Outcome::Listed { members, .. }) = listed.outcome else {
+                panic!("{:?}", listed.outcome);
+            };
+            let mut names: Vec<_> = (members.iter())
+                .filter(|member| member.kind == MemberKind::File)
+                .map(|member| member.path.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            assert_eq!(names, ["added", "c"], "{format}");
+        }
+    }
+}

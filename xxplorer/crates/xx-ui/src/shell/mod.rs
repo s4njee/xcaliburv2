@@ -597,6 +597,8 @@ pub struct Shell {
     columns: column_view::Columns,
     preview: preview::PreviewState,
     column_resize: Option<column_layout::Resize>,
+    /// The last change to the saved views that this pane has followed.
+    views_seen: u64,
     /// The sidebar's Folders tree (F7), when shown.
     folders: folder_tree::Folders,
     /// LAB-1: how the draft changed each listed item, while drafting.
@@ -757,6 +759,7 @@ impl Shell {
             columns: column_view::Columns::default(),
             preview: preview::PreviewState::default(),
             column_resize: None,
+            views_seen: cx.try_global::<Views>().map_or(0, |v| v.0.pushes()),
             folders: Default::default(),
             draft_marks: HashMap::new(),
             draft_changes_open: false,
@@ -1916,19 +1919,27 @@ impl Shell {
     }
 
     fn apply_view_settings(&mut self, cx: &mut Context<Self>) {
-        // Search results keep their own view; only the sorting rules reach them.
-        if self.is_searching() {
+        let views = &cx.global::<Views>().0;
+        let seen = std::mem::replace(&mut self.views_seen, views.pushes());
+        // Search results keep their own view, and so does each pane: another one's changes to
+        // this folder's saved view wait until it is opened again. Only the sorting rules, which
+        // are settings, always reach them.
+        if self.is_searching() || !views.reaches(&self.location, seen) {
             let rules = crate::settings::general(cx);
-            let sort = xx_core::SortSpec {
+            let mut sort = xx_core::SortSpec {
                 natural: rules.natural_sort,
                 case_sensitive: rules.case_sensitive,
                 folder_size: rules.folder_size,
                 ..self.settings.sort
             };
+            if !self.is_searching() && !views.has_own(&self.location) {
+                sort.folders_first = rules.folders_first;
+            }
             if sort != self.settings.sort {
                 let sizes_changed = sort.folder_size != self.settings.sort.folder_size;
                 self.settings.sort = sort;
                 self.listing.set_sort(sort);
+                self.columns.resort(sort);
                 if sizes_changed {
                     self.folder_size_changed(cx);
                 }
@@ -1936,7 +1947,6 @@ impl Shell {
             }
             return;
         }
-        let views = &cx.global::<Views>().0;
         let settings = folder_settings(views, &self.location, &crate::settings::general(cx));
         let settings = self.typed(settings, views);
         if self.settings == settings {

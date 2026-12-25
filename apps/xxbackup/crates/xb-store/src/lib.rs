@@ -1,15 +1,26 @@
 //! Repository storage backends for xxbackup.
 
+mod key;
+mod limit;
 mod local;
+mod object_lock;
+mod remote;
+pub mod serve;
+mod sftp;
+mod ssh;
+mod window;
 
+pub use limit::Limited;
 pub use local::LocalStore;
-pub use xb_format::snapshot::{Object, Store};
+pub use remote::RemoteStore;
+pub use serve::ServeStore;
+pub use sftp::SftpStore;
+pub use xb_format::snapshot::{Object, ObjectLock, Store};
 
 use std::io::{self, ErrorKind, Read, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
-use xs_wire as _;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Capabilities {
@@ -57,10 +68,45 @@ pub trait Backend: Store + Send + Sync {
     /// An empty prefix lists all objects. Missing prefixes return an empty list.
     fn list(&self, prefix: &str) -> io::Result<Vec<String>>;
 
+    /// The same with sizes and times, without objects that go meanwhile.
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        let mut found = Vec::new();
+        for key in self.list(prefix)? {
+            match self.stat(&key) {
+                Ok(stat) => found.push((key, stat)),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(found)
+    }
+
     /// Delete an object during prune. Missing keys return NotFound.
     fn delete(&self, key: &str) -> io::Result<()>;
 
     fn stat(&self, key: &str) -> io::Result<ObjectStat>;
+
+    /// From now on store what a restore needs so that nobody can delete it
+    /// for a time, and delete the only version of an object when prune does.
+    fn lock_objects(&self, _lock: ObjectLock) -> io::Result<()> {
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "this storage cannot lock objects; S3 can",
+        ))
+    }
+
+    /// Lock an object for the full time again, if some of it is over.
+    /// Returns whether that was so.
+    fn extend_lock(&self, _key: &str) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// Remove what is no object: temporary files of writers that ended before
+    /// the given time, and empty directories in `snapshots/`. Nobody else may
+    /// write meanwhile. Returns the number of files.
+    fn clean(&self, _before: SystemTime) -> io::Result<u64> {
+        Ok(0)
+    }
 }
 
 impl<T: Backend + ?Sized> Backend for Arc<T> {
@@ -76,10 +122,95 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         (**self).list(prefix)
     }
+    fn list_stats(&self, prefix: &str) -> io::Result<Vec<(String, ObjectStat)>> {
+        (**self).list_stats(prefix)
+    }
     fn delete(&self, key: &str) -> io::Result<()> {
         (**self).delete(key)
     }
     fn stat(&self, key: &str) -> io::Result<ObjectStat> {
         (**self).stat(key)
+    }
+    fn lock_objects(&self, lock: ObjectLock) -> io::Result<()> {
+        (**self).lock_objects(lock)
+    }
+    fn extend_lock(&self, key: &str) -> io::Result<bool> {
+        (**self).extend_lock(key)
+    }
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        (**self).clean(before)
+    }
+}
+
+/// Whether an address names remote storage. Everything else is a path.
+pub fn is_address(address: &str) -> bool {
+    ["s3://", "sftp://", "ssh://"]
+        .iter()
+        .any(|scheme| address.starts_with(scheme))
+}
+
+/// What an address says about a repository, without a look at it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    S3 {
+        bucket: String,
+        prefix: String,
+        region: Option<String>,
+    },
+    /// The path is below the home directory if it is relative.
+    Ssh { path: String },
+    /// SFTP or a directory.
+    Other,
+}
+
+pub fn place(address: &str) -> io::Result<Place> {
+    if address.starts_with("ssh://") {
+        let path = ssh::Target::parse("ssh://", address)?.root;
+        return Ok(Place::Ssh { path });
+    }
+    if RemoteStore::is_address(address) {
+        return remote::place(address);
+    }
+    Ok(Place::Other)
+}
+
+/// Open remote storage. The error is `InvalidInput` for a wrong address.
+pub fn open_address(address: &str) -> io::Result<Arc<dyn Backend>> {
+    Ok(if address.starts_with("sftp://") {
+        Arc::new(SftpStore::open(address)?)
+    } else if address.starts_with("ssh://") {
+        Arc::new(ServeStore::open(address)?)
+    } else {
+        Arc::new(RemoteStore::open(address)?)
+    })
+}
+
+/// Whether only pieces of this object are needed. All others are read from
+/// their start to their end.
+pub(crate) fn read_in_pieces(name: &str) -> bool {
+    name.starts_with("parts/") && name.contains(".tar")
+}
+
+pub(crate) fn random_name(prefix: &str) -> io::Result<String> {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(format!("{prefix}{:032x}", u128::from_ne_bytes(random)))
+}
+
+/// Make sure that a server refuses to replace an object. Some ignore the
+/// condition, and two backups could then destroy each other's data.
+pub fn check_write_once(store: &dyn Backend) -> io::Result<()> {
+    let name = random_name("probe-")?;
+    store.put_once(&name, &mut b"first".as_slice())?;
+    let second = store.put_once(&name, &mut b"second".as_slice());
+    store.delete(&name)?;
+    match second {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+        Ok(()) => Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "this server replaces objects although it was told not to, so it cannot hold a \
+             repository",
+        )),
     }
 }

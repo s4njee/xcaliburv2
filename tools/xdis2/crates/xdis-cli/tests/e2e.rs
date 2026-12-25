@@ -422,6 +422,45 @@ fn a_failing_chunk_fails_the_job_and_a_rerun_keeps_verified_chunks() {
     assert!(!f.output().exists());
 }
 
+/// ExFAT and many network disks have no hard links, and keep the time of a file less exactly.
+/// `XDIS2_TEST_DISK` names a folder on a real one.
+#[test]
+fn an_episode_is_published_where_there_are_no_hard_links() {
+    let f = Fixture::new();
+    let disk = std::env::var_os("XDIS2_TEST_DISK").map(PathBuf::from);
+    let env: &[(&str, &str)] = match disk {
+        Some(_) => &[],
+        None => &[("XDIS2_TEST_NO_LINKS", "1")],
+    };
+    let disk = disk.unwrap_or_else(|| f.root().to_owned());
+    let (scratch, out) = (disk.join("scratch"), disk.join("out"));
+    let library = f.root().join("library");
+    let add = [
+        "job",
+        "add",
+        library.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-p",
+        "test",
+    ];
+    assert_eq!(f.run(&add, env).status.code(), Some(0));
+    let mut run = vec!["job", "run", "1", "--local", "--min-free-mib", "0"];
+    run.extend(["--scratch", scratch.to_str().unwrap()]);
+    assert_eq!(f.run(&run, env).status.code(), Some(0));
+    assert_eq!(f.show()["state"], "published");
+    let name = EPISODE.replace(".mkv", ".av1.mkv");
+    assert_eq!(f.probe(&out.join(&name))["streams"][0]["codec_name"], "av1");
+    // macOS adds files of its own on such a disk, with names that begin with "._".
+    let mut left: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with("._"))
+        .collect();
+    left.sort();
+    assert_eq!(left, [name]);
+}
+
 #[test]
 fn publication_reconciles_every_durable_checkpoint() {
     use xdis_core::JobState;
@@ -440,6 +479,7 @@ fn publication_reconciles_every_durable_checkpoint() {
     for checkpoint in [
         "part",
         "intent",
+        "named",
         "link",
         "cleaned",
         "published",
@@ -469,6 +509,10 @@ fn publication_reconciles_every_durable_checkpoint() {
                     xxh3: xxh3.clone(),
                 })
                 .unwrap();
+        }
+        if checkpoint == "named" {
+            // Without hard links, an empty file takes the name first.
+            std::fs::write(&target, b"").unwrap();
         }
         if matches!(checkpoint, "link" | "cleaned" | "published") {
             link_no_replace(&part, &target).unwrap();
@@ -615,6 +659,27 @@ fn refuses_to_publish_over_a_file_it_did_not_make() {
         std::fs::read_to_string(f.output()).unwrap(),
         "someone else's"
     );
+    assert_eq!(f.run(&["job", "show", "1"], &[]).status.code(), Some(66));
+}
+
+#[test]
+fn a_missing_file_folder_or_recipe_is_not_found() {
+    let f = Fixture::new();
+    let there = f.root().join("library").display().to_string();
+    let out = f.root().join("out").display().to_string();
+    let gone = f.root().join("gone").display().to_string();
+    let recipe = format!("{gone}.toml");
+    for command in ["plan", "add"] {
+        for inputs in [&[&there, &gone, "-o", &out][..], &[&recipe]] {
+            let o = f.run(&[&[command][..], inputs].concat(), &[]);
+            assert_eq!(o.status.code(), Some(66), "{command} {inputs:?}");
+            let told = String::from_utf8_lossy(&o.stderr);
+            assert!(
+                told.contains("gone") && told.contains("not found"),
+                "{told}"
+            );
+        }
+    }
     assert_eq!(f.run(&["job", "show", "1"], &[]).status.code(), Some(66));
 }
 
@@ -1518,6 +1583,147 @@ command = ["/usr/bin/printf", "%s", '{"label":"Wall power","value":54.5,"unit":"
     assert_eq!(fresh.replay_after, None);
     assert_eq!(fresh.state.hosts["local"].slots, 1);
     assert_eq!(fresh.recent.len(), 24);
+}
+
+/// The blocks of `docs/reference/events.md` in one language.
+fn events_page(language: &str) -> Vec<String> {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/events.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    page.split(&format!("```{language}\n"))
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_scripts_of_the_events_page_follow_a_fleet() {
+    use std::os::unix::process::CommandExt;
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let [finished, notices] = &events_page("python")[..] else {
+        panic!("two scripts")
+    };
+    // `xdis2` on the PATH, with the test's own files.
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let plain = f.command(&[]);
+    let words = std::iter::once(plain.get_program()).chain(plain.get_args());
+    let words: Vec<_> = words
+        .map(|word| format!("'{}'", word.to_str().unwrap()))
+        .collect();
+    let program = bin.join("xdis2");
+    let text = format!("#!/bin/sh\nexec {} \"$@\"\n", words.join(" "));
+    std::fs::write(&program, text).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    await_executable(&program);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // In a group of its own, so that it can be stopped with the programs that it started.
+    let start = |shell: &str| {
+        let mut command = Command::new("sh");
+        for (name, value) in plain.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let child = command
+            .args(["-c", shell])
+            .env("PATH", &path)
+            .current_dir(root)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        ProcessGroup(child)
+    };
+    std::fs::write(root.join("finished.py"), finished).unwrap();
+    std::fs::write(root.join("notices.py"), notices).unwrap();
+
+    let mut fleet = f.daemon();
+    let daemon = fleet.0.as_mut().unwrap();
+    let _finished = start("xdis2 events --json | python3 finished.py > finished.txt");
+    let _all = start("xdis2 events --json > all.ndjson");
+    let first = start("python3 notices.py");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+    await_child(
+        daemon,
+        || read("notices.ndjson").contains("north") && read("all.ndjson").contains("snapshot"),
+        || f.diagnostics(),
+    );
+    // The second one is away while the episode is made.
+    drop(first);
+    let before = read("notices.ndjson");
+    let mut client = f.command(&["job", "run", "1"]).spawn().unwrap();
+    await_child(
+        daemon,
+        || read("finished.txt").contains("Finished: "),
+        || f.diagnostics(),
+    );
+    client.wait().unwrap();
+    let output = f.fixture.output().display().to_string();
+    assert_eq!(read("finished.txt"), format!("Finished: {output}\n"));
+    assert!(!before.contains("\"published\""));
+    let _second = start("python3 notices.py");
+    await_child(
+        daemon,
+        || read("notices.ndjson").contains("\"published\""),
+        || f.diagnostics(),
+    );
+    let after = read("notices.ndjson");
+    assert!(after.starts_with(&before));
+    let numbers: Vec<i64> = after
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["seq"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
+
+    // The page's shortened records have no field that a real one has not.
+    let kind = |record: &Value| {
+        let part = |name: &str| record[name].as_str().unwrap_or_default().to_owned();
+        (part("event"), part("kind"), part("category"))
+    };
+    let all = read("all.ndjson");
+    let real: Vec<Value> = all
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in events_page("json")[0].lines() {
+        let example: Value = serde_json::from_str(line).unwrap();
+        let mut same = real.iter().filter(|r| kind(r) == kind(&example)).peekable();
+        if same.peek().is_some() {
+            assert!(same.any(|real| has_fields_of(real, &example)), "{line}");
+            seen.insert(kind(&example));
+        }
+    }
+    assert!(seen.len() >= 9, "{seen:?}");
+}
+
+fn has_fields_of(real: &Value, example: &Value) -> bool {
+    match (real, example) {
+        (Value::Object(real), Value::Object(example)) => example.iter().all(|(name, value)| {
+            real.get(name)
+                .is_some_and(|real| has_fields_of(real, value))
+        }),
+        (Value::Array(real), Value::Array(example)) => {
+            let first = example.first();
+            first.is_none_or(|first| real.iter().any(|real| has_fields_of(real, first)))
+        }
+        _ => true,
+    }
+}
+
+struct ProcessGroup(std::process::Child);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        let group = format!("-{}", self.0.id());
+        let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -3176,7 +3382,10 @@ fn hosts_toml_counts_without_a_restart() {
     assert_eq!(fleet_host(&f, "north")["slots"], 1);
 
     // Another order, other slots and a new connection: the chunk runs on.
-    let changed = first.replace("slots = 1", "slots = 2\nkeepalive = [\"sleep\", \"600\"]");
+    let changed = first.replace(
+        "slots = 1",
+        "slots = 2\nyeild = true\nkeepalive = [\"sleep\", \"600\"]",
+    );
     let (here, north) = changed.split_at(changed.find("\n[[host]]").unwrap());
     std::fs::write(&f.hosts, format!("{here}{south}{north}")).unwrap();
     let out = f.command(&["fleet", "reload"]).output().unwrap();
@@ -3187,7 +3396,10 @@ fn hosts_toml_counts_without_a_restart() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("north reconnects"));
     assert_eq!(host_names(&f), ["here", "south", "north"]);
-    assert_eq!(fleet_json(&f, &["fleet", "--json"])["notes"], Value::Null);
+    // A misspelled key is told, and the rest of the file counts.
+    let notes = &fleet_json(&f, &["fleet", "--json"])["notes"];
+    let told = "`yeild` in [host.xdis] of north means nothing to xdis2; is it `yield`?";
+    assert_eq!(*notes, json!([format!("hosts.toml: {told}")]));
     await_child(
         daemon,
         || {
@@ -4318,7 +4530,9 @@ fn one_command_adds_a_machine() {
     let down = root.join("down");
     std::fs::create_dir(&down).unwrap();
     std::fs::write(down.join("south.lan"), "").unwrap();
-    let scratch = root.join("south").display().to_string();
+    let disk = std::env::var_os("XDIS2_TEST_DISK").map(PathBuf::from);
+    let scratch = disk.unwrap_or_else(|| root.to_owned()).join("work");
+    let scratch = scratch.display().to_string();
     let add = || {
         f.command(&["fleet", "add", "south", "--ssh", "south.lan"])
             .args(["--slots", "3", "--scratch", &scratch])
@@ -4947,7 +5161,7 @@ fn one_host_indexes_and_the_other_copies_it() {
     assert!(copies[0].body["error"].is_null(), "{:?}", copies[0].body);
 }
 
-/// House S06E12 and all of season 7: over half the packets have no PTS, and BestSource takes a
+/// Some real sources: over half the packets have no PTS, and BestSource takes a
 /// wrong rate from the rest.
 #[test]
 fn restores_the_rate_of_a_source_with_missing_timestamps() {

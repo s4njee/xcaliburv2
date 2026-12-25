@@ -232,6 +232,22 @@ xdis2 fleet add workstation3 --slots 4
   another platform. `--rollback` changes the program back, not the runtime. Test:
   `an_upgrade_replaces_the_program_under_a_running_chunk`.
 
+**G13.7 Disks that are not like the Mac's or Linux's own.** P2 · S · **done 2026-12-25**
+- Why: on a Mac with the scratch folder on ExFAT, the encode check of `fleet add` said "the source changed since the job
+  was planned". And a finished episode could not be published to such a disk, which has no hard links: it failed at the
+  last step.
+- Done: a copy of a source may have its time rounded, as ExFAT (10 ms), Windows shares (100 ns) and FAT (2 s) do. Where
+  there are no hard links, an empty file takes the name first and the finished one is renamed over it. A crash in
+  between is finished at the next start. A source stays the same when its disk is mounted again: size, time and sample
+  decide, not the numbers of the device and the file.
+- Tests: `an_episode_is_published_where_there_are_no_hard_links` and `one_command_adds_a_machine`. With
+  `XDIS2_TEST_DISK` they use a folder on a real disk, and passed on ExFAT on macOS.
+
+**G13.8 A misspelled setting of a machine is told.** P2 · S · **done 2026-12-25**
+- AC: `xdis2 fleet` and the monitor name a key of `[host.xdis]` that means nothing, and the one that was probably meant.
+  The rest of the file counts, since the old `xdis` and other programs share it.
+- Test: `hosts_toml_counts_without_a_restart`.
+
 ---
 
 ## G14: Slots, pausing and memory

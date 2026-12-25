@@ -1,0 +1,8 @@
+[{"path":"/tree","type":"dir","size":0,"mtime_ns":1700000000123000000,"mode":488,"uid":1000,"gid":1000,"user":null,"group":null,"b3":null,"target":null},
+{"path":"/tree/chunks","type":"file","size":8,"mtime_ns":1700000000123000000,"mode":384,"uid":1000,"gid":1000,"user":null,"group":null,"b3":"aa88426fe6bdce817fda37f5c09bee01f397fe39e7b534ff9b06e9c7dd6c9f4f","target":null},
+{"path":"/tree/line\n","type":"dir","size":0,"mtime_ns":1700000000123000000,"mode":488,"uid":1000,"gid":1000,"user":null,"group":null,"b3":null,"target":null},
+{"path":[47,116,114,101,101,47,108,105,110,101,10,47,114,97,119,45,255,10,92],"type":"file","size":3,"mtime_ns":1700000000123000000,"mode":384,"uid":1000,"gid":1000,"user":null,"group":null,"b3":"d4d4d19bd64b6b3374a6c189713eb3188d4ef59f761563da9938c52ca08b13da","target":null},
+{"path":"/tree/link","type":"hardlink","size":8,"mtime_ns":1700000000123000000,"mode":384,"uid":1000,"gid":1000,"user":null,"group":null,"b3":"9a93003c179d7929c7b55c86ae35b8de95eac5690012cdefb7b063d95a625782","target":"tree/renamed\n"},
+{"path":"/tree/renamed\n","type":"file","size":8,"mtime_ns":1700000000123000000,"mode":384,"uid":1000,"gid":1000,"user":null,"group":null,"b3":"9a93003c179d7929c7b55c86ae35b8de95eac5690012cdefb7b063d95a625782","target":null},
+{"path":"/tree/sparse","type":"file","size":8192,"mtime_ns":1700000000123000000,"mode":384,"uid":1000,"gid":1000,"user":null,"group":null,"b3":"2458f85fb550d2722f958b2bb701bdb4010d95a78cac041ba85ca9f03ac81c0b","target":null},
+{"path":"/tree/sym","type":"symlink","size":0,"mtime_ns":1700000000123000000,"mode":416,"uid":1000,"gid":1000,"user":null,"group":null,"b3":null,"target":"renamed\n"}]

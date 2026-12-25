@@ -8,6 +8,6 @@ expression: "requests.iter().map(json).collect::<Vec<_>>().join(\"\\n\")"
 {"op":"restore","repo":"vault","snapshot":"latest","target":[97,255],"options":{"path":null,"include":[],"exclude":[],"overwrite":"if-changed","delete":false,"verify":false,"numeric_ids":false,"threads":0,"dry_run":false}}
 {"op":"check","repo":"vault","read_data":true}
 {"op":"forget","repo":"vault","snapshots":["s1"]}
-{"op":"prune","repo":"vault"}
+{"op":"prune","repo":"vault","dry_run":true}
 {"op":"copy","repo":"vault","destination":"mirror","snapshots":[]}
 {"op":"unlock","repo":"vault"}

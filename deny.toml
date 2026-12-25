@@ -1,5 +1,6 @@
 # cargo-deny: advisories, licenses, bans and sources (plan §8.2, M0).
 [graph]
+# No `targets`: the crates of every system are checked, Windows' too (WIN-B03).
 all-features = false
 
 [advisories]

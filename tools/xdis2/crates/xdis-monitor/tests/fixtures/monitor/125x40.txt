@@ -1,16 +1,16 @@
  XDIS  ·  REPLAY  ·  2 queues  ·  3 hosts  ·  9/10 slots  ·  85.4 fps  ·  today 3  41.2 GiB → 9.8 GiB
 ┌ QUEUES ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│› docs  running  w3  2/2 open  31 waiting  4 done  ETA 6h 50m    The Vietnam War, The World at War                         │
+│› docs  running  w3  2/2 open  31 waiting  4 done  ETA 6h 50m    A Documentary, An Old Documentary                         │
 │    —                                                                                                                      │
 │  tv  running  w1  1/1 open  22 waiting  0 done  ETA 6h 50m    Show Name                                                   │
 │    —                                                                                                                      │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ ENCODES ────────────────────────────────────────────────────┐┌ LOG ───────────────────────────────────────────────────────┐
-│  docs  #17  S01E05  The Vietnam War  encoding               ││00:23:20  transfer  #18  freya resumed stream               │
-│    ━━━━━━╺━━━━━━━━━  38.4%  120000/312096  85.4 fps  ETA 37m││00:23:20  transfer  #18  freya staged sample.mkv            │
+│  docs  #17  S01E05  A Documentary  encoding                 ││00:23:20  transfer  #18  main resumed stream                │
+│    ━━━━━━╺━━━━━━━━━  38.4%  120000/312096  85.4 fps  ETA 37m││00:23:20  transfer  #18  main staged sample.mkv             │
 │    ━━━━━━━━━━━━━━━━━━━━━━━━  11/24 chunks  9 active         ││                                                            │
-│    apollo 3 at 27.6 fps  ·  freya 3 at 34.5 fps             ││                                                            │
-│    windows 3 at 25.2 fps  ·  audio 1/1  ·  subs 1/1         ││                                                            │
+│    laptop 3 at 27.6 fps  ·  main 3 at 34.5 fps              ││                                                            │
+│    workstation1 3 at 25.2 fps  ·  audio 1/1  ·  subs 1/1    ││                                                            │
 │    mux 0/1                                                  ││                                                            │
 │                                                             ││                                                            │
 │                                                             ││                                                            │
@@ -19,7 +19,7 @@
 │                                                             ││                                                            │
 └─────────────────────────────────────────────────────────────┘└────────────────────────────────────────────────────────────┘
 ┌ FLEET ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│┌  apollo  3/3  27.6 fps ───────────────┐┌  freya  3/4  34.5 fps ────────────────┐┌  windows  3/3  25.2 fps ──────────────┐│
+│┌  laptop  3/3  27.6 fps ───────────────┐┌  main  3/4  34.5 fps ─────────────────┐┌  workstation1  3/3  25.2 fps ─────────┐│
 ││ cpu   ━━━━━━━━━━━━━━╸━━  88%  load 3.2││ cpu   ━━━━━━━━━━━━━━━╺━  89%  load 3.2││ cpu   ━━━━━━━━━━━━━╺━━━  79%  load 3.2││
 ││ temp  cpu 62°C  nvme 48°C             ││ temp  cpu 62°C  nvme 48°C             ││ temp  —                               ││
 ││ 00 ━━╸  90%  03 ━━╸  93%  06 ━━╺  80% ││ 00 ━━╸  92%  03 ━━╸  98%  06 ━━╺  76% ││ 00 ━━╺  81%  03 ━━╸  84%  06 ━━╺  71% ││

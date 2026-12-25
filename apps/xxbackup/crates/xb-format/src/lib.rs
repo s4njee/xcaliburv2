@@ -3,13 +3,16 @@
 mod layers;
 mod pax;
 mod reader;
+mod recovery;
+mod signing;
 pub mod snapshot;
 pub mod sort;
 mod writer;
 
-pub use age::secrecy::SecretString;
+pub use age::secrecy::{ExposeSecret, SecretString};
 pub use layers::RepositoryIdentity;
 pub use reader::{IndexSource, PartReader};
+pub use signing::{SigningKey, TrustedKeys};
 pub use writer::{PartWriter, SealedPart};
 
 use serde::{Deserialize, Serialize};

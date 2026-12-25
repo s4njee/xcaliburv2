@@ -251,3 +251,43 @@ fn stock_tools_restore_a_deduplicated_snapshot() {
     assert!(result.status.success(), "{result:?}");
     assert_eq!(listing(&out), listing(&source));
 }
+
+/// With 30% of all calls failing, the repository is the same as without.
+#[test]
+fn a_backup_to_flaky_storage_is_complete() {
+    use opendal::layers::{ChaosLayer, RetryLayer};
+    use opendal::{Operator, services::Memory};
+    use xb_store::RemoteStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    tree(&source);
+    fs::write(source.join("large"), noise(77, 40 << 20)).unwrap();
+    let wait = Duration::from_millis(1);
+    let retry = RetryLayer::new()
+        .with_min_delay(wait)
+        .with_max_delay(wait)
+        .with_max_times(40);
+    let stored = |error: f64| {
+        let operator = Operator::new(Memory::default())
+            .unwrap()
+            .layer(ChaosLayer::new(error));
+        let store = RemoteStore::with_operator(operator)
+            .unwrap()
+            .with_retry(retry.clone());
+        let repo = Repository::init(store, small_chunks()).unwrap();
+        let ran = run(&repo, &source, &mut MemoryIndex::default(), None);
+        for part in &ran.snapshot.parts {
+            repo.verify_part(part).unwrap();
+        }
+        let entries: Vec<_> = repo
+            .manifest(&ran.snapshot)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.path, entry.size, entry.b3))
+            .collect();
+        assert!(entries.len() > 5);
+        (entries, ran.counters.new_bytes, ran.counters.new_chunks)
+    };
+    assert!(stored(0.3) == stored(0.0));
+}

@@ -132,9 +132,27 @@ pub fn copy_checked_while(
     Ok(())
 }
 
+/// [`fs::hard_link`], which a test can take away.
+pub fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("XDIS2_TEST_NO_LINKS").is_some() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    fs::hard_link(from, to)
+}
+
+/// Whether a hard link failed because the disk has none, such as ExFAT and many network disks.
+/// Linux says "not permitted" there.
+pub fn no_hard_links(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+    )
+}
+
 /// Links `part` to `target` without replacing anything there, then makes both durable.
 pub fn link_no_replace(part: &Path, target: &Path) -> io::Result<()> {
-    fs::hard_link(part, target)?;
+    hard_link(part, target)?;
     if let Some(dir) = target.parent() {
         fsync_dir(dir)?;
     }
@@ -142,25 +160,50 @@ pub fn link_no_replace(part: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Gives `part` its name `target`, without replacing anything there, also where there are no hard
-/// links.
+/// links. There, a crash can leave an empty `target` beside the whole `part`.
 pub fn rename_no_replace(part: &Path, target: &Path) -> io::Result<()> {
     match link_no_replace(part, target) {
         Ok(()) => remove_durably(part),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
-            ) =>
-        {
+        Err(error) if no_hard_links(&error) => {
             // The name is taken first, by an empty file that only this call can have made.
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(target)?;
-            fs::rename(part, target)?;
+            fs::rename(part, target).inspect_err(|_| {
+                if fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0) {
+                    let _ = fs::remove_file(target);
+                }
+            })?;
             target.parent().map_or(Ok(()), fsync_dir)
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Gives `target` the contents of `from`, which stays, without replacing anything there. A
+/// checked copy where a hard link is not possible.
+pub fn link_or_copy_no_replace(
+    from: &Path,
+    target: &Path,
+    size: u64,
+    xxh3: &str,
+) -> io::Result<()> {
+    match link_no_replace(from, target) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices || no_hard_links(&error) => {
+            if target.symlink_metadata().is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let part = part_path(target);
+            remove_durably(&part)?;
+            let copied = copy_checked(from, &part, size, xxh3)
+                .and_then(|()| rename_no_replace(&part, target));
+            if copied.is_err() {
+                let _ = remove_durably(&part);
+            }
+            copied
+        }
+        linked => linked,
     }
 }
 

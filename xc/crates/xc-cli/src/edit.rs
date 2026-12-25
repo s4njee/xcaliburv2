@@ -1,6 +1,6 @@
 //! Plan member selections before atomically rewriting a named archive.
 
-mod sealed;
+pub(crate) mod sealed;
 
 use crate::{
     backup,
@@ -103,7 +103,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     if !before.is_file() {
         return Err(Error::invalid_request("editing needs a regular archive file").into());
     }
-    let sealed = sealed::Sealed::new(&dest, &opts)?;
+    let sealed = sealed::Sealed::new(&dest, &opts.open, &opts.password)?;
     let index = ArchiveIndex::open(&dest).map_err(|error| {
         // A 7z with hidden names; the others are refused below.
         let error = if matches!(error.kind(), xc_core::ErrorKind::PasswordRequired) {

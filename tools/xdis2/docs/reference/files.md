@@ -21,7 +21,8 @@ they take the place of `~/.config`, `~/.local/state`, `~/.cache` and `~/.local/s
 | `~/.local/bin/xdis2`, `xq` | The programs, where you installed them | |
 
 **In the output folder**, a file that is being published is called `.NAME.xdis2-part` until it is complete and checked.
-The next start of the coordinator finishes or removes one that a power cut left.
+The next start of the coordinator finishes or removes one that a power cut left. On a disk without hard links, such as
+ExFAT, there is also an empty file with the final name for a moment.
 
 An old file that `--replace` takes the place of goes to your trash, or to the folder of `--keep-old`.
 
@@ -68,14 +69,17 @@ systemd starts; `xdis2 service install` writes the paths that count at that mome
 | Code | Meaning | For example |
 |---|---|---|
 | 0 | Everything was done | |
-| 1 | Something failed; the message says what | `doctor` found a fault, `verify` a changed file, or an encode failed |
+| 1 | Something failed; the message says what | `doctor` found a fault, `verify` a changed file, `plan` a file that cannot be encoded, or an encode failed |
 | 2 | The command line is wrong | An option that does not exist |
 | 3 | Refused, so that nothing is lost | The output has a file that xdis2 did not make |
 | 20 | Interrupted | You pressed Ctrl-C |
-| 65 | A source cannot be encoded | `plan` or `add` refused a file. Nothing was queued |
-| 66 | Not found | A job number that does not exist, or a folder without videos |
+| 65 | A source cannot be encoded | `add` refused a file. Nothing was queued |
+| 66 | Not found | A file, folder or job number that does not exist, or a folder without videos |
 | 69 | A tool is not the right one | `job run --local` with another FFmpeg than the episode was planned with |
 | 75 | Try again later | The coordinator does not answer |
+
+`queue` still lists what the ledger knows when xq does not run, and exits with 0. It says so on standard error, and
+`queue --json` has `"xq_available": false`.
 
 ---
 

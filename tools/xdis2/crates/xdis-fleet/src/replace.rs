@@ -91,7 +91,7 @@ fn move_into(file: &Path, folder: &Path, old: &Replaced) -> Result<PathBuf> {
             n if same => format!("{stem}.replaced.{n}{ending}"),
             n => format!("{stem}.{n}{ending}"),
         });
-        match link_or_copy(file, &there, old) {
+        match files::link_or_copy_no_replace(file, &there, old.size, &old.xxh3) {
             Ok(()) => {
                 files::remove_durably(file)?;
                 return Ok(there);
@@ -110,32 +110,6 @@ fn move_into(file: &Path, folder: &Path, old: &Replaced) -> Result<PathBuf> {
         }
     }
     bail!("{} has too many files of this name", folder.display())
-}
-
-fn link_or_copy(file: &Path, there: &Path, old: &Replaced) -> io::Result<()> {
-    match files::link_no_replace(file, there) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::CrossesDevices
-                    | io::ErrorKind::Unsupported
-                    | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            if there.symlink_metadata().is_ok() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            let part = files::part_path(there);
-            files::remove_durably(&part)?;
-            let copied = files::copy_checked(file, &part, old.size, &old.xxh3)
-                .and_then(|()| files::rename_no_replace(&part, there));
-            if copied.is_err() {
-                let _ = files::remove_durably(&part);
-            }
-            copied
-        }
-        linked => linked,
-    }
 }
 
 #[cfg(test)]

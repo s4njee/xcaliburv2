@@ -15,12 +15,13 @@ pub use xc_core::questions::{
     FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
 };
 
-use crate::engine::{BackupOptions, CheckOptions};
+use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
+use crate::prune::{self, PruneOptions};
 use crate::restore::RestoreOptions;
 use crate::snapshots::Filter;
 use serde::{Deserialize, Serialize};
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -67,6 +68,23 @@ pub enum Request {
     },
     Prune {
         repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: PruneOptions,
+    },
+    /// Copy a snapshot into another repository as a standalone one.
+    Export {
+        repo: JobPath,
+        snapshot: String,
+        destination: JobPath,
+    },
+    ImportTar {
+        repo: JobPath,
+        /// `-` is standard input.
+        tar: JobPath,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<ImportOptions>,
     },
     Copy {
         repo: JobPath,
@@ -82,10 +100,14 @@ impl Request {
     /// Check the request before spawning a thread or doing any I/O.
     pub fn validate(&self) -> Result<()> {
         let repo = match self {
-            Self::Backup { sources, .. }
-                if sources.is_empty() || sources.iter().any(JobPath::is_empty) =>
+            Self::Backup {
+                sources, options, ..
+            } if options.input.is_some() != sources.is_empty()
+                || sources.iter().any(JobPath::is_empty) =>
             {
-                return Err(Error::invalid_request("backup needs nonempty source paths"));
+                return Err(Error::invalid_request(
+                    "backup needs nonempty source paths or one input",
+                ));
             }
             Self::Restore {
                 snapshot, target, ..
@@ -93,6 +115,18 @@ impl Request {
                 return Err(Error::invalid_request(
                     "restore needs a snapshot and target",
                 ));
+            }
+            Self::Export {
+                snapshot,
+                destination,
+                ..
+            } if snapshot.is_empty() || destination.is_empty() => {
+                return Err(Error::invalid_request(
+                    "export needs a snapshot and a destination",
+                ));
+            }
+            Self::ImportTar { tar, .. } if tar.is_empty() => {
+                return Err(Error::invalid_request("import-tar needs a tar"));
             }
             Self::Copy { destination, .. } if destination.is_empty() => {
                 return Err(Error::invalid_request("copy needs a destination"));
@@ -111,7 +145,9 @@ impl Request {
             | Self::Restore { repo, .. }
             | Self::Check { repo, .. }
             | Self::Forget { repo, .. }
-            | Self::Prune { repo }
+            | Self::Prune { repo, .. }
+            | Self::Export { repo, .. }
+            | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
             | Self::Unlock { repo } => repo,
         };
@@ -174,7 +210,21 @@ pub enum Event {
     SnapshotCommitted {
         snapshot: String,
     },
+    Pruned(prune::Report),
+    /// What a dry run of a backup found.
+    Estimated(Estimate),
     Finished(Summary),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Estimate {
+    pub files: u64,
+    pub bytes: u64,
+    /// What was not known from the files cache.
+    pub read_files: u64,
+    pub read_bytes: u64,
+    /// Content that the repository does not have, before compression.
+    pub new_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,9 +313,14 @@ impl Answer {
 pub trait Reporter {
     fn report(&mut self, event: Event) -> Result<()>;
     fn cancelled(&self) -> Result<()>;
+    /// Something is missing from the result, which a warning tells of.
+    fn incomplete(&mut self) {}
 }
 
 impl Reporter for JobContext {
+    fn incomplete(&mut self) {
+        self.mark_partial();
+    }
     fn report(&mut self, event: Event) -> Result<()> {
         self.emit(event)
     }
