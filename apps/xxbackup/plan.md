@@ -2334,6 +2334,22 @@ it was saved), run the first backup and a first drill.
 **Done when:** a new user reaches a scored 3-2-1-1-0 plan without leaving the wizard (usability
 test with the owner).
 
+**Status report · 2026-12-25 · Implemented; the usability test with the owner is open**
+
+- [`guide.rs`](crates/xb-ui/src/guide.rs) has five steps: what to protect, a copy near, a copy elsewhere,
+  recovery kits, and the first backup with a drill and the score. It opens by itself when the service has no plan
+  and no repository, and from the overview while there is no plan. Repositories are made in the dialog of GUI-7.
+- [`suggest.rs`](crates/xxbackupd/src/suggest.rs) of the daemon looks for homes, `/etc`, other disks, and
+  databases, also in containers of Docker. Only homes are chosen at first, and `/etc` for the daemon of the
+  system, because a database that asks for a password would let the whole backup fail.
+- For each encrypted repository somebody has to say that its kit is in a safe place. The copy elsewhere can be
+  left out for now, and the guide says which rules that breaks.
+- The plan runs daily, keeps 7 days, 4 weeks and 12 months, prunes, warns after 3 days, and has a drill every
+  30 days. A plan that is there already is never replaced.
+- Checked on the Mac (arm64) with a window test and with a real daemon that began empty: backups to two test
+  folders, drills from both, 3 of 5 rules met, as neither is locked or on other media.
+- **Open:** a run on a Linux desktop, a real offsite place, and detection of real databases.
+
 **GUI-10 — Tray and notifications** · M4 · S · GUI-1, DMN-5
 StatusNotifierItem with state (ok/running/warning/failed), "Back up now", open app.
 **Done when:** works on KDE Plasma Wayland.
@@ -2627,3 +2643,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-6: a restore from the app names files with `only` and not with patterns, and confirms the counts of a fresh dry run. Archives are a job of the daemon, which writes a new file and never replaces one. |
 | 2026-12-25 | GUI-7: passwords of new repositories and keys, and the recovery kit, cross the socket of the daemon, which only its user, root and those whom polkit lets manage it can use. `Hidden` erases them and shows nothing of them in debug output. The daemon keeps the password of a repository that it makes in `passwords/NAME` beside its settings, with mode 0600. |
 | 2026-12-25 | GUI-8: settings cross the socket as `Settings` and `Channel` of xb-proto, which the daemon also reads its files with, and need the right to manage, because the address of a channel can be a secret. Bandwidth stays a limit of each repository. |
+| 2026-12-25 | GUI-9: the guide does not choose databases that it finds, and accepts a word of the user that the recovery kit is safe. Saving the file alone would prove less, since it is on the same computer. |

@@ -366,6 +366,12 @@ impl MainWindow {
                     .items_end()
                     .gap(px(12.))
                     .child(heading("Overview", text, p))
+                    .when(plans.is_empty(), |d| {
+                        let button =
+                            bb::button("set-up", "Set up backups…", bb::Button::Primary, false, p);
+                        let act = Self::act(cx, |this, _, cx| this.go("Set up", cx));
+                        d.child(bb::activate(button, p, act))
+                    })
                     .child(
                         row()
                             .flex_none()

@@ -230,6 +230,16 @@ impl StorageDialog {
         dialog
     }
 
+    /// Begin with this name and this address of a folder.
+    pub(crate) fn begin(&mut self, name: &str, url: &str, cx: &mut Context<Self>) {
+        for (entry, text) in [(Entry::Name, name), (Entry::Url, url)] {
+            if let Some(typed) = self.fields.iter_mut().find(|it| it.entry == entry) {
+                typed.text = Hidden::new(text.into());
+                typed.field.update(cx, |it, cx| it.set_value(text, cx));
+            }
+        }
+    }
+
     fn kit_field(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = format!("{}/xxbackup-recovery-{name}.html", home());
         self.field(Entry::File, "New file, on this computer", &path, cx);

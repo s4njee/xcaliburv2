@@ -10,7 +10,7 @@ use std::time::Duration;
 /// Does what the lines of standard input say, and ends with them: `wait SECONDS`,
 /// `go SECTION`, `keys KEYS`, `job` for the newest job, `edit PLAN`, `tab TAB`, `save`,
 /// `restore`, `file ROW` of the snapshot browser, `storage DIALOG` of the first repository,
-/// and `shot FILE`.
+/// `guide ACTION`, and `shot FILE`.
 pub(crate) fn follow(window: WindowHandle<MainWindow>, cx: &App) {
     let (sender, lines) = async_channel::unbounded();
     std::thread::spawn(move || {
@@ -44,6 +44,7 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
                 "Snapshots",
                 "Repositories",
                 "Settings",
+                "Set up",
             ];
             if let Some(section) = sections.into_iter().find(|it| *it == rest) {
                 this.go(section, cx);
@@ -95,6 +96,11 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
                 _ => return,
             };
             this.manage(task, cx);
+        })?,
+        "guide" => window.update(cx, |this, _, cx| {
+            if let Some((guide, _)) = &this.guide {
+                guide.update(cx, |guide, cx| guide.drive(rest, cx));
+            }
         })?,
         "place" => window.update(cx, |this, _, cx| {
             if let Some((restorer, _)) = &this.restorer {

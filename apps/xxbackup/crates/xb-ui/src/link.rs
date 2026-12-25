@@ -128,6 +128,8 @@ pub struct Model {
     socket: Option<PathBuf>,
     scope: Scope,
     refreshing: bool,
+    /// The service has said what plans and repositories there are.
+    pub known: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -153,6 +155,7 @@ impl Model {
             socket: None,
             scope: Scope::Any,
             refreshing: false,
+            known: false,
             _tasks: Vec::new(),
         }
     }
@@ -344,6 +347,7 @@ impl Model {
             let answers = (plans.await, repositories.await, history.await, sizes.await);
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
+                this.known |= answers.0.is_ok() && answers.1.is_ok();
                 if let Ok(plans) = answers.0 {
                     this.plans = plans;
                 }

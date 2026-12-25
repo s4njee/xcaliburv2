@@ -386,3 +386,24 @@ pub struct Kept {
     pub time: String,
     pub reasons: Vec<String>,
 }
+
+/// The answer to `Call::Suggest`: what a first plan could have (GUI-9).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggestions {
+    pub sources: Vec<Suggested>,
+    /// Where other disks are mounted that the service can write to.
+    pub disks: Vec<String>,
+}
+
+/// Either a path or an application.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggested {
+    pub path: Option<String>,
+    pub app: Option<App>,
+    /// Most people want it, and it works without more settings.
+    pub usual: bool,
+    /// What to know about it.
+    pub note: String,
+}

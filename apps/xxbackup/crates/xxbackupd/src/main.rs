@@ -14,6 +14,7 @@ mod peer;
 mod scheduler;
 mod server;
 mod store;
+mod suggest;
 mod systemd;
 mod traces;
 

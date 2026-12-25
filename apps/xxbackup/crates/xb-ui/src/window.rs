@@ -6,6 +6,7 @@ use crate::{
     bb,
     editor::Editor,
     gallery,
+    guide::{Guide, Wish},
     jobs::Shown,
     link::{Connection, Model, Scope, Started},
     overview::Range,
@@ -102,6 +103,9 @@ pub(crate) struct MainWindow {
     pub(crate) storage: Option<(Entity<Storage>, Subscription)>,
     pub(crate) storage_dialog: Option<(Entity<StorageDialog>, [Subscription; 2])>,
     pub(crate) settings: Option<Entity<SettingsPage>>,
+    pub(crate) guide: Option<(Entity<Guide>, Subscription)>,
+    /// The guide opens by itself only once.
+    offered: bool,
     /// Of the dialog that is open.
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
@@ -119,7 +123,19 @@ impl MainWindow {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let _subscriptions = [
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, model, cx| {
+                let model = model.read(cx);
+                let none = model.plans.plans.is_empty()
+                    && model.plans.broken.is_empty()
+                    && model.repositories.is_empty();
+                if model.known && !this.offered {
+                    this.offered = true;
+                    if none && this.section == "Overview" && !this.is_open() {
+                        this.go("Set up", cx);
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&model, |this, _, started: &Started, cx| {
                 this.show_job(started.0, cx);
             }),
@@ -138,6 +154,8 @@ impl MainWindow {
             storage: None,
             storage_dialog: None,
             settings: None,
+            guide: None,
+            offered: false,
             dialog: cx.focus_handle(),
             refocus: false,
             _subscriptions,
@@ -153,6 +171,23 @@ impl MainWindow {
                 this.restore(wanted, cx);
             });
             self.browser = Some((browser, wanted));
+        }
+        if section == "Set up" && self.guide.is_none() {
+            let model = self.model.clone();
+            let guide = cx.new(|cx| Guide::new(model, cx));
+            let wish = cx.subscribe(&guide, |this, _, wish: &Wish, cx| match wish {
+                Wish::Dialog(task, begin) => {
+                    this.manage(task.clone(), cx);
+                    if let (Some((dialog, _)), Some((name, url))) = (&this.storage_dialog, begin) {
+                        dialog.update(cx, |it, cx| it.begin(name, url, cx));
+                    }
+                }
+                Wish::Leave => {
+                    this.guide = None;
+                    this.go("Overview", cx);
+                }
+            });
+            self.guide = Some((guide, wish));
         }
         if section == "Settings" {
             match &self.settings {
@@ -184,6 +219,12 @@ impl MainWindow {
         let closed = cx.subscribe(&dialog, |this, _, closed: &storage_dialog::Closed, cx| {
             this.storage_dialog = None;
             this.refocus = true;
+            if let Some((guide, _)) = &this.guide
+                && this.section == "Set up"
+            {
+                let made = closed.0.clone();
+                guide.update(cx, |guide, cx| guide.changed(made, cx));
+            }
             if let Some((storage, _)) = &this.storage {
                 let made = closed.0.clone();
                 storage.update(cx, |storage, cx| storage.changed(made, cx));
@@ -762,6 +803,10 @@ impl MainWindow {
                 Some((storage, _)) => storage.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            "Set up" => match &self.guide {
+                Some((guide, _)) => guide.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "Settings" => match &self.settings {
                 Some(settings) => settings.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -1099,6 +1144,168 @@ mod tests {
         until(cx, |cx| {
             cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
         });
+    }
+
+    #[gpui::test]
+    fn the_guide_leads_to_a_plan(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Plan, Push, Role, State};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        // The plan, and what was asked for.
+        let kept = Arc::new(Mutex::new((None::<Plan>, Vec::new(), Vec::new())));
+        let all = kept.clone();
+        crate::link::tests::service(&socket, move |call| {
+            let mut all = all.lock().unwrap();
+            let run = |kind: &str, first: u64| {
+                json!([
+                    {"id": first, "kind": kind, "repository": "near", "plan": "home",
+                     "state": "running", "started": "2026-12-25T00:00:00Z"},
+                    {"id": first + 1, "kind": kind, "repository": "far", "plan": "home",
+                     "state": "running", "started": "2026-12-25T00:00:00Z"},
+                ])
+            };
+            match call {
+                Call::Suggest => json!({"disks": ["/mnt/Disk"], "sources": [
+                    {"path": "/home/me", "usual": true}, {"path": "/etc"},
+                    {"app": {"kind": "postgres"}},
+                ]}),
+                Call::Repositories => json!(all.1),
+                Call::ProbeRepository(_) => json!(false),
+                Call::CreateRepository { repository, .. } => {
+                    all.1.push(repository);
+                    json!(null)
+                }
+                Call::AboutRepository { repository } => match &*repository {
+                    "far" => json!({"encrypted": true, "immutable":
+                        {"mode": "governance", "days": 30}}),
+                    _ => json!({"encrypted": false}),
+                },
+                Call::PutPlan(plan) => {
+                    all.0 = Some(*plan);
+                    json!(null)
+                }
+                Call::Plans => {
+                    let time = "2026-12-25T00:00:00Z";
+                    let plans = all.0.iter().map(
+                        |plan| json!({"plan": plan, "last_success": {"near": time, "far": time}}),
+                    );
+                    json!({"plans": plans.collect::<Vec<_>>()})
+                }
+                Call::RunPlan { .. } => {
+                    all.2.push("backup");
+                    run("backup", 1)
+                }
+                Call::DrillPlan { .. } => {
+                    all.2.push("drill");
+                    run("drill", 3)
+                }
+                Call::Sizes => json!({}),
+                _ => json!([]),
+            }
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(1200.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        // It opens by itself, since there is nothing yet.
+        until(cx, |cx| cx.debug_bounds("source-2").is_some());
+        let guide = view.read_with(cx, |it, _| it.guide.as_ref().unwrap().0.clone());
+
+        // Without anything to protect it does not go on.
+        click(cx, "source-0");
+        click(cx, "guide-next");
+        assert!(cx.debug_bounds("source-0").is_some());
+        click(cx, "source-0");
+        guide.update(cx, |guide, cx| guide.type_folder("/srv", cx));
+        cx.run_until_parked();
+        click(cx, "add-folder");
+        click(cx, "guide-next");
+
+        // The disk that is there gives the address.
+        let make = |cx: &mut VisualTestContext, names: Option<(&str, &str)>, encrypted: bool| {
+            let dialog = view.read_with(cx, |it, _| it.storage_dialog.as_ref().unwrap().0.clone());
+            if let Some((name, url)) = names {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.fill(0, name, cx);
+                    dialog.fill(1, url, cx);
+                });
+                cx.run_until_parked();
+            }
+            if encrypted {
+                for index in [3, 4] {
+                    dialog.update(cx, |dialog, cx| dialog.fill(index, "secret", cx));
+                }
+                cx.run_until_parked();
+            } else {
+                click(cx, "Encryption-Not encrypted");
+            }
+            click(cx, "test-place");
+            until(cx, |cx| dialog.read_with(cx, |it, _| it.is_tested()));
+            click(cx, "storage-go");
+        };
+        click(cx, "disk-/mnt/Disk");
+        let dialog = view.read_with(cx, |it, _| it.storage_dialog.as_ref().unwrap().0.clone());
+        dialog.update(cx, |dialog, cx| dialog.fill(0, "near", cx));
+        make(cx, None, false);
+        until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
+        assert_eq!(kept.lock().unwrap().1[0].url, "/mnt/Disk/xxbackup");
+        until(cx, |cx| cx.debug_bounds("Place-near").is_some());
+        click(cx, "guide-next");
+        click(cx, "add-place");
+        make(cx, Some(("far", "/net/far")), true);
+        // The kit is the next step of the guide too.
+        until(cx, |cx| cx.debug_bounds("test-place").is_none());
+        click(cx, "storage-back");
+        until(cx, |cx| cx.debug_bounds("Place-far").is_some());
+        until(cx, |cx| {
+            click(cx, "guide-next");
+            cx.debug_bounds("kept-far").is_some()
+        });
+        assert!(cx.debug_bounds("kept-near").is_none(), "it has no key");
+        click(cx, "guide-next");
+        assert!(cx.debug_bounds("guide-start").is_none());
+        click(cx, "kept-far");
+        click(cx, "guide-next");
+        click(cx, "guide-start");
+        until(cx, |_| kept.lock().unwrap().2 == ["backup"]);
+        let plan = kept.lock().unwrap().0.clone().unwrap();
+        assert_eq!(plan.sources, ["/home/me", "/srv"]);
+        assert!(plan.apps.is_empty());
+        let roles: Vec<_> = plan.destinations.iter().map(|it| it.role).collect();
+        assert_eq!(roles, [Role::Primary, Role::Immutable]);
+
+        // The drill waits for all backups.
+        let ended = |cx: &mut VisualTestContext, id, kind: &str, repository: &str| {
+            let job = xb_proto::Job {
+                kind: kind.into(),
+                repository: repository.into(),
+                ..crate::link::tests::job(id, State::Succeeded)
+            };
+            model.update(cx, |model, cx| {
+                model.apply(Event::Push(Push::Job(Box::new(job))));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        ended(cx, 1, "backup", "near");
+        assert_eq!(kept.lock().unwrap().2, ["backup"]);
+        ended(cx, 2, "backup", "far");
+        until(cx, |_| kept.lock().unwrap().2 == ["backup", "drill"]);
+        ended(cx, 3, "drill", "near");
+        ended(cx, 4, "drill", "far");
+        until(cx, |cx| guide.read_with(cx, |it, _| it.is_done()));
+        until(cx, |cx| cx.debug_bounds("guide-score").is_some());
+        click(cx, "guide-done");
+        assert_eq!(view.read_with(cx, |it, _| it.section), "Overview");
     }
 
     #[gpui::test]

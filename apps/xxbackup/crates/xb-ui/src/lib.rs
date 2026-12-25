@@ -5,6 +5,7 @@ pub mod bb;
 mod editor;
 mod form;
 mod gallery;
+mod guide;
 mod jobs;
 pub mod link;
 mod look;

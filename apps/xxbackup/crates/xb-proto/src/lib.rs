@@ -51,6 +51,8 @@ pub enum Call {
     RemoveRepository {
         name: String,
     },
+    /// What a first plan could have. Answered with [`Suggestions`].
+    Suggest,
     /// Answered with [`Service`].
     Settings,
     /// What did not change keeps its place in the file. The same answer.

@@ -234,6 +234,7 @@ impl Connection<'_> {
             | Call::Jobs
             | Call::Subscribe => Right::Read,
             Call::PutRepository(_)
+            | Call::Suggest
             | Call::Settings
             | Call::PutSettings(_)
             | Call::Channels
@@ -285,6 +286,7 @@ impl Connection<'_> {
                 })
             }
             Call::Plans => self.server.plans(),
+            Call::Suggest => value(&crate::suggest::suggest(self.server.system)),
             Call::Settings => value(&self.server.service()?),
             Call::PutSettings(settings) => {
                 config.put_settings(&settings)?;
