@@ -166,6 +166,18 @@ pub(crate) fn times_set(path: &Path, result: io::Result<()>) {
     set(path, "times", result);
 }
 
+/// The ACLs of `path` were set, or not. A file system that has none is no error, as rsync takes it.
+pub(crate) fn acls_set(path: &Path, result: io::Result<bool>) {
+    if !matches!(&result, Err(error) if error.raw_os_error() == Some(libc::ENOTSUP)) {
+        set(path, "ACLs", result.map(|_| ()));
+    }
+}
+
+/// The creation time of `path` was set, or not.
+pub(crate) fn crtime_set(path: &Path, result: io::Result<()>) {
+    set(path, "creation time", result);
+}
+
 fn set(path: &Path, what: &str, result: io::Result<()>) {
     if let Err(error) = result {
         attribute_failed(path, &error, &format!("failed to set {what} on \"{}\": {}", path.display(), describe(&error)));

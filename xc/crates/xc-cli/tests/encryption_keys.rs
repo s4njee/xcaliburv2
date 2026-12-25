@@ -594,3 +594,38 @@ fn secrets_never_show() {
     }
     assert!(outputs.len() > 90);
 }
+
+#[test]
+fn an_encrypted_archive_is_not_changed_into_a_plain_one() {
+    let dir = scratch();
+    let root = dir.path();
+    ok(root, &["key", "new", "me"]);
+    ok(root, &["create", "a.tar.zst.age", "src", "-r", "me"]);
+    ok(root, &["list", "a.tar.zst.age"]);
+    let before = fs::read(root.join("a.tar.zst.age")).unwrap();
+    for change in [
+        &["rm", "a.tar.zst.age", "src"][..],
+        &["mv", "a.tar.zst.age", "src", "other"],
+        &["add", "a.tar.zst.age", "src"],
+    ] {
+        fails(root, change, "would not be encrypted");
+    }
+    assert_eq!(fs::read(root.join("a.tar.zst.age")).unwrap(), before);
+    if cfg!(feature = "libarchive") {
+        ok(
+            root,
+            &[
+                "create",
+                "a.zip",
+                "src",
+                "--encrypt=aes",
+                "--password-file=strong",
+            ],
+        );
+        fails(
+            root,
+            &["rm", "a.zip", "src/note.txt"],
+            "would not be encrypted",
+        );
+    }
+}

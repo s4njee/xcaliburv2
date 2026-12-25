@@ -19,7 +19,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 const PREFIX: &str = ".xc-extract-";
 const LOG: &str = "undo.jsonl";
@@ -169,7 +169,7 @@ pub(super) struct Transaction {
     root_id: Option<Identity>,
     /// The folder of the last entry, reached through the checked destination, and its path from
     /// the anchor. Opening every folder on the way again took most of the time with small files.
-    parent: Option<(PathBuf, Rc<Dir>)>,
+    parent: Option<(PathBuf, Arc<Dir>)>,
     /// The folder whose times were recorded last.
     last_recorded: Option<Identity>,
 }
@@ -537,7 +537,7 @@ impl Transaction {
     }
 
     /// The folder that holds `path`, which starts at the anchor, and the last part of `path`.
-    fn parent<'a>(&mut self, path: &'a Path) -> Result<(Rc<Dir>, &'a Path)> {
+    fn parent<'a>(&mut self, path: &'a Path) -> Result<(Arc<Dir>, &'a Path)> {
         let leaf = path
             .file_name()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -551,7 +551,7 @@ impl Transaction {
         if self.root_id.is_some() {
             self.check_destination()?;
         }
-        let dir = Rc::new(parent(&self.anchor, path)?.0);
+        let dir = Arc::new(parent(&self.anchor, path)?.0);
         self.parent = Some((folder.to_owned(), dir.clone()));
         Ok((dir, Path::new(leaf)))
     }

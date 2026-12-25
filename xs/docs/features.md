@@ -56,6 +56,8 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | rsync's trailing-slash rules | `src/` copies contents, `src` copies the directory | Available | |
 | Several sources into one destination | `xs-rs -a a/ b/ dst/` | Available | Same-named directories from several sources are merged, as rsync does |
 | Recursion and single directories | `-r`, `-d` | Available | Without `-r` or `-d`, a directory is skipped with rsync's message |
+| Sources that are not there | `--ignore-missing-args`, `--delete-missing-args` | Available | Goes on without them; the second also deletes them at the destination, a folder with things in it only with `--force` or `--delete` |
+| Parent folders of `-R` | `--no-implied-dirs` | Available | They keep their own attributes at the destination |
 | Keep path components | `-R`, with `/./` to mark where they start | Available | |
 | Copy a list of paths | `--files-from=FILE`, `-0` | Available | The list may be on the remote host (`--files-from=host:list`) |
 | Dry run | `-n`, `--dry-run` | Available | Ends with `would transfer N files (SIZE), delete M`. Pushing one needs a receiver that confirms it honours `-n`; xs-rs refuses to push to one that doesn't (exit 4) |
@@ -120,7 +122,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Devices and specials | `-D`, `--devices`, `--specials` | Available | Devices as root. What is left out is reported as rsync's `skipping non-regular file` |
 | A device's contents as a file | `--copy-devices`, `--write-devices` | Available | |
 | Hard links | `-H` | Available | |
-| POSIX ACLs | `-A` | Available | macOS's own ACLs are not copied, with a warning (P2-6) |
+| ACLs | `-A` | Available | POSIX ones, and from one Mac to another a Mac's own. Between a Mac and anything else none are copied, with a warning, and those there stay |
 | Extended attributes | `-X`, `-XX` | Available | |
 | Change incoming modes | `--chmod=RULES` | Available | Each side applies its own; never sent |
 | Executability without `-p` | `-E` | Available | |
@@ -132,7 +134,8 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Omit directory or link times | `-O`, `-J` | Available | |
 | User and group maps | `--usermap`, `--groupmap` | Available | |
 | Super and fake-super | `--super`, `--fake-super` | Available | rsync's own attribute, so either can restore the other's copy. Not with `-A` |
-| Creation times | `-N` | Planned (P2-6) | macOS |
+| Creation times | `-N` | Available | Between two Macs. Not with `--dest-index` |
+| Permissions of symlinks | `-p` | Available | Where a system has them: a Mac |
 | macOS file flags | `--fileflags` | Planned (P2-6) | |
 
 ## 6. Safety and integrity
@@ -187,12 +190,13 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Small files packed together | default | Available | Many files' records share one DATA block; listing, reading, sending and writing overlap |
 | Adaptive compression | `-z`, `--compress-level`, `--compress-choice` | Available | zstd; the level follows the link rate and this machine's speed |
 | Automatic compression on pushes | default; `--no-auto-compress` | Available | Compresses while the link is slower than compression, even without `-z` |
-| Skip incompressible data | `--skip-compress=LIST` | Available | rsync's suffix list, plus a sample probe for unknown types |
+| Skip incompressible data | `--skip-compress=LIST` | Available | rsync's suffix list and more photo, book, comic and game formats, plus a sample probe for unknown types |
 | Bulk directory reads | default | Available | `statx` per entry on Linux, `getattrlistbulk` on macOS |
 | Paths relative to open directories | default | Available | `openat`, `renameat`, `futimens`; a directory is opened once, from its parent |
 | Directories created with their own listing | default | Available | About 25% faster on slow cards; fewer write IOs |
 | Bounded memory | default | Available | Neither end holds the whole tree. A 400k-file copy peaks at about 40 MiB on the Pi stand-in; csearchv3 (1.8M entries) at about 330 MiB on the Mac |
-| Bandwidth limit | `--bwlimit=RATE` | Available | |
+| Bandwidth limit | `--bwlimit=RATE` | Available | `--bwlimit=08-18:5M,0` follows the time of day: 5 MiB/s from 08:00 to 18:00 and no limit otherwise. It changes during a copy, at the client's time. On a pull from an xs without this, the rate of the start holds |
+| Low priority | `--nice` | Available | At both ends: nice 10, and for the disks the lowest best-effort level on Linux or the utility policy on macOS. An xs without this at the other end stays at its own priority and xs says so |
 | Directory state freed as subtrees finish | default | Available | To be measured on the largest trees (OPT-M2) |
 | One limit for buffers | `--memory=SIZE` | Partial (M6) | At both ends; by default a quarter of the free memory, 128 MiB at most. Sizing them by the link's rate is left |
 | Local copies share storage | default; `--no-clone` | Available | Files over 512 KiB, on APFS, btrfs, XFS and ZFS 2.2 or later. Elsewhere on Linux the kernel copies (`copy_file_range`). Tried on APFS only |
@@ -213,9 +217,10 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Works with the C++ `xs` | | Available | Either can be client or server; feature bits decide what is used |
 | Server mode | `--server` | Available | Started by the client through ssh |
 | Idle timeout | `--timeout=SECONDS` | Available | |
+| Stop at a time | `--stop-after=MINUTES`, `--stop-at=TIME` | Available | Stops as Ctrl-C does, with exit code 30 |
 | ssh options | `-4`, `-6`, `--port`, `--contimeout` | Available | Given to ssh |
 | Options for the other end | `-M` | Available | `--fake-super` and `--super` only |
-| Filename conversion | `--iconv` | Planned (P2-9) | |
+| Filename conversion | `--iconv=LOCAL,REMOTE`, `$RSYNC_ICONV` | Available | Names and link targets travel in UTF-8. One that a side has no way to write is an error and is left out, and `--delete` leaves its folder alone. Both ends need this version; not for `s3://` or between two remote hosts. Filter rules are not converted, as in rsync |
 | Serve a tree to file managers | `--browse` | Available | xxplorer uses it. Read-only |
 | Over iroh, without ssh | `iroh:ID/PATH` | Available | Dials by key, through NAT, with `xs-helper` at both ends ([transports.md](transports.md)) |
 | Data beside the ssh connection | `--direct`, `--no-direct` | Available | ssh signs in, and file data goes over encrypted TCP connections of its own |
@@ -229,6 +234,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 |---|---|---|---|
 | Progress bars | on when stderr is a terminal; `--progress`, `--no-progress` | Available | Per file and for the whole transfer, in Evangelion NERV colours; `NO_COLOR` turns colour off |
 | Whole-transfer progress | `--info=progress2` | Available | |
+| What is said | `--info=NAME[N],...`, `--stderr=all` | Available | Takes every name rsync has; `NAME`, `DEL`, `FLIST`, `STATS` and `PROGRESS` have an effect. `--info=help` lists them |
 | Machine-readable progress | `--progress=json` | Available | The suite's events (`docs/events.md`). Each failed file is an `error` event with its path, side and errno, from either end; `done` always comes last with the real exit code, after a signal or a lost connection too (XDO-02) |
 | Digest of each written file | `-i --progress=json` | Available | `item` events carry `xxh3_128`, as `xxh128sum` prints it, computed from the file as written; on a push by the remote receiver (XDO-05.1) |
 | Pin the remote build | `--require-same-version`, `--require-version=COMMIT` | Available | Exit 15, before anything is written, for a remote of another build; `start` names both builds (XDO-05.2, 05.3) |
@@ -253,7 +259,7 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Linux x86-64 and ARM64 | static musl binaries | Available | Raspberry Pi included |
-| macOS | universal binary, macOS 11+ | Available | The tests run on macOS in CI. Creation times (`-N`), file flags and macOS ACLs are left (P2-6) |
+| macOS | universal binary, macOS 11+ | Available | The tests run on macOS in CI. File flags are left (P2-6) |
 | Releases | GitHub releases with `SHA256SUMS` | Available | |
 | Build from source | `cargo build --release -p xs` | Available | zstd and xxHash through FFI |
 | Version names its commit | `xs --version` | Available | |
@@ -316,10 +322,11 @@ or are planned above.
 |---|---|
 | `rsync://`, `host::module`, `--daemon` | rsync's daemon protocol. Such an address goes to rsync itself, where it is installed |
 | `--write-batch`, `--read-batch`, `--only-write-batch` | Batch files |
-| `--iconv` | Planned (P2-9) |
-| `--stop-after`, `--stop-at`, `--max-alloc`, `--outbuf`, `--early-input`, `--copy-as`, `--trust-sender` | Rarely used |
-| `--delete-missing-args`, `--ignore-missing-args`, `--implied-dirs`, `--checksum-seed` | Not implemented |
-| `--debug`, `--msgs2stderr`, `--old-args`, `--no-protect-args`, `--inc-recursive`, `--old-compress`, `--new-compress` | rsync internals |
+| `--copy-as` | Rarely used |
 
-Accepted and without effect: `--protect-args`, `--blocking-io` and `--no-motd`, because xs always behaves
-this way, and `--address`, `--sockopts` and `--password-file`, which only rsync's daemon uses.
+Accepted and without effect, because xs always behaves this way or does without: `--protect-args`,
+`--blocking-io`, `--no-motd`, `--inc-recursive`, `--trust-sender`, `--qsort`, `--checksum-seed`,
+`--max-alloc` and `--outbuf` (their values are still checked), `--early-input`, and `--address`,
+`--sockopts` and `--password-file`, which only rsync's daemon uses. `--old-args` is refused with a remote
+path: xs gives the other side its paths as they are. `--debug` takes every name rsync has, and only
+`FILTER` and `DELTASUM` say anything.

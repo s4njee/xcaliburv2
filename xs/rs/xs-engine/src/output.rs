@@ -125,8 +125,9 @@ pub struct Output {
     format_set: bool,
     pushing: bool,
     raw_names: bool,
-    /// Items are printed on stdout.
-    enabled: bool,
+    /// Items and deletions are printed on stdout.
+    names: bool,
+    deletions: bool,
     /// `--log-file-format`, while a log file is open.
     log_format: Option<Vec<u8>>,
     /// rsync logs a deletion only when `-v` or `-i` shows it.
@@ -225,13 +226,15 @@ fn unchanged(event: &OutputEvent) -> bool {
 
 impl Output {
     pub fn new(options: &Options, verbose: i64) -> Self {
+        let silent = options.out_format_set && options.out_format.is_empty();
         Self {
             itemize: options.itemize_level > 0,
             format: options.out_format.clone(),
             format_set: options.out_format_set,
             pushing: options.pushing,
             raw_names: options.raw_names,
-            enabled: options.stdout_events(verbose) && !(options.out_format_set && options.out_format.is_empty()),
+            names: options.names_shown(verbose) && !silent,
+            deletions: options.stdout_events(verbose) && !silent,
             log_format: options.log_format.clone().filter(|_| crate::logfile::active()),
             log_deletions: verbose > 0 || options.itemize_level > 0,
             dry_run: options.dry_run,
@@ -253,7 +256,8 @@ impl Output {
 
     pub fn push(&mut self, mut event: OutputEvent) {
         crate::progress::file_event(&event);
-        if !self.enabled && self.log_format.is_none() {
+        let shown = if event.code.starts_with(b"*deleting") { self.deletions } else { self.names };
+        if !shown && self.log_format.is_none() {
             return;
         }
         if event.time == 0 {
@@ -272,7 +276,7 @@ impl Output {
                 crate::logfile::raw(&text);
             }
         }
-        if !self.enabled {
+        if !shown {
             return;
         }
         let format: &[u8] = if self.format_set {
@@ -318,7 +322,7 @@ impl Output {
             crate::logfile::raw(&text);
         }
         rsync_order(&mut self.lines, self.deletions_last);
-        if crate::context::with(|context| context.sink.is_some()) {
+        if crate::context::with(|context| context.sink.is_some()) || crate::progress::all_to_stderr() {
             for Line { text, .. } in self.lines.drain(..) {
                 crate::progress::ui_write(false, &text);
             }

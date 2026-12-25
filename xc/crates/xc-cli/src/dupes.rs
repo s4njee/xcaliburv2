@@ -7,6 +7,7 @@ use xc_core::resources::binary_size;
 
 fn algorithm_name(algorithm: Algorithm) -> &'static str {
     match algorithm {
+        Algorithm::Blake3Keyed => "blake3-keyed",
         Algorithm::Blake3 => "blake3",
         Algorithm::Sha256 => "sha256",
         Algorithm::Sha3_256 => "sha3-256",

@@ -50,6 +50,7 @@ fn the_formats_own_programs_read_the_output() {
     resources::set(Resources {
         threads: Some(4),
         memory_limit: None,
+        ..Resources::default()
     });
     let input = sample(4_500_000);
     for (filter, level, program) in [

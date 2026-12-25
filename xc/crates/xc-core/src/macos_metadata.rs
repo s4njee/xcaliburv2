@@ -110,44 +110,143 @@ mod native {
 #[cfg(all(target_os = "macos", feature = "libarchive"))]
 pub(crate) use native::*;
 
+/// The names that bsdtar has for file flags, in its order.
 #[cfg(target_os = "macos")]
-const PAX_FLAGS: [(&[u8], u32); 2] = [(b"nodump", libc::UF_NODUMP), (b"hidden", libc::UF_HIDDEN)];
+const PAX_FLAGS: [(&[u8], u32); 8] = [
+    (b"sappnd", libc::SF_APPEND),
+    (b"schg", libc::SF_IMMUTABLE),
+    (b"arch", libc::SF_ARCHIVED),
+    (b"uappnd", libc::UF_APPEND),
+    (b"uchg", libc::UF_IMMUTABLE),
+    (b"nodump", libc::UF_NODUMP),
+    (b"opaque", libc::UF_OPAQUE),
+    (b"hidden", libc::UF_HIDDEN),
+];
 
+/// The flags that anyone can set and that don't get in the way.
 #[cfg(target_os = "macos")]
-pub(crate) fn pax_flags(metadata: &std::fs::Metadata) -> Option<&'static [u8]> {
+const EVERYDAY_FLAGS: u32 = libc::UF_NODUMP | libc::UF_HIDDEN;
+#[cfg(target_os = "macos")]
+const ADMIN_FLAGS: u32 = libc::SF_APPEND | libc::SF_IMMUTABLE | libc::SF_ARCHIVED;
+/// The flags that stop later changes, or that only root can set. They come last.
+#[cfg(target_os = "macos")]
+const LAST_FLAGS: u32 = ADMIN_FLAGS | libc::UF_APPEND | libc::UF_IMMUTABLE;
+
+/// The names of the flags of a file, all that can be restored or those for every day.
+#[cfg(target_os = "macos")]
+pub(crate) fn pax_flags(metadata: &std::fs::Metadata, all: bool) -> Option<Vec<u8>> {
     use std::os::macos::fs::MetadataExt;
 
-    match (
-        metadata.st_flags() & libc::UF_NODUMP != 0,
-        metadata.st_flags() & libc::UF_HIDDEN != 0,
-    ) {
-        (true, true) => Some(b"nodump,hidden"),
-        (true, false) => Some(b"nodump"),
-        (false, true) => Some(b"hidden"),
-        (false, false) => None,
+    let flags = metadata.st_flags() & if all { u32::MAX } else { EVERYDAY_FLAGS };
+    let names: Vec<&[u8]> = PAX_FLAGS
+        .iter()
+        .filter(|(_, bit)| flags & bit != 0)
+        .map(|(name, _)| *name)
+        .collect();
+    (!names.is_empty()).then(|| names.join(&b","[..]))
+}
+
+/// The flags to restore at once, and those that come last. The second are zero unless `all`.
+#[cfg(target_os = "macos")]
+pub(crate) fn parse_pax_flags(value: &[u8], all: bool) -> (u32, u32) {
+    let flags = value
+        .split(|&byte| byte == b',')
+        .filter_map(|word| PAX_FLAGS.iter().find(|(name, _)| *name == word))
+        .fold(0, |flags, (_, bit)| flags | bit);
+    if all {
+        (flags & !LAST_FLAGS, flags & LAST_FLAGS)
+    } else {
+        (flags & EVERYDAY_FLAGS, 0)
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn parse_pax_flags(value: &[u8]) -> u32 {
-    value
-        .split(|&byte| byte == b',')
-        .filter_map(|word| PAX_FLAGS.iter().find(|(name, _)| *name == word))
-        .fold(0, |flags, (_, bit)| flags | bit)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn restore_flags(file: &std::fs::File, flags: u32) -> crate::Result<()> {
+fn change_flags(file: &std::fs::File, remove: u32, add: u32) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     use std::os::macos::fs::MetadataExt;
 
     let current = file.metadata()?.st_flags();
-    let supported = libc::UF_NODUMP | libc::UF_HIDDEN;
-    let next = (current & !supported) | (flags & supported);
+    let next = (current & !remove) | add;
     // SAFETY: file still owns the confined destination descriptor.
     if current != next && unsafe { libc::fchflags(file.as_raw_fd(), next) } != 0 {
-        use crate::error::Context;
-        return Err(std::io::Error::last_os_error()).context("restoring BSD file flags");
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_flags(file: &std::fs::File, flags: u32) -> crate::Result<()> {
+    use crate::error::Context;
+    change_flags(file, EVERYDAY_FLAGS, flags).context("restoring BSD file flags")
+}
+
+/// What a file or folder gets when everything else about it is done.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Default)]
+pub(crate) struct Last {
+    /// Its ACL, which can deny the owner what restoring needs.
+    pub acl: Option<Vec<u8>>,
+    /// Flags against changes.
+    pub flags: u32,
+}
+
+#[cfg(target_os = "macos")]
+impl Last {
+    pub fn is_empty(&self) -> bool {
+        self.acl.is_none() && self.flags == 0
+    }
+
+    /// False if the system didn't take all of it.
+    pub fn apply(&self, file: &std::fs::File, mode: u32) -> bool {
+        let acl = self
+            .acl
+            .as_deref()
+            .is_none_or(|acl| crate::macos_acl::restore(file, acl, mode).unwrap_or(false));
+        // Only root can set some of them.
+        let flags = change_flags(file, 0, self.flags).is_ok();
+        if !flags {
+            let _ = change_flags(file, 0, self.flags & !ADMIN_FLAGS);
+        }
+        acl && flags
+    }
+}
+
+/// Say when the open file, or `name` in the open folder, was made. A link isn't followed.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_created(
+    file: std::os::fd::BorrowedFd<'_>,
+    name: Option<&std::ffi::CStr>,
+    time: filetime::FileTime,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let mut time = libc::timespec {
+        tv_sec: time.unix_seconds() as _,
+        tv_nsec: time.nanoseconds() as _,
+    };
+    // SAFETY: zeros are valid for all of it. The buffer has the one attribute that the list names, and
+    // both live for the call.
+    let result = unsafe {
+        let mut attributes: libc::attrlist = std::mem::zeroed();
+        attributes.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        attributes.commonattr = libc::ATTR_CMN_CRTIME;
+        let list = (&raw mut attributes).cast();
+        let buffer = (&raw mut time).cast();
+        let size = size_of::<libc::timespec>();
+        match name {
+            None => libc::fsetattrlist(file.as_raw_fd(), list, buffer, size, 0),
+            Some(name) => libc::setattrlistat(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                list,
+                buffer,
+                size,
+                libc::FSOPT_NOFOLLOW,
+            ),
+        }
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }

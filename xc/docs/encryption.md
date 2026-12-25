@@ -15,17 +15,21 @@ without xc.
 | An archive only you, or people you name, can read | `xc create a.tar.zst.age DIR -r NAME` | Holders of the matching identity, with xc or `age -d` |
 | An archive opened with a passphrase | `xc create a.tar.zst.age DIR` (asks twice) | Anyone with the passphrase, with xc or `age -d` |
 | A ZIP for someone without xc or age | `xc create a.zip DIR --encrypt aes` | Anyone with the password, with 7-Zip, WinZip or macOS Archive Utility |
-| Proof of who made an archive | `xc create a.tar.zst DIR --sign NAME` | Anyone; checks with `minisign -V` or `xc verify` |
+| Proof of who made an archive | `--sign NAME`, for an archive inside age too | Anyone; checks with `minisign -V` or `xc verify` |
 
-Encryption hides contents and signing proves origin. They are separate today: an encrypted archive
-can't be signed yet (MF5.3).
+Encryption hides contents and signing proves origin. An archive can have both.
 
 ## Archives inside age
 
 A name ending in `.age` puts the whole archive inside an age file. For standard output, use
-`--encrypt age` with `--format`. The archive inside is a tar, as the name minus `.age` says
-(`.tar`, `.tar.zst`, `.tar.gz` and the others). xc reads any age file whatever its name. Every
-reading command takes it: `list`, `info`, `cat`, `view`, `extract` and `test`.
+`--encrypt age` with `--format`. The archive inside is what the name minus `.age` says: a tar
+(`.tar`, `.tar.zst`, `.tar.gz` and the others) or a ZIP. xc reads any age file whatever its name,
+with any archive inside that it reads without age. Every reading command takes it: `list`, `info`,
+`cat`, `view`, `extract` and `test`. Only a tar can come from a pipe.
+
+Encryption costs little time: up to four threads encrypt and decrypt. A plain tar, a ZIP and a
+seekable `.tar.zst` are read only where a command needs them, and every 64 KiB that is read is
+checked first.
 
 ```sh
 xc key new laptop                                 # once: a post-quantum key
@@ -95,7 +99,77 @@ xc says which keys it took from the first two. A passphrase given with `--passwo
   setting `encrypt.require-pq = true` refuses such keys altogether.
 - **Mixing the two kinds is refused.** Whoever breaks the X25519 key could read the archive, so
   the post-quantum key would protect nothing.
-- **SSH keys and age plugins aren't accepted yet** (PQ3.7).
+- **SSH keys aren't accepted.**
+- **Hardware keys** are below.
+
+### Hardware keys
+
+A key on a YubiKey, in a TPM or in a Mac's Secure Enclave never leaves it. xc uses one through its
+[age plugin](https://github.com/FiloSottile/awesome-age#plugins), a program called `age-plugin-NAME`
+that has to be on the `PATH`. There are two ways, and they protect different things.
+
+**The hardware protects a key that xc keeps.** This is the one to use:
+
+```sh
+age-plugin-yubikey --identity > yubikey.txt        # what finds the key on the YubiKey, not the key
+xc key new laptop --plugin yubikey.txt
+xc key export laptop --paper                       # for a drawer: a lost YubiKey is a lost key
+xc create plan.tar.zst.age plan/ -r laptop
+```
+
+Archives are encrypted to the post-quantum key `laptop`, and only opening one needs the YubiKey. The
+private half, `laptop.key`, is encrypted to the hardware, and `laptop.plugin` beside it is a copy of
+`yubikey.txt`. Both together open archives with stock tools: `age -d -i laptop.plugin laptop.key` gives
+the private key.
+
+- `xc key protect NAME --plugin FILE` does it to a key that is there, also to a signing key with
+  `--sign`. xc opens the result with the hardware once before it replaces the file.
+- It protects the key while it is stored. While xc uses the key, it is in memory, as any other.
+- Somebody with a quantum computer, and a copy of `laptop.key`, could open that. A copy of an archive
+  is not enough.
+
+**An archive is encrypted to the hardware itself**, with `-r age1yubikey1…`, and opened with
+`--identity yubikey.txt`. The private key never reaches the computer's memory. But the plugins use
+classical keys, so a copy of the archive is open to a future quantum computer. That is why it needs
+`--classic-ok`, can't be mixed with post-quantum recipients, and is refused with
+`encrypt.require-pq = true`.
+
+xc shows what the plugin says, such as that it waits for a touch, and asks for a PIN on the terminal.
+With `--no-input` it doesn't ask. Neither an archive nor its header can choose a plugin: only the keys and
+recipients that you name do.
+
+### Changing who can open an archive
+
+`xc rekey` replaces the archive in place, once the new one is complete and has been checked. It
+needs a key, or the passphrase, that opens the archive now.
+
+```sh
+xc rekey a.tar.zst.age -r laptop -r anna          # these two, and nobody else
+xc rekey a.tar.zst.age --add -r anna              # everyone who can now, and anna
+xc rekey a.tar.zst.age --remove old-laptop        # everyone who can now, but not old-laptop
+xc rekey backups/ --recursive --keep-going -r laptop
+```
+
+- **Header only.** The contents stay as they are, under the same key, so it is fast: 0.1 s for 2 GB.
+  When the header gets longer, macOS has to copy the file, and so does Linux where the file system
+  can't share blocks.
+- **`--fresh-key`** encrypts the contents again under a new key. It is the default when an archive
+  goes from X25519 to post-quantum recipients: whoever breaks the old header has the old key.
+  `--header-only` changes just the header there too. The output says which of the two was done.
+- **`--remove`** needs the private key of whoever goes. An age header does not say whose it is, so
+  nothing else shows which part belongs to them. Without that key, list everyone who stays.
+- **Passphrases.** `--password-file` has the old one, and `--new-password-file` the new one. Without
+  recipients and without that file, xc asks.
+- **Folders.** `--recursive` changes files named like archives, such as `NAME.tar.zst.age`, and
+  leaves other age files alone.
+- A `.sha256` file beside the archive is updated.
+
+No rekey reaches a copy that somebody already has: the old keys still open it.
+
+`xc convert secret.zip secret.tar.zst.age -r laptop` moves an archive with a password into age. It
+reads the ZIP or 7z and writes ciphertext, with no plaintext on the disk. The other way, `xc convert
+a.tar.zst.age a.zip` writes an archive that is not encrypted. The original stays, so delete it when
+the new one has been tried.
 
 ### Passphrases
 
@@ -132,16 +206,61 @@ passphrases one after the other.
 | Someone with the file reads member names, sizes, times or contents | **Yes.** All of it is inside the encrypted payload, including the tar headers. |
 | Someone changes, truncates, reorders or splices the file | **Detected.** Every 64 KiB chunk is authenticated, and so is the end of the file. xc stops at the first bad chunk. |
 | A future quantum computer recovers the key | **Yes** for post-quantum recipients and passphrases. **No** for X25519 recipients. |
-| Someone learns roughly how big the archive is | **No.** The file is the archive's size plus about 0.03%. Padding is planned (PQ5.2). |
+| Someone learns roughly how big the archive is | **Partly.** Padding leaves four possible sizes between 1 GiB and 2 GiB, and as many in every other doubling. See [Size](#size-pq52). |
 | Someone learns how many recipients there are, and of which kinds | **No.** The header lists one stanza per recipient. `xc info` shows them without a key; it never shows the keys. |
-| Someone proves who made the archive | **No.** Anyone with a recipient's public key can make a valid file for it. Signing an encrypted archive is planned (MF5.3). |
-| Plaintext left on disk by xc | **None** when creating, listing, showing, reading or testing. Extraction writes what you ask it to. See below. |
+| Someone proves who made the archive | **No.** Anyone with a recipient's public key can make a valid file for it. Sign it as well with `--sign NAME`; see [Manifests and signatures](#manifests-and-signatures-mf5). |
+| Plaintext left on disk by xc | **None** when creating, listing, showing, reading or testing, but for one exception on macOS. Extraction writes what you ask it to. See below. |
 | Malware on the machine while the archive is open | **No.** Encryption can't help once the key is in use. |
+
+### Manifests and signatures (MF5)
+
+`xc create a.tar.zst.age DIR --manifest` makes two manifests:
+
+- **Beside the archive**, `a.tar.zst.age.manifest` has the size and the digest of the encrypted file,
+  and nothing about what is in it. Anyone can check the file with `xc verify a.tar.zst.age`, or with
+  `xc manifest a.tar.zst.age.manifest --export b3sum | b3sum -c`.
+- **Inside a `.tar.zst.age`** is the list of its members. `xc verify a.tar.zst.age --members` checks
+  every one, and takes the key. `xc manifest a.tar.zst.age --inside` prints the list. Other archives
+  inside age, such as `.tar.gz.age` and `.zip.age`, have only the manifest beside them.
+
+The digests inside are BLAKE3 with a key that follows from the archive's own. So whoever gets the list
+without the files can't tell from it that you have a certain known file, though names and sizes may
+still say so. The manifest calls them `blake3-keyed`. `--plain-hashes` records ordinary ones, or those
+that `--hash` names, to compare with public sums. Without it, `--hash` counts only for the manifest
+beside the archive. An archive that another tool decrypted keeps its list, but its keyed digests can't
+be checked any more.
+
+`--sign NAME` signs the manifest beside the archive. The digest there covers the whole encrypted file,
+and so the list inside: neither can be swapped. `xc verify --key` checks the signature first, then the
+file, and decrypts only after both. `xc sign` signs an archive that exists, without its key. It says
+that this is the file you signed, and can't check what is inside. The signature shows everyone who
+signed.
+
+Extraction also checks both manifests, the outer one before anything is decrypted. From a pipe it
+relies on age alone, which authenticates every byte.
+
+`xc rekey` updates both. It refuses an archive with a signature beside it, because the signature would
+no longer match: remove it, and sign the archive again.
+
+### Size (PQ5.2)
+
+The size of an archive can give away what is in it: a known set of files makes a known size. So xc
+pads what it puts inside age to the next power of 2^(1/4). That is 9% larger on average and 19% at
+most, and 4 KiB at least.
+
+- The padding is something every reader skips: zeros after a tar or a tar.xz, an empty member after
+  a tar.gz, and a skippable frame in a tar.zst. `age -d` and the usual tools read the archive.
+- Archives in other formats are not padded, and `--pad` refuses them.
+- `--no-pad` leaves it out, and `encrypt.pad = false` in the configuration does so always.
+- Sizes on either side of a step can still be told apart, and so can one archive that grows from
+  day to day.
 
 ### Plaintext on disk (PQ1.6)
 
 - **Creating.** The staged file beside the archive receives only ciphertext, so a crash leaves no
-  plaintext behind.
+  plaintext behind. On macOS, a ZIP carries the extended attributes and access lists of its files.
+  The system writes those to a file only, so they pass through a temporary one that has no name.
+  Names and contents of members never do.
 - **Reading.** `list`, `info`, `cat` and `view` decrypt in memory. xc never caches the index of
   an encrypted archive, because the index holds names and sizes.
 - **Pipes.** An archive read from a pipe is spooled to a temporary file as ciphertext.
@@ -154,8 +273,10 @@ passphrases one after the other.
   other process of yours can read its memory.
 - Passwords are kept on pages that are locked out of swap, where the system's limit allows it, and
   overwritten when they are dropped.
-- Inside the `age` crate, identities, passphrases and the key of the file are overwritten when they
-  are dropped, but not locked: they could reach swap. Encrypt swap if that matters.
+- The key of the archive's contents is on such pages too, apart from short-lived copies that are
+  overwritten. Inside the `age` crate, identities, passphrases and the file key it comes from are
+  overwritten when they are dropped, but not locked: they could reach swap. Encrypt swap if that
+  matters.
 - A test runs the commands with a known password and a known private key, and searches output,
   events, manifests and every file they leave for both (ENC-3).
 
@@ -163,9 +284,9 @@ passphrases one after the other.
 
 | Limitation | Planned in |
 | --- | --- |
-| Only a tar can go inside age. | PQ4.4 |
-| `--manifest`, `--sign`, `--verify`, `--split-size` and `--for` are refused with `.age`, because their output would sit beside the archive in the clear. | MF1.3, MF5 |
-| Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. Nobody has measured this against PQ4.1's targets. | PQ4.1 |
+| xc makes no 7z or RAR inside age, because their writers need a copy on the disk. It reads them. | |
+| `--split-size`, `--for` and `--outboard` are refused with `.age`, and so is `xc cat --verify`: age already authenticates every byte that is read. | |
+| Reading one member seeks as it does without age: seekable `.tar.zst` and plain tar jump to it, other compressed tars decode from the start. | |
 | Jobs that run through the engine without a terminal, such as xxtract, can't be given a key yet. | API-6 |
 
 ## ZIP passwords
@@ -186,13 +307,14 @@ Use age for anything private. Use ZIP only when the recipient can't install anyt
 | Use | Algorithm | Standard | Library |
 | --- | --- | --- | --- |
 | age file format | age v1 | [age-encryption.org/v1](https://age-encryption.org/v1) | `age` 0.13.0, pinned |
-| Payload | ChaCha20-Poly1305, STREAM, 64 KiB chunks | RFC 8439 | `chacha20poly1305`, through `age` |
-| Header MAC and key derivation | HMAC-SHA-256, HKDF-SHA-256 | RFC 2104, RFC 5869 | RustCrypto, through `age` |
+| Payload | ChaCha20-Poly1305, STREAM, 64 KiB chunks | RFC 8439 | `ring`; tests compare it with `age` |
+| Header MAC and key derivation | HMAC-SHA-256, HKDF-SHA-256 | RFC 2104, RFC 5869 | RustCrypto, through `age`; `ring` for the MAC in `xc rekey` |
 | Post-quantum recipient | HPKE with hybrid ML-KEM-768 + X25519 | FIPS 203, RFC 7748, RFC 9180 | RustCrypto `ml-kem` and `x25519-dalek`, through `age` |
 | X25519 recipient | X25519 | RFC 7748 | `x25519-dalek`, through `age` |
 | Passphrase | scrypt, r = 8, p = 1 | RFC 7914 | `scrypt`, through `age` |
 | ZIP AES | WinZip AE-2, AES-256, PBKDF2-HMAC-SHA1 | WinZip's AE specification | libarchive, to read and write |
 | Manifest digests | BLAKE3, SHA-256, SHA-512 | BLAKE3 spec, FIPS 180-4 | `blake3`, `sha2` |
+| Digests inside age | Keyed BLAKE3; the key comes from the file key through BLAKE3's key derivation | BLAKE3 spec | `blake3` |
 | Signatures | Ed25519 (minisign), ML-DSA-65, optionally SLH-DSA | RFC 8032, FIPS 204, FIPS 205 | `minisign`, `aws-lc-rs` 1.19.0, `slh-dsa` |
 
 [ADR 0007](adr/0007-crypto-libraries.md) says why these libraries.

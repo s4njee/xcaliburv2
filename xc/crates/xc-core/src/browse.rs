@@ -24,7 +24,7 @@ mod cache;
 mod encoding;
 #[cfg(feature = "libarchive")]
 pub(crate) mod exact_names;
-mod framed;
+pub(crate) mod framed;
 mod nested;
 mod probe;
 #[cfg(feature = "libarchive")]
@@ -33,14 +33,15 @@ mod read;
 pub(crate) mod salvage;
 mod scan;
 mod sevenzip;
-mod source;
+pub(crate) mod source;
 mod store;
 mod temp;
 mod tree;
 mod zip;
 
 pub use cache::IndexCache;
-pub use encoding::{Encoding, NameEncoding};
+pub use encoding::{Encoding, NameEncoding, with_name_encoding};
+pub(crate) use encoding::{tar_entry, tar_path};
 pub(crate) use framed::VerificationReader;
 pub use probe::{FormatInfo, PROBE_BLOCK, ProbeKind, probe};
 pub use read::MemberReader;
@@ -61,6 +62,8 @@ use crate::progress::{self, Phase, Progress};
 use crate::questions::Timestamp;
 use serde::{Deserialize, Serialize};
 use source::{FileSource, Identity};
+#[cfg(feature = "libarchive")]
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -73,10 +76,21 @@ pub(crate) fn embedded_manifest_range(file: &File) -> Result<Option<std::ops::Ra
         file: file.try_clone()?,
         identity: Identity::of(file)?,
     };
-    match framed::SeekTable::read(&source)? {
-        Some(table) => table.manifest_range(&source),
+    manifest_range(&source)
+}
+
+/// Where the records of the manifest inside a seekable tar.zst are.
+pub(crate) fn manifest_range(source: &dyn Source) -> Result<Option<std::ops::Range<u64>>> {
+    match framed::SeekTable::read(source)? {
+        Some(table) => table.manifest_range(source),
         None => Ok(None),
     }
+}
+
+/// Whether nothing is hidden in the padding of a seekable tar.zst.
+pub(crate) fn is_padding_empty(file: &File) -> Result<bool> {
+    let source = FileSource::open(file.try_clone()?)?;
+    framed::SeekTable::read(&*source)?.map_or(Ok(true), |table| table.is_padding_empty(&*source))
 }
 
 /// Facts about a whole archive, for a Properties dialog or a status bar,
@@ -123,8 +137,8 @@ pub struct ArchiveInfo {
     pub ratio: Option<f64>,
     /// The program or system that made the archive, where it says.
     pub creator: Option<String>,
-    /// For a `.tar.zst` with a seek table, its number of independent
-    /// frames: any member is read by decoding only the frames that hold
+    /// For a `.tar.zst` with a seek table, a `.tar.xz` of several blocks and a `.tar.bz2`, the number
+    /// of parts that decode on their own: any member is read by decoding only those that hold
     /// it. None for anything else.
     #[serde(default)]
     pub frames: Option<u64>,
@@ -135,28 +149,49 @@ pub struct ArchiveInfo {
 
 /// The encoding of a ZIP file's names that are not marked UTF-8, guessed
 /// from its central directory, for jobs that list or extract it through
-/// libarchive. Leaves the file at its start. None when the directory
+/// libarchive. None when the directory
 /// cannot be read.
 #[cfg(feature = "libarchive")]
-pub(crate) fn zip_name_encoding(file: &File) -> Option<Encoding> {
-    use std::io::Seek;
-    let len = file.metadata().ok()?.len();
-    let mut input = file;
+pub(crate) fn zip_name_encoding(source: &Arc<dyn Source>) -> Option<ZipNames> {
     let mut builder = store::Builder::default();
-    let scanned = zip::scan(&mut input, len, &mut builder, |_| {});
-    input.rewind().ok()?;
-    scanned.ok()?;
-    Some(guess_encoding(&builder.finish()).encoding)
+    let mut input = source::Cursor::whole(source.clone());
+    zip::scan(&mut input, source.len(), &mut builder, |_| {}).ok()?;
+    let store = builder.finish();
+    let Some(chosen) = encoding::chosen() else {
+        return Some(ZipNames {
+            encoding: guess_encoding(&store).encoding,
+            decode: HashSet::new(),
+        });
+    };
+    let unmarked = (store.records.iter()).filter(|record| !record.has(flag::UTF8));
+    Some(ZipNames {
+        encoding: chosen,
+        decode: unmarked
+            .map(|record| store.name(record))
+            .filter(|name| !name.is_ascii() && std::str::from_utf8(name).is_ok())
+            .map(<[u8]>::to_vec)
+            .collect(),
+    })
+}
+
+/// How the names of a ZIP that are not marked UTF-8 read.
+#[cfg(feature = "libarchive")]
+pub(crate) struct ZipNames {
+    encoding: Encoding,
+    /// Names that are not marked and look like UTF-8, when the caller chose the encoding.
+    decode: HashSet<Vec<u8>>,
 }
 
 /// A ZIP name or link target from libarchive, which passes on the bytes of
 /// names that are not marked UTF-8: valid UTF-8 stays, anything else is
 /// decoded with `encoding`, or with a guess from the name alone.
 #[cfg(feature = "libarchive")]
-pub(crate) fn zip_name(bytes: &[u8], encoding: Option<Encoding>) -> String {
+pub(crate) fn zip_name(bytes: &[u8], names: Option<&ZipNames>) -> String {
     match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => encoding
+        Ok(text) if names.is_none_or(|names| !names.decode.contains(bytes)) => text.to_owned(),
+        _ => names
+            .map(|names| names.encoding)
+            .or_else(encoding::chosen)
             .unwrap_or_else(|| encoding::guess(std::iter::once(bytes)).encoding)
             .decode(bytes),
     }
@@ -188,8 +223,8 @@ pub enum Access {
         packed: Option<u64>,
     },
     /// Decoded from the frames that hold it, and nothing before them: a
-    /// member of a `.tar.zst` with a seek table, as `xc create` writes
-    /// them. It seeks anywhere, decoding at most one frame per seek.
+    /// member of a `.tar.zst` with a seek table or a `.tar.xz` of several blocks, as `xc create`
+    /// writes them, or of a `.tar.bz2`. It seeks anywhere, decoding at most one frame per seek.
     Framed {
         /// How many frames hold its contents.
         frames: u32,
@@ -357,6 +392,8 @@ pub(crate) struct Facts {
     pub multi_volume: bool,
     /// Bytes before the archive proper, such as a self-extractor's program.
     pub prefix: u64,
+    /// Where the blocks of a bzip2 file are. It says so nowhere, so this is kept with the index.
+    pub blocks: Option<Arc<framed::SeekTable>>,
 }
 
 impl Facts {
@@ -467,6 +504,9 @@ impl OpenOptions {
 /// use xc_core::browse::{ArchiveIndex, EntryKind};
 /// use xc_core::job::{Create, Engine, Request};
 ///
+/// # if cfg!(not(feature = "libarchive")) {
+/// #     return Ok(());
+/// # }
 /// let dir = tempfile::tempdir()?;
 /// std::fs::write(dir.path().join("a.txt"), "hello")?;
 /// let archive = dir.path().join("a.zip");
@@ -538,6 +578,44 @@ impl ArchiveIndex {
             .with_context(|| format!("opening {}", path.display()))
             .map_err(|error| error.in_archive(path))?;
         Self::open_file(path, file, options)
+    }
+
+    /// An index of only the files `names`, in that order, if the cache of `options` has them. It
+    /// takes a few small reads, however many entries the archive has. None means to open the whole
+    /// index: it isn't cached, or a name is missing or no regular file.
+    #[doc(hidden)]
+    pub fn open_cached_files(
+        path: &Path,
+        names: &[&[u8]],
+        options: &OpenOptions,
+    ) -> Result<Option<Self>> {
+        let Some(cache) = options.validated_cache() else {
+            return Ok(None);
+        };
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return Ok(None);
+        };
+        let file = File::open(path)
+            .with_context(|| format!("opening {}", path.display()))
+            .map_err(|error| error.in_archive(path))?;
+        let identity = Identity::of(&file)?;
+        let Some((format, store, facts)) = cache.find(&canonical, &identity, names) else {
+            return Ok(None);
+        };
+        // Elsewhere a member is found by its number, and may need those before it.
+        // How other ZIP names than ASCII ones read is guessed from all of them.
+        if !match format {
+            Format::Tar(_) => true,
+            Format::Zip => names.iter().all(|name| name.is_ascii()),
+            _ => false,
+        } {
+            return Ok(None);
+        }
+        let source = Arc::new(FileSource { file, identity });
+        let mut index = Self::assemble(path.to_owned(), format, source, store, facts);
+        index.cached = true;
+        index.nesting = nested::Nesting::outermost(options);
+        Ok(Some(index))
     }
 
     /// Index an already open regular file, keeping the caller's display path.
@@ -716,6 +794,11 @@ impl ArchiveIndex {
                 .ok()
                 .flatten()
                 .map(Arc::new),
+            Format::Tar(Filter::Xz) => framed::SeekTable::read_xz(&*source)
+                .ok()
+                .flatten()
+                .map(Arc::new),
+            Format::Tar(Filter::Bzip2) => facts.blocks.clone(),
             _ => None,
         };
         Self {
@@ -730,7 +813,7 @@ impl ArchiveIndex {
             tree: OnceLock::new(),
             before: OnceLock::new(),
             guessed,
-            chosen: None,
+            chosen: encoding::chosen(),
             nesting: nested::Nesting::outermost(&OpenOptions::default()),
             _spool: None,
         }
@@ -797,20 +880,58 @@ impl ArchiveIndex {
     pub(crate) fn extras(&self, info: &EntryInfo) -> crate::entry::Extras {
         crate::entry::Extras {
             uid: info.uid.map(u64::from),
-            attributes: self.store.records[info.id.0 as usize].has(store::flag::ATTRIBUTES),
+            attributes: self.has_attributes(info.id),
         }
+    }
+
+    /// Whether the member `id` has extended attributes, ACLs or a security label.
+    #[doc(hidden)]
+    pub fn has_attributes(&self, id: EntryId) -> bool {
+        self.store.records[id.0 as usize].has(store::flag::ATTRIBUTES)
+    }
+
+    /// The attributes of the member `id`, when its headers can be read on their own.
+    pub(crate) fn attributes(&self, id: EntryId) -> Result<crate::tarball::Pax> {
+        let record = &self.store.records[id.0 as usize];
+        if !record.has(store::flag::ATTRIBUTES)
+            || !matches!(self.format, Format::Tar(_))
+            || self.format != Format::Tar(Filter::None) && self.frames.is_none()
+        {
+            return Ok(crate::tarball::Pax::default());
+        }
+        read::attributes(&self.source, self.frames.as_ref(), record)
     }
 
     pub(crate) fn extraction_entry(&self, info: &EntryInfo) -> crate::entry::Entry {
         use crate::job::selection::{indexed_entry, raw_path};
         let record = &self.store.records[info.id.0 as usize];
-        let name = if self.format == Format::Zip {
+        let target = self.store.link(record).unwrap_or_default();
+        let target = if self.names_are_decoded() {
+            PathBuf::from(self.text(target, Some(record)))
+        } else {
+            raw_path(target)
+        };
+        indexed_entry(info, self.path_on_disk(info), target)
+    }
+
+    /// The size of the tar in frames or blocks.
+    pub(crate) fn framed_size(&self) -> Option<u64> {
+        self.frames.as_ref().map(|table| table.decoded_len())
+    }
+
+    #[doc(hidden)]
+    pub fn names_are_decoded(&self) -> bool {
+        self.format == Format::Zip || self.chosen.is_some()
+    }
+
+    /// The path that extracting this entry gives it: its decoded name in a ZIP, or when the caller
+    /// chose an encoding, and otherwise the bytes that the archive has.
+    pub fn path_on_disk(&self, info: &EntryInfo) -> PathBuf {
+        if self.names_are_decoded() {
             PathBuf::from(&info.name)
         } else {
-            raw_path(&info.raw_name)
-        };
-        let target = raw_path(self.store.link(record).unwrap_or_default());
-        indexed_entry(info, name, target)
+            crate::job::selection::raw_path(&info.raw_name)
+        }
     }
 
     /// Every entry, in archive order.
@@ -860,7 +981,10 @@ impl ArchiveIndex {
             archive_size: self.source.len(),
             ratio: None,
             creator: self.facts.creator.clone(),
-            frames: self.frames.as_ref().map(|table| table.frames() as u64),
+            frames: (self.frames.as_ref()).map(|table| match self.format {
+                Format::Tar(Filter::Bzip2) => table.holding(0..table.frames()),
+                _ => table.frames(),
+            } as u64),
             largest_frame_size: self.frames.as_ref().map(|table| table.largest_frame()),
         };
         for record in &self.store.records {
@@ -1107,7 +1231,7 @@ impl ArchiveIndex {
                 };
                 let (frames, decoded) = table.span(start, record.size);
                 Access::Framed {
-                    frames: frames.len() as u32,
+                    frames: table.holding(frames) as u32,
                     decoded,
                 }
             }
@@ -1384,7 +1508,8 @@ pub fn append_seekable(
     let mut reader = framed::FramedReader::new(source.clone(), table.clone())?;
     let mut first = [0u8; 512];
     reader.read_exact(&mut first)?;
-    if tar::Header::from_byte_slice(&first).as_gnu().is_none() {
+    let first = tar::Header::from_byte_slice(&first);
+    if first.as_gnu().is_none() && first.as_ustar().is_none() {
         return Err(reject());
     }
     reader.seek(SeekFrom::Start(tail))?;
@@ -1417,14 +1542,7 @@ pub fn append_seekable(
     if copied != tail - decoded {
         return Err(Error::corrupt("the tail frame was truncated"));
     }
-    crate::tarball::create(
-        &mut writer,
-        sources,
-        crate::tarball::Style::Gnu,
-        progress,
-        None,
-        None,
-    )?;
+    crate::tarball::create_everyday(&mut writer, sources, progress)?;
     writer.finish_after(preceding)?.flush()?;
     source.check()?;
     Ok(cloned)
@@ -1439,11 +1557,14 @@ impl Engine {
         let token = CancelToken::new();
         let (sender, events) = progress::channel();
         let job_token = token.clone();
+        let chosen = encoding::chosen();
         let thread = thread::Builder::new()
             .name("xc-open".into())
             .spawn(move || {
                 let options = options.progress(Progress::new(Arc::new(sender)));
-                cancel::scope(&job_token, || ArchiveIndex::open_with(&path, &options))
+                cancel::scope(&job_token, || {
+                    with_name_encoding(chosen, || ArchiveIndex::open_with(&path, &options))
+                })
             })
             .context("starting an index thread")?;
         Ok(Opening {
@@ -1508,6 +1629,13 @@ mod tests {
     use crate::codec::Filter;
     use std::io::Read;
 
+    /// A ZIP is made through libarchive.
+    const FORMATS: &[Format] = if cfg!(feature = "libarchive") {
+        &[Format::Zip, Format::Tar(Filter::None)]
+    } else {
+        &[Format::Tar(Filter::None)]
+    };
+
     /// An archive in `format` of 40 files with different contents.
     fn archive(format: Format) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
@@ -1535,7 +1663,7 @@ mod tests {
     /// none of the members before it.
     #[test]
     fn reading_a_member_reads_nothing_before_it() {
-        for format in [Format::Zip, Format::Tar(Filter::None)] {
+        for &format in FORMATS {
             let recording = Recording::new(archive(format));
             let source: Arc<dyn Source> = recording.clone();
             let (found, store, _) = scan::build(&source, &Progress::default()).unwrap();
@@ -1578,7 +1706,7 @@ mod tests {
         let big: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(dir.path().join("before"), b"before").unwrap();
         std::fs::write(dir.path().join("big"), &big).unwrap();
-        for format in [Format::Zip, Format::Tar(Filter::None)] {
+        for &format in FORMATS {
             let out = dir.path().join(if format == Format::Zip {
                 "out.zip"
             } else {
@@ -1653,6 +1781,115 @@ mod tests {
             assert_eq!(four, big[900_000..900_004]);
             let reads = recording.take();
             assert_eq!(reads.len(), 1, "{format:?}: {reads:?}");
+        }
+    }
+
+    /// The blocks of xz and bzip2 decode on their own, whoever wrote them.
+    #[test]
+    fn members_of_a_tar_xz_and_tar_bz2_are_read_from_their_own_blocks() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let mut tar = ::tar::Builder::new(Vec::new());
+        let mut state = 7u64;
+        let mut contents = Vec::new();
+        for name in ["one", "two", "three"] {
+            let mut data = Vec::new();
+            while data.len() < 4 << 20 {
+                state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                data.extend_from_slice(format!("{} ", (state >> 40) % 5000).as_bytes());
+                // Runs, which bzip2 counts another way.
+                data.resize(data.len() + (state >> 62) as usize * 9, b'-');
+            }
+            let mut header = ::tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(data.len() as u64);
+            tar.append_data(&mut header, name, &data[..]).unwrap();
+            contents.push(data);
+        }
+        let tar = tar.into_inner().unwrap();
+        let stock = |data: &[u8]| {
+            let mut writer =
+                ::bzip2::write::BzEncoder::new(Vec::new(), ::bzip2::Compression::best());
+            writer.write_all(data).unwrap();
+            writer.finish().unwrap()
+        };
+        let ours = |filter: Filter| {
+            let mut writer = filter.encoder(Vec::new(), Some(1)).unwrap();
+            writer.write_all(&tar).unwrap();
+            writer.finish().unwrap()
+        };
+        let mut joined = stock(&tar[..5_000_001]);
+        joined.extend(stock(b""));
+        joined.extend(stock(&tar[5_000_001..]));
+        let cases = [
+            ("xz", ours(Filter::Xz)),
+            ("bz2", ours(Filter::Bzip2)),
+            ("stock.bz2", stock(&tar)),
+            ("joined.bz2", joined),
+        ];
+        for (name, bytes) in cases {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let options = OpenOptions::new().cache(IndexCache::new(dir.path().join("cache")));
+            for cached in [false, true] {
+                let index = ArchiveIndex::open_with(&path, &options).unwrap();
+                assert_eq!(index.is_cached(), cached);
+                let table = index.frames.clone().expect(name);
+                assert_eq!(table.decoded_len(), tar.len() as u64, "{name}");
+                assert_eq!(index.info().solid, Some(false));
+                for (entry, wanted) in index.entries().zip(&contents) {
+                    let Access::Framed { frames, .. } = index.access(entry.id).unwrap() else {
+                        panic!("{name}");
+                    };
+                    let before = table.decodes();
+                    let mut reader = index.read(entry.id).unwrap();
+                    let mut all = Vec::new();
+                    reader.read_to_end(&mut all).unwrap();
+                    assert!(all == *wanted, "{name} {}", entry.name);
+                    assert_eq!(table.decodes() - before, u64::from(frames), "{name}");
+                    assert!((frames as usize) < table.frames());
+                    let before = table.decodes();
+                    let mut few = [0; 8];
+                    reader.seek(SeekFrom::Start(1 << 20)).unwrap();
+                    reader.read_exact(&mut few).unwrap();
+                    assert_eq!(few, wanted[1 << 20..][..8]);
+                    assert!(table.decodes() - before <= 1);
+                }
+            }
+
+            // Damage near the end leaves the first member alone once there is a list of blocks.
+            let index = ArchiveIndex::open_with(&path, &options).unwrap();
+            let (format, store, facts) = (index.format, index.store, index.facts);
+            let mut damaged = bytes.clone();
+            let at = damaged.len() * 9 / 10;
+            damaged[at] ^= 0x55;
+            let source: Arc<dyn Source> = Recording::new(damaged);
+            let index = ArchiveIndex::assemble(path.clone(), format, source, store, facts);
+            let read = |id| {
+                let mut all = Vec::new();
+                let mut reader = index.read(EntryId(id)).unwrap();
+                reader.read_to_end(&mut all).map(|_| all)
+            };
+            assert!(read(0).unwrap() == contents[0], "{name}");
+            assert!(read(2).is_err(), "{name}");
+        }
+
+        // What isn't just bzip2 is read as before, and says the same.
+        for (extra, reads) in [(&b"BZ junk"[..], false), (b"", true)] {
+            let path = dir.path().join("odd.tar.bz2");
+            let mut bytes = stock(&tar[..100_000]);
+            bytes.extend_from_slice(extra);
+            std::fs::write(&path, &bytes).unwrap();
+            let new = ArchiveIndex::open(&path)
+                .err()
+                .map(|error| error.to_string());
+            let mut old = Vec::new();
+            let result = Filter::Bzip2
+                .reader(&bytes[..])
+                .unwrap()
+                .read_to_end(&mut old);
+            assert_eq!(result.is_ok(), reads);
+            assert!(new.is_some(), "the tar itself is cut off");
         }
     }
 

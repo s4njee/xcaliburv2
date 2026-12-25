@@ -245,6 +245,22 @@ impl<'a> Signatures<'a> {
     }
 }
 
+/// Read `bytes` as a signature file and as a public key, for the fuzz target.
+pub(super) fn fuzz(bytes: &[u8]) {
+    if let Ok(keys) = PublicKeys::from_bundle(bytes) {
+        let again = PublicKeys::from_bundle(keys.bundle().as_bytes()).expect("what xc writes");
+        assert_eq!(again.fingerprint(), keys.fingerprint());
+    }
+    let Ok(signatures) = Signatures::decode(bytes) else {
+        return;
+    };
+    let mut again = Vec::new();
+    signatures.write(&mut again).expect("writing to memory");
+    assert_eq!(again, bytes);
+    let _ = SignatureContext::new(signatures.claim.as_ref()).comment();
+    let _ = signatures.minisign_box();
+}
+
 fn minisign_error(error: minisign::PError) -> Error {
     Error::corrupt(format!("Ed25519 manifest signature failed: {error}"))
 }

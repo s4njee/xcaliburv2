@@ -234,13 +234,13 @@ fn a_file_that_fails_is_an_error_event() {
 }
 
 #[test]
-fn info_accepts_rsyncs_progress_and_stats_words_only() {
+fn info_takes_rsyncs_words_and_refuses_others() {
     let root = fixture("info");
     let stdout = text(&run(&root, &["-a", "--info=stats2,progress0"], None).stdout);
     assert!(stdout.contains("Number of files: 6"), "{stdout}");
     let output =
-        Command::new(xs_rs()).args(["-a", "--info=flist2"]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
+        Command::new(xs_rs()).args(["-a", "--info=flast2"]).arg(root.join("src/")).arg(root.join("x/")).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(text(&output.stderr).contains("--info=flist2"), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).to_lowercase().contains("flast"), "{}", text(&output.stderr));
     let _ = fs::remove_dir_all(&root);
 }

@@ -39,7 +39,10 @@ pub(crate) fn suits(opts: &Options) -> bool {
         || opts.open_noatime
         || opts.copy_devices
         || opts.write_devices
-        || opts.bwlimit != 0)
+        // The paths that come are in the source's charset no more.
+        || opts.iconv.is_some()
+        || opts.bwlimit != 0
+        || opts.rates.is_some())
 }
 
 /// Put a copy of `source`, which the listing said holds `total` bytes, at `final_path`. `wrote`

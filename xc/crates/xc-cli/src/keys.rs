@@ -2,12 +2,14 @@
 mod identity;
 mod keyring;
 mod paper;
+pub(crate) mod plugin;
 mod protection;
 mod recipients;
 mod store;
 
 use crate::diagnostics::Result;
 use crate::passwd;
+use crate::report::versioned;
 use crate::signing::{AdditionalSignature, PrivateKeys};
 use crate::strength::Weak;
 use serde::Serialize;
@@ -19,6 +21,7 @@ use xc_core::envelope::{self, Recipient};
 use zeroize::Zeroizing;
 
 pub(crate) use identity::Keys;
+use protection::Guard;
 pub(crate) use protection::supplied;
 pub(crate) use recipients::{defaults, resolve};
 use store::KeyFiles;
@@ -84,6 +87,10 @@ pub(crate) enum Command {
         /// Encrypt the private key with an age passphrase.
         #[arg(long)]
         protect: bool,
+        /// Encrypt the private key to a hardware key: FILE is the identity file that its age plugin
+        /// makes, such as age-plugin-yubikey.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["protect", "password_file", "password_fd"])]
+        plugin: Option<PathBuf>,
         /// Print the key's public information as JSON.
         #[arg(long)]
         json: bool,
@@ -155,6 +162,11 @@ pub(crate) enum Command {
         /// Remember the passphrase in the system keyring.
         #[arg(long)]
         keyring: bool,
+        /// Encrypt the key to a hardware key instead of a passphrase: FILE is the identity file that
+        /// its age plugin makes, such as age-plugin-yubikey. Who loses the hardware loses the key,
+        /// so print it first, with xc key export --paper.
+        #[arg(long, value_name = "FILE", conflicts_with = "keyring")]
+        plugin: Option<PathBuf>,
         #[command(flatten)]
         password: passwd::Input,
         #[command(flatten)]
@@ -189,6 +201,10 @@ pub(crate) enum Command {
         /// Encrypt the recovered private key with an age passphrase.
         #[arg(long)]
         protect: bool,
+        /// Encrypt the recovered private key to a hardware key: FILE is the identity file that its
+        /// age plugin makes.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["protect", "password_file", "password_fd"])]
+        plugin: Option<PathBuf>,
         /// Print the recovered key's public information as JSON.
         #[arg(long)]
         json: bool,
@@ -207,6 +223,9 @@ struct KeyInfo {
     /// Whether a passphrase protects the private half; none for other people's keys.
     #[serde(skip_serializing_if = "Option::is_none")]
     protected: Option<bool>,
+    /// The age plugin that protects the private half, or that encrypts to someone's key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
     /// Whether what is encrypted to it resists a quantum computer.
     #[serde(skip_serializing_if = "Option::is_none")]
     post_quantum: Option<bool>,
@@ -217,6 +236,7 @@ impl KeyInfo {
     fn read(kind: Kind, name: &str) -> xc_core::Result<Self> {
         let key = KeyFiles::named(kind, name)?;
         let protected = Some(key.is_protected()?);
+        let plugin = key.plugin_name()?;
         Ok(match kind {
             Kind::Signing => {
                 let public = key.public()?;
@@ -225,12 +245,14 @@ impl KeyInfo {
                     kind: kind.word(),
                     fingerprint: public.fingerprint(),
                     protected,
+                    plugin,
                     post_quantum: None,
                     public_key: public.bundle(),
                 }
             }
             Kind::Encryption => Self {
                 protected,
+                plugin,
                 ..Self::recipients(name, kind.word(), &[identity::recipient(&key)?])
             },
         })
@@ -243,6 +265,7 @@ impl KeyInfo {
             kind,
             fingerprint: envelope::fingerprint(&texts),
             protected: None,
+            plugin: recipients.iter().find_map(|key| key.plugin.clone()),
             post_quantum: Some(recipients.iter().all(|key| key.post_quantum)),
             public_key: texts.join("\n") + "\n",
         }
@@ -292,21 +315,27 @@ fn list(out: &mut impl Write, sign: bool, json: bool) -> Result<()> {
         }
     }
     if json {
-        return Ok(write_json(out, &keys)?);
+        return Ok(write_json(
+            out,
+            &keys.iter().map(versioned).collect::<Vec<_>>(),
+        )?);
     }
     for key in keys {
         let detail = match key.protected {
-            Some(true) => "protected".to_owned(),
+            Some(true) => match &key.plugin {
+                Some(plugin) => format!("protected by age-plugin-{plugin}"),
+                None => "protected".to_owned(),
+            },
             Some(false) => "unprotected".to_owned(),
             None => match key.public_key.lines().count() {
                 1 => "1 key".to_owned(),
                 n => format!("{n} keys"),
             },
         };
-        let classic = if key.post_quantum == Some(false) {
-            "  X25519"
-        } else {
-            ""
+        let classic = match (&key.plugin, key.protected, key.post_quantum) {
+            (Some(plugin), None, _) => format!("  age-plugin-{plugin}"),
+            (_, _, Some(false)) => "  X25519".to_owned(),
+            _ => String::new(),
         };
         writeln!(
             out,
@@ -320,6 +349,7 @@ fn list(out: &mut impl Write, sign: bool, json: bool) -> Result<()> {
 /// How a new private key is stored.
 struct Storage<'a> {
     protect: bool,
+    plugin: Option<&'a Path>,
     weak: Weak,
     password: &'a passwd::Input,
     /// Whether the key itself comes from standard input.
@@ -327,11 +357,14 @@ struct Storage<'a> {
 }
 
 impl Storage<'_> {
-    fn passphrase(&self, kind: Kind) -> Result<Option<age::secrecy::SecretString>> {
+    fn guard(&self, kind: Kind) -> Result<Option<Guard>> {
+        if let Some(file) = self.plugin {
+            return Ok(Some(Guard::Plugin(plugin::read(file)?)));
+        }
         let supplied = supplied(self.password, self.reserves_stdin)?;
         if self.protect {
             let passphrase = protection::new_passphrase(kind, supplied, self.weak.weak_ok)?;
-            return Ok(Some(passphrase));
+            return Ok(Some(Guard::Passphrase(passphrase)));
         }
         if supplied.is_some() {
             return Err(Error::invalid_request(format!(
@@ -346,7 +379,7 @@ impl Storage<'_> {
 fn report(out: &mut impl Write, kind: Kind, name: &str, json: bool) -> Result<()> {
     let info = KeyInfo::read(kind, name)?;
     if json {
-        write_json(out, &info)?;
+        write_json(out, &versioned(&info))?;
     } else {
         writeln!(out, "{}  {}", info.name, info.fingerprint)?;
     }
@@ -355,7 +388,7 @@ fn report(out: &mut impl Write, kind: Kind, name: &str, json: bool) -> Result<()
 
 fn create_signing(name: &str, key: &PrivateKeys, storage: &Storage<'_>) -> Result<()> {
     let files = KeyFiles::named(Kind::Signing, name)?;
-    Ok(files.create(key, storage.passphrase(Kind::Signing)?)?)
+    Ok(files.create(key, storage.guard(Kind::Signing)?)?)
 }
 
 fn create_encryption(name: &str, secret: &str, storage: &Storage<'_>) -> Result<()> {
@@ -366,7 +399,7 @@ fn create_encryption(name: &str, secret: &str, storage: &Storage<'_>) -> Result<
         ))
         .into());
     }
-    let recipient = identity::create(&files, secret, storage.passphrase(Kind::Encryption)?)?;
+    let recipient = identity::create(&files, secret, storage.guard(Kind::Encryption)?)?;
     if !recipient.post_quantum {
         crate::warnings::note(
             crate::warnings::Kind::WeakEncryption,
@@ -433,6 +466,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
             sign_also,
             classic,
             protect,
+            plugin,
             password,
             weak,
             json,
@@ -440,6 +474,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
             validate_name(&name)?;
             let storage = Storage {
                 protect,
+                plugin: plugin.as_deref(),
                 weak,
                 password: &password,
                 reserves_stdin: false,
@@ -461,7 +496,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
                 None => KeyInfo::read(Kind::of(sign), &name)?,
             };
             if json {
-                write_json(&mut out, &info)?;
+                write_json(&mut out, &versioned(&info))?;
             } else {
                 out.write_all(info.public_key.as_bytes())?;
             }
@@ -482,7 +517,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
                 replace,
             )?;
             if json {
-                write_json(&mut out, &info)?;
+                write_json(&mut out, &versioned(&info))?;
             } else {
                 writeln!(out, "{}  {}", info.name, info.fingerprint)?;
             }
@@ -500,14 +535,21 @@ pub(crate) fn run(command: Command) -> Result<()> {
             sign,
             name,
             keyring,
+            plugin,
             password,
             weak,
         } => {
             let kind = Kind::of(sign);
             let key = KeyFiles::named(kind, &name)?;
-            key.protect(supplied(&password, false)?, keyring, weak.weak_ok)?;
+            let supplied = supplied(&password, false)?;
+            match plugin {
+                Some(file) => key.protect_with(&plugin::read(&file)?, supplied)?,
+                None => key.protect(supplied, keyring, weak.weak_ok)?,
+            }
             let info = KeyInfo::read(kind, &name)?;
-            writeln!(out, "{}  {}  protected", name, info.fingerprint)?;
+            let by = info.plugin.map(|plugin| format!(" by age-plugin-{plugin}"));
+            let by = by.unwrap_or_default();
+            writeln!(out, "{}  {}  protected{by}", name, info.fingerprint)?;
         }
         Command::Export {
             sign,
@@ -529,6 +571,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
             name,
             input,
             protect,
+            plugin,
             password,
             weak,
             json,
@@ -551,6 +594,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
             let name = name.as_deref().unwrap_or(saved_name);
             let storage = Storage {
                 protect,
+                plugin: plugin.as_deref(),
                 weak,
                 password: &password,
                 reserves_stdin: input.is_none(),

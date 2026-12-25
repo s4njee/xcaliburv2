@@ -312,6 +312,22 @@ pub mod extended {
     /// `--detect-renames` (UX-U9): a push's receiver compares a new file with one of the same
     /// size and time anywhere in the destination.
     pub const RENAMES: u64 = 1 << 20;
+    /// `-A` between two Macs: the ACL records are a Mac's (`acls_darwin.rs`), not POSIX ones.
+    pub const MAC_ACLS: u64 = 1 << 21;
+    /// `--ignore-missing-args`: a sending far end leaves out a source that is not there.
+    pub const IGNORE_MISSING: u64 = 1 << 22;
+    /// `--delete-missing-args`: it is listed as an entry of no kind, whose name the receiver
+    /// deletes.
+    pub const DELETE_MISSING: u64 = 1 << 23;
+    /// `--no-implied-dirs`: a directory that a path only passes through has 2 for its `rdev`,
+    /// and keeps its own attributes at the receiver.
+    pub const NO_IMPLIED_DIRS: u64 = 1 << 24;
+    /// `--iconv`: names travel in UTF-8, and the far end's charset follows the word.
+    pub const ICONV: u64 = 1 << 25;
+    /// `--nice`: the server lowers its own priority.
+    pub const BACKGROUND: u64 = 1 << 26;
+    /// A `--bwlimit` that follows the time of day; the client's time and the rates follow the word.
+    pub const RATE_SCHEDULE: u64 = 1 << 27;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

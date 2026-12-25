@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use xs_wire::config::{decode_files_end, files_data, files_end, Config};
 use xs_wire::consts::extended;
-use xs_wire::io_control::IoControl;
+use xs_wire::io_control::{IoControl, Schedule};
 use xs_wire::Frame;
 
 use crate::protocol::{self, feature, frame_type, Options};
@@ -104,13 +104,16 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         };
         options.delta_seed = seed.get();
     }
+    let mut schedule = None;
     if features & feature::EXTENDED != 0 {
         let frame = config_frame(reader, false)?;
-        let Ok(Config::Extended { word, memory, age, block, maps, run }) = Config::decode(frame.kind, &frame.payload, features)
+        let Ok(Config::Extended { word, memory, age, block, maps, run, charset, rates }) =
+            Config::decode(frame.kind, &frame.payload, features)
         else {
             return Err((2, "protocol error: expected extended features".into()));
         };
         options.extended = word & crate::EXTENDED_SUPPORTED;
+        options.foreign_acls = (word ^ crate::EXTENDED_SUPPORTED) & extended::MAC_ACLS != 0;
         options.memory = memory.unwrap_or(0);
         options.age = age;
         options.fuzzy = options.extended & extended::FUZZY != 0;
@@ -124,6 +127,20 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         if let Some((users, groups)) = maps {
             (options.ownership.user_map, options.ownership.group_map) = (users, groups);
         }
+        options.missing_args = match options.extended & (extended::IGNORE_MISSING | extended::DELETE_MISSING) {
+            0 => 0,
+            extended::IGNORE_MISSING => 1,
+            _ => 2,
+        };
+        options.iconv = charset;
+        options.nice = options.extended & extended::BACKGROUND != 0;
+        if let Some((second, text)) = rates {
+            let rates = std::str::from_utf8(&text).ok().and_then(|text| Schedule::parse(text).ok());
+            let rates = rates.ok_or((2, "protocol error: malformed bandwidth schedule".to_string()))?;
+            options.rates = Some(rates.clone());
+            schedule = Some((rates, second as u32));
+        }
+        options.no_implied_dirs = options.extended & extended::NO_IMPLIED_DIRS != 0;
         options.block_size = block.map_or(0, |block| u32::try_from(block).unwrap_or(u32::MAX));
         if let Some(run) = run {
             let run = std::str::from_utf8(&run).ok().and_then(crate::trash::run::Request::parse);
@@ -145,6 +162,9 @@ pub(crate) fn read_configuration<R: Read, W: Write>(
         options.bwlimit = bwlimit;
         options.timeout = timeout as u32;
         control.configure(bwlimit, timeout as u32, true);
+    }
+    if let Some((rates, second)) = schedule {
+        control.follow(rates, second);
     }
     if features & feature::COMPRESS_POLICY != 0 {
         let frame = config_frame(reader, control.keepalive_enabled())?;

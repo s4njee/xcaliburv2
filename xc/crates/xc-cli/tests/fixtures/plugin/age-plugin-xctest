@@ -1,0 +1,84 @@
+#!/bin/sh
+# An age plugin for tests, which protects nothing: it "encrypts" to a device by writing the key down.
+# XCTEST_DEVICE is the device that is plugged in, one or two. XCTEST_PIN is its PIN, if it has one.
+# Every start goes in the file XCTEST_LOG.
+[ -z "$XCTEST_LOG" ] || echo "$1" >> "$XCTEST_LOG"
+
+device() {
+    case $1 in
+    age1xctest1dahx2p7xve0 | AGE-PLUGIN-XCTEST-1DAHX2LNAS9R) echo one ;;
+    age1xctest1w3mk76efgl5 | AGE-PLUGIN-XCTEST-1W3MK7Y5J5RC) echo two ;;
+    esac
+}
+
+# Read a stanza into $head and $body. A body ends with a line of less than 64 characters.
+stanza() {
+    IFS= read -r head || return 1
+    body=
+    while IFS= read -r line; do
+        body=$body$line
+        [ ${#line} -eq 64 ] || return 0
+    done
+    return 1
+}
+
+encrypt() {
+    to=
+    while stanza; do
+        set -- $head
+        case $2 in
+        add-recipient | add-identity) to="$to $(device "$3")" ;;
+        wrap-file-key) key=$body ;;
+        done) break ;;
+        esac
+    done
+    for name in $to; do
+        printf -- '-> recipient-stanza 0 xctest %s\n%s\n' "$name" "$key"
+        stanza
+    done
+    printf -- '-> done\n\n'
+}
+
+decrypt() {
+    while stanza; do
+        set -- $head
+        case $2 in
+        add-identity) mine=$(device "$3") ;;
+        recipient-stanza)
+            # -> recipient-stanza 0 xctest DEVICE
+            [ "$4 $5" != "xctest $mine" ] || key=$body
+            ;;
+        done) break ;;
+        esac
+    done
+    if [ -n "$key" ] && [ "$XCTEST_DEVICE" != "$mine" ]; then
+        # "device not here", and a sequence that would clear the screen
+        printf -- '-> error identity 0\n%s\n' ZGV2aWNlIG5vdCBoZXJlG1sySg
+        stanza
+    elif [ -n "$key" ]; then
+        # "touch the device"
+        printf -- '-> msg\n%s\n' dG91Y2ggdGhlIGRldmljZQ
+        stanza
+        pin=
+        if [ -n "$XCTEST_PIN" ]; then
+            # "PIN"
+            printf -- '-> request-secret\n%s\n' UElO
+            stanza
+            pin=$body
+        fi
+        if [ "$pin" = "$XCTEST_PIN" ]; then
+            printf -- '-> file-key 0\n%s\n' "$key"
+        else
+            # "wrong PIN"
+            printf -- '-> error identity 0\n%s\n' d3JvbmcgUElO
+        fi
+        stanza
+    fi
+    printf -- '-> done\n\n'
+}
+
+case $1 in
+--age-plugin=recipient-v1) encrypt ;;
+--age-plugin=identity-v1) decrypt ;;
+*) exit 2 ;;
+esac

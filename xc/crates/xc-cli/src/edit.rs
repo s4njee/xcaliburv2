@@ -6,15 +6,15 @@ use crate::{
     rewrite,
 };
 use globset::{GlobBuilder, GlobMatcher};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use xc_core::archive::{self, Format};
+use xc_core::archive;
 use xc_core::browse::ArchiveIndex;
-use xc_core::entry::{self, Kind as EntryKind, WalkDecision, WalkSettings};
-use xc_core::{Error, Result as CoreResult};
+use xc_core::entry::{self, WalkDecision, WalkSettings};
+use xc_core::job::{Changes, clean_name, clean_names, kept_comment};
+use xc_core::{Error, Result as CoreResult, zip_comment};
 
 #[derive(Default, clap::Args)]
 pub(crate) struct Options {
@@ -33,9 +33,6 @@ pub enum Edit {
     Move(String, PathBuf),
 }
 
-fn clean(path: &Path) -> CoreResult<PathBuf> {
-    Ok(entry::stripped(path, 0)?.expect("zero components stripped"))
-}
 struct Pattern {
     literal: Option<String>,
     glob: Option<GlobMatcher>,
@@ -86,19 +83,6 @@ impl Pattern {
         path.ancestors().any(|prefix| self.matches(prefix))
     }
 }
-fn moved(path: &Path, map: &HashMap<PathBuf, PathBuf>) -> Option<PathBuf> {
-    for prefix in path.ancestors() {
-        if let Some(to) = map.get(prefix) {
-            let tail = path.strip_prefix(prefix).expect("ancestor");
-            return Some(if tail.as_os_str().is_empty() {
-                to.clone()
-            } else {
-                to.join(tail)
-            });
-        }
-    }
-    None
-}
 fn shown(path: &Path) -> String {
     crate::listing::safe(&path.to_string_lossy())
 }
@@ -110,34 +94,19 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     if !before.is_file() {
         return Err(Error::invalid_request("editing needs a regular archive file").into());
     }
+    xc_core::job::check_not_age(&fs::File::open(&dest)?)?;
     let index = ArchiveIndex::open(&dest).map_err(|e| diagnostics::archive_error(&path, e))?;
     let target = index.format();
-    if !matches!(target, Format::Tar(_) | Format::Zip | Format::SevenZip) {
-        return Err(Error::unsupported_format("editing supports tar, ZIP and 7z").into());
-    }
-    target.check_create(None)?;
+    xc_core::job::check_editable(&index)?;
     let excludes = opts.exclude.resolve(opts.ignore_case)?;
-    let paths = index
-        .entries()
-        .map(|item| {
-            if target == Format::Zip {
-                clean(Path::new(&item.name))
-            } else {
-                clean(&PathBuf::from(std::ffi::OsString::from_vec(item.raw_name)))
-            }
-        })
-        .collect::<CoreResult<BTreeSet<_>>>()?;
-    let mut replace = HashSet::new();
-    let mut remove = HashSet::new();
-    let mut renames = HashMap::new();
-    let mut mapping = HashMap::new();
-    let mut sources = Vec::new();
+    let paths = clean_names(&index)?;
+    let mut changes = Changes::default();
     match edit {
         Edit::Add(files) => {
             let roots = xc_core::tarball::source_roots(files)?;
             let manifest = backup::manifest_path(&dest);
             let checksum = backup::checksum_path(&dest);
-            sources = backup::collect(
+            let sources = backup::collect(
                 roots,
                 &[&dest, &manifest, &checksum],
                 WalkSettings {
@@ -156,24 +125,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     })
                 },
             )?;
-            for source in &sources {
-                let source_path = clean(&source.entry.path)?;
-                if !replace.insert(source_path.clone()) {
-                    return Err(Error::invalid_request(format!(
-                        "two files would write {}",
-                        shown(&source_path)
-                    ))
-                    .into());
-                }
-                if !matches!(source.entry.kind, EntryKind::Directory) {
-                    remove.extend(
-                        paths
-                            .iter()
-                            .filter(|path| path.starts_with(&source_path) && **path != source_path)
-                            .cloned(),
-                    );
-                }
-            }
+            changes.add(sources, &paths)?;
         }
         Edit::Remove(selectors) => {
             for selector in &selectors {
@@ -189,18 +141,19 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     ))
                     .into());
                 }
-                remove.extend(matching);
+                changes.remove.extend(matching);
             }
         }
         Edit::Move(selector, to) => {
             let pattern = Pattern::new(&selector, opts.ignore_case)?;
             let directory = to.as_os_str().as_encoded_bytes().ends_with(b"/");
-            let to = clean(&to)?;
+            let to = clean_name(&to)?;
             if to.as_os_str().is_empty() {
                 return Err(
                     Error::invalid_request("rename destination needs a member name").into(),
                 );
             }
+            let mut renames = HashMap::new();
             let roots: BTreeSet<_> = paths
                 .iter()
                 .filter(|path| !excludes.has(path))
@@ -237,24 +190,15 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
                     };
                 renames.insert(root, new);
             }
-            let mut used = HashSet::new();
-            for path in &paths {
-                let new = (!excludes.has(path))
-                    .then(|| moved(path, &renames))
-                    .flatten();
-                if !used.insert(new.as_ref().unwrap_or(path).clone()) {
-                    return Err(Error::invalid_request(format!(
-                        "rename would collide at {}",
-                        shown(new.as_ref().unwrap_or(path))
-                    ))
-                    .into());
-                }
-                if let Some(new) = new {
-                    mapping.insert(path.clone(), new);
-                }
-            }
+            changes.rename(&renames, &paths, |path| excludes.has(path))?;
         }
     }
+    let Changes {
+        remove,
+        replace,
+        moved: mapping,
+        sources,
+    } = &changes;
     let added = replace.iter().filter(|path| !paths.contains(*path)).count();
     let summary = format!(
         "added {added}, replaced {}, removed {}, moved {}",
@@ -264,7 +208,7 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
     );
     if opts.dry_run {
         let mut out = crate::stdout::stdout();
-        for source in &sources {
+        for source in sources {
             writeln!(out, "Would write {}", shown(&source.entry.path))?;
         }
         let removed: BTreeSet<_> = remove.iter().collect();
@@ -289,6 +233,8 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
             kind: Kind::Compression,
         },
     );
+    rewrite::warn_of_losses(&index, target);
+    crate::warnings::check()?;
     let embedded = rewrite::embedded_header(&dest, target)?;
     let targets = rewrite::Targets::new(&dest, true, embedded.is_some())?;
     let header = targets.existing_manifest_header()?.or(embedded);
@@ -300,44 +246,19 @@ pub fn run(path: PathBuf, edit: Edit, opts: Options, mode: Mode) -> Result<()> {
         header
             .as_ref()
             .map(xc_core::manifest::Header::member_options),
+        None,
         |writer| {
-            archive::encode_members_with_index(
-                target,
-                &mut display.progress().writer(writer),
-                None,
-                display.progress(),
-                |emit| {
+            let progress = display.progress();
+            let comment = kept_comment(&index, target);
+            let mut writer = progress.writer(writer);
+            zip_comment::write(&mut writer, comment.as_deref(), |writer| {
+                archive::encode_members_with_index(target, writer, None, progress, |emit| {
                     rewrite::visit_index(&dest, &index, target, None, emit, |original| {
-                        let member = clean(&original.path)?;
-                        if remove.contains(&member) || replace.contains(&member) {
-                            return Ok(None);
-                        }
-                        let mut entry = original.clone();
-                        if let Some(new) = mapping.get(&member) {
-                            entry.path = new.clone();
-                        }
-                        if let EntryKind::Hardlink(target) = &entry.kind {
-                            let target = clean(target)?;
-                            if let Some(new) = mapping.get(&target) {
-                                entry.kind = EntryKind::Hardlink(new.clone());
-                            } else if remove.contains(&target) || replace.contains(&target) {
-                                entry.kind = EntryKind::File;
-                            }
-                        }
-                        Ok(Some(entry))
+                        changes.apply(original)
                     })?;
-                    for source in &sources {
-                        if matches!(source.entry.kind, EntryKind::File) {
-                            let mut file = source.open()?;
-                            emit(&source.entry, None, &mut file)?;
-                            source.check_file(&file)?;
-                        } else {
-                            emit(&source.entry, None, &mut io::empty())?;
-                        }
-                    }
-                    Ok(())
-                },
-            )
+                    changes.append(emit)
+                })
+            })
         },
     )?;
     stage

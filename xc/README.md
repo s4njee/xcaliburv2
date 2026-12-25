@@ -83,7 +83,7 @@ line, tested option by option against the real thing.
 | Failed or cancelled create | `tar -cf` leaves a partial archive behind | **published only when complete**, through a same-directory temp file; an existing archive survives |
 | Failed or cancelled extract | leaves what was written | **undone**, replaced files included; `--keep-partial` keeps it |
 | Damaged archive | stops at the damage | **the rest is recovered** with `--salvage`, and what is lost is named |
-| Pipes | tar only | tar family reads stdin and writes stdout; ZIP, 7z and RAR can be **written** to stdout |
+| Pipes | tar only | every format can be read from stdin and written to stdout. ZIP, 7z and RAR input goes to a temporary file first, because their directory is at the end |
 
 ## Quick start
 
@@ -162,6 +162,7 @@ xc create backup.tar.zst project/            # format from the suffix
 xc create backup.tar.zst project/ --manifest # write backup.tar.zst.manifest
 xc create backup.7z project/ notes.txt       # several inputs
 xc create release.zip dist/ --level 9        # compression level
+xc create backup.tar.xz project/ --smallest  # or --fast, --balanced: a level that suits the format
 xc create - --format tar.gz project/ > out   # stream to stdout
 xc create backup.tar.xz project/ --overwrite # replace an existing archive
 ```
@@ -207,7 +208,7 @@ to verify a range against the manifest before writing it.
 
 Run `xc create --help` for examples and per-format defaults. `xc help formats` shows what your
 build supports, `xc help levels` compares measured compression settings, and `xc help presets`
-shows ready-to-run settings for tar archives.
+shows what `--fast`, `--balanced` and `--smallest` choose.
 
 ### List and extract
 
@@ -273,6 +274,19 @@ bounded text diff. In scripts, conflicts fail unless you choose a policy with `-
 `--skip-existing`, `--keep-newer`, `--rename`, or `--backup`. `--no-input` disables prompting even
 on a terminal. `--skip-identical` works with any policy and leaves matching files untouched.
 
+`--sync` also removes what the archive doesn't have, for setup scripts that extract a new version over
+an old one:
+
+```bash
+xc extract tool.tar.zst -C /opt --sync --overwrite --skip-identical
+```
+
+It looks only in folders that the archive holds: here, `/opt/tool` and not the rest of `/opt`. When the
+archive has more than one thing at its top, or with `--strip-components`, that is the whole destination.
+With member names, globs or `--exclude`, it removes only what they select. It starts after everything was
+extracted, never asks, and leaves the archive itself, the home folder and `/` alone. Add `--dry-run` to
+see what it would remove. What it removed can't be brought back.
+
 ### Leaving files out
 
 `xc create` archives everything it is given unless you say otherwise:
@@ -291,7 +305,9 @@ xc says how many files and folders it left out, and `-vv` names them.
 
 ### Trying it first
 
-`xc create --dry-run` lists what would go into the archive and asks for no password. `xc extract
+`xc create --dry-run` lists what would go into the archive and asks for no password. For a compressed
+tar of 1 MiB or more it then compresses samples for a few seconds, and says about how large the archive
+will be, between which sizes that is likely to be, and how long it takes on this machine. `xc extract
 --dry-run` lists what would be written, replaced, skipped or refused, and where, by the conflict
 policy you give. It ends with the exit status that the extraction would have, so a script can use
 it as a check. Neither writes anything. A dry run reads the names and sizes in the archive and
@@ -324,6 +340,20 @@ inputs in another directory, and `--as SRC=DST` stores one under a name you choo
 
 ```sh
 xc create app.tar.zst -C build --as out=app-1.2 LICENSE
+```
+
+A tar keeps each file's permissions, owner, exact time, hard links and holes, and the extended
+attributes that you or a program gave it, such as Finder tags. The address a file was downloaded from
+stays out of it. On Linux it also stores ACLs. `xc extract` puts them back, ACLs only with `--acls`.
+`--no-xattrs` leaves attributes and ACLs out, in either command. A `--reproducible` archive has none of
+them, and one time for all files. ZIP and 7z don't store them.
+
+`--files-from` reads the names from a file, or with `-` from standard input: one on each line, or with
+`-0` separated by NUL bytes, as `find -print0` and `git ls-files -z` write them. `--no-recursion` adds
+folders without what is in them, so the archive holds exactly what the list says:
+
+```sh
+find project -newer last-backup -print0 | xc create new.tar.zst --files-from - -0 --no-recursion
 ```
 
 See [Backing up with xc](docs/backups.md) for dated archives, verification, scheduling, and restore drills.
@@ -362,6 +392,8 @@ commands such as `xc list` and `xc cat` wait until after the data before showing
 and `-vv` to explain decisions such as skips and renames, independently of the progress mode.
 `--warnings-file FILE` writes every warning to a new file. With `--strict`, warnings fail the
 command. For create, the existing named archive is preserved when a warning prevents publication.
+For scripts, `create`, `extract`, `test` and `convert` take `--json` and `--jsonl`, and `list` also
+`--format` and `-0`. See [JSON for scripts](docs/json.md).
 [Exit statuses](docs/errors.md#exit-status) tell a missing file, a damaged archive and a conflict
 apart. An interrupt exits with status 130 and reports what was left in place when known. A second interrupt
 exits immediately without waiting for cleanup. Already written stdout bytes cannot be recalled.
@@ -552,8 +584,9 @@ pseudo-terminal:
 | 4096 small files, tar.zst | 16 MiB | 15.4 → 15.4 MiB/s | 12.6 MiB | 3.2 ms |
 
 The live display costs at most about 1.6% of wall time. Every tar compression runs on all
-processors ([how much that gives](docs/performance.md#compression-on-several-threads)). Trees of many
-small files are bound by per-file overhead, which is on the [roadmap](#roadmap).
+processors ([how much that gives](docs/performance.md#compression-on-several-threads)). The
+table is older than a fix that made [trees of many small files](docs/performance.md#many-small-files)
+faster.
 
 ## Tech stack
 
@@ -622,7 +655,7 @@ bench/            progress and streaming benchmarks
 ## Documentation
 
 - **[Format matrix](docs/formats.md)** and **[container backends](docs/container-backends.md)**
-- **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
+- **[Shared archive interface](docs/archive-engine.md)**, **[jobs](docs/jobs.md)**, **[progress events](docs/events.md)**, **[JSON for scripts](docs/json.md)**, **[errors](docs/errors.md)** and the **[worker protocol](docs/worker.md)**
 - **[Architecture decisions](docs/adr/README.md)** for the embeddable engine and the GUI
 - **[Extracting safely](docs/security.md)**: what is refused, and what is not protected
 - **[Browsing archives](docs/browsing.md)** without extracting them

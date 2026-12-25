@@ -95,7 +95,14 @@ fn support_reflects_the_build_and_round_trips_through_json() {
         ReadFrom::Stream
     );
     for support in &all {
-        assert!(matches!(support.edit, Availability::NotImplemented { .. }));
+        let editable = matches!(
+            support.format,
+            Format::Tar(_) | Format::Zip | Format::SevenZip
+        );
+        assert_eq!(
+            support.edit.is_available(),
+            editable && support.create.is_available()
+        );
     }
 
     // Without a build that includes them, formats say which feature is

@@ -36,7 +36,7 @@ five minutes on [measuring it yourself](#measure-your-own-pair).
 | Compression, pushing | on while the link carries less than 256 MiB/s, at zstd level 1 to 3 | `-z`, `--no-auto-compress` |
 | Compression, pulling or local | off | `-z` |
 | Compression level with `-z` | 1 at 64 MiB/s and above, 3 between 8 and 64, 6 below 8, and lower whenever this machine cannot compress that fast | `--compress-level=N` |
-| Data that will not compress | sent as it is: rsync's suffix list, plus a sample of each block | `--skip-compress=LIST` |
+| Data that will not compress | sent as it is: rsync's suffix list and more formats, plus a sample of each block | `--skip-compress=LIST` |
 | Delta transfer | for a file over 1 MiB that the destination already has | `-W` turns it off |
 | ssh cipher | OpenSSH's own; AES-128-GCM from the second transfer on when both hosts have AES hardware | `-e 'ssh -c CIPHER'` |
 | Flushing to the device | left to the kernel; on a removable disk, as the data arrives | `--fsync` |
@@ -166,6 +166,12 @@ xs -azP --timeout=60 src/ host:dst/
 - **`--timeout=60`**: without it a link that dies silently leaves xs waiting.
 - **Keep delta on** (no `-W`): a changed large file costs only its changed blocks.
 - **`--bwlimit=RATE`** (KiB/s, or `2m`, `500k`) leaves room for everything else on the network.
+  `--bwlimit=08-18:5M,0` does so by day only, and a copy that runs past 18:00 speeds up then. Give
+  as many times as you like, as `22:30-06:00:0`; the first that fits counts, and a rate without
+  times at the end is for the rest of the day.
+- **`--nice`** gives way to other programs, at the processors and the disks of both ends. An idle
+  computer copies as fast as without it. On Linux the disks heed it only under the BFQ scheduler
+  (`cat /sys/block/*/queue/scheduler`).
 - **More workers do not help.** The radio is the limit, and each worker costs memory at the far
   end.
 - For many short runs to one host, ssh's connection sharing (`ControlMaster auto` and

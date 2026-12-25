@@ -1,5 +1,10 @@
-use super::{Digests, Hashers, Kind, Reader, decode_path, embedded_tar_zstd, tree::ExpectedTree};
+use super::{
+    DigestKey, Digests, Hashers, Kind, Reader, Sealed, decode_path, embedded_tar_zstd,
+    tree::ExpectedTree,
+};
 use crate::archive::Format;
+#[cfg(feature = "libarchive")]
+use crate::browse::source::FileSource;
 use crate::codec::Filter;
 use crate::entry::{self, Entry, EntryContent, FileOutput};
 use crate::stream::tap::{Tap, TapWriter};
@@ -11,8 +16,10 @@ use std::path::{Path, PathBuf};
 
 pub(crate) struct ExtractionVerifier {
     expected: ExpectedTree,
+    key: Option<DigestKey>,
+    tar: bool,
     #[cfg(feature = "libarchive")]
-    zip_names: Option<Option<crate::browse::Encoding>>,
+    zip_names: Option<Option<crate::browse::ZipNames>>,
 }
 
 fn detached(path: &Path) -> Result<Option<File>> {
@@ -41,6 +48,11 @@ pub fn reject_manifest_for_raw_stream(path: &Path, file: &mut File) -> Result<()
 
 impl ExtractionVerifier {
     pub(crate) fn load(path: &Path, file: Option<&mut File>) -> Result<Option<Self>> {
+        if let Some(file) = file.as_deref()
+            && super::sealed::is_sealed(file)?
+        {
+            return Self::load_sealed(path, file);
+        }
         if let Some(sidecar) = detached(path)? {
             let mut reader = Reader::new(BufReader::new(sidecar))?;
             let expected = ExpectedTree::read_members(&mut reader)?;
@@ -63,6 +75,7 @@ impl ExtractionVerifier {
                         path: path.to_owned(),
                         size: archive.bytes,
                         digests: archive.digests.clone(),
+                        key: None,
                     }
                     .verify_reader(input)?;
                     input.rewind()?;
@@ -70,12 +83,14 @@ impl ExtractionVerifier {
                 }
             }
             #[cfg(feature = "libarchive")]
-            let zip_names = (reader.header().format == "zip")
-                .then(|| file.as_deref().and_then(crate::browse::zip_name_encoding));
-            return Ok(Some(Self {
-                expected,
+            let zip_names = (reader.header().format == "zip").then(|| {
+                let source = FileSource::open(file.as_deref()?.try_clone().ok()?).ok()?;
+                crate::browse::zip_name_encoding(&source)
+            });
+            return Ok(Self::new(expected, &reader).map(|this| Self {
                 #[cfg(feature = "libarchive")]
                 zip_names,
+                ..this
             }));
         }
         let Some(file) = file else {
@@ -86,12 +101,53 @@ impl ExtractionVerifier {
         if Format::detect(&prefix[..n]) != Format::Tar(Filter::Zstd) {
             return Ok(None);
         }
-        let expected = embedded_tar_zstd(file)?
-            .map(|mut reader| ExpectedTree::read_members(&mut reader))
-            .transpose()?;
+        let this = match embedded_tar_zstd(file)? {
+            Some(mut reader) => Self::new(ExpectedTree::read_members(&mut reader)?, &reader),
+            None => None,
+        };
         file.rewind()?;
-        Ok(expected.map(|expected| Self {
-            expected,
+        Ok(this)
+    }
+
+    /// None when only a key that is not here could check the digests. That is so for a tar.zst that
+    /// was decrypted with another tool, which checked every byte of it.
+    fn new<R>(expected: ExpectedTree, reader: &Reader<R>) -> Option<Self> {
+        super::check_key(&reader.header.algorithms, None)
+            .is_ok()
+            .then_some(Self {
+                expected,
+                key: None,
+                tar: reader.header.format.starts_with("tar"),
+                #[cfg(feature = "libarchive")]
+                zip_names: None,
+            })
+    }
+
+    /// Check an age file against the manifest beside it, before any of it is decrypted. The records
+    /// of its members are in the manifest inside.
+    fn load_sealed(path: &Path, file: &File) -> Result<Option<Self>> {
+        if let Some(sidecar) = detached(path)? {
+            let reader = Reader::new(BufReader::new(sidecar))?;
+            let archive = &reader.header().archive;
+            let mut input = file;
+            input.rewind()?;
+            ExtractionDigest {
+                path: path.to_owned(),
+                size: archive.bytes,
+                digests: archive.digests.clone(),
+                key: None,
+            }
+            .verify_reader(input)?;
+            input.rewind()?;
+        }
+        let sealed = Sealed::open(file)?;
+        let Some(mut reader) = sealed.manifest()? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            tar: reader.header.format.starts_with("tar"),
+            expected: ExpectedTree::read_members(&mut reader)?,
+            key: Some(sealed.key),
             #[cfg(feature = "libarchive")]
             zip_names: None,
         }))
@@ -110,8 +166,12 @@ impl ExtractionVerifier {
 
     fn name(&self, path: PathBuf) -> PathBuf {
         #[cfg(feature = "libarchive")]
-        if let Some(encoding) = self.zip_names {
-            return crate::browse::zip_name(path.as_os_str().as_encoded_bytes(), encoding).into();
+        if let Some(names) = &self.zip_names {
+            return crate::browse::zip_name(path.as_os_str().as_encoded_bytes(), names.as_ref())
+                .into();
+        }
+        if self.tar {
+            return crate::browse::tar_path(&path).into_owned();
         }
         path
     }
@@ -160,6 +220,7 @@ impl ExtractionVerifier {
             path: entry.path.clone(),
             size: member.size,
             digests: member.digests.clone(),
+            key: self.key.clone(),
         }))
     }
 
@@ -183,12 +244,13 @@ pub struct ExtractionDigest {
     path: PathBuf,
     size: u64,
     digests: Digests,
+    key: Option<DigestKey>,
 }
 
 impl ExtractionDigest {
     fn hashers(&self) -> Hashers {
         let algorithms: Vec<_> = self.digests.keys().copied().collect();
-        Hashers::new(&algorithms)
+        Hashers::keyed(&algorithms, self.key.as_ref())
     }
 
     fn check(&self, bytes: u64, actual: Digests) -> Result<()> {
@@ -241,6 +303,10 @@ impl Read for VerifiedContent<'_> {
 impl EntryContent for VerifiedContent<'_> {
     fn extras(&self) -> crate::entry::Extras {
         self.input.extras()
+    }
+
+    fn take_attributes(&mut self) -> crate::tarball::Pax {
+        self.input.take_attributes()
     }
 
     fn write_file_within(&mut self, file: &mut File, size: u64) -> io::Result<u64> {

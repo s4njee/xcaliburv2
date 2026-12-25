@@ -41,6 +41,7 @@
 //! ```
 
 use crate::diagnostics::Warning;
+use crate::messages::Catalogued;
 use crate::questions::Question;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -162,16 +163,14 @@ pub enum Phase {
     FinishingCompression,
     /// Writing indexes, headers or trailers after the last entry.
     FinalizingArchive,
-    /// Writing a sparse member's data after its map.
-    WritingSparseMember,
-    /// Extracting input members to a temporary directory before encoding them.
-    StagingConversion,
     /// Copying inputs to a staging directory for RARLAB's `rar`.
     StagingForRar,
     /// RARLAB's `rar` is compressing the staged inputs.
     CompressingWithRar,
     /// RARLAB's `rar` is testing the archive it wrote.
     VerifyingRar,
+    /// Reading a new archive back before it gets its name.
+    Verifying,
     /// Reading an archive's members, to list or test them.
     Reading,
     /// Extracting an archive's members.
@@ -185,21 +184,7 @@ pub enum Phase {
 impl Phase {
     /// An English label, as the CLI shows it.
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Scanning => "Scanning",
-            Self::Compressing => "Compressing",
-            Self::FinishingCompression => "Finishing compression",
-            Self::FinalizingArchive => "Finalizing archive",
-            Self::WritingSparseMember => "Writing sparse member",
-            Self::StagingConversion => "Extracting files for conversion",
-            Self::StagingForRar => "Staging inputs for rar",
-            Self::CompressingWithRar => "Compressing with rar",
-            Self::VerifyingRar => "Verifying RAR archive",
-            Self::Reading => "Reading",
-            Self::Extracting => "Extracting",
-            Self::FinishingExtraction => "Finishing extraction",
-            Self::Decompressing => "Decompressing",
-        }
+        self.catalogued().english
     }
 
     /// Work in this phase happens in an external program, so live input
@@ -264,6 +249,19 @@ impl Progress {
             current_entry: AtomicU64::new(0),
             entries_done: AtomicU64::new(0),
         })))
+    }
+
+    /// A handle that starts from zero and reports to `observer` too.
+    #[doc(hidden)]
+    pub fn also(&self, observer: Arc<dyn Observer>) -> Self {
+        let Some(shared) = &self.0 else {
+            return Self::new(observer);
+        };
+        let first = shared.observer.clone();
+        Self::new(Arc::new(move |event: Event| {
+            first.event(event.clone());
+            observer.event(event);
+        }))
     }
 
     fn with(&self, f: impl FnOnce(&Shared)) {
@@ -344,7 +342,7 @@ impl Progress {
         });
     }
 
-    fn add_input(&self, bytes: u64) {
+    pub(crate) fn add_input(&self, bytes: u64) {
         if bytes != 0 {
             self.with(|s| {
                 s.input.fetch_add(bytes, Ordering::Relaxed);

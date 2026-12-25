@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc key, version 1",
+  "description": "xc key list --json writes an array, and the other commands of xc key one key.",
+  "oneOf": [{"type": "array", "items": {"$ref": "#/$defs/key"}}, {"$ref": "#/$defs/key"}],
+  "$defs": {
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "name", "kind", "fingerprint", "public_key"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "name": {"type": "string"},
+        "kind": {"enum": ["encryption", "signing", "recipient"]},
+        "fingerprint": {"type": "string"},
+        "protected": {"type": "boolean"},
+        "post_quantum": {"type": "boolean"},
+        "public_key": {"type": "string"}
+      }
+    }
+  }
+}
