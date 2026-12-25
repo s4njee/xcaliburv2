@@ -4,6 +4,7 @@
 
 pub mod apartment;
 pub mod awake;
+pub mod cancel;
 pub mod clipboard;
 pub mod cloud;
 pub mod console;

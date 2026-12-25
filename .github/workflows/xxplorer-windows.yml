@@ -182,6 +182,20 @@ jobs:
           $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
           cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
           $failed += $LASTEXITCODE
+          # The same server goes away and comes back, and then tells of no changes.
+          $share = "\\$address\xxprivate"
+          $server = "wsl -d $d -u root -- systemctl"
+          net use $share /user:xxshare $password | Out-Host
+          $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
+          cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
+          $failed += $LASTEXITCODE
+          net use $share /delete /y | Out-Host
+          wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
+          net use $share /user:xxshare $password | Out-Host
+          $env:XXPLORER_TEST_MUTE = $share
+          cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture tell
+          $failed += $LASTEXITCODE
+          net use $share /delete /y | Out-Host
           exit $failed
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.

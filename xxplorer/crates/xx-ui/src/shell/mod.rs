@@ -414,6 +414,8 @@ pub struct Shell {
     /// `location` is on a network share: its listing and free space run on threads of their
     /// own with deadlines, so a server that stops answering can't stall the window (N9).
     on_share: bool,
+    /// The listing of a share. Going elsewhere gives up on it.
+    share_call: Option<xx_core::worker::Call>,
     attached: bool,
     /// The page a tab shows over this pane, where it isn't a folder: the location bar says so.
     page_name: Option<&'static str>,
@@ -656,6 +658,7 @@ impl Shell {
             location: location.clone(),
             share_root: None,
             on_share: false,
+            share_call: None,
             attached,
             page_name: None,
             visible,
@@ -1300,6 +1303,7 @@ impl Shell {
             .is_some();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
+        self.share_call = None;
         self.generation += 1;
         let generation = self.generation;
         let same_place = location == self.location && self.generation > 1;
@@ -1443,9 +1447,7 @@ impl Shell {
             if cfg!(test) {
                 cx.background_spawn(async move { work() }).detach();
             } else {
-                let _ = std::thread::Builder::new()
-                    .name("xxplorer-share-listing".into())
-                    .spawn(work);
+                self.share_call = xx_core::worker::start("xxplorer-share-listing", work).ok();
             }
             self.watch_for_silence(generation, cx);
         } else {
