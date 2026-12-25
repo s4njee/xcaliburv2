@@ -180,14 +180,14 @@ impl Directory {
         };
         let mut root = prefix.as_os_str().to_os_string();
         root.push("\\");
-        let mut dir = Self::open_root(Path::new(&root))?;
+        let mut dir = Self::open_root(Path::new(&root), SHARE)?;
         for component in components {
             match component {
                 Component::RootDir => (),
                 Component::Normal(name) => {
                     dir = match dir.open_dir(name) {
-                        Err(error) if is_link_refusal(&error) => match dir.drive_in(name)? {
-                            Some(root) => Self::open_root(&root)?,
+                        Err(error) if is_link_refusal(&error) => match dir.drive_in(name, SHARE)? {
+                            Some((_, root)) => Self::open_root(&root, SHARE)?,
                             None => return Err(error),
                         },
                         child => child?,
@@ -200,22 +200,22 @@ impl Directory {
     }
 
     /// The top folder of a drive, a share or a volume, by its path with a last backslash.
-    fn open_root(root: &Path) -> io::Result<Self> {
+    fn open_root(root: &Path, share: u32) -> io::Result<Self> {
         let root = OpenOptions::new()
             .access_mode(DIRECTORY_ACCESS)
-            .share_mode(SHARE)
+            .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(root)?;
         Self::from_file(root)
     }
 
-    /// The volume mounted in the folder `name`, if one is.
-    fn drive_in(&self, name: &OsStr) -> io::Result<Option<PathBuf>> {
-        let link = self.relative_open(
+    /// The folder `name` itself, and the root of the volume that is mounted in it, if one is.
+    fn drive_in(&self, name: &OsStr, share: u32) -> io::Result<Option<(MetadataHandle, PathBuf)>> {
+        let folder = self.relative_open(
             component_wide(name)?,
             RelativeOpen {
                 access: ENTRY_ACCESS,
-                share: SHARE,
+                share,
                 options: FILE_DIRECTORY_FILE,
                 disposition: FILE_OPEN,
                 attributes: 0,
@@ -224,7 +224,8 @@ impl Directory {
                 retry_locks: true,
             },
         )?;
-        link_copy::volume_of(&MetadataHandle(link))
+        let folder = MetadataHandle(folder);
+        Ok(link_copy::volume_of(&folder)?.map(|root| (folder, root)))
     }
 
     fn from_file(file: File) -> io::Result<Self> {
