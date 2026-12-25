@@ -15488,6 +15488,7 @@ dependencies = [
  "x-config",
  "x-docs",
  "x-hosts",
+ "x-term",
 ]
 
 [[package]]

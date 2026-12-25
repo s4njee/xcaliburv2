@@ -974,6 +974,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             // `xs --browse` alone is served before parsing (lib.rs `main`).
             return Err("--browse takes no other options or paths".into());
         }
+        if s == crate::HELP_LLM && !as_rsync() {
+            // `xs --help-llm` alone is served before parsing, too.
+            return Err("--help-llm takes no other options or paths".into());
+        }
         if s == "--help" {
             cli.help = true;
             continue;

@@ -25,15 +25,19 @@ To download a file yourself, use `xs URL DIR/`. It tells you whether it worked.
 
 ## xxdu: what fills a disk
 
-`xxdu FOLDER` opens a map of the folder for a person. These work without a window:
+`xxdu FOLDER` opens a map of the folder for a person. These work without a window. `--export` and
+`--summary` print the total and the largest folders and files:
 
 ```console
 $ xxdu --export before.json project
 ...
 $ xxdu --summary before.json
+.../project: ... in 4 items
+... src
 ...
 $ xxdu --compare before.json before.json
 ...
+same: every folder, size and flag matches
 ```
 
 The file has ncdu's format, as with [`xdu -o`](xdu.md), which is smaller and works on servers. Prefer that if both are there.
