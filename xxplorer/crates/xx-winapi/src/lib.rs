@@ -25,6 +25,8 @@ pub mod shell_new;
 mod shell_recycle;
 pub mod shortcut;
 pub mod taskbar;
+#[cfg(feature = "test-cloud")]
+pub mod test_cloud;
 pub mod ui_preferences;
 pub mod volumes;
 pub mod window_chrome;

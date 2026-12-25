@@ -487,7 +487,9 @@ fn read_hidden_file_for(dir: &Path, opts: &ListOptions) -> HashSet<String> {
 /// Names listed in the folder's `.hidden` file (freedesktop/GNOME convention Dolphin honours).
 fn read_hidden_file(dir: &Path) -> HashSet<String> {
     let _local = crate::cloud::no_downloads();
-    std::fs::read_to_string(dir.join(".hidden"))
+    let file = dir.join(".hidden");
+    crate::cloud::local(&file)
+        .and_then(|()| std::fs::read_to_string(&file))
         .map(|s| {
             s.lines()
                 .map(str::trim)

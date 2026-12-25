@@ -7,6 +7,10 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# A cloud provider for tests, with real online-only files.
+test-cloud = ["windows-sys/Win32_Storage_CloudFilters", "windows-sys/Win32_System_CorrelationVector"]
+
 [target.'cfg(windows)'.dependencies]
 windows-core = { version = "=0.62.2", default-features = false }
 windows = { version = "=0.62.2", default-features = false, features = ["UI_ViewManagement", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
