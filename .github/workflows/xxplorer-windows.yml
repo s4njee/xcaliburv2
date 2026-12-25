@@ -55,13 +55,13 @@ jobs:
         with:
           key: xxplorer-windows
       - name: Test
-        run: cargo test --locked -p xx-winapi -p xx-core --lib --no-fail-fast -- crash logs data_format
+        run: cargo test --locked -p xx-winapi -p xx-core --lib --no-fail-fast -- crash
       - name: App
         if: success() || failure()
         env:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored previewed --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4

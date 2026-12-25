@@ -14,8 +14,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_ESCAPE, VK_F11, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible,
-    SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
+    IsWindowVisible, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
 };
 use windows_sys::core::BOOL;
 use xx_sys::windows_app::{Instance, Service};
@@ -369,9 +369,17 @@ fn every_kind_of_file_is_previewed() {
     // SAFETY: plain calls with this app's window.
     unsafe {
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
-        SetForegroundWindow(window);
     }
     thread::sleep(Duration::from_secs(3));
+    // Windows lets nobody take the keyboard but the person, so click below the files.
+    // SAFETY: it only moves the pointer.
+    unsafe { SetCursorPos(500, 600) };
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("The keyboard", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
     // The sidebar's lower corner: Quick Look darkens what is behind it.
     let behind = || brightness(20, 690);
     let clear = behind();
