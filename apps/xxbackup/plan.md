@@ -2523,7 +2523,7 @@ Static musl CLI/daemon, AUR (`-git` and release), AppImage for the desktop, deb/
 image for `serve` and the console, systemd units and polkit policy.
 **Done when:** fresh installs on Arch, Debian and Fedora VMs run a backup from the packaged files.
 
-**Status report · 2026-12-25 · Implemented for Debian and Fedora; Arch was not built yet, and there is no AppImage**
+**Status report · 2026-12-25 · Implemented for Debian, Fedora and Arch; there is no AppImage**
 
 - [packaging/](packaging/README.md): `xxbackup` with static programs, units, polkit policy, manuals and completions,
   and `xxbackup-desktop` with the app and the tray icon. [package-linux.sh](scripts/package-linux.sh) makes `.deb`, `.rpm`
@@ -2534,10 +2534,10 @@ image for `serve` and the console, systemd units and polkit policy.
 - The [server image](packaging/server/Dockerfile) takes backups over ssh from keys with a role. The console is not
   built yet (FLT-1), so it has no image.
 - PKGBUILDs for the AUR, `xxbackup-git` and `xxbackup`. The [workflow](../../.github/workflows/xxbackup-packages.yml) builds the first
-  one, and the other packages also on x86-64.
+  one, and the other packages on x86-64 and arm64. Its first run passed.
 - Trying them found that a restore refused symlinks that lead out of the target (RES-4), and that `daemon add` ignored
   `XXB_PASSWORD_FILE`. Both are fixed.
-- **Open:** the workflow has not run. An AppImage needs the AppImage runtime from another project. xxbackup is not part of
+- **Open:** an AppImage needs the AppImage runtime from another project. xxbackup is not part of
   the releases of the suite, and nothing is in the AUR or a registry, which is for the owner to decide. A real
   desktop with Wayland was not tried.
 
