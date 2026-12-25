@@ -2294,8 +2294,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M3**, the daemon and the desktop app. M1 is in `main`, and M2 is in
-[PR 120](https://github.com/s4njee/xcaliburv2/pull/120).
+Current: **M4**. M1 and M2 are in `main`. The stories of M3 are implemented except XS-3 and XS-4, which wait
+for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a

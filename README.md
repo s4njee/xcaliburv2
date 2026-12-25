@@ -83,7 +83,7 @@ xcalibur keeps the command lines people already know and replaces what is undern
 |---|---|---|---|
 | [**xxplorer**](xxplorer/) | Finder-style file manager for KDE Plasma and macOS | Dolphin, Finder | ![M6](https://img.shields.io/badge/-M6%20in%20progress-e6a700?style=flat-square) |
 | [**xxtract**](apps/xxtract/) | Archive manager on the xc engine | Ark, 7-Zip, WinRAR | ![M4](https://img.shields.io/badge/-M4%20in%20progress-e6a700?style=flat-square) |
-| [**xxbackup**](apps/xxbackup/) | Backups stored as plain multipart tar with BLAKE3 manifests, restorable with stock tools | restic, borg | ![planned](https://img.shields.io/badge/-planned-8b949e?style=flat-square) |
+| [**xxbackup**](apps/xxbackup/) | Backups stored as plain multipart tar with BLAKE3 manifests, restorable with stock tools | restic, borg | ![early](https://img.shields.io/badge/-early%20development-e6a700?style=flat-square) |
 
 ### Planned
 
