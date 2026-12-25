@@ -194,6 +194,45 @@ fn a_photo_gets_its_date_and_thumbnail_once_it_is_here() {
     assert!(thumb(&root, xx_thumb::generate::DIRECTORY).is_ok());
 }
 
+/// The same steps on files that Windows itself keeps online only, with this test as the provider.
+/// Windows asks it for whatever is read, so nothing can go unnoticed (T-CLOUD-01).
+#[cfg(windows)]
+#[test]
+fn looking_around_a_windows_cloud_folder_downloads_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("cloud");
+    std::fs::create_dir(&root).unwrap();
+    let cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    let files = [
+        "photo.png",
+        "film.mp4",
+        "notes.txt",
+        "data.sqlite",
+        ".hidden",
+        ".directory",
+        ".gitignore",
+    ]
+    .map(|name| cloud.file(name, b"xxplorer").unwrap());
+    let listed = cloud.folder("listed").unwrap();
+    let inside = cloud.file("listed/inside.txt", b"xxplorer").unwrap();
+    look_around(&root, &files, &[]);
+    look_around(&listed, &[inside], &[]);
+    for folder in [&root, &listed] {
+        assert_eq!(xx_desktop::folder_look::read(folder), None);
+        xx_core::fs::list_dir(folder, &ListOptions::default()).unwrap();
+    }
+    assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+
+    // A folder whose list isn't here either.
+    let unlisted = cloud.unlisted_folder("unlisted").unwrap();
+    println!("its metadata: {:?}", std::fs::symlink_metadata(&unlisted));
+    look_around(&root, &[], &[unlisted]);
+    assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+
+    assert_eq!(std::fs::read(&files[2]).unwrap(), b"xxplorer");
+    assert_eq!(cloud.downloads(), 1, "the count works");
+}
+
 /// Try it on the real thing:
 /// `XXPLORER_CLOUD_FOLDER=… cargo test -p xx-ui a_real_cloud_folder -- --ignored --nocapture`
 #[cfg(target_os = "macos")]

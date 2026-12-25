@@ -63,6 +63,8 @@ pub(super) fn sources(work: &Work) -> Vec<PathBuf> {
             ArchiveAction::Extract { source, .. } => vec![source.clone()],
         },
         Work::Convert { request, .. } => request.paths.clone(),
+        // As Explorer does. The Recycle Bin would hold only the names.
+        Work::Remove(request, _) if cfg!(windows) && request.trash => request.paths.clone(),
         _ => return Vec::new(),
     };
     paths
@@ -73,6 +75,10 @@ pub(super) fn sources(work: &Work) -> Vec<PathBuf> {
 
 /// Moving within one provider's folder only renames the item.
 fn stays_in_the_cloud(path: &Path, destination: &Path) -> bool {
+    #[cfg(windows)]
+    if let Some(root) = cloud::sync_root(path) {
+        return destination.starts_with(root);
+    }
     let home = xx_desktop::xdg::home();
     let from = cloud::place_of(path, &home);
     from.is_some() && from == cloud::place_of(destination, &home)

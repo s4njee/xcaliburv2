@@ -16,7 +16,7 @@ use gpui::{
     actions, anchored, deferred, div, img, point, prelude::*, uniform_list,
 };
 use xx_core::fs::format_modified;
-use xx_core::{Entry, ViewMode, format_size};
+use xx_core::{Column, Entry, ViewMode, format_size};
 
 use super::Shell;
 use super::look_set::Looking;
@@ -660,7 +660,10 @@ impl Shell {
                 .map(|(label, value)| (label, value, false)),
         );
         rows.push(("Where", where_, true));
-        rows.push(("Permissions", e.permissions(), true));
+        let permissions = e.permissions();
+        if !permissions.is_empty() {
+            rows.push((Column::Permissions.label(), permissions, true));
+        }
         rows.retain(|(label, _, _)| shown(label));
         pane.when(!beside_picture, |pane| pane.child(visual))
             .child(title_block(

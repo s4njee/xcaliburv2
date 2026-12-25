@@ -163,7 +163,14 @@ impl DirectoryIds {
                 }
                 let mut id = [0; 16];
                 id[..id_len].copy_from_slice(&data[id_offset..id_offset + id_len]);
-                let attributes = field(data, offset_of!(Record, FileAttributes));
+                let reparse_tag = match self {
+                    Self::Extended => field(data, offset_of!(Record, ReparsePointTag)),
+                    Self::Short => 0,
+                };
+                let attributes = crate::file_identity::without_cloud(
+                    field(data, offset_of!(Record, FileAttributes)),
+                    reparse_tag,
+                );
                 entries.push(ListedEntry {
                     name,
                     id,
@@ -173,10 +180,7 @@ impl DirectoryIds {
                     end: field64(data, offset_of!(Record, EndOfFile)),
                     allocation: field64(data, offset_of!(Record, AllocationSize)),
                     attributes,
-                    reparse_tag: match self {
-                        Self::Extended => field(data, offset_of!(Record, ReparsePointTag)),
-                        Self::Short => 0,
-                    },
+                    reparse_tag,
                 });
             }
             if next == 0 {

@@ -59,6 +59,9 @@ pbkdf2.workspace = true
 sevenz-rust2 = { workspace = true, features = ["bzip2", "compress", "deflate", "ppmd", "zstd"] }
 sha2.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
