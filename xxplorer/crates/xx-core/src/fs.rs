@@ -172,17 +172,35 @@ fn entry_of(path: PathBuf, meta: &std::fs::Metadata) -> Entry {
     // A cloud provider's mark says nothing that the user has to know: its items aren't links.
     const REPARSE: u32 = 0x400;
     e.attributes = meta.file_attributes();
-    if !meta.file_type().is_symlink() {
+    // Rust calls a folder with a drive mounted in it a link too.
+    e.mount_point = is_dir && meta.file_type().is_symlink() && leads_to_a_drive(&e.path);
+    e.is_symlink = meta.file_type().is_symlink() && !e.mount_point;
+    if !e.is_symlink {
         e.attributes &= !REPARSE;
     }
     // Only what kind of item it is: Windows has no permission bits.
     e.mode = if is_dir { 0o040_000 } else { 0o100_000 };
     e.created = meta.created().ok();
     e.accessed = meta.accessed().ok();
-    e.is_symlink = meta.file_type().is_symlink();
     e.online_only = crate::cloud::is_online_only(&e.path, meta);
     e.hidden = platform_hidden(&e.path, meta) || e.display_name.starts_with('.');
     e
+}
+
+/// Whether the link at `path` is a drive mounted in a folder, which leads to a whole volume. A
+/// junction leads to a folder. Only the link itself is read.
+#[cfg(windows)]
+pub(crate) fn leads_to_a_drive(path: &Path) -> bool {
+    std::fs::read_link(path).is_ok_and(|to| is_volume_root(&to))
+}
+
+/// `\\?\Volume{…}\`, with nothing after it.
+#[cfg(windows)]
+fn is_volume_root(path: &Path) -> bool {
+    path.to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\Volume{"))
+        .and_then(|rest| rest.strip_suffix(r"}\"))
+        .is_some_and(|id| id.len() == 36 && !id.contains('\\'))
 }
 
 /// What a listing shows once the watcher has named `path`: the item there now, or `None` if it's
