@@ -179,6 +179,7 @@ pub(super) fn move_in(
     // macOS takes a path, so look once more at what it leads to.
     let now = source.open()?.stamp(name)?;
     if now != Some(identity) {
+        eprintln!("BEFORE THE MOVE");
         return Err(source_changed(identity, now));
     }
     let stored = trash_item(&original)?;

@@ -385,7 +385,7 @@ impl Stamp {
             .filter(|(_, d)| *d)
             .map(|(n, _)| *n)
             .collect();
-        format!("different {}", names.join(", "))
+        format!("different {} THEN {self:?} NOW {now:?} CLOCK {:?}", names.join(", "), std::time::SystemTime::now())
     }
 
     pub fn modified_time(self) -> Option<std::time::SystemTime> {

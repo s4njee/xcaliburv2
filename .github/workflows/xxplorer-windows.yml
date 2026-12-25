@@ -10,7 +10,17 @@ concurrency:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: bash probe/run.sh
+      - name: Fresh volumes
+        run: LANES=3 EACH=20 LOAD=2 bash probe/fresh.sh | sort | uniq -c | sort -rn | head -40
+      - name: The test itself
+        env:
+          XX_BUNDLED_LIBARCHIVE: "1"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test --locked -p xx-ops --lib --no-run 2>&1 | tee build.log
+          T=$(sed -nE 's/.*Executable.*\((.*)\)/\1/p' build.log | tail -1)
+          cd xxplorer/crates/xx-ops; T="$GITHUB_WORKSPACE/$T"
+          for lane in 1 2 3 4; do (for i in $(seq 9); do "$T" an_interrupted_move_to_the_system_trash an_interrupted_move_on_exfat 2>&1 | grep -a "THEN\|BEFORE\|test result"; done) & done; wait
