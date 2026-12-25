@@ -205,7 +205,11 @@ pub(crate) fn header_checksum(header: &Header) -> Result<()> {
     let fields = || data[..148].iter().chain(&data[156..]);
     let signed = fields().map(|byte| i64::from(*byte as i8)).sum::<i64>() + 8 * 32;
     let unsigned = fields().map(|byte| u64::from(*byte)).sum::<u64>() + 8 * 32;
-    let expected = u64::from(header.cksum().map_err(corrupt_field)?);
+    // The `tar` crate's error quotes the header, which can be anything.
+    let expected = header
+        .cksum()
+        .map_err(|_| Error::corrupt("archive header has no valid checksum"))?;
+    let expected = u64::from(expected);
     if expected == unsigned || signed >= 0 && expected == signed as u64 {
         Ok(())
     } else {
@@ -808,6 +812,18 @@ fn walk<T: Read>(
         let read = exact_or_eof(&mut input, header.as_mut_bytes());
         // Only the input ending early, not an error from a decoder below.
         let read = match read {
+            Err(error)
+                if (first_block || skipping_bad_headers)
+                    && recover_headers
+                    && error.get_ref().is_none()
+                    && error.kind() == io::ErrorKind::UnexpectedEof
+                    && let Some(report) = events =>
+            {
+                if first_block {
+                    report(ReadEvent::Unrecognized)?;
+                }
+                break;
+            }
             Err(error) if first_block && error.get_ref().is_none() => {
                 return Err(first_header_error(&header, error.into()));
             }

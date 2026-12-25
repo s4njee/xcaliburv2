@@ -298,15 +298,15 @@ Aim: xc where people open archives, and a terminal that reads well for everyone.
 
 ### xct, the GNU tar port
 
-Aim: scripts can swap GNU tar 1.35 for `xct`. Of 167 rows in the [option matrix](docs/xct-options.tsv), 142 have fixtures and 25 are still `preview`. The source gives no priority or size.
+Aim: scripts can swap GNU tar 1.35 for `xct`. Of 167 rows in the [option matrix](docs/xct-options.tsv), 166 have fixtures and 1 (`--multi-volume`) is still `preview`. The source gives no priority or size.
 
 | ID | Story | Done when | P | Size | Status | Detail |
 |---|---|---|---|---|---|---|
 | XCT-2 | Finish argument parsing and messages. | Parser tests and reference runs agree on what is accepted, the exit status and the stream. | — | — | done 2026-12-24, on macOS against GNU tar 1.35: 4,705 command lines (every option with good, bad and missing values) and 342 dates. What differs is wording, and values that xct refuses on purpose, such as a negative `--level` | [plan XCT-2](plan.md#epic-4--xct-as-a-gnu-tar-port) |
-| XCT-3 | Finish the daily workflows. | Scripts for create, list, extract and compare swap in without changes. | — | — | partial: they work and have fixtures. The matrix's preview rows are left | [plan XCT-3](plan.md#epic-4--xct-as-a-gnu-tar-port) |
+| XCT-3 | Finish the daily workflows. | Scripts for create, list, extract and compare swap in without changes. | — | — | done 2026-12-25: every option has fixtures. The last differences found were `../` names, reading on after a bad header, and files that vanish during a backup (`xc-cli/tests/xct_gnu.rs`). What `xct` does otherwise on purpose is in the [compatibility notes](docs/xct-compatibility.md) | [plan XCT-3](plan.md#epic-4--xct-as-a-gnu-tar-port) |
 | XCT-4 | Finish records and metadata. | Both tools read each other's archives with the same structure and metadata. | — | — | partial: block positions in PAX multi-volume sets are left | [plan XCT-4](plan.md#epic-4--xct-as-a-gnu-tar-port) |
-| XCT-5 | Finish incremental, multi-volume and tape modes. | Every matrix row is verified or has a published limit. | — | — | partial: left are harder incremental multi-volume cases, and a real remote tape | [plan XCT-5](plan.md#epic-4--xct-as-a-gnu-tar-port) |
-| XCT-6 | Gate changes against GNU tar. | The suite gates changes, and no supported feature has an unexplained difference. | — | — | partial: the fixtures run in CI. Some warnings and the preview rows are left | [plan XCT-6](plan.md#epic-4--xct-as-a-gnu-tar-port) · [current limits](docs/xct-compatibility.md) |
+| XCT-5 | Finish incremental, multi-volume and tape modes. | Every matrix row is verified or has a published limit. | — | — | partial: all rows but `--multi-volume` have fixtures. Left are harder incremental multi-volume cases, and a real remote tape | [plan XCT-5](plan.md#epic-4--xct-as-a-gnu-tar-port) |
+| XCT-6 | Gate changes against GNU tar. | The suite gates changes, and no supported feature has an unexplained difference. | — | — | partial: the fixtures run in CI. Left are the differences of `--multi-volume` | [plan XCT-6](plan.md#epic-4--xct-as-a-gnu-tar-port) · [current limits](docs/xct-compatibility.md) |
 | XC-N4 | Decide on GNU tar's security patches. | A written decision, and fixtures for absolute names, `--one-top-level` and folder entries. | P1 | S | done, 2026-12-24: `xct` gives the safe result for both CVEs and otherwise keeps to plain GNU tar 1.35 ([decision](docs/restore-policies.md#gnu-tars-security-patches)). Neither fault was in xc or xct; `tests/tar_cves.rs` keeps it so | Ubuntu's tar 1.35 changed these cases (CVE-2025-45582, CVE-2026-5704). The root [plan.md](../plan.md) has the decision too. |
 
 ### Contributors and CI

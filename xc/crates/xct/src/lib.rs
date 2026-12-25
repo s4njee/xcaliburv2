@@ -39,7 +39,7 @@ use names::{MatchOptions, Pattern};
 use quoting::Quoting;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -98,6 +98,38 @@ fn invalid_argument(value: &str, option: &str, valid: &[&str]) -> anyhow::Error 
 
 fn fatal(message: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{message}\nxct: Error is not recoverable: exiting now")
+}
+
+/// Context for an archive or snapshot that can't be opened. [`run`] words the whole error as GNU tar
+/// does, so whatever is below it stays available to callers meanwhile.
+#[derive(Debug)]
+struct CannotOpen(PathBuf);
+
+impl std::fmt::Display for CannotOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut name = Vec::new();
+        Quoting::default()
+            .diagnostic(&mut name, &self.0)
+            .map_err(|_| std::fmt::Error)?;
+        write!(f, "{}: Cannot open", String::from_utf8_lossy(&name))
+    }
+}
+
+fn cannot_open(path: &Path) -> CannotOpen {
+    CannotOpen(path.to_owned())
+}
+
+/// The place of an archive that is about to be written.
+fn output_path(archive: &Path) -> Result<Option<PathBuf>> {
+    xc_core::canonical_output(archive).map_err(|error| {
+        let missing = is_missing(&error);
+        let error = error.into_anyhow();
+        if missing {
+            error.context(cannot_open(archive))
+        } else {
+            error
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -906,7 +938,13 @@ impl Options {
                     io::stdin().lock().read_to_end(&mut bytes)?;
                     bytes
                 } else {
-                    fs::read(&file).with_context(|| format!("reading {}", file.display()))?
+                    fs::read(&file).map_err(|error| {
+                        fatal(format!(
+                            "{}: {}",
+                            file.display(),
+                            listing::io_reason(&error)
+                        ))
+                    })?
                 };
                 for pattern in names::ignore_lines(&bytes) {
                     self.add_exclude(pattern)?;
@@ -1358,11 +1396,16 @@ impl Options {
         let mut filter = exclusions::WalkFilter::new(
             &self.exclude[..scope.patterns],
             self.directory_rules.view(scope.rules),
-            operand.name.is_absolute(),
+            if self.absolute_names.is_some() {
+                b""
+            } else {
+                removed_prefix(&operand.name)
+            },
             !quiet && self.verbose > 0 && self.warnings.enabled(Warning::Cachedir),
             self.metadata.atime.mode,
             self.follow_symlinks,
         );
+        let top = member.clone();
         source_walk(
             [(operand.directory.join(&operand.name), member)],
             outputs,
@@ -1444,14 +1487,43 @@ impl Options {
                 }
             },
         )
-        .map(|source| source.map_err(xc_core::Error::into_anyhow))
+        .map(move |source| {
+            source.map_err(|error| match error.member() {
+                Some(path) if path != top && is_missing(&error) => {
+                    anyhow::Error::new(Vanished(path.to_owned()))
+                }
+                _ => error.into_anyhow(),
+            })
+        })
     }
 
     fn archive_member(&self, path: &Path) -> Result<PathBuf> {
         if self.absolute_names.is_some() {
             Ok(without_trailing_slash(path).to_path_buf())
         } else {
+            // Like GNU tar, keep what follows the last `..`.
+            let path = Path::new(OsStr::from_bytes(
+                &path.as_os_str().as_bytes()[removed_prefix(path).len()..],
+            ));
             member_name(path).map_err(xc_core::Error::into_anyhow)
+        }
+    }
+
+    /// Say once for each prefix that member names go without it.
+    fn report_prefix(&self, operand: &Path, seen: &RefCell<HashSet<Vec<u8>>>) {
+        let prefix = removed_prefix(operand);
+        if self.absolute_names.is_none()
+            && !prefix.is_empty()
+            && seen.borrow_mut().insert(prefix.to_vec())
+        {
+            let mut name = Vec::new();
+            let _ = self
+                .quoting
+                .diagnostic(&mut name, Path::new(OsStr::from_bytes(prefix)));
+            eprintln!(
+                "xct: Removing leading `{}' from member names",
+                String::from_utf8_lossy(&name)
+            );
         }
     }
 
@@ -1511,12 +1583,8 @@ impl Options {
                 err.into_iter()
                     .chain(iter.into_iter().flatten())
                     .inspect(move |source| {
-                        if self.absolute_names.is_none()
-                            && operand.name.is_absolute()
-                            && source.is_ok()
-                            && !walk.warned_absolute.replace(true)
-                        {
-                            eprintln!("xct: Removing leading `/' from member names");
+                        if source.is_ok() {
+                            self.report_prefix(&operand.name, walk.warned_prefixes);
                         }
                     })
             })
@@ -1524,8 +1592,11 @@ impl Options {
                 Ok(source) => Some(Ok(source)),
                 Err(error) if error.is::<interactive::Failed>() => Some(Err(error)),
                 Err(error) => {
-                    source_diagnostic(&error, self);
-                    walk.scan_failed.set(true);
+                    if source_diagnostic(&error, self) {
+                        walk.vanished.set(true);
+                    } else {
+                        walk.scan_failed.set(true);
+                    }
                     None
                 }
             })
@@ -1605,7 +1676,8 @@ struct InteractiveWalk<'a> {
     interactive_media: Option<&'a volumes::InteractiveMedia<'a>>,
     mutation: bool,
     scan_failed: &'a Cell<bool>,
-    warned_absolute: &'a Cell<bool>,
+    vanished: &'a Cell<bool>,
+    warned_prefixes: &'a RefCell<HashSet<Vec<u8>>>,
 }
 
 struct Streamed {
@@ -1633,6 +1705,12 @@ impl Streamed {
             plan.complete(index);
         }
     }
+}
+
+/// What GNU tar removes from the start of a member name without `-P`: slashes, and everything up to
+/// the last `..`.
+fn removed_prefix(path: &Path) -> &[u8] {
+    &path.as_os_str().as_bytes()[..transform::unsafe_prefix(path.as_os_str().as_bytes())]
 }
 
 fn without_trailing_slash(path: &Path) -> &Path {
@@ -1786,7 +1864,16 @@ pub fn finish_events(code: i32) {
 }
 
 pub fn run(args: Vec<OsString>) -> Result<i32> {
-    xc_core::diagnostics::scope(report_engine_warning, || run_with(args))
+    xc_core::diagnostics::scope(report_engine_warning, || run_with(args)).map_err(|error| {
+        let Some(place) = error.downcast_ref::<CannotOpen>() else {
+            return error;
+        };
+        let cause = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>())
+            .map_or_else(|| error.root_cause().to_string(), listing::io_reason);
+        fatal(format!("{place}: {cause}"))
+    })
 }
 
 fn run_with(args: Vec<OsString>) -> Result<i32> {
@@ -2226,11 +2313,7 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
         .then(|| checkpoint::Run::new(options, archive, Action::Create, listing))
         .transpose()?;
     let remote = remote::target(options, archive).is_some();
-    let canonical = if remote {
-        None
-    } else {
-        xc_core::canonical_output(archive)?
-    };
+    let canonical = if remote { None } else { output_path(archive)? };
     let archive_inode = if remote {
         None
     } else if archive == Path::new("-") {
@@ -2249,11 +2332,7 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
         .archive_tail
         .iter()
         .filter(|path| remote::target(options, path).is_none())
-        .filter_map(|path| {
-            xc_core::canonical_output(path)
-                .map_err(xc_core::Error::into_anyhow)
-                .transpose()
-        })
+        .filter_map(|path| output_path(path).transpose())
         .collect::<Result<Vec<_>>>()?;
     let volume_number_path = volumes::number_file_destination(&options.volumes);
     let outputs = canonical
@@ -2272,12 +2351,10 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     let mut candidates = Vec::new();
     let mut errors = backup.is_some() && options.report_unused_options()?;
     let mut scan_failed = false;
-    let mut warned_absolute = false;
+    let vanished = Cell::new(false);
+    let warned_prefixes = RefCell::default();
     for operand in options.members.iter().filter(|_| !interactive_walk) {
-        if options.absolute_names.is_none() && operand.name.is_absolute() && !warned_absolute {
-            warned_absolute = true;
-            eprintln!("xct: Removing leading `/' from member names");
-        }
+        options.report_prefix(&operand.name, &warned_prefixes);
         let member = options.archive_member(&operand.name)?;
         let recursive = options.write_recursive(operand);
         let depth = if recursive {
@@ -2307,9 +2384,12 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
                 }
                 Ok(source) => sources.push(source),
                 Err(error) => {
-                    source_diagnostic(&error, options);
-                    errors |= !options.ignore_failed_read;
-                    scan_failed = true;
+                    if source_diagnostic(&error, options) {
+                        vanished.set(true);
+                    } else {
+                        errors |= !options.ignore_failed_read;
+                        scan_failed = true;
+                    }
                 }
             }
         }
@@ -2348,7 +2428,7 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     let interactive_media = (interactive_walk && options.volumes.active)
         .then(|| volumes::InteractiveMedia::new(&protects_input));
     let stream_failed = Cell::new(false);
-    let stream_warned = Cell::new(false);
+    let stream_warned = RefCell::default();
     let mut complete = |index| {
         if let Some(removal) = &mut removal {
             removal.complete(index);
@@ -2419,7 +2499,8 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
                     archive_inode,
                     mutation: false,
                     scan_failed: &stream_failed,
-                    warned_absolute: &stream_warned,
+                    vanished: &vanished,
+                    warned_prefixes: &stream_warned,
                 })
                 .filter(|source| {
                     options.keep_interactive_source(source, interactive_media.as_ref())
@@ -2545,7 +2626,7 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     }
     scan_failed |= stream_failed.get();
     errors |= stream_failed.get() && !options.ignore_failed_read;
-    scan_failed |= read_issues.seen;
+    scan_failed |= read_issues.unread;
     errors |= read_issues.failed;
     let verification = if options.verify
         && (!filter.is_none() || matches!(local_verify, filters::Written::Fifo))
@@ -2590,10 +2671,13 @@ fn create(options: &Options, archive: &Path, listing: &Listing) -> Result<i32> {
     if let Some(run) = &checkpoint {
         run.finish()?;
     }
-    let different = read_issues.changed || verification == Verification::Different;
+    let changed = read_issues.changed || vanished.get();
+    let different = changed || verification == Verification::Different;
     check_source_links(options, sources);
+    // What changed or vanished meanwhile did so after the time that the snapshot gets, so the next
+    // backup looks at it again. What could not be read may be older, and would be missed.
     if !scan_failed
-        && !different
+        && verification != Verification::Different
         && !options.file_list_errors
         && !options.pax_errors
         && verification.allows_commit()
@@ -2743,7 +2827,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
             .read(true)
             .write(true)
             .open(archive)
-            .with_context(|| format!("opening {}", archive.display()))?;
+            .with_context(|| cannot_open(archive))?;
         ensure!(
             tape::is_device(&file),
             "archive modification needs a regular file or tape"
@@ -2777,7 +2861,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                 None
             }
             Err(error) => {
-                return Err(error).with_context(|| format!("opening {}", archive.display()));
+                return Err(error).with_context(|| cannot_open(archive));
             }
         }
     };
@@ -2882,7 +2966,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
     let output = if remote::target(options, archive).is_none()
         && matches!(action, Action::Append | Action::Update)
     {
-        xc_core::canonical_output(archive)?
+        output_path(archive)?
     } else {
         None
     };
@@ -2903,6 +2987,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         ))
     };
     let mut removed = Vec::new();
+    let vanished = Cell::new(false);
     let mut delete_selection = None;
     let mut sources = Vec::new();
     let mut appendices = Vec::new();
@@ -2911,7 +2996,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
             if tape_backed && interactive_append {
                 // Confirm before positioning an in-place edit.
                 let scan_failed = Cell::new(false);
-                let warned_absolute = Cell::new(false);
+                let warned_prefixes = RefCell::default();
                 sources = options
                     .interactive_sources(InteractiveWalk {
                         operands,
@@ -2921,12 +3006,15 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                         archive_inode: None,
                         mutation: true,
                         scan_failed: &scan_failed,
-                        warned_absolute: &warned_absolute,
+                        vanished: &vanished,
+                        warned_prefixes: &warned_prefixes,
                     })
                     .collect::<Result<_>>()?;
                 errors |= scan_failed.get() && !options.ignore_failed_read;
             } else {
+                let warned_prefixes = RefCell::default();
                 for operand in operands.iter().filter(|_| !interactive_stream) {
+                    options.report_prefix(&operand.name, &warned_prefixes);
                     let name = options.archive_member(&operand.name)?;
                     let depth = if options.write_recursive(operand) {
                         usize::MAX
@@ -2939,8 +3027,11 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                         match source {
                             Ok(source) => sources.push(source),
                             Err(error) => {
-                                errors |= !options.ignore_failed_read;
-                                source_diagnostic(&error, options);
+                                if source_diagnostic(&error, options) {
+                                    vanished.set(true);
+                                } else {
+                                    errors |= !options.ignore_failed_read;
+                                }
                             }
                         }
                     }
@@ -2991,7 +3082,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                     .read(true)
                     .custom_flags(libc::O_NONBLOCK)
                     .open(&path)
-                    .with_context(|| format!("opening {}", path.display()))?;
+                    .with_context(|| cannot_open(&operand.name))?;
                 let meta = file.metadata()?;
                 ensure!(
                     existing
@@ -3031,7 +3122,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         || no_update
         || tape_backed && action != Action::Delete && sources.is_empty() && appendices.is_empty()
     {
-        let mut different = false;
+        let mut different = vanished.get();
         if let Some(reader) = volume_reader {
             reader.finish()?;
         }
@@ -3043,7 +3134,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         }
         if let Some(edit) = tape_edit {
             if no_deletion && options.verify {
-                different = verify_tape(
+                different |= verify_tape(
                     options,
                     archive,
                     &[],
@@ -3067,7 +3158,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
         (options.remove_files && !interactive_stream).then(|| removals::Plan::new(&sources));
     let streamed = RefCell::new(Streamed::new(options.remove_files && interactive_stream));
     let stream_failed = Cell::new(false);
-    let stream_warned = Cell::new(false);
+    let stream_warned = RefCell::default();
     let protects_input =
         |id| options.protects_volume_input(operands, &streamed, &outputs, None, id);
     let interactive_media = (interactive_stream && volume_reader.is_some())
@@ -3085,7 +3176,8 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                 archive_inode: None,
                 mutation: true,
                 scan_failed: &stream_failed,
-                warned_absolute: &stream_warned,
+                vanished: &vanished,
+                warned_prefixes: &stream_warned,
             })
             .filter(|source| options.keep_interactive_source(source, interactive_media.as_ref()))
             .inspect(|source| {
@@ -3111,7 +3203,7 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
                 run.finish()?;
             }
             errors |= stream_failed.get() && !options.ignore_failed_read;
-            return finish_status(errors, false);
+            return finish_status(errors, vanished.get());
         }
     }
     let mut complete = |index| {
@@ -3345,7 +3437,8 @@ fn mutate(options: &Options, action: Action, archive: &Path, listing: &Listing) 
     if let Some(run) = &checkpoint {
         run.finish()?;
     }
-    let different = read_issues.changed || verification == Verification::Different;
+    let changed = read_issues.changed || vanished.get();
+    let different = changed || verification == Verification::Different;
     check_source_links(options, sources);
     if verification.allows_commit()
         && let Some(removal) = removal
@@ -3462,9 +3555,37 @@ fn check_source_links(options: &Options, sources: &[xc_core::entry::Source]) {
     }
 }
 
-fn source_diagnostic(error: &anyhow::Error, options: &Options) {
+/// A file below an operand that was deleted between the listing of its folder and its turn. GNU tar
+/// counts that as a change of the folder, not as a failure.
+#[derive(Debug)]
+struct Vanished(PathBuf);
+
+impl std::fmt::Display for Vanished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {VANISHED}", self.0.display())
+    }
+}
+
+impl std::error::Error for Vanished {}
+
+const VANISHED: &str = "File removed before we read it";
+
+fn is_missing(error: &xc_core::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+/// Say what is wrong with a source. Returns whether it only [`Vanished`].
+fn source_diagnostic(error: &anyhow::Error, options: &Options) -> bool {
+    if let Some(vanished) = error.downcast_ref::<Vanished>() {
+        if options.warnings.enabled(Warning::FileRemoved) {
+            eprintln!("xct: {vanished}");
+        }
+        return true;
+    }
     if options.ignore_failed_read && !options.warnings.enabled(Warning::FailedRead) {
-        return;
+        return false;
     }
     let message = format!("{error:#}");
     let mut message = message.trim_start_matches("./").to_owned();
@@ -3482,11 +3603,12 @@ fn source_diagnostic(error: &anyhow::Error, options: &Options) {
         message = message.replacen(": Cannot ", ": Warning: Cannot ", 1);
     }
     eprintln!("xct: {message}");
+    false
 }
 
 #[derive(Default)]
 struct WriteReadIssues {
-    seen: bool,
+    unread: bool,
     failed: bool,
     changed: bool,
 }
@@ -3502,8 +3624,21 @@ impl WriteReadIssues {
                 .unwrap_or(&text)
                 .to_owned()
         };
-        self.seen = true;
         let (message, warn, recoverable_io) = match failure {
+            SourceFailure::Open(error) | SourceFailure::Stat(error)
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                // GNU tar looks at a file just before it opens it, so that is what fails there.
+                let operand = options
+                    .members
+                    .iter()
+                    .any(|operand| operand.directory.join(&operand.name) == source.disk);
+                if operand {
+                    (format!("Cannot stat: {}", reason(&error)), None, true)
+                } else {
+                    (VANISHED.to_owned(), Some(Warning::FileRemoved), false)
+                }
+            }
             SourceFailure::Open(error) => (format!("Cannot open: {}", reason(&error)), None, true),
             SourceFailure::Stat(error) => (format!("Cannot stat: {}", reason(&error)), None, true),
             SourceFailure::Read {
@@ -3541,9 +3676,10 @@ impl WriteReadIssues {
         };
         let as_warning = recoverable_io && options.ignore_failed_read;
         if warn.is_some() {
-            self.changed |= !options.ignore_failed_read;
-        } else if !as_warning {
-            self.failed = true;
+            self.changed |= !options.ignore_failed_read || message == VANISHED;
+        } else {
+            self.unread = true;
+            self.failed |= !as_warning;
         }
         if warn.is_some_and(|warning| !options.warnings.enabled(warning))
             || as_warning && !options.warnings.enabled(Warning::FailedRead)
@@ -3643,9 +3779,13 @@ impl<'a> Selection<'a> {
             } else {
                 self.options.occurrence.max(1)
             };
-            missing |= self
-                .options
-                .report_missing_operand(err, operand, *count, min)?;
+            missing |= self.options.report_missing_operand(
+                err,
+                operand,
+                self.options.matching,
+                *count,
+                min,
+            )?;
         }
         Ok(missing)
     }
@@ -3671,10 +3811,24 @@ impl<'a> Selection<'a> {
 }
 
 impl Options {
+    /// Whether an incremental restore may delete `name`: `-w` asks, and `-v` says so.
+    fn may_delete(&self, confirm: &Confirm<'_>, name: &Path, out: &mut dyn Write) -> Result<bool> {
+        if !confirm.ask("delete", name)? {
+            return Ok(false);
+        }
+        if self.verbose > 0 {
+            write!(out, "xct: Deleting ")?;
+            self.quoting.prompt_path(out, name)?;
+            writeln!(out)?;
+        }
+        Ok(true)
+    }
+
     fn report_missing_operand(
         &self,
         err: &mut dyn Write,
         operand: &Operand,
+        matching: MatchOptions,
         count: usize,
         min: usize,
     ) -> io::Result<bool> {
@@ -3686,6 +3840,14 @@ impl Options {
         } else {
             "Required occurrence not found in archive"
         };
+        if matching.wildcards.is_none() && names::has_wildcards(names::member_bytes(&operand.name))
+        {
+            writeln!(err, "xct: Pattern matching characters used in file names")?;
+            writeln!(
+                err,
+                "xct: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning"
+            )?;
+        }
         write!(err, "xct: ")?;
         self.quoting.diagnostic(err, &operand.name)?;
         writeln!(err, ": {reason}")?;
@@ -3782,7 +3944,9 @@ fn read_archive(
             }
             ReadEvent::Skip(block) => {
                 bad_headers.set(true);
-                line(&format!("block {block}: "))?;
+                if options.block_number {
+                    line(&format!("block {block}: "))?;
+                }
                 eprintln!("xct: Skipping to next header");
             }
         }
@@ -3936,7 +4100,9 @@ fn read_archive(
                         slot.insert(Extractor::with_policy(directory, options.extract_policy())?)
                     }
                 };
-                incremental::restore(extractor.destination().0, None, data)?;
+                incremental::restore(extractor.destination().0, None, data, |child| {
+                    options.may_delete(&confirm, Path::new(child), &mut out)
+                })?;
             }
             stop.set(selector.occurrence_complete_at(occurrence_entry, trailing_slash));
             return Ok(());
@@ -4080,11 +4246,16 @@ fn read_archive(
                     )?;
                     if let Some(data) = &dumpdir {
                         let top = options.top_level.as_deref();
-                        let name = with_top_level(&entry.path, top);
+                        let shown = with_top_level(&entry.path, top);
                         let name = top
-                            .and_then(|top| name.strip_prefix(top).ok())
-                            .unwrap_or(&name);
-                        incremental::restore(extractor.destination().0, Some(name), data)?;
+                            .and_then(|top| shown.strip_prefix(top).ok())
+                            .unwrap_or(&shown);
+                        incremental::restore(
+                            extractor.destination().0,
+                            Some(name),
+                            data,
+                            |child| options.may_delete(&confirm, &shown.join(child), &mut out),
+                        )?;
                     }
                     match extractor.restore_entry(entry, data, restore) {
                         Ok(outcome) => {
@@ -4178,7 +4349,7 @@ fn read_archive(
                     pax: Some(&options.metadata.pax),
                     guard_label: options.label.is_some(),
                     events,
-                    recover_headers: options.block_number,
+                    recover_headers: true,
                     stop: Some(&stop),
                     tracking: None,
                     first_end_block: false,
@@ -4282,6 +4453,8 @@ fn normalized_member(path: &Path) -> &Path {
 
 struct CompareMetadata<'a> {
     dumpdir: Option<&'a [u8]>,
+    /// The file that a hard link's target was archived from, when that is known.
+    link: Option<&'a Path>,
     ownership: Option<(u32, u32)>,
     precise_time: bool,
     absolute_names: bool,
@@ -4293,6 +4466,7 @@ impl<'a> CompareMetadata<'a> {
     fn new(entry: &Entry, header: &Header, pax: &'a Pax, options: &'a Options) -> Result<Self> {
         Ok(Self {
             dumpdir: pax.get(b"GNU.dumpdir"),
+            link: None,
             ownership: matches!(entry.kind, Kind::File)
                 .then(|| tarball::archive_owner(header, pax, options.metadata.numeric_owner))
                 .transpose()?,
@@ -4435,14 +4609,14 @@ fn compare(
             }
         }
         Kind::Hardlink(target) if meta.is_file() => {
-            let target = if metadata.absolute_names {
-                target.clone()
+            let target = if let Some(link) = metadata.link {
+                link.to_owned()
+            } else if metadata.absolute_names {
+                directory.join(target)
             } else {
-                stripped(target, 0)?.context("missing hardlink target")?
+                directory.join(stripped(target, 0)?.context("missing hardlink target")?)
             };
-            if !fs::metadata(directory.join(target))
-                .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
-            {
+            if !fs::metadata(target).is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino()) {
                 flag("Not linked")?;
             }
         }
@@ -4623,12 +4797,17 @@ fn verify_input(
                 display(out, entry, header, pax, options, block)?;
             }
             let path = normalized_member(&entry.path);
+            let link = match &entry.kind {
+                Kind::Hardlink(target) => disk.get(normalized_member(target)).copied(),
+                _ => None,
+            };
             different |= compare(
                 entry,
                 Path::new("."),
                 disk.get(path).copied(),
                 CompareMetadata {
                     dumpdir: None,
+                    link,
                     ..CompareMetadata::new(entry, header, pax, options)?
                 },
                 data,

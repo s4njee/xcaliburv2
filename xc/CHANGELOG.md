@@ -32,6 +32,14 @@ These change what existing commands do.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
 - `xct` refuses `-C ''` and `--clamp-mtime` without `--mtime`, as GNU tar does, and more of its messages
   name the option and the value that are wrong.
+- `xct` stores `../dir` as `dir/`, as GNU tar does. It refused such names. An exclusion pattern sees the name
+  as it was given.
+- `xct` goes on after a damaged header with the next good one, and ends with status 2. It stopped there.
+- `xct` treats a file that is deleted during a backup as a change (status 1), not as a failure. The snapshot
+  of `--listed-incremental` now goes on from a backup during which files changed or vanished.
+- `xct -xwG` asks before it deletes what an incremental backup no longer has, and `-v` lists it. It
+  deleted without asking.
+- `xct -cW` no longer calls hard links under an absolute path "Not linked".
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
 - `xc append` brings the manifest and the checksum of the archive up to date. They were left as they

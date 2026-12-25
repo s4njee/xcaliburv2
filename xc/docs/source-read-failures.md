@@ -6,6 +6,10 @@ If a source shrinks after its header has been written, `xct` preserves the bytes
 
 By default, an unreadable input returns status 2 and a source that shrinks or changes returns status 1. With `--ignore-failed-read`, those source problems alone do not cause a nonzero exit. `--warning=no-failed-read` suppresses the warnings for downgraded I/O errors. Use `--warning=no-file-shrank` or `--warning=no-file-changed` to suppress the separate warnings about a changing file. Warning controls do not change the status.
 
+A file or folder below an operand can be deleted between the listing of its parent and its own turn. `xct` then says `File removed before we read it`, leaves it out, and returns status 1, also with `--ignore-failed-read`. `--warning=no-file-removed` hides the line. An operand that is gone is a failure (`Cannot stat`, status 2). GNU tar also reports that the parent folder changed; `xct` does not look at folders again.
+
+The snapshot of `--listed-incremental` goes on from such a backup, and from one during which files changed: its time is the start of the backup, so the next one looks at those files again. It stays as it was when a source could not be read, also with `--ignore-failed-read`, because an old file would otherwise never be archived.
+
 Output failures are still fatal. This GNU-style recovery belongs to `xct`. `xc` rejects a failed archive creation without publishing a partial named output or replacing an existing destination.
 
 During ordinary noninteractive writes, `xct` scans the input tree before encoding. A diagnostic from that scan can therefore appear earlier than it does in GNU tar. Fixtures cover GNU and PAX archives, both ordinary and sparse inputs, and the distinction between source and output failures.
