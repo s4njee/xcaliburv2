@@ -2,6 +2,7 @@
 
 use crate::assets::Icon;
 use crate::bb::{self, Button, Tone};
+use crate::keys::{self, Cursor};
 use crate::link::{Connection, Model};
 use crate::mount;
 use crate::say;
@@ -9,9 +10,9 @@ use crate::theme::{self, Palette};
 use crate::window::{empty, row};
 use blackbird::{scale::px, widgets};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight, Render, Role,
-    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::*, svg, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight, KeyDownEvent,
+    Render, Role, ScrollStrategy, SharedString, Subscription, Task, Window, div, prelude::*, svg,
+    uniform_list,
 };
 use jiff::{Timestamp, tz::TimeZone};
 use mkit::text_field;
@@ -247,7 +248,11 @@ pub(crate) struct Browser {
     mounting: bool,
     /// The list goes to the open file once it is there.
     aim: bool,
-    scroll: UniformListScrollHandle,
+    /// The folder in this one from which somebody came back.
+    from: Option<Name>,
+    /// In the files, and in the timeline.
+    pub(crate) cursor: Cursor,
+    pub(crate) moments: Cursor,
     _list: Task<()>,
     _rows: Task<()>,
     _versions: Task<()>,
@@ -294,7 +299,9 @@ impl Browser {
             mounted: false,
             mounting: false,
             aim: false,
-            scroll: UniformListScrollHandle::new(),
+            from: None,
+            cursor: Cursor::new(cx),
+            moments: Cursor::new(cx),
             _list: Task::ready(()),
             _rows: Task::ready(()),
             _versions: Task::ready(()),
@@ -456,6 +463,11 @@ impl Browser {
             };
         }
         self.checked.clear();
+        // The keyboard goes on from the one that is open.
+        let index = self.snapshots.iter().position(|it| it.id == id);
+        let line = index.map(Line::Snapshot);
+        let at = self.timeline().into_iter().position(|it| Some(it) == line);
+        self.moments.at = at.unwrap_or(0);
         self.load(cx);
     }
 
@@ -498,13 +510,14 @@ impl Browser {
 
     fn enter(&mut self, folder: Name, cx: &mut Context<Self>) {
         self.aim = false;
+        self.from = None;
         self.folder = folder;
         self.checked.clear();
         self.file = None;
         self.versions = None;
         self.filter.update(cx, |field, cx| field.set_value("", cx));
         self.words.clear();
-        self.scroll = UniformListScrollHandle::new();
+        self.cursor.reset();
         self.load(cx);
     }
 
@@ -618,14 +631,83 @@ impl Browser {
             .filter(|(_, row)| fits(row))
             .map(|(at, _)| at)
             .collect();
-        if self.aim
-            && let Some((path, _)) = &self.file
-        {
-            let is_it = |at: &usize| self.path(&self.rows[*at]) == *path;
+        self.cursor.at = self.cursor.at.min(self.visible.len().saturating_sub(1));
+        let path = match (&self.file, &self.from) {
+            (Some((path, _)), _) if self.aim => Some(path.clone()),
+            (_, Some(from)) => Some(self.folder.join(from)),
+            _ => None,
+        };
+        if let Some(path) = path {
+            let is_it = |at: &usize| self.path(&self.rows[*at]) == path;
             if let Some(at) = self.visible.iter().position(is_it) {
-                self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+                self.cursor.at = at;
+                self.cursor
+                    .scroll
+                    .scroll_to_item(at, ScrollStrategy::Center);
             }
         }
+    }
+
+    /// A key in the list of files.
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        if !self.cursor.step(key, self.visible.len(), |_| true) {
+            let row = self.visible.get(self.cursor.at).copied();
+            match (key, row) {
+                ("enter", Some(row)) => self.click(row, cx),
+                ("space", Some(row)) if self.can_check(&self.rows[row]) => {
+                    self.check(self.path(&self.rows[row]), cx);
+                }
+                ("backspace", _) if !self.deep => {
+                    let from = self.folder.last();
+                    if let Some(parent) = self.folder.parent() {
+                        self.enter(parent, cx);
+                        self.from = Some(from);
+                    }
+                }
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// A key in the timeline.
+    fn moment_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let lines = self.timeline();
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let can = |at: usize| matches!(lines.get(at), Some(Line::Snapshot(_)));
+        if !self.moments.step(key, lines.len(), can) {
+            let Some(Line::Snapshot(index)) = lines.get(self.moments.at) else {
+                return;
+            };
+            let Some(id) = self.snapshots.get(*index).map(|it| it.id.clone()) else {
+                return;
+            };
+            if key != "enter" {
+                return;
+            }
+            self.select(&id, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn timeline(&self) -> Vec<Line> {
+        let kept = self.selected.as_deref();
+        let (now, zone) = (Timestamp::now(), TimeZone::system());
+        timeline(&self.snapshots, &self.of, self.zoom, kept, now, &zone)
+    }
+
+    /// Only what is in this folder can be chosen for a restore.
+    fn can_check(&self, row: &FileEntry) -> bool {
+        !self.deep && row.change != Some(Change::Removed)
     }
 
     /// The whole path of a row.
@@ -697,7 +779,7 @@ impl Browser {
         self.checked.clear();
         self.rows.clear();
         self.visible.clear();
-        self.scroll = UniformListScrollHandle::new();
+        self.cursor.reset();
         self.load(cx);
     }
 
@@ -964,9 +1046,7 @@ impl Browser {
     }
 
     fn time_line(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let kept = self.selected.as_deref();
-        let (now, zone) = (Timestamp::now(), TimeZone::system());
-        let lines = timeline(&self.snapshots, &self.of, self.zoom, kept, now, &zone);
+        let lines = self.timeline();
         let zooms = Zoom::ALL.map(|zoom| (zoom, zoom.text().to_owned()));
         let act = |this: &mut Self, zoom: &Zoom, cx: &mut Context<Self>| {
             this.zoom = *zoom;
@@ -977,9 +1057,9 @@ impl Browser {
         let list = uniform_list(
             "timeline-rows",
             count,
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                let lines = range.filter_map(|at| lines.get(at));
-                let lines = lines.map(|line| match line {
+            cx.processor(move |this, range: Range<usize>, window, cx| {
+                let lines = range.filter_map(|at| Some((at, lines.get(at)?)));
+                let lines = lines.map(|(at, line)| match line {
                     Line::Day(day) => row()
                         .h(px(40.))
                         .items_end()
@@ -987,11 +1067,14 @@ impl Browser {
                         .pb(px(4.))
                         .child(caption(day.clone(), p))
                         .into_any_element(),
-                    Line::Snapshot(index) => this.moment(*index, p, cx),
+                    Line::Snapshot(index) => {
+                        this.moment(*index, this.moments.is_on(at, window), p, cx)
+                    }
                 });
                 lines.collect::<Vec<_>>()
             }),
-        );
+        )
+        .track_scroll(&self.moments.scroll);
         div()
             .id("timeline")
             .debug_selector(|| "timeline".into())
@@ -1005,10 +1088,20 @@ impl Browser {
             .border_r_1()
             .border_color(p.border_default)
             .child(row().flex_none().px(px(14.)).pt(px(8.)).child(zoom))
-            .child(list.flex_1().min_h_0())
+            .child(
+                // One stop for the Tab key.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.moments.focus)
+                    .on_key_down(cx.listener(|this, event, _, cx| this.moment_key(event, cx)))
+                    .child(list.flex_1().min_h_0()),
+            )
     }
 
-    fn moment(&self, index: usize, p: Palette, cx: &Context<Self>) -> AnyElement {
+    fn moment(&self, index: usize, on: bool, p: Palette, cx: &Context<Self>) -> AnyElement {
         let Some(snapshot) = self.snapshots.get(index) else {
             return div().into_any_element();
         };
@@ -1078,8 +1171,8 @@ impl Browser {
                     .text_color(p.text_muted)
                     .child(size),
             );
-        bb::activate(item, p, Self::act(cx, move |this, cx| this.select(&id, cx)))
-            .into_any_element()
+        let act = Self::act(cx, move |this, cx| this.select(&id, cx));
+        keys::pick(item, on, p, act).into_any_element()
     }
 
     /// The path of the folder, each part of which can be opened.
@@ -1159,17 +1252,27 @@ impl Browser {
             uniform_list(
                 "file-rows",
                 self.visible.len(),
-                cx.processor(move |this, range: Range<usize>, _, cx| {
+                cx.processor(move |this, range: Range<usize>, window, cx| {
                     let rows = range.filter_map(|at| Some((at, *this.visible.get(at)?)));
-                    rows.map(|(at, index)| this.file_row(at, index, p, cx))
-                        .collect::<Vec<_>>()
+                    rows.map(|(at, index)| {
+                        this.file_row(at, index, this.cursor.is_on(at, window), p, cx)
+                    })
+                    .collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.scroll)
+            .track_scroll(&self.cursor.scroll)
             .flex_1()
             .min_h_0()
             .into_any_element()
         };
+        let list = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .track_focus(&self.cursor.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.key(event, cx)))
+            .child(list);
         div()
             .id("files")
             .debug_selector(|| "files".into())
@@ -1211,7 +1314,14 @@ impl Browser {
             })
     }
 
-    fn file_row(&self, at: usize, index: usize, p: Palette, cx: &Context<Self>) -> AnyElement {
+    fn file_row(
+        &self,
+        at: usize,
+        index: usize,
+        on: bool,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let Some(entry) = self.rows.get(index) else {
             return div().into_any_element();
         };
@@ -1224,7 +1334,7 @@ impl Browser {
             EntryKind::Dir => Icon::Folder,
             _ => Icon::File,
         };
-        let check: AnyElement = if gone || self.deep {
+        let check: AnyElement = if !self.can_check(entry) {
             div().into_any_element()
         } else {
             let toggled = path.clone();
@@ -1246,9 +1356,9 @@ impl Browser {
                     d.bg(p.accent).child(tick.text_color(p.bg_app))
                 });
             let act = Self::act(cx, move |this, cx| this.check(toggled.clone(), cx));
-            let view = bb::activate(mark, p, act);
-            // The row behind it has its own click.
-            view.on_mouse_down(gpui::MouseButton::Left, widgets::stop)
+            // The row behind it has its own click, and the keyboard.
+            keys::pick(mark, false, p, act)
+                .on_mouse_down(gpui::MouseButton::Left, widgets::stop)
                 .into_any_element()
         };
         let known = |text: String| if gone { "—".to_owned() } else { text };
@@ -1313,12 +1423,11 @@ impl Browser {
             .when(at % 2 == 1, |d| d.bg(p.bg_row_alt))
             .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())));
-        bb::activate(
-            line,
-            p,
-            Self::act(cx, move |this, cx| this.click(index, cx)),
-        )
-        .into_any_element()
+        let act = Self::act(cx, move |this, cx| {
+            this.cursor.at = at;
+            this.click(index, cx);
+        });
+        keys::pick(line, on, p, act).into_any_element()
     }
 
     fn details(&self, p: Palette, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -1388,64 +1497,63 @@ impl Browser {
         let gone = entry.change == Some(Change::Removed);
         let copied = path.text().into_owned();
         Some(
-            div()
-                .id("details")
-                .debug_selector(|| "details".into())
-                .role(Role::Complementary)
-                .aria_label("File versions")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(310.))
-                .gap(px(12.))
-                .p(px(16.))
-                .bg(p.bg_panel)
-                .border_l_1()
-                .border_color(p.border_default)
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_primary)
-                                .child(path.last().text().into_owned()),
-                        )
-                        .child(div().text_color(p.text_dim).child(say::size(entry.size))),
-                )
-                .child(div().flex().flex_col().gap(px(6.)).children(facts))
-                .child(caption(title, p).mt(px(4.)))
-                .child(
-                    div()
-                        .flex_none()
-                        .border_1()
-                        .border_color(p.border_default)
-                        .rounded(px(p.radius_control))
-                        .overflow_hidden()
-                        .children(versions),
-                )
-                .child(
-                    row()
-                        .flex_none()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .when(!gone, |d| {
-                            let text = "Restore this version…";
-                            let button =
-                                bb::button("restore-version", text, Button::Primary, false, p);
-                            let act =
-                                Self::act(cx, move |this_, cx| this_.restore_version(&this, cx));
-                            d.child(bb::activate(button, p, act))
-                        })
-                        .child(bb::activate(
-                            bb::button("copy-path", "Copy path", Button::Ghost, false, p),
-                            p,
-                            move |_, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                            },
-                        )),
-                ),
+            keys::scroll(
+                div()
+                    .id("details")
+                    .debug_selector(|| "details".into())
+                    .role(Role::Complementary)
+                    .aria_label("File versions")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(310.))
+                    .gap(px(12.))
+                    .p(px(16.))
+                    .bg(p.bg_panel)
+                    .border_l_1()
+                    .border_color(p.border_default),
+            )
+            .child(
+                div()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_primary)
+                            .child(path.last().text().into_owned()),
+                    )
+                    .child(div().text_color(p.text_dim).child(say::size(entry.size))),
+            )
+            .child(div().flex().flex_col().gap(px(6.)).children(facts))
+            .child(caption(title, p).mt(px(4.)))
+            .child(
+                div()
+                    .flex_none()
+                    .border_1()
+                    .border_color(p.border_default)
+                    .rounded(px(p.radius_control))
+                    .overflow_hidden()
+                    .children(versions),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .when(!gone, |d| {
+                        let text = "Restore this version…";
+                        let button = bb::button("restore-version", text, Button::Primary, false, p);
+                        let act = Self::act(cx, move |this_, cx| this_.restore_version(&this, cx));
+                        d.child(bb::activate(button, p, act))
+                    })
+                    .child(bb::activate(
+                        bb::button("copy-path", "Copy path", Button::Ghost, false, p),
+                        p,
+                        move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        },
+                    )),
+            ),
         )
     }
 
@@ -1526,6 +1634,9 @@ impl Render for Browser {
             )
             .into_any_element();
         }
+        let lines = self.timeline();
+        let can = |at: usize| matches!(lines.get(at), Some(Line::Snapshot(_)));
+        self.moments.settle(lines.len(), can);
         div()
             .id("snapshots")
             .debug_selector(|| "snapshots".into())

@@ -3,15 +3,16 @@
 
 use crate::assets::Icon;
 use crate::bb::{self, Button, Tone};
+use crate::keys::{self, Cursor};
 use crate::link::Model;
 use crate::say;
 use crate::snapshots::Wanted;
 use crate::theme::{self, Palette};
 use crate::window::{empty, row};
-use blackbird::{scale::px, widgets};
+use blackbird::scale::px;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FontWeight, Render, Role, SharedString,
-    Subscription, Task, Window, div, prelude::*, svg, uniform_list,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, KeyDownEvent, Render, Role,
+    SharedString, Subscription, Task, Window, div, prelude::*, svg, uniform_list,
 };
 use jiff::Timestamp;
 use mkit::text_field::{InputChanged, TextField};
@@ -57,6 +58,7 @@ pub(crate) struct Search {
     pub(crate) field: Entity<TextField>,
     words: String,
     places: BTreeMap<String, Place>,
+    pub(crate) cursor: Cursor,
     _subscriptions: [Subscription; 2],
 }
 
@@ -86,6 +88,7 @@ impl Search {
             field,
             words: String::new(),
             places: BTreeMap::new(),
+            cursor: Cursor::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -95,6 +98,7 @@ impl Search {
             return;
         }
         self.words = words.into();
+        self.cursor.reset();
         cx.emit(Wish::Show(!words.is_empty()));
         self.look(cx);
         cx.notify();
@@ -209,6 +213,27 @@ impl Search {
         }
     }
 
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let lines = self.lines();
+        let is_match = |at: usize| matches!(lines.get(at), Some(Line::Match(..)));
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        if !self.cursor.step(key, lines.len(), is_match) {
+            let Some(Line::Match(name, at)) = lines.get(self.cursor.at) else {
+                return;
+            };
+            match key {
+                "enter" => self.open(name, *at, cx),
+                "r" => self.restore(name, *at, cx),
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn act(
         cx: &Context<Self>,
         action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -245,7 +270,7 @@ impl Search {
         text
     }
 
-    fn line(&self, line: &Line, p: Palette, cx: &Context<Self>) -> AnyElement {
+    fn line(&self, line: &Line, on: bool, p: Palette, cx: &Context<Self>) -> AnyElement {
         let (repository, at) = match line {
             Line::Match(repository, at) => (repository.clone(), *at),
             Line::Repository(name) => {
@@ -363,11 +388,12 @@ impl Search {
             ))
             .child(
                 // The row behind it has its own click.
-                bb::activate(button, p, restore)
-                    .on_mouse_down(gpui::MouseButton::Left, widgets::stop),
+                button
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| restore(window, cx)),
             );
         let open = Self::act(cx, move |this, cx| this.open(&repository, at, cx));
-        bb::activate(line, p, open).into_any_element()
+        keys::pick(line, on, p, open).into_any_element()
     }
 }
 
@@ -375,16 +401,21 @@ impl Render for Search {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
         let lines = self.lines();
+        let is_match = |at: usize| matches!(lines.get(at), Some(Line::Match(..)));
+        self.cursor.settle(lines.len(), is_match);
         let busy = self.places.values().any(|place| place.task.is_some());
         let list: AnyElement = if !lines.is_empty() {
             uniform_list(
                 "matches",
                 lines.len(),
-                cx.processor(move |this, range: Range<usize>, _, cx| {
-                    let lines = range.filter_map(|at| lines.get(at));
-                    lines.map(|line| this.line(line, p, cx)).collect::<Vec<_>>()
+                cx.processor(move |this, range: Range<usize>, window, cx| {
+                    let lines = range.filter_map(|at| Some((at, lines.get(at)?)));
+                    let on = |at| this.cursor.is_on(at, window);
+                    let lines = lines.map(|(at, line)| this.line(line, on(at), p, cx));
+                    lines.collect::<Vec<_>>()
                 }),
             )
+            .track_scroll(&self.cursor.scroll)
             .flex_1()
             .min_h_0()
             .into_any_element()
@@ -408,6 +439,8 @@ impl Render for Search {
             .debug_selector(|| "search-page".into())
             .role(Role::List)
             .aria_label("What was found")
+            .track_focus(&self.cursor.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| this.key(event, cx)))
             .flex()
             .flex_col()
             .size_full()

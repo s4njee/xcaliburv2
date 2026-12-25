@@ -41,9 +41,26 @@ gpui::actions!(
         FocusPrevious,
         CloseWindow,
         CloseDialog,
-        StartSearch
+        StartSearch,
+        BackUp,
+        ShowKeys
     ]
 );
+
+/// The sections that a key opens: Ctrl and the number of its place.
+const SECTIONS: [&str; 7] = [
+    "Overview",
+    "Plans",
+    "Snapshots",
+    "Restore",
+    "Repositories",
+    "Jobs",
+    "Settings",
+];
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = xxbackup, no_json)]
+struct Open(usize);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(mkit::text_field::default_key_bindings());
@@ -54,8 +71,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("shift-tab", FocusPrevious, Some("Xxbackup")),
         gpui::KeyBinding::new("escape", CloseDialog, Some("Xxbackup")),
         gpui::KeyBinding::new("ctrl-f", StartSearch, Some("Xxbackup")),
+        gpui::KeyBinding::new("ctrl-b", BackUp, Some("Xxbackup")),
+        gpui::KeyBinding::new("f1", ShowKeys, Some("Xxbackup")),
         gpui::KeyBinding::new("ctrl-w", CloseWindow, Some("Xxbackup")),
     ]);
+    cx.bind_keys(
+        (0..SECTIONS.len()).map(|at| {
+            gpui::KeyBinding::new(&format!("ctrl-{}", at + 1), Open(at), Some("Xxbackup"))
+        }),
+    );
 }
 
 fn options(mode: Mode, cx: &App) -> WindowOptions {
@@ -117,6 +141,8 @@ pub(crate) struct MainWindow {
     pub(crate) guide: Option<(Entity<Guide>, Subscription)>,
     /// The guide opens by itself only once.
     offered: bool,
+    /// The shortcuts are open.
+    pub(crate) sheet: bool,
     /// Of the dialog that is open.
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
@@ -194,6 +220,7 @@ impl MainWindow {
             settings: None,
             guide: None,
             offered: false,
+            sheet: false,
             dialog: cx.focus_handle(),
             refocus: false,
             _subscriptions,
@@ -309,7 +336,8 @@ impl MainWindow {
 
     /// Whether there is a dialog.
     fn is_open(&self) -> bool {
-        self.shown.is_some()
+        self.sheet
+            || self.shown.is_some()
             || self.editor.is_some()
             || self.restorer.is_some()
             || self.storage_dialog.is_some()
@@ -582,6 +610,17 @@ impl Render for MainWindow {
                     w.focus(&field.focus_handle(cx), cx);
                 }
             }))
+            .on_action(cx.listener(|this, open: &Open, _, cx| {
+                if !this.is_open() {
+                    this.go(SECTIONS[open.0], cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &BackUp, _, cx| {
+                if !this.is_open() {
+                    this.back_up(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowKeys, _, cx| this.show_keys(cx)))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
                 if let Some((dialog, _)) = &this.storage_dialog {
@@ -592,6 +631,7 @@ impl Render for MainWindow {
                     (Some((editor, _)), _) => editor.update(cx, |editor, cx| editor.leave(cx)),
                     (_, Some((restorer, _))) => restorer.update(cx, |it, cx| it.leave(cx)),
                     _ => {
+                        this.sheet = false;
                         this.shown = None;
                         this.refocus = true;
                     }
@@ -603,7 +643,8 @@ impl Render for MainWindow {
             .children(self.job_dialog(p, cx))
             .children(self.plan_dialog())
             .children(self.restore_dialog())
-            .children(self.storage_dialog());
+            .children(self.storage_dialog())
+            .children(self.sheet_dialog(p, cx));
         csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
@@ -745,7 +786,28 @@ impl MainWindow {
             )
     }
 
+    fn show_keys(&mut self, cx: &mut Context<Self>) {
+        if !self.is_open() {
+            self.sheet = true;
+            self.refocus = true;
+            cx.notify();
+        }
+    }
+
     /// Runs the only plan, or shows all of them.
+    fn back_up(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if !model.is_online() {
+            return;
+        }
+        if let [only] = model.plans.plans.as_slice() {
+            let name = only.plan.name.clone();
+            self.model.update(cx, |model, cx| model.run_plan(name, cx));
+        } else {
+            self.go("Plans", cx);
+        }
+    }
+
     fn back_up_button(&self, p: Palette, cx: &Context<Self>) -> gpui::AnyElement {
         let model = self.model.read(cx);
         if !model.is_online() || model.plans.plans.is_empty() {
@@ -759,15 +821,7 @@ impl MainWindow {
                 .into_any_element();
         }
         let button = bb::button("backup", "Back up now", bb::Button::Default, true, p);
-        let act = Self::act(cx, |this, _, cx| {
-            let plans = &this.model.read(cx).plans.plans;
-            if let [only] = plans.as_slice() {
-                let name = only.plan.name.clone();
-                this.model.update(cx, |model, cx| model.run_plan(name, cx));
-            } else {
-                this.go("Plans", cx);
-            }
-        });
+        let act = Self::act(cx, |this, _, cx| this.back_up(cx));
         bb::activate(button, p, act).into_any_element()
     }
 
@@ -912,6 +966,18 @@ impl MainWindow {
             .child(server)
             .child(next)
             .child(div().flex_1())
+            .child(bb::activate(
+                div()
+                    .id("show-keys")
+                    .debug_selector(|| "show-keys".into())
+                    .role(Role::Button)
+                    .aria_label("Keyboard shortcuts")
+                    .rounded(px(2.))
+                    .hover(|s| s.text_color(p.text_secondary))
+                    .child("Shortcuts  F1"),
+                p,
+                Self::act(cx, |this, _, cx| this.show_keys(cx)),
+            ))
             .child(div().text_color(p.rate_up).child(upload))
     }
 }
@@ -1186,6 +1252,140 @@ mod tests {
         until(cx, |cx| {
             cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
         });
+        click(cx, "diff");
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+
+        // A key on what is beside the list is not for the list.
+        for _ in 0..40 {
+            let at = browser.read_with(cx, |it, _| (it.cursor.at, it.moments.at));
+            cx.simulate_keystrokes("end tab");
+            let lists = browser.read_with(cx, |it, _| {
+                [&it.cursor, &it.moments].map(|it| it.focus.clone())
+            });
+            let on = cx.update(|window, _| lists.iter().any(|it| it.is_focused(window)));
+            assert!(browser.read_with(cx, |it, _| (it.cursor.at, it.moments.at)) == at || on);
+            if on {
+                break;
+            }
+        }
+
+        // The same without the mouse.
+        let folder = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |it, _| it.wanted().unwrap().folder.text().into_owned())
+        };
+        tab_to(cx, |cx| {
+            browser.read_with(cx, |it, _| it.cursor.focus.clone())
+        });
+        cx.simulate_keystrokes("home space");
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(wanted.items, ["docs".into()]);
+        cx.simulate_keystrokes("enter");
+        until(cx, |cx| cx.debug_bounds("crumb-2").is_some());
+        assert_eq!(folder(cx), "/home/docs");
+        cx.simulate_keystrokes("backspace");
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+        assert_eq!(folder(cx), "/home");
+        // On the folder from which it came back.
+        assert_eq!(browser.read_with(cx, |it, _| it.cursor.at), 0);
+        cx.simulate_keystrokes("down enter");
+        until(cx, |cx| cx.debug_bounds("version-new").is_some());
+        tab_to(cx, |cx| {
+            browser.read_with(cx, |it, _| it.moments.focus.clone())
+        });
+        cx.simulate_keystrokes("end enter");
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(wanted.snapshot.id, "old");
+    }
+
+    /// Press Tab until something has the keyboard.
+    fn tab_to(
+        cx: &mut VisualTestContext,
+        wanted: impl Fn(&mut VisualTestContext) -> gpui::FocusHandle,
+    ) {
+        for _ in 0..100 {
+            let wanted = wanted(cx);
+            if cx.update(|window, _| wanted.is_focused(window)) {
+                return;
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        panic!("the Tab key does not get there");
+    }
+
+    #[gpui::test]
+    fn keys_open_sections_and_the_sheet(cx: &mut TestAppContext) {
+        // The pages ask a service that is not there.
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let (view, cx) = cx.add_window_view(|w, cx| shell(online(Vec::new()), w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        for (at, section) in SECTIONS.iter().enumerate() {
+            cx.simulate_keystrokes(&format!("ctrl-{}", at + 1));
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |view, _| view.section), *section);
+        }
+        cx.simulate_keystrokes("f1");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_some());
+        // What is behind it waits.
+        cx.simulate_keystrokes("ctrl-1 tab enter");
+        // A control is pressed once the key is up again.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_none());
+        assert_eq!(view.read_with(cx, |view, _| view.section), "Settings");
+        cx.simulate_keystrokes("f1 escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_none());
+    }
+
+    #[gpui::test]
+    fn a_page_follows_the_keyboard(cx: &mut TestAppContext) {
+        cx.update(|app| crate::init(app).unwrap());
+        struct Long(gpui::FocusHandle);
+        impl Render for Long {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let p = theme::palette(cx);
+                let page = div()
+                    .id("page")
+                    .debug_selector(|| "page".into())
+                    .size_full();
+                let button = |at: usize| {
+                    let button = bb::button(format!("b{at}"), "B", bb::Button::Default, false, p);
+                    let button = button.debug_selector(move || format!("b-{at}"));
+                    div().h(px(90.)).child(bb::activate(button, p, |_, _| {}))
+                };
+                div()
+                    .size_full()
+                    .key_context("Xxbackup")
+                    .track_focus(&self.0)
+                    .on_action(|_: &FocusNext, w, cx| w.focus_next(cx))
+                    .on_action(|_: &FocusPrevious, w, cx| w.focus_prev(cx))
+                    .child(crate::keys::scroll(page).children((0..20).map(button)))
+            }
+        }
+        let (view, cx) = cx.add_window_view(|_, cx| Long(cx.focus_handle()));
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.update(|window, cx| window.focus(&view.read(cx).0.clone(), cx));
+        cx.run_until_parked();
+        let is_seen = |cx: &mut VisualTestContext, id: &'static str| {
+            let page = cx.debug_bounds("page").unwrap();
+            let it = cx.debug_bounds(id).unwrap();
+            it.top() >= page.top() && it.bottom() <= page.bottom()
+        };
+        assert!(is_seen(cx, "b-0") && !is_seen(cx, "b-9"));
+        cx.simulate_keystrokes("tab ".repeat(10).trim_end());
+        cx.run_until_parked();
+        assert!(is_seen(cx, "b-9") && !is_seen(cx, "b-0"));
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert!(!is_seen(cx, "b-9"));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert!(is_seen(cx, "b-8"));
     }
 
     #[gpui::test]
@@ -1268,6 +1468,18 @@ mod tests {
             (&*wanted.repository, &*wanted.folder.text()),
             ("nas", "/home/docs")
         );
+        // From the field to the list, past its heading, without the mouse.
+        cx.simulate_keystrokes("ctrl-f");
+        click(cx, "search");
+        cx.simulate_keystrokes("tab");
+        tab_to(cx, |cx| {
+            search.read_with(cx, |it, _| it.cursor.focus.clone())
+        });
+        cx.simulate_keystrokes("r");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.restorer.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         // What was found is still there. Without words it goes back.
         click(cx, "search");
         assert!(cx.debug_bounds("match-nas-0").is_some());

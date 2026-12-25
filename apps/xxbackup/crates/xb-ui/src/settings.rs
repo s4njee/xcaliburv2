@@ -1,6 +1,7 @@
 //! Settings of the backup service and of this window (GUI-8).
 
 use crate::bb::{self, Button, Tone};
+use crate::keys;
 use crate::link::Model;
 use crate::look;
 use crate::overview::{card, card_title, heading, page};
@@ -461,7 +462,14 @@ impl SettingsPage {
     }
 
     /// A field with its label above it.
-    fn show(&self, key: &str, label: &'static str, width: f32, p: Palette) -> Option<Div> {
+    fn show(
+        &self,
+        key: &str,
+        label: &'static str,
+        width: f32,
+        p: Palette,
+        cx: &App,
+    ) -> Option<Div> {
         let field = self.fields.get(key)?.field.clone();
         let label = div().text_size(px(11.)).text_color(p.text_dim).child(label);
         let it = div()
@@ -469,7 +477,7 @@ impl SettingsPage {
             .flex_col()
             .gap(px(3.))
             .child(label)
-            .child(field);
+            .child(keys::field(&field, cx));
         Some(if width == 0. {
             it.flex_1().min_w(px(220.))
         } else {
@@ -557,18 +565,26 @@ impl SettingsPage {
                         row()
                             .flex_wrap()
                             .gap(px(12.))
-                            .children(self.show("days", "Days that the history goes back", 200., p))
+                            .children(self.show(
+                                "days",
+                                "Days that the history goes back",
+                                200.,
+                                p,
+                                cx,
+                            ))
                             .children(self.show(
                                 "metrics",
                                 "Metrics for Prometheus at, such as 127.0.0.1:9187",
                                 0.,
                                 p,
+                                cx,
                             ))
                             .children(self.show(
                                 "traces",
                                 "Traces to, such as http://127.0.0.1:4318/v1/traces",
                                 0.,
                                 p,
+                                cx,
                             )),
                     )
                     .child(
@@ -636,7 +652,7 @@ impl SettingsPage {
         let fields = CHANNEL_FIELDS
             .iter()
             .filter(|(key, _)| has(kind, key) && (draft.new || *key != "name"))
-            .filter_map(|(key, label)| self.show(&format!("channel {key}"), label, 0., p));
+            .filter_map(|(key, label)| self.show(&format!("channel {key}"), label, 0., p, cx));
         div()
             .flex()
             .flex_col()
@@ -827,8 +843,8 @@ impl SettingsPage {
                         .text_color(p.text_primary)
                         .child(name.clone()),
                 )
-                .children(self.show(&up, "Upload, MB/s", 130., p))
-                .children(self.show(&down, "Download, MB/s", 130., p))
+                .children(self.show(&up, "Upload, MB/s", 130., p, cx))
+                .children(self.show(&down, "Download, MB/s", 130., p, cx))
                 .children(save)
         });
         card(p)

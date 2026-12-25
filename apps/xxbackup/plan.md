@@ -2208,7 +2208,7 @@ reconnect and "daemon not running" empty state with a start button (polkit).
 - [`link.rs`](crates/xb-ui/src/link.rs) follows the daemon and connects again every second. Tests take the
   service away under the window and bring it back. In a dialog the Tab key stays inside.
 - **Open:** Linux with Wayland and X11, and the start button with systemd and polkit. The search in the title
-  bar comes with GUI-11.
+  bar came with GUI-11.
 
 **GUI-2 — Overview dashboard** · M3 · M · GUI-1, RET-6
 Stat cards, 3-2-1-1-0 checklist per plan (copies, media, offsite, immutable, last verification),
@@ -2371,9 +2371,34 @@ Title bar search across all snapshots (name, path, hash), results grouped by fil
 count, open in browser or restore directly.
 **Done when:** search budget of RES-2 holds through the GUI.
 
+**Status report · 2026-12-25 · Implemented; only tried on macOS so far**
+
+- The daemon answers `search` for one repository with `Catalog::search`: a part of the path that reaches into the
+  name, a pattern with `*` or `?`, or a whole BLAKE3. Each file comes once, with its versions, its snapshots and
+  the newest of them. At most 200 come, and the page says when there are more.
+- [`search.rs`](crates/xb-ui/src/search.rs) asks all repositories at once, never one twice at a time. If there are
+  snapshots whose lists were not read yet, it shows what is known and goes on.
+- Over 365 snapshots of 1M files (synthetic, release build, Mac, warm) a search took at most 0.33 s in the
+  catalog. The socket and the window add little, but that was not measured with a repository of this size.
+- There is no artboard for the page.
+- **Open:** Linux. The first search in a repository reads the lists of all snapshots. Matches come in the order of
+  their paths and not by how well they fit.
+
 **GUI-12 — Accessibility and keyboard** · M4 · S · GUI-*
 §8.3 walkthrough; shortcuts sheet.
 **Done when:** every screen is usable by keyboard only; contrast test passes.
+
+**Status report · 2026-12-25 · Implemented; screen readers and Linux are open**
+
+- [`keys.rs`](crates/xb-ui/src/keys.rs): a page or dialog scrolls to the control that the Tab key gets to. The files,
+  the timeline and the matches are one stop each, and arrow keys go through all rows, also those that are not
+  drawn. Page Up and Page Down scroll any page.
+- F1, or the button at the bottom, opens a sheet with the shortcuts. Ctrl and a digit opens a section, Ctrl+F the
+  search, and Ctrl+B starts a backup.
+- Tests do without the mouse: the snapshot browser, the search, the sections, the sheet, and a page that is longer
+  than its window. The contrast test of GUI-1 passes at 4.5:1.
+- **Open:** nobody has used it with a screen reader. The rows of these lists do not tell it which one has the
+  keyboard. Hosts and Reports have only a text so far.
 
 ### Epic FLT — Enterprise fleet
 

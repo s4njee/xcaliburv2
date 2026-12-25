@@ -1,6 +1,7 @@
 //! The questions before something happens to a repository (GUI-7).
 
 use crate::bb::{self, Button, Tone};
+use crate::keys;
 use crate::link::Model;
 use crate::restore::{Act, section, segments};
 use crate::say;
@@ -287,7 +288,7 @@ impl StorageDialog {
         typed.map_or_else(Hidden::default, |it| it.text.clone())
     }
 
-    fn show(&self, entry: Entry, p: Palette) -> Option<impl IntoElement + use<>> {
+    fn show(&self, entry: Entry, p: Palette, cx: &App) -> Option<impl IntoElement + use<>> {
         let typed = self.typed(entry)?;
         let label = div()
             .text_size(px(11.))
@@ -302,7 +303,7 @@ impl StorageDialog {
                 .flex_col()
                 .gap(px(3.))
                 .child(label)
-                .child(typed.field.clone()),
+                .child(keys::field(&typed.field, cx)),
         )
     }
 
@@ -598,10 +599,10 @@ impl StorageDialog {
                     .flex()
                     .gap(px(10.))
                     .children(
-                        self.show(Entry::Name, p)
+                        self.show(Entry::Name, p, cx)
                             .map(|it| div().w(px(180.)).child(it)),
                     )
-                    .children(self.show(Entry::Url, p)),
+                    .children(self.show(Entry::Url, p, cx)),
             )
             .child(
                 div()
@@ -609,7 +610,7 @@ impl StorageDialog {
                     .child(format!("For example {}", self.kind.example)),
             )
             .when(self.kind.name == "S3", |d| {
-                d.children(self.show(Entry::Endpoint, p))
+                d.children(self.show(Entry::Endpoint, p, cx))
             })
             .child(
                 row()
@@ -661,9 +662,9 @@ impl StorageDialog {
                 Secrecy::Password => div()
                     .flex()
                     .gap(px(10.))
-                    .children(self.show(Entry::Password, p))
-                    .when(!existing, |d| d.children(self.show(Entry::Again, p))),
-                Secrecy::File => div().flex().children(self.show(Entry::File, p)),
+                    .children(self.show(Entry::Password, p, cx))
+                    .when(!existing, |d| d.children(self.show(Entry::Again, p, cx))),
+                Secrecy::File => div().flex().children(self.show(Entry::File, p, cx)),
                 Secrecy::Off => div(),
             })
             .child(
@@ -711,7 +712,7 @@ impl StorageDialog {
                     ))
                     .when(!self.lock.is_empty(), |d| {
                         d.children(
-                            self.show(Entry::Days, p)
+                            self.show(Entry::Days, p, cx)
                                 .map(|it| div().w(px(160.)).child(it)),
                         )
                     }),
@@ -776,11 +777,11 @@ impl StorageDialog {
                 });
                 let fields = div().flex().gap(px(10.));
                 let fields = if self.recipient {
-                    fields.children(self.show(Entry::File, p))
+                    fields.children(self.show(Entry::File, p, cx))
                 } else {
                     fields
-                        .children(self.show(Entry::Password, p))
-                        .children(self.show(Entry::Again, p))
+                        .children(self.show(Entry::Password, p, cx))
+                        .children(self.show(Entry::Again, p, cx))
                 };
                 let text = "Whoever has the new key can read all backups in the repository, also \
                             after the key is removed if they kept a copy.";
@@ -811,7 +812,7 @@ impl StorageDialog {
                 [
                     made.then(|| say(format!("The repository {name} is ready."))),
                     Some(say(text.into())),
-                    Some(div().flex().children(self.show(Entry::File, p))),
+                    Some(div().flex().children(self.show(Entry::File, p, cx))),
                 ]
                 .into_iter()
                 .flatten()
@@ -926,9 +927,9 @@ impl StorageDialog {
         let go =
             bb::button("storage-go", label, kind, true, p).debug_selector(|| "storage-go".into());
         let go = if ready {
-            bb::activate(go, p, Self::act(cx, Self::go))
+            bb::activate(go, p, Self::act(cx, Self::go)).into_any_element()
         } else {
-            go.text_color(p.text_dim)
+            go.text_color(p.text_dim).into_any_element()
         };
         let back = match self.task {
             _ if self.done.is_some() => "Close",
@@ -1028,17 +1029,18 @@ impl Render for StorageDialog {
             .overflow_hidden()
             .child(head)
             .child(
-                div()
-                    .id("storage-body")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(20.))
-                    .py(px(16.))
-                    .gap(px(14.))
-                    .children(self.body(p, cx)),
+                keys::scroll(
+                    div()
+                        .id("storage-body")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(20.))
+                        .py(px(16.))
+                        .gap(px(14.)),
+                )
+                .children(self.body(p, cx)),
             )
             .child(self.foot(p, cx))
     }

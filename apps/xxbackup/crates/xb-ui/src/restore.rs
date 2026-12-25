@@ -3,6 +3,7 @@
 
 use crate::assets::Icon;
 use crate::bb::{self, Button, Rate, Tone};
+use crate::keys;
 use crate::link::Model;
 use crate::say;
 use crate::snapshots::Wanted;
@@ -680,8 +681,8 @@ impl Restorer {
         };
         let go = bb::button("restore-go", label, kind, true, p);
         let go = match kind {
-            Button::Disabled => go.text_color(p.text_dim),
-            _ => bb::activate(go, p, Self::act(cx, Self::go)),
+            Button::Disabled => go.text_color(p.text_dim).into_any_element(),
+            _ => bb::activate(go, p, Self::act(cx, Self::go)).into_any_element(),
         };
         let back = if self.asking { "Go back" } else { "Cancel" };
         let back = bb::button("restore-back", back, Button::Default, true, p);
@@ -793,22 +794,23 @@ impl Render for Restorer {
             .overflow_hidden()
             .child(head)
             .child(
-                div()
-                    .id("restore-body")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(20.))
-                    .py(px(16.))
-                    .gap(px(14.))
-                    .child(self.what(p))
-                    .child(section(2, "Where", p).children(places))
-                    .when(self.place != Place::Archive, |d| {
-                        d.child(self.conflicts(p, cx))
-                    })
-                    .child(self.effect(p)),
+                keys::scroll(
+                    div()
+                        .id("restore-body")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(20.))
+                        .py(px(16.))
+                        .gap(px(14.)),
+                )
+                .child(self.what(p))
+                .child(section(2, "Where", p).children(places))
+                .when(self.place != Place::Archive, |d| {
+                    d.child(self.conflicts(p, cx))
+                })
+                .child(self.effect(p)),
             )
             .child(self.foot(p, cx))
     }

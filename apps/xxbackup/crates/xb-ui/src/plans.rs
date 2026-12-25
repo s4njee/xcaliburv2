@@ -109,7 +109,7 @@ impl MainWindow {
     }
 
     /// A dialog over all of the window.
-    fn over(&self, dialog: impl IntoElement) -> impl IntoElement {
+    pub(crate) fn over(&self, dialog: impl IntoElement) -> impl IntoElement {
         div()
             .id("scrim")
             .track_focus(&self.dialog)

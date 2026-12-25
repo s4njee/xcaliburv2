@@ -7,6 +7,7 @@ mod form;
 mod gallery;
 mod guide;
 mod jobs;
+mod keys;
 pub mod link;
 mod look;
 mod mount;

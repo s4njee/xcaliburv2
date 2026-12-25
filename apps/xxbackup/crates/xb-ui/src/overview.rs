@@ -1,6 +1,7 @@
 //! The first page (GUI-2), as in design/Main.dc.html.
 
 use crate::bb::{self, Dot, Progress, ProgressStyle, Rate, Tone};
+use crate::keys;
 use crate::link::Model;
 use crate::protect::{self, Fix, Grade, Health, Rule};
 use crate::say;
@@ -61,19 +62,19 @@ pub(crate) fn heading(
 }
 
 /// The page of a section, which scrolls.
-pub(crate) fn page(id: &'static str) -> gpui::Stateful<Div> {
-    div()
+pub(crate) fn page(id: &'static str) -> keys::Scroll {
+    let page = div()
         .id(id)
         .debug_selector(|| id.into())
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
         .px(px(20.))
         .pt(px(18.))
         .pb(px(20.))
-        .gap(px(16.))
+        .gap(px(16.));
+    keys::scroll(page)
 }
 
 pub(crate) fn card(p: Palette) -> Div {
