@@ -6,6 +6,8 @@ mod model;
 mod picture;
 mod render;
 #[cfg(test)]
+mod svg;
+#[cfg(test)]
 mod tests;
 
 use std::io::{self, BufRead};

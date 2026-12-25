@@ -10,9 +10,14 @@ xxbackup \- Back up files and restore snapshots
 .SH SYNOPSIS
 \fBxxbackup\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
-The command line currently supports a simulated backup for testing progress reporting
-and scripts. Repository commands marked "not yet implemented" exit with an error.
-No command reads a password file, runs a password command or changes a repository.
+xxbackup keeps snapshots of files in a repository: a directory, an S3 bucket or a place on another
+computer that ssh reaches. Backups are encrypted unless
+.B init
+is told otherwise, and content that is there already is not stored again.
+Each snapshot is made of tar parts and text files, so that tar, zstd, b3sum and age can
+restore it without xxbackup.
+.PP
+Commands marked "not yet implemented" exit with an error. The repository format can still change.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -59,23 +64,8 @@ Print version
 xxbackup\-mount(1)
 Mount snapshots read\-only with FUSE (not yet implemented)
 .TP
-xxbackup\-repair(1)
-Rebuild an index or repair damaged snapshots (not yet implemented)
-.TP
-xxbackup\-copy(1)
-Copy snapshots between repositories (not yet implemented)
-.TP
-xxbackup\-replicate(1)
-Continuously replicate a repository (not yet implemented)
-.TP
-xxbackup\-rewrite(1)
-Create a revised snapshot with selected paths removed (not yet implemented)
-.TP
 xxbackup\-drill(1)
 Run a verification restore (not yet implemented)
-.TP
-xxbackup\-daemon(1)
-Control the backup daemon (not yet implemented)
 .TP
 xxbackup\-plan(1)
 Validate, import, export or compare backup plans (not yet implemented)
@@ -105,7 +95,16 @@ xxbackup\-restore(1)
 Restore a snapshot or selected paths
 .TP
 xxbackup\-export(1)
-Copy a snapshot into another repository, for tar alone
+How to open the repository that gets a copy
+.TP
+xxbackup\-rewrite(1)
+Take files out of snapshots, such as a password that was saved by accident
+.TP
+xxbackup\-copy(1)
+How to open the repository that gets a copy
+.TP
+xxbackup\-replicate(1)
+Keep a second copy of the whole repository up to date
 .TP
 xxbackup\-import\-tar(1)
 Make a snapshot of what is in a tar
@@ -119,6 +118,9 @@ A snapshot stays if any of these wants it
 xxbackup\-prune(1)
 Free the space of data that no snapshot needs
 .TP
+xxbackup\-repair(1)
+Bring a damaged repository back to use
+.TP
 xxbackup\-key(1)
 Manage keys
 .TP
@@ -131,11 +133,31 @@ Print access policies that let a computer do only its part
 xxbackup\-stats(1)
 Show what snapshots take, save and add
 .TP
+xxbackup\-daemon(1)
+Run backups in the background with xxbackupd
+.TP
 xxbackup\-unlock(1)
 Remove stale repository locks
 .TP
 xxbackup\-fake\-job(1)
 Simulate a backup to test progress and exit codes without accessing files
+.SH BACKGROUND SERVICE
+\fBxxbackupd\fR runs backups when nobody is there.
+\fBxxbackup daemon add\fR saves a repository under a name for it. A plan is a file
+\fBplans/\fINAME\fB.toml\fR in \fI~/.config/xxbackup\fR, or in \fI/etc/xxbackup\fR for the
+whole computer. A small one:
+.PP
+.nf
+sources = ["/home/me"]
+[schedule]
+cron = "0 2 * * *"
+[retention]
+daily = 14
+[[destination]]
+repository = "nas"
+.fi
+.PP
+\fBxxbackup daemon plans\fR shows when plans run next, and what is wrong with their files.
 .SH OUTPUT
 With \fB\-\-json\fR, each line on standard output contains one job event.
 The \fBevent\fR field identifies the event and \fBdata\fR holds its payload.
@@ -154,14 +176,40 @@ Fatal error, cancellation, invalid usage or an unimplemented command.
 .B 3
 Partial success. The job completed but some entries failed.
 .SH EXAMPLES
-Stream a simulated job as newline-delimited JSON.
+Make a repository, back up a folder to it and look at the snapshots.
 .PP
 .nf
-xxbackup \-\-json fake\-job
+export XXB_REPO=/mnt/backup/repo XXB_PASSWORD_FILE=~/.config/xxbackup/password
+xxbackup init
+xxbackup backup ~/Documents
+xxbackup snapshots
 .fi
 .PP
-Exercise partial success without opening the named file.
+See what a restore would do, then do it.
 .PP
 .nf
-xxbackup fake\-job example.txt \-\-outcome partial
+xxbackup restore latest \-\-target /tmp/restored \-n
+xxbackup restore latest \-\-target /tmp/restored
+.fi
+.PP
+See what a damaged repository has lost, then make snapshots of the rest and back up again.
+.PP
+.nf
+xxbackup check \-\-read\-data
+xxbackup repair snapshots \-\-read\-data \-n
+xxbackup repair snapshots \-\-read\-data \-\-forget
+xxbackup backup ~/Documents
+.fi
+.PP
+Keep a second copy of the repository somewhere else. The copy has the same passwords.
+.PP
+.nf
+xxbackup replicate ssh://server/srv/backup/repo
+.fi
+.PP
+Take a file out of all snapshots and delete its data now.
+.PP
+.nf
+xxbackup rewrite \-\-exclude /home/me/keys.txt \-\-forget
+xxbackup prune \-\-max\-unused 0% \-\-grace 0s
 .fi

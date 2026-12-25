@@ -1,0 +1,26 @@
+# The backup service of one user: ~/.config/systemd/user/xxbackupd.service or
+# /usr/lib/systemd/user/xxbackupd.service. It may do what the user may.
+[Unit]
+Description=xxbackup backup service
+Documentation=man:xxbackupd(1)
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/xxbackupd
+Restart=on-failure
+RestartSec=10
+WatchdogSec=60
+TimeoutStopSec=90
+KillMode=mixed
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

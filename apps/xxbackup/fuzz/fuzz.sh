@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 here=$(pwd -P)
-all=(part index records manifest checkpoint restore server client tar text)
+all=(part index records manifest checkpoint restore server client tar text ipc)
 
 usage() { sed -n '2,10p' "$0" >&2; exit 2; }
 [ $# -ge 1 ] || usage

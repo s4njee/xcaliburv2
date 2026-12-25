@@ -510,6 +510,10 @@ enum Action {
         #[arg(long)]
         level: Option<u32>,
         #[command(flatten)]
+        password: passwd::Input,
+        #[command(flatten)]
+        open: age_args::Open,
+        #[command(flatten)]
         preset: PresetArgs,
         #[command(flatten)]
         limits: Limits,
@@ -1569,9 +1573,14 @@ fn run(cli: Cli) -> Result<()> {
             archive,
             paths,
             level,
+            password,
+            open,
             progress,
             ..
-        } => return logs::append(archive, &paths, level, progress.mode(root)),
+        } => {
+            let keys = (&open, &password);
+            return logs::append(archive, &paths, level, keys, progress.mode(root));
+        }
         Action::Find {
             wanted,
             places,

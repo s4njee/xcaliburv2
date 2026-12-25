@@ -43,7 +43,11 @@ pub const FEATURES: u64 = feature::CORE
     | feature::OUTPUT
     | feature::DIR_OUTPUT
     | feature::FILTERS
+    | feature::LIST
+    | feature::RELATIVE
+    | feature::FILES_FROM
     | feature::PROGRESS_ACK
+    | feature::TOTALS
     | feature::DELETE_AFTER
     | feature::DRY_RUN
     | feature::DELETE_GUARD;
@@ -224,29 +228,16 @@ fn decode_index(bytes: &[u8]) -> Option<BTreeMap<String, Meta>> {
 
 /// For a prefix inside a tree another run wrote (`s3://B/P/SUB/` when `P/` has the index):
 /// the nearest enclosing index, with what it says of this prefix's paths.
-fn ancestor_index(client: &Client, base: &str) -> io::Result<BTreeMap<String, Meta>> {
+fn ancestor_index(client: &Client, base: &str) -> io::Result<(String, BTreeMap<String, Meta>)> {
     let mut parent = base.trim_end_matches('/');
     while !parent.is_empty() {
         parent = parent.rfind('/').map_or("", |at| &parent[..at]);
         let outer = if parent.is_empty() { String::new() } else { format!("{parent}/") };
-        let Some(bytes) = client.get(&format!("{outer}{INDEX_NAME}"))? else {
-            continue;
-        };
-        let inside = &base[outer.len()..];
-        let entries = decode_index(&bytes).unwrap_or_default();
-        return Ok(entries
-            .into_iter()
-            .filter_map(|(rel, meta)| {
-                let path = format!("{rel}/");
-                if path == inside {
-                    Some((String::new(), meta))
-                } else {
-                    rel.strip_prefix(inside).map(|rel| (rel.to_string(), meta))
-                }
-            })
-            .collect());
+        if let Some(bytes) = client.get(&format!("{outer}{INDEX_NAME}"))? {
+            return Ok((outer, decode_index(&bytes).unwrap_or_default()));
+        }
     }
-    Ok(BTreeMap::new())
+    Ok(Default::default())
 }
 
 /// Whether `rel` is a path this module can stand for: no empty, `.` or `..` component.
@@ -286,14 +277,21 @@ struct Listing {
 }
 
 impl Listing {
-    fn load(client: &Client, base: &str) -> io::Result<Listing> {
+    /// `within` is a path below `base`, or empty: only it and what is in it are listed.
+    fn load(client: &Client, base: &str, within: &str) -> io::Result<Listing> {
         let mut listing = Listing { base: base.to_string(), ..Listing::default() };
+        let tree = if within.is_empty() { String::new() } else { format!("{within}/") };
+        let own_index = format!("{tree}{INDEX_NAME}");
         let mut index_object = None;
-        for object in client.list(base)? {
+        for object in client.list(&format!("{base}{within}"))? {
             let Some(rel) = object.key.strip_prefix(base).map(str::to_string) else {
                 continue;
             };
-            if rel == INDEX_NAME {
+            // The store lists `ab` for `a` too.
+            if !within.is_empty() && rel != within && !rel.starts_with(&tree) {
+                continue;
+            }
+            if rel == own_index {
                 index_object = Some(object);
                 continue;
             }
@@ -320,11 +318,24 @@ impl Listing {
             listing.add(&rel, false);
             listing.objects.insert(rel, object);
         }
-        if let Some(object) = index_object {
+        let (outer, entries) = if let Some(object) = index_object {
             let bytes = client.get_range(&object.key, &object.etag, 0, object.size)?;
-            listing.index = decode_index(&bytes).unwrap_or_default();
+            (format!("{base}{tree}"), decode_index(&bytes).unwrap_or_default())
         } else {
-            listing.index = ancestor_index(client, base)?;
+            ancestor_index(client, &format!("{base}{tree}"))?
+        };
+        for (rel, meta) in entries {
+            // From paths below the index to paths below `base`: `base` itself, what is in it, and
+            // with `within` only that, what is in it and the directories on the way to it.
+            let key = format!("{outer}{rel}");
+            let key = key.trim_end_matches('/');
+            let rel = if key == base.trim_end_matches('/') { Some("") } else { key.strip_prefix(base) };
+            let Some(rel) = rel else { continue };
+            let wanted = within.is_empty() || rel == within || rel.starts_with(&tree) || tree.starts_with(&format!("{rel}/"));
+            // A file with a slash after its name is no directory to start from.
+            if wanted && (!rel.is_empty() || meta.kind == T_DIR) {
+                listing.index.insert(rel.to_string(), meta);
+            }
         }
         let dirs: Vec<String> = listing.index.iter().filter(|(_, m)| m.kind == T_DIR).map(|(rel, _)| rel.clone()).collect();
         for dir in dirs.iter().filter(|dir| usable(dir)) {
@@ -735,7 +746,7 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
     output.send(frame_type::DEST, &identity.bytes)?;
     let prefix = location.prefix.clone();
     let base = if prefix.is_empty() || prefix.ends_with('/') { prefix.clone() } else { format!("{prefix}/") };
-    let listing = match Listing::load(&client, &base) {
+    let listing = match Listing::load(&client, &base, "") {
         Ok(listing) => listing,
         Err(error) => return refuse(output, UNREACHABLE, error.to_string()),
     };
@@ -837,6 +848,12 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
     } else {
         0
     };
+    if features & feature::TOTALS != 0 {
+        let stats = crate::progress::stats();
+        stats.done_files.store(files, Ordering::Relaxed);
+        stats.done_bytes.store(up.bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+        output.send(frame_type::TOTALS, &crate::progress::encoded_totals())?;
+    }
     let mut done = Encoder::new();
     done.var(code as u64)
         .var(files)
@@ -1569,9 +1586,16 @@ struct Item {
 
 /// A listing the store sends: its DIR frame, and its entries for the NEEDs that answer it.
 struct DownDir {
+    /// The directory's path in the transfer.
+    rel: String,
+    flags: u8,
+    attrs: Meta,
     frame: Vec<u8>,
     items: Vec<Item>,
 }
+
+/// The listings of a pull, and whether something it asked for by name is not there.
+type Planned = (Vec<DownDir>, bool);
 
 /// The store as the sender: list the bucket, send it as listings, and send what each NEED
 /// asks for.
@@ -1585,8 +1609,8 @@ pub fn send<R: Read, W: Write + Send + 'static>(
 ) -> io::Result<i32> {
     let output = FrameOut::new(output, None, control);
     let keepalive = features & feature::IO_CONTROL != 0;
-    let location = match Location::parse(url) {
-        Ok(location) => location,
+    let (location, keep) = match source(url, opts) {
+        Ok(source) => source,
         Err(text) => return refuse(output, 1, text),
     };
     let client = match Client::connect(&location.bucket) {
@@ -1609,12 +1633,12 @@ pub fn send<R: Read, W: Write + Send + 'static>(
         }
     }
     let tx = output.tx();
-    let dirs = match plan(&client, &location, opts, features, &tx) {
-        Ok(Ok(dirs)) => dirs,
+    let (dirs, missing) = match plan(&client, &location, keep, opts, features, &tx) {
+        Ok(Ok(planned)) => planned,
         Ok(Err((code, text))) => return refuse(output, code, text),
         Err(error) => return refuse(output, UNREACHABLE, error.to_string()),
     };
-    let failed = AtomicBool::new(false);
+    let failed = AtomicBool::new(missing);
     let (tasks, queue) = mpsc::channel::<(u32, Vec<u32>)>();
     let queue = Mutex::new(queue);
     let code = std::thread::scope(|scope| -> io::Result<i32> {
@@ -1848,27 +1872,166 @@ fn dir_meta(listing: &Listing, rel: &str, fallback: i64) -> Meta {
     Meta { kind: T_DIR, mode: 0o755, mtime: newest, uid, gid, ..Meta::default() }
 }
 
+/// What of a bucket's listing goes along.
+#[derive(Default)]
+struct Chosen {
+    /// The entries of each directory on the way: whether each is a directory.
+    entries: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Directories chosen with all that is in them, but for what the filters leave out.
+    complete: HashSet<String>,
+}
+
+impl Chosen {
+    /// Everything in `top`, and with `recursive` below it. The filters see `shown` of a path.
+    fn below(&mut self, listing: &Listing, top: &str, recursive: bool, opts: &Options, shown: &dyn Fn(&str) -> String) {
+        let mut walk = vec![top.to_string()];
+        while let Some(dir) = walk.pop() {
+            if !self.complete.insert(dir.clone()) {
+                continue;
+            }
+            for (child, &(_, directory)) in listing.children.get(&dir).into_iter().flatten() {
+                let rel = join(&dir, child);
+                // An object and a directory of one name: the directory wins.
+                if opts.filters.excluded(shown(&rel).as_bytes(), directory) {
+                    continue;
+                }
+                if directory && recursive {
+                    walk.push(rel);
+                } else if directory && !opts.dir_requested {
+                    continue;
+                }
+                self.entries.entry(dir.clone()).or_default().insert(child.clone(), directory);
+            }
+        }
+    }
+
+    /// `path` itself, in the directories on the way to it.
+    fn add(&mut self, path: &str, directory: bool) {
+        let (mut path, mut directory) = (path, directory);
+        while !path.is_empty() {
+            let parent = parent_of(path);
+            let name = if parent.is_empty() { path } else { &path[parent.len() + 1..] };
+            let entry = self.entries.entry(parent.to_string()).or_default().entry(name.to_string()).or_default();
+            *entry |= directory;
+            (path, directory) = (parent, true);
+        }
+    }
+
+    /// The names given with `-R` or `--files-from`, and what is in those that are directories.
+    /// Returns those that the bucket does not have.
+    fn names(listing: &Listing, names: &[String], opts: &Options) -> (Chosen, Vec<String>) {
+        let mut chosen = Chosen::default();
+        let mut missing = Vec::new();
+        for given in names {
+            let contents = given.is_empty() || given.ends_with('/') || given.ends_with("/.") || given == ".";
+            let path: Vec<&str> = given.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+            let path = path.join("/");
+            // What --files-from names is not held to the filters.
+            let named = |directory| !opts.files_from_set && !path.is_empty() && opts.filters.hides(path.as_bytes(), directory);
+            if listing.dirs.contains(&path) && (!path.is_empty() || !listing.children.is_empty()) {
+                if named(true) || !(opts.recursive || opts.dir_requested) {
+                    continue;
+                }
+                chosen.add(&path, true);
+                if opts.recursive || contents {
+                    chosen.below(listing, &path, opts.recursive, opts, &str::to_string);
+                }
+            } else if listing.objects.contains_key(&path) {
+                if !named(false) {
+                    chosen.add(&path, false);
+                }
+            } else {
+                missing.push(given.clone());
+            }
+        }
+        (chosen, missing)
+    }
+}
+
+/// The place a pull is from, and with `-R` how much of its prefix comes before the part to keep:
+/// as with a path, `/./` says where that begins.
+fn source(url: &[u8], opts: &Options) -> Result<(Location, usize), String> {
+    let dot = url.windows(3).position(|part| part == b"/./").filter(|_| opts.relative && !opts.files_from_set);
+    let Some(at) = dot else { return Location::parse(url).map(|location| (location, 0)) };
+    let location = Location::parse(&[&url[..at + 1], &url[at + 3..]].concat())?;
+    let keep = (at + 1).saturating_sub(b"s3://".len() + location.bucket.len() + 1);
+    if location.prefix.is_char_boundary(keep) && url.len() - (at + 3) + keep == location.prefix.len() {
+        Ok((location, keep))
+    } else {
+        Err(format!("{}: not a place that --relative can start from", String::from_utf8_lossy(url)))
+    }
+}
+
+/// Where a pull starts, and the names it asks for there with `-R` or `--files-from`.
+fn selection(location: &Location, keep: usize, opts: &Options) -> Result<Option<(String, Vec<String>)>, String> {
+    let prefix = &location.prefix;
+    if opts.files_from_set {
+        let base = if prefix.is_empty() || prefix.ends_with('/') { prefix.clone() } else { format!("{prefix}/") };
+        let mut names = Vec::with_capacity(opts.file_names.len());
+        for name in &opts.file_names {
+            let shown = String::from_utf8_lossy(name);
+            let name = std::str::from_utf8(name).map_err(|_| format!("--files-from: \"{shown}\": object names are UTF-8"))?;
+            if name.split('/').any(|part| part == "..") || name.trim_start_matches("./").contains("/./") {
+                return Err(format!(
+                    "--files-from: \"{shown}\": a name with \"..\" or \"/./\" does not work with an s3:// address"
+                ));
+            }
+            names.push(name.trim_start_matches('/').to_string());
+        }
+        return Ok(Some((base, names)));
+    }
+    if !opts.relative {
+        return Ok(None);
+    }
+    let (base, name) = prefix.split_at(keep);
+    Ok(Some((base.to_string(), vec![name.to_string()])))
+}
+
 /// List the bucket and make the listings to send, in the order they go out (each after its
-/// parent). `Ok(Err)` is a reason to end with its exit code.
+/// parent), and say whether a name asked for was missing. `Ok(Err)` is a reason to end with
+/// its exit code.
 fn plan(
     client: &Client,
     location: &Location,
+    keep: usize,
     opts: &Options,
     features: u64,
     tx: &FrameTx,
-) -> io::Result<Result<Vec<DownDir>, (i32, String)>> {
+) -> io::Result<Result<Planned, (i32, String)>> {
     let prefix = &location.prefix;
     let url = |key: &str| format!("s3://{}/{key}", location.bucket);
+    let selected = match selection(location, keep, opts) {
+        Ok(selected) => selected,
+        Err(text) => return Ok(Err((1, text))),
+    };
     // `s3://B/P/` sends P's contents; `s3://B/P` sends P itself, a directory or one object.
-    let contents = prefix.is_empty() || prefix.ends_with('/');
-    let base = if contents { prefix.clone() } else { format!("{prefix}/") };
-    let listing = Listing::load(client, &base)?;
+    let contents = selected.is_some() || prefix.is_empty() || prefix.ends_with('/');
+    let base = match &selected {
+        Some((base, _)) => base.clone(),
+        None if contents => prefix.clone(),
+        None => format!("{prefix}/"),
+    };
+    // -R names one place, below which everything else is.
+    let within = match &selected {
+        Some((_, names)) if !opts.files_from_set => names[0].trim_end_matches('/'),
+        _ => "",
+    };
+    let listing = Listing::load(client, &base, within)?;
     let name = prefix.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+    // As rsync, the source itself is held against the rules.
+    let nothing = || {
+        let (flags, root) = (protocol::DF_NODELETE, dir_meta(&listing, "", now()));
+        let frame = dir_frame(0, 0, 0, flags, "", &root, &[], 0, opts, features, &url(prefix));
+        Ok(Ok((vec![DownDir { rel: String::new(), flags, attrs: root, frame, items: Vec::new() }], false)))
+    };
     if !contents && listing.objects.is_empty() && listing.index.is_empty() {
         // One object, or nothing.
         let Some(head) = client.head(prefix)? else {
             return Ok(Err((PARTIAL, format!("{}: no such object or prefix", url(prefix)))));
         };
+        if opts.filters.hides(name.as_bytes(), false) {
+            return nothing();
+        }
         let mut meta = Meta::from_head(&head);
         if meta.kind == T_LNK {
             if !opts.links {
@@ -1878,31 +2041,30 @@ fn plan(
         }
         let root = dir_meta(&listing, "", meta.mtime);
         let items = vec![Item { name, key: prefix.clone(), meta }];
-        let frame =
-            dir_frame(0, 0, 0, protocol::DF_NODELETE | protocol::DF_SINGLE, "", &root, &items, 0, opts, features, &url(prefix));
-        return Ok(Ok(vec![DownDir { frame, items }]));
+        let flags = protocol::DF_NODELETE | protocol::DF_SINGLE;
+        let frame = dir_frame(0, 0, 0, flags, "", &root, &items, 0, opts, features, &url(prefix));
+        return Ok(Ok((vec![DownDir { rel: String::new(), flags, attrs: root, frame, items }], false)));
     }
-    // Every object included by the filters, from the top down; then their metadata.
+    if !contents && opts.filters.hides(name.as_bytes(), true) {
+        return nothing();
+    }
+    // Every entry the filters leave, from the top down; then the objects' metadata.
     let shown = |rel: &str| if contents { rel.to_string() } else { join(&name, rel) };
-    let mut included: Vec<String> = Vec::new();
-    let mut walk = vec![String::new()];
-    let mut child_dirs: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    while let Some(dir) = walk.pop() {
-        let mut subdirs = Vec::new();
-        for (child, &(object, directory)) in listing.children.get(&dir).into_iter().flatten() {
-            let rel = join(&dir, child);
-            if directory && !opts.filters.excluded(shown(&rel).as_bytes(), true) {
-                // An object and a directory of one name: the directory wins.
-                subdirs.push(rel.clone());
-            } else if object && !directory && !opts.filters.excluded(shown(&rel).as_bytes(), false) {
-                included.push(rel);
-            }
+    let (chosen, missing) = match &selected {
+        Some((_, names)) => Chosen::names(&listing, names, opts),
+        None => {
+            let mut chosen = Chosen::default();
+            chosen.below(&listing, "", opts.recursive, opts, &shown);
+            (chosen, Vec::new())
         }
-        if opts.recursive {
-            walk.extend(subdirs.iter().cloned());
-        }
-        child_dirs.insert(dir, subdirs);
+    };
+    for name in &missing {
+        send_msg(tx, msg_kind::ERROR, 0, format!("{}: no such object or prefix", url(&format!("{base}{name}"))));
     }
+    let objects = |(dir, entries): (&String, &BTreeMap<String, bool>)| {
+        entries.iter().filter(|(_, &directory)| !directory).map(|(name, _)| join(dir, name)).collect::<Vec<_>>()
+    };
+    let included: Vec<String> = chosen.entries.iter().flat_map(objects).collect();
     let metas = resolve(client, &listing, &included, workers(opts) * 4)?;
     let fallback = now();
     let mut dirs = Vec::new();
@@ -1916,26 +2078,24 @@ fn plan(
         let meta = dir_meta(&listing, "", fallback);
         let items = vec![Item { name: name.clone(), key: base.clone(), meta: meta.clone() }];
         let root = Meta { kind: T_DIR, mode: 0o755, mtime: meta.mtime, uid: meta.uid, gid: meta.gid, ..Meta::default() };
-        let frame = dir_frame(0, 0, 0, protocol::DF_NODELETE, "", &root, &items, 1, opts, features, &url(&base));
-        dirs.push(DownDir { frame, items });
+        let flags = protocol::DF_NODELETE;
+        let frame = dir_frame(0, 0, 0, flags, "", &root, &items, 1, opts, features, &url(&base));
+        dirs.push(DownDir { rel: String::new(), flags, attrs: root, frame, items });
         queue.push_back((String::new(), name.clone(), 1, 0));
     }
     while let Some((rel, wire, parent_plus1, pidx)) = queue.pop_front() {
         let id = dirs.len() as u32;
         let attrs = dir_meta(&listing, &rel, fallback);
         let mut items = Vec::new();
-        let subdirs: HashSet<&String> = child_dirs.get(&rel).into_iter().flatten().collect();
-        for (child, &(object, directory)) in listing.children.get(&rel).into_iter().flatten() {
+        for (child, &directory) in chosen.entries.get(&rel).into_iter().flatten() {
             let path = join(&rel, child);
-            if directory && subdirs.contains(&path) {
-                if opts.recursive || opts.dir_requested {
-                    items.push(Item {
-                        name: child.clone(),
-                        key: listing.key(&format!("{path}/")),
-                        meta: dir_meta(&listing, &path, attrs.mtime),
-                    });
-                }
-            } else if object && !directory {
+            if directory {
+                items.push(Item {
+                    name: child.clone(),
+                    key: listing.key(&format!("{path}/")),
+                    meta: dir_meta(&listing, &path, attrs.mtime),
+                });
+            } else {
                 let Some(meta) = metas.get(&path) else {
                     continue;
                 };
@@ -1946,7 +2106,7 @@ fn plan(
                 items.push(Item { name: child.clone(), key: listing.key(&path), meta: meta.clone() });
             }
         }
-        let children = if opts.recursive {
+        let children = if opts.recursive || selected.is_some() {
             items
                 .iter()
                 .enumerate()
@@ -1956,11 +2116,21 @@ fn plan(
         } else {
             Vec::new()
         };
+        // One that is only on the way to a name is not listed in full, and the root is then not
+        // a source itself.
+        let whole = chosen.complete.contains(&rel);
+        let alone = || chosen.entries.len() == 1 && items.len() == 1 && items[0].meta.kind != T_DIR && missing.is_empty();
+        let flags = match (whole, rel.is_empty()) {
+            (true, _) => protocol::DF_ATTRS,
+            (false, false) => protocol::DF_ATTRS | protocol::DF_NODELETE,
+            (false, true) if alone() => protocol::DF_NODELETE | protocol::DF_SINGLE,
+            (false, true) => protocol::DF_NODELETE,
+        };
         let frame = dir_frame(
             id,
             parent_plus1,
             pidx,
-            protocol::DF_ATTRS,
+            flags,
             &wire,
             &attrs,
             &items,
@@ -1969,13 +2139,87 @@ fn plan(
             features,
             &url(&listing.key(&rel)),
         );
-        dirs.push(DownDir { frame, items });
+        dirs.push(DownDir { rel: wire, flags, attrs, frame, items });
         queue.extend(children);
     }
     for path in skipped {
         send_msg(tx, msg_kind::OUT, 0, format!("skipping non-regular file \"{path}\""));
     }
-    Ok(Ok(dirs))
+    Ok(Ok((dirs, !missing.is_empty())))
+}
+
+/// `--list-only` of a bucket: what a pull would list, in rsync's order.
+pub fn list<W: Write + Send + 'static>(
+    output: W,
+    opts: &Options,
+    features: u64,
+    url: &[u8],
+    control: Arc<IoControl>,
+) -> io::Result<i32> {
+    // As for any listing, every type is shown, and directories without -r too.
+    let opts = &Options { links: true, dir_requested: true, ..opts.clone() };
+    let output = FrameOut::new(output, None, control);
+    let (location, keep) = match source(url, opts) {
+        Ok(source) => source,
+        Err(text) => return refuse(output, 1, text),
+    };
+    let client = match Client::connect(&location.bucket) {
+        Ok(client) => client,
+        Err(text) => return refuse(output, UNREACHABLE, format!("s3://{}: {text}", location.bucket)),
+    };
+    let tx = output.tx();
+    let (dirs, missing) = match plan(&client, &location, keep, opts, features, &tx) {
+        Ok(Ok(planned)) => planned,
+        Ok(Err((code, text))) => return refuse(output, code, text),
+        Err(error) => return refuse(output, UNREACHABLE, error.to_string()),
+    };
+    let mut count = 0u64;
+    let mut show = |rel: &str, meta: &Meta, key: &str| {
+        count += 1;
+        let item = crate::listing::Item {
+            path: rel.as_bytes().to_vec(),
+            kind: meta.kind,
+            mode: meta.mode & 0o7777,
+            size: meta.size as i64,
+            mtime: meta.mtime,
+            target: meta.link.clone(),
+            source: format!("s3://{}/{key}", location.bucket).into_bytes(),
+        };
+        tx.send_bounded(frame_type::LIST_ENTRY, crate::listing::encode(&item, opts, features))
+    };
+    if dirs[0].flags & protocol::DF_ATTRS != 0 {
+        show(".", &dirs[0].attrs, &location.prefix)?;
+    }
+    // Without -r, `s3://B/P` is P alone.
+    let inside = opts.recursive || opts.relative || opts.files_from_set;
+    let by_path: HashMap<&str, &DownDir> = dirs.iter().map(|dir| (dir.rel.as_str(), dir)).collect();
+    // A directory's files, then each of its directories with what is in it.
+    let mut stack = vec![(&dirs[0], 0)];
+    while let Some((dir, next)) = stack.last_mut() {
+        if *next == 0 {
+            for item in dir.items.iter().filter(|item| item.meta.kind != T_DIR) {
+                show(&join(&dir.rel, &item.name), &item.meta, &item.key)?;
+            }
+        }
+        let at = dir.items.iter().skip(*next).position(|item| item.meta.kind == T_DIR);
+        let Some(at) = at.map(|at| at + *next) else {
+            stack.pop();
+            continue;
+        };
+        *next = at + 1;
+        let item = &dir.items[at];
+        let rel = join(&dir.rel, &item.name);
+        show(&rel, &item.meta, &item.key)?;
+        if let Some(below) = by_path.get(rel.as_str()).filter(|_| inside) {
+            stack.push((below, 0));
+        }
+    }
+    let mut end = Encoder::new();
+    let code = if missing { PARTIAL } else { 0 };
+    end.var(code as u64).var(count);
+    tx.send_bounded(frame_type::LIST_END, end.bytes)?;
+    output.finish()?;
+    Ok(code)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2011,7 +2255,8 @@ fn dir_frame(
             link: item.meta.link.clone(),
             rdev: 0,
             output_source: Vec::new(),
-            selected: false,
+            // Each has a listing of its own with -R and --files-from.
+            selected: item.meta.kind == T_DIR,
             sum: item.meta.sum.unwrap_or_default(),
         };
         crate::progress::seen_entry(&entry);

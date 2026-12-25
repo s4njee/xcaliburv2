@@ -3,15 +3,22 @@
 use crate::{
     APP_ID,
     assets::Icon,
-    bb, gallery,
+    bb,
+    editor::Editor,
+    gallery,
+    jobs::Shown,
+    link::{Connection, Model, Scope, Started},
+    overview::Range,
+    protect, say,
     theme::{self, Palette},
 };
 use blackbird::{csd, scale::px, widgets};
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, FontWeight, MouseButton, Render, Role, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div,
-    prelude::*, size, svg,
+    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Render, Role,
+    Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, div, prelude::*, size, svg,
 };
+use jiff::Timestamp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -19,12 +26,19 @@ pub enum Mode {
     Gallery,
 }
 
-gpui::actions!(xxbackup, [FocusNext, FocusPrevious, CloseWindow]);
+gpui::actions!(
+    xxbackup,
+    [FocusNext, FocusPrevious, CloseWindow, CloseDialog]
+);
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys(mkit::text_field::default_key_bindings());
+    cx.bind_keys(mkit::text_area::default_key_bindings());
+    cx.bind_keys(mkit::switch::default_key_bindings());
     cx.bind_keys([
         gpui::KeyBinding::new("tab", FocusNext, Some("Xxbackup")),
         gpui::KeyBinding::new("shift-tab", FocusPrevious, Some("Xxbackup")),
+        gpui::KeyBinding::new("escape", CloseDialog, Some("Xxbackup")),
         gpui::KeyBinding::new("ctrl-w", CloseWindow, Some("Xxbackup")),
     ]);
 }
@@ -52,33 +66,142 @@ fn options(mode: Mode, cx: &App) -> WindowOptions {
     }
 }
 
-pub fn open_window(mode: Mode, cx: &mut App) -> gpui::Result<()> {
-    cx.open_window(options(mode, cx), |window, cx| {
-        cx.new(|cx| MainWindow::new(mode, window, cx))
+pub fn open_window(mode: Mode, scope: Scope, cx: &mut App) -> gpui::Result<()> {
+    let model = match mode {
+        Mode::Shell => Model::connect(scope, cx),
+        Mode::Gallery => cx.new(|_| Model::empty()),
+    };
+    let _window = cx.open_window(options(mode, cx), |window, cx| {
+        cx.new(|cx| MainWindow::new(mode, model, window, cx))
     })?;
+    #[cfg(feature = "shots")]
+    crate::shots::follow(_window, cx);
     Ok(())
 }
 
 pub(crate) struct MainWindow {
     focus: FocusHandle,
     mode: Mode,
-    section: &'static str,
+    pub(crate) section: &'static str,
     pub(crate) last_button: Option<&'static str>,
+    pub(crate) model: Entity<Model>,
+    pub(crate) range: Range,
+    /// The job whose view is open.
+    pub(crate) shown: Option<Shown>,
+    pub(crate) editor: Option<(Entity<Editor>, Subscription)>,
+    /// Of the dialog that is open.
+    pub(crate) dialog: FocusHandle,
+    /// A dialog opened or closed, and the keyboard has to follow.
+    pub(crate) refocus: bool,
+    _subscriptions: [Subscription; 2],
 }
 
 impl MainWindow {
-    fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        mode: Mode,
+        model: Entity<Model>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let _subscriptions = [
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this, _, started: &Started, cx| {
+                this.show_job(started.0, cx);
+            }),
+        ];
         Self {
             focus,
             mode,
             section: "Overview",
             last_button: None,
+            model,
+            range: Range::Day,
+            shown: None,
+            editor: None,
+            dialog: cx.focus_handle(),
+            refocus: false,
+            _subscriptions,
+        }
+    }
+
+    pub(crate) fn go(&mut self, section: &'static str, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    /// To the next control. What is behind a dialog is not among them.
+    fn step(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.shown.is_some() || self.editor.is_some();
+        let editor = self.editor.as_ref().map(|(editor, _)| editor.clone());
+        if let Some(editor) = &editor {
+            editor.update(cx, |editor, cx| editor.swap_focus(true, window, cx));
+        }
+        // There are fewer controls than this, so it ends in any case.
+        for _ in 0..500 {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if !open || self.dialog.contains_focused(window, cx) {
+                break;
+            }
+        }
+        if let Some(editor) = &editor {
+            editor.update(cx, |editor, cx| editor.swap_focus(false, window, cx));
+        }
+    }
+
+    /// What a control does with this window.
+    pub(crate) fn act(
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        let view = cx.weak_entity();
+        move |window, cx| {
+            let _ = view.update(cx, |this, cx| action(this, window, cx));
         }
     }
 
     fn sidebar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let running = model.running().count();
+        let waiting = model.active().count() - running;
+        let some = |number: usize| (number > 0).then(|| say::count(number as u64));
+        let counts = [
+            ("Plans", some(model.plans.plans.len())),
+            ("Repositories", some(model.repositories.len())),
+            (
+                "Jobs",
+                match (running, waiting) {
+                    (0, 0) => None,
+                    (0, _) => Some(format!("{waiting} waiting")),
+                    _ => Some(format!("{running} running")),
+                },
+            ),
+        ];
+        let rules = protect::worst(&model.plans.plans, &model.repositories, &model.history);
+        let (score, worst) = match &rules {
+            Some(rules) => (
+                protect::score(rules),
+                rules
+                    .iter()
+                    .rev()
+                    .max_by_key(|rule| rule.grade)
+                    .map(|rule| match rule.grade {
+                        protect::Grade::Met => (p.text_dim, "All rules are met".into()),
+                        _ => (
+                            p.status_warn,
+                            format!("{} {}", rule.number, rule.title.to_lowercase()),
+                        ),
+                    }),
+            ),
+            None => (0, None),
+        };
+        let assessed = rules.is_some();
+        let (tint, why) = worst.unwrap_or((p.text_dim, "Protection not assessed".into()));
         let mut nav = div()
             .id("sidebar")
             .debug_selector(|| "sidebar".into())
@@ -158,14 +281,27 @@ impl MainWindow {
                 .when(selected, |d| d.bg(theme::selected()))
                 .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
                 .child(svg().path(icon.path()).size(px(16.)).text_color(fg))
-                .child(label);
-            let view = cx.weak_entity();
-            nav = nav.child(bb::activate(item, p, move |_, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.section = label;
-                    cx.notify();
-                });
-            }));
+                .child(label)
+                .children(
+                    counts
+                        .iter()
+                        .filter(|(of, _)| *of == label)
+                        .filter_map(|(_, count)| count.clone())
+                        .map(|count| {
+                            row()
+                                .ml_auto()
+                                .gap(px(6.))
+                                .text_size(px(11.))
+                                .text_color(p.text_dim)
+                                .when(label == "Jobs" && running > 0, |d| {
+                                    let dot = bb::Dot::Downloading;
+                                    d.child(bb::status_dot("jobs-dot", "Running", dot, p))
+                                })
+                                .child(count)
+                        }),
+                );
+            let go = Self::act(cx, move |this, _, cx| this.go(label, cx));
+            nav = nav.child(bb::activate(item, p, go));
         }
         nav.child(div().flex_1()).child(
             div()
@@ -183,31 +319,38 @@ impl MainWindow {
                         .justify_between()
                         .text_color(p.text_secondary)
                         .child("3-2-1-1-0")
-                        .child(div().text_color(p.text_dim).child("— / 5")),
+                        .child(div().text_color(p.text_dim).child(if assessed {
+                            format!("{score} / 5")
+                        } else {
+                            "— / 5".into()
+                        })),
                 )
                 .child(bb::progress(
                     "score",
-                    "Protection score unavailable",
-                    0.,
-                    bb::Progress::Stopped,
+                    "Rules that are met",
+                    score as f32 / 5.,
+                    if score == 5 {
+                        bb::Progress::Complete
+                    } else {
+                        bb::Progress::Active
+                    },
                     bb::ProgressStyle {
                         thin: true,
                         show_text: false,
                     },
                     p,
                 ))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(p.text_dim)
-                        .child("Protection not assessed"),
-                ),
+                .child(div().text_size(px(11.)).text_color(tint).child(why)),
         )
     }
 }
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            let open = self.shown.is_some() || self.editor.is_some();
+            window.focus(if open { &self.dialog } else { &self.focus }, cx);
+        }
         let p = theme::palette(cx);
         let shell = self.mode == Mode::Shell;
         let panel = div()
@@ -225,8 +368,12 @@ impl Render for MainWindow {
             .rounded(px(p.radius_panel))
             .overflow_hidden()
             .bg(p.bg_panel)
-            .child(titlebar(window, self.mode, self.section, p))
-            .when(shell, |d| d.child(empty(p)).child(status(p)))
+            .child(self.titlebar(window, p, cx))
+            .when(shell, |d| {
+                d.children(self.problem(p, cx))
+                    .child(self.content(p, cx))
+                    .child(self.status(p, cx))
+            })
             .when(!shell, |d| {
                 d.child(gallery::gallery(self.last_button, p, cx))
             });
@@ -243,16 +390,28 @@ impl Render for MainWindow {
             .tab_group()
             .tab_stop(false)
             .key_context("Xxbackup")
-            .on_action(|_: &FocusNext, w, cx| w.focus_next(cx))
-            .on_action(|_: &FocusPrevious, w, cx| w.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &FocusNext, w, cx| this.step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevious, w, cx| this.step(false, w, cx)))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
+            .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
+                match &this.editor {
+                    Some((editor, _)) => editor.update(cx, |editor, cx| editor.leave(cx)),
+                    None => {
+                        this.shown = None;
+                        this.refocus = true;
+                    }
+                }
+                cx.notify();
+            }))
             .when(shell, |d| d.child(self.sidebar(p, cx)))
-            .child(panel);
+            .child(panel)
+            .children(self.job_dialog(p, cx))
+            .children(self.plan_dialog());
         csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
 
-fn row() -> Div {
+pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
 
@@ -264,137 +423,289 @@ fn drag(event: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
     }
 }
 
-fn titlebar(window: &Window, mode: Mode, section: &'static str, p: Palette) -> impl IntoElement {
-    let compact = window.viewport_size().width < px(1120.);
-    let (maximize, glyph) = if window.is_maximized() {
-        ("Restore window", "restore-window")
-    } else {
-        ("Maximize window", "maximize")
-    };
-    row()
-        .id("titlebar")
-        .debug_selector(|| "titlebar".into())
-        .h(px(p.h_native_toolbar))
-        .flex_none()
-        .gap(px(10.))
-        .px(px(12.))
-        .border_b_1()
-        .border_color(p.border_default)
-        .bg(p.bg_toolbar)
-        .on_mouse_down(MouseButton::Left, drag)
-        .when(mode == Mode::Gallery, |d| {
-            d.child(div().font_weight(FontWeight::SEMIBOLD).child("xxbackup"))
-                .child(div().text_color(p.text_dim).child("/"))
-                .child("Component gallery")
-                .child(div().flex_1())
-        })
-        .when(mode == Mode::Shell, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(section),
-            )
+impl MainWindow {
+    fn titlebar(&self, window: &Window, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let (mode, section) = (self.mode, self.section);
+        let model = self.model.read(cx);
+        let (dot, words, short) = match &model.connection {
+            Connection::Online(welcome) => (
+                bb::Dot::Seeding,
+                if welcome.system {
+                    "xxbackupd · this computer"
+                } else {
+                    "xxbackupd · this user"
+                },
+                "Online",
+            ),
+            Connection::Connecting => (bb::Dot::Checking, "xxbackupd · connecting", "Connecting"),
+            Connection::Offline(_) => (bb::Dot::Stopped, "xxbackupd · offline", "Offline"),
+        };
+        let compact = window.viewport_size().width < px(1120.);
+        let (maximize, glyph) = if window.is_maximized() {
+            ("Restore window", "restore-window")
+        } else {
+            ("Maximize window", "maximize")
+        };
+        row()
+            .id("titlebar")
+            .debug_selector(|| "titlebar".into())
+            .h(px(p.h_native_toolbar))
+            .flex_none()
+            .gap(px(10.))
+            .px(px(12.))
+            .border_b_1()
+            .border_color(p.border_default)
+            .bg(p.bg_toolbar)
+            .on_mouse_down(MouseButton::Left, drag)
+            .when(mode == Mode::Gallery, |d| {
+                d.child(div().font_weight(FontWeight::SEMIBOLD).child("xxbackup"))
+                    .child(div().text_color(p.text_dim).child("/"))
+                    .child("Component gallery")
+                    .child(div().flex_1())
+            })
+            .when(mode == Mode::Shell, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(section),
+                )
+                .child(
+                    row()
+                        .flex_none()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .h(px(26.))
+                        .rounded(px(p.radius_native))
+                        .bg(p.bg_control)
+                        .border_1()
+                        .border_color(p.border_control)
+                        .text_color(p.text_muted)
+                        .child(bb::status_dot("daemon-dot", short, dot, p))
+                        .child(if compact { short } else { words }),
+                )
+                .child(
+                    row()
+                        .id("search")
+                        .debug_selector(|| "search".into())
+                        .role(Role::TextInput)
+                        .aria_label("Search all snapshots")
+                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                        .on_mouse_down(MouseButton::Left, widgets::stop)
+                        .flex_1()
+                        .flex_basis(px(300.))
+                        .min_w(px(80.))
+                        .max_w(px(560.))
+                        .h(px(26.))
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .border_1()
+                        .border_color(p.border_control)
+                        .rounded(px(p.radius_control))
+                        .bg(p.bg_control)
+                        .text_color(p.text_dim)
+                        .overflow_hidden()
+                        .child(
+                            svg()
+                                .path(Icon::Search.path())
+                                .flex_none()
+                                .size(px(16.))
+                                .text_color(p.text_muted),
+                        )
+                        .child(div().truncate().child(if compact {
+                            "Search snapshots…"
+                        } else {
+                            "Search all snapshots — name, path or BLAKE3…"
+                        })),
+                )
+                .child(div().min_w(px(8.)).flex_grow_1())
+                .child(self.back_up_button(p, cx))
+                .child(widgets::unavailable(
+                    bb::button("restore", "Restore…", bb::Button::Disabled, true, p)
+                        .text_color(p.text_dim),
+                    "Restore",
+                    "Comes with the snapshot browser",
+                ))
+            })
             .child(
                 row()
+                    .gap(px(4.))
                     .flex_none()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .h(px(26.))
-                    .rounded(px(p.radius_native))
-                    .bg(p.bg_control)
-                    .border_1()
-                    .border_color(p.border_control)
-                    .text_color(p.text_muted)
-                    .child(bb::status_dot(
-                        "daemon-dot",
-                        "Disconnected",
-                        bb::Dot::Stopped,
+                    .child(widgets::window_control(
+                        "minimize",
+                        "Minimize window",
+                        "minimize",
                         p,
+                        |w, _| w.minimize_window(),
                     ))
-                    .child(if compact {
-                        "Offline"
-                    } else {
-                        "xxbackupd · offline"
-                    }),
+                    .child(widgets::window_control(
+                        "maximize",
+                        maximize,
+                        glyph,
+                        p,
+                        |w, _| w.zoom_window(),
+                    ))
+                    .child(widgets::window_control(
+                        "close",
+                        "Close window",
+                        "close",
+                        p,
+                        |w, _| w.remove_window(),
+                    )),
             )
-            .child(
-                row()
-                    .id("search")
-                    .debug_selector(|| "search".into())
-                    .role(Role::TextInput)
-                    .aria_label("Search all snapshots")
-                    .a11y_synthetic_children(|b| b.parent_node().set_disabled())
-                    .on_mouse_down(MouseButton::Left, widgets::stop)
-                    .flex_1()
-                    .flex_basis(px(300.))
-                    .min_w(px(80.))
-                    .max_w(px(560.))
-                    .h(px(26.))
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .border_1()
-                    .border_color(p.border_control)
-                    .rounded(px(p.radius_control))
-                    .bg(p.bg_control)
-                    .text_color(p.text_dim)
-                    .overflow_hidden()
-                    .child(
-                        svg()
-                            .path(Icon::Search.path())
-                            .flex_none()
-                            .size(px(16.))
-                            .text_color(p.text_muted),
-                    )
-                    .child(div().truncate().child(if compact {
-                        "Search snapshots…"
-                    } else {
-                        "Search all snapshots — name, path or BLAKE3…"
-                    })),
-            )
-            .child(div().min_w(px(8.)).flex_grow_1())
-            .child(widgets::unavailable(
-                bb::button("backup", "Back up now", bb::Button::Disabled, true, p)
-                    .text_color(p.text_dim),
-                "Back up now",
-                "Requires a connected daemon",
-            ))
-            .child(widgets::unavailable(
-                bb::button("restore", "Restore…", bb::Button::Disabled, true, p)
-                    .text_color(p.text_dim),
-                "Restore",
-                "Requires a connected daemon",
-            ))
-        })
-        .child(
+    }
+
+    /// Runs the only plan, or shows all of them.
+    fn back_up_button(&self, p: Palette, cx: &Context<Self>) -> gpui::AnyElement {
+        let model = self.model.read(cx);
+        if !model.is_online() || model.plans.plans.is_empty() {
+            let why = if model.is_online() {
+                "There is no plan yet"
+            } else {
+                "The backup service is not running"
+            };
+            let button = bb::button("backup", "Back up now", bb::Button::Disabled, true, p);
+            return widgets::unavailable(button.text_color(p.text_dim), "Back up now", why)
+                .into_any_element();
+        }
+        let button = bb::button("backup", "Back up now", bb::Button::Default, true, p);
+        let act = Self::act(cx, |this, _, cx| {
+            let plans = &this.model.read(cx).plans.plans;
+            if let [only] = plans.as_slice() {
+                let name = only.plan.name.clone();
+                this.model.update(cx, |model, cx| model.run_plan(name, cx));
+            } else {
+                this.go("Plans", cx);
+            }
+        });
+        bb::activate(button, p, act).into_any_element()
+    }
+
+    /// Why the last request failed.
+    fn problem(&self, p: Palette, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let problem = self.model.read(cx).problem.clone()?;
+        let close = Self::act(cx, |this, _, cx| {
+            this.model.update(cx, |model, cx| {
+                model.problem = None;
+                cx.notify();
+            });
+        });
+        Some(
             row()
-                .gap(px(4.))
+                .id("problem")
+                .debug_selector(|| "problem".into())
+                .role(Role::Alert)
+                .aria_label(problem.clone())
                 .flex_none()
-                .child(widgets::window_control(
-                    "minimize",
-                    "Minimize window",
-                    "minimize",
+                .gap(px(10.))
+                .px(px(14.))
+                .py(px(6.))
+                .bg(p.error_tint)
+                .text_color(p.error_text)
+                .child(div().flex_1().min_w_0().child(problem))
+                .child(bb::activate(
+                    bb::button("dismiss", "Dismiss", bb::Button::Ghost, false, p),
                     p,
-                    |w, _| w.minimize_window(),
-                ))
-                .child(widgets::window_control(
-                    "maximize",
-                    maximize,
-                    glyph,
-                    p,
-                    |w, _| w.zoom_window(),
-                ))
-                .child(widgets::window_control(
-                    "close",
-                    "Close window",
-                    "close",
-                    p,
-                    |w, _| w.remove_window(),
+                    close,
                 )),
         )
+    }
+
+    fn content(&self, p: Palette, cx: &Context<Self>) -> gpui::AnyElement {
+        let model = self.model.read(cx);
+        match &model.connection {
+            // What was known stays readable only while it is right.
+            Connection::Offline(why) => return self.offline(why, p, cx).into_any_element(),
+            Connection::Connecting => {
+                let text = "Looking for the backup service";
+                return empty(Icon::Repositories, text, None, p).into_any_element();
+            }
+            Connection::Online(_) => {}
+        }
+        let later = |icon, text: &str| {
+            let title = format!("{} comes later", self.section);
+            empty(icon, title, Some(text.into()), p).into_any_element()
+        };
+        match self.section {
+            "Overview" => self.overview(p, cx).into_any_element(),
+            "Plans" => self.plans(p, cx).into_any_element(),
+            "Jobs" => self.jobs(p, cx).into_any_element(),
+            "Snapshots" => later(Icon::Snapshots, "Until then use `xxbackup snapshots`."),
+            "Restore" => later(Icon::Restore, "Until then use `xxbackup restore`."),
+            "Repositories" => later(
+                Icon::Repositories,
+                "Until then use `xxbackup daemon add` and `xxbackup daemon repositories`.",
+            ),
+            "Settings" => later(Icon::Settings, "Until then edit daemon.toml."),
+            _ => later(Icon::Hosts, "It belongs to the console for many computers."),
+        }
+    }
+
+    fn offline(&self, why: &str, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let buttons = self.model.read(cx).starts().into_iter().enumerate();
+        let buttons = buttons.map(|(index, (system, label))| {
+            let variant = if index == 0 {
+                bb::Button::Primary
+            } else {
+                bb::Button::Default
+            };
+            let act = Self::act(cx, move |this, _, cx| {
+                this.model
+                    .update(cx, |model, cx| model.start_service(system, cx));
+            });
+            bb::activate(bb::button(label, label, variant, true, p), p, act)
+        });
+        let title = "The backup service is not running";
+        empty(Icon::Repositories, title, Some(why.to_owned()), p)
+            .child(row().mt(px(10.)).gap(px(8.)).children(buttons))
+    }
+
+    fn status(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let now = Timestamp::now();
+        let server = match &model.connection {
+            Connection::Online(welcome) => welcome.server.clone(),
+            Connection::Connecting => "Looking for the backup service".into(),
+            Connection::Offline(_) => "The backup service is not running".into(),
+        };
+        let next = model.plans.plans.iter().filter_map(|status| {
+            let next = say::parse(status.next.as_deref()?)?;
+            Some((next.max(now), &status.plan.name))
+        });
+        let next = next.min().filter(|_| model.is_online()).map_or_else(
+            || "Next run  —".into(),
+            |(time, plan)| format!("Next: {plan} at {}", say::moment(time, now)),
+        );
+        let upload = model.upload().map_or_else(
+            || "↑  —".into(),
+            |rate| format!("↑  {}/s", say::size(rate as u64)),
+        );
+        row()
+            .id("statusbar")
+            .debug_selector(|| "statusbar".into())
+            .role(Role::Status)
+            .aria_label(server.clone())
+            .h(px(28.))
+            .flex_none()
+            .px(px(14.))
+            .gap(px(14.))
+            .border_t_1()
+            .border_color(p.accent)
+            .text_size(px(11.5))
+            .text_color(p.text_dim)
+            .child(server)
+            .child(next)
+            .child(div().flex_1())
+            .child(div().text_color(p.rate_up).child(upload))
+    }
 }
 
-fn empty(p: Palette) -> Div {
+pub(crate) fn empty(
+    icon: Icon,
+    title: impl Into<gpui::SharedString>,
+    text: Option<String>,
+    p: Palette,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -402,10 +713,11 @@ fn empty(p: Palette) -> Div {
         .items_center()
         .justify_center()
         .gap(px(8.))
+        .px(px(24.))
         .text_color(p.text_muted)
         .child(
             svg()
-                .path(Icon::Repositories.path())
+                .path(icon.path())
                 .size(px(36.))
                 .mb(px(6.))
                 .text_color(p.text_faint),
@@ -415,35 +727,18 @@ fn empty(p: Palette) -> Div {
                 .text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_primary)
-                .child("No daemon connection"),
+                .child(title.into()),
         )
-        .child("Connect to xxbackupd to view and manage backups.")
-}
-
-fn status(p: Palette) -> impl IntoElement {
-    row()
-        .id("statusbar")
-        .debug_selector(|| "statusbar".into())
-        .role(Role::Status)
-        .aria_label("Backup daemon offline")
-        .h(px(28.))
-        .flex_none()
-        .px(px(14.))
-        .gap(px(14.))
-        .border_t_1()
-        .border_color(p.accent)
-        .text_size(px(11.5))
-        .text_color(p.text_dim)
-        .child("Local daemon offline")
-        .child("Next run  —")
-        .child(div().flex_1())
-        .child("↑  — MB/s")
-        .child("↓  — MB/s")
+        .children(text)
 }
 
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
+    use crate::link::{
+        Event,
+        tests::{job, online},
+    };
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     fn measure(
@@ -467,6 +762,15 @@ mod tests {
         }
     }
 
+    fn shell(event: Event, window: &mut Window, cx: &mut Context<MainWindow>) -> MainWindow {
+        let model = cx.new(|_| {
+            let mut model = Model::empty();
+            model.apply(event);
+            model
+        });
+        MainWindow::new(Mode::Shell, model, window, cx)
+    }
+
     #[gpui::test]
     fn shell_frame_and_navigation(cx: &mut TestAppContext) {
         cx.update(|app| {
@@ -483,7 +787,7 @@ mod tests {
             );
             assert_eq!(options.window_min_size, Some(size(px(960.), px(600.))));
         });
-        let (view, cx) = cx.add_window_view(|w, cx| MainWindow::new(Mode::Shell, w, cx));
+        let (view, cx) = cx.add_window_view(|w, cx| shell(online(Vec::new()), w, cx));
         for (width, height) in [(1440., 900.), (960., 600.)] {
             cx.simulate_resize(size(px(width), px(height)));
             measure(cx, "titlebar", None, 52.);
@@ -498,17 +802,209 @@ mod tests {
             assert!(search.size.width >= px(80.));
             assert!(close.right() < panel.right());
             assert!(cx.debug_bounds("Settings").unwrap().bottom() < panel.bottom());
-            assert!(cx.debug_bounds("stat-protected").is_none());
         }
         let plans = cx.debug_bounds("Plans").unwrap();
         cx.simulate_click(plans.center(), Modifiers::default());
         assert_eq!(view.read_with(cx, |view, _| view.section), "Plans");
     }
 
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn without_a_service_it_can_be_started(cx: &mut TestAppContext) {
+        cx.update(|app| crate::init(app).unwrap());
+        let (view, cx) = cx.add_window_view(|w, cx| shell(online(Vec::new()), w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        assert!(cx.debug_bounds("overview").is_some());
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        // The service goes away under the window, and comes back.
+        for (event, there) in [
+            (Event::Offline("connection refused".into()), false),
+            (online(Vec::new()), true),
+        ] {
+            model.update(cx, |model, cx| {
+                model.apply(event);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("overview").is_some(), there);
+            let start = model.read_with(cx, |model, _| model.starts()[0].1);
+            assert_eq!(cx.debug_bounds(start).is_some(), !there);
+        }
+    }
+
+    #[gpui::test]
+    fn a_job_opens_and_its_cancel_shows_at_once(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        // A service that takes its time to answer.
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let _silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut event = online(vec![job(7, xb_proto::State::Running)]);
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        click(cx, "Jobs");
+        click(cx, "active-7");
+        let bounds = cx.debug_bounds("job").unwrap();
+        assert_eq!(bounds.size, size(px(820.), px(640.)));
+        // The page behind it gets no clicks.
+        let place = bounds.origin + gpui::point(px(300.), px(10.));
+        cx.simulate_click(place, Modifiers::default());
+        assert!(view.read_with(cx, |view, _| view.shown.is_some()));
+        // It shows before the service answers.
+        let cancel = cx.debug_bounds("cancel-job").unwrap();
+        cx.simulate_click(cancel.center(), Modifiers::default());
+        assert!(model.read_with(cx, |model, _| model.cancelling.contains(&7)));
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |view, _| view.shown.is_none()));
+        assert!(cx.debug_bounds("job").is_none());
+    }
+
+    /// Let the service answer, which is not in the time of the test.
+    fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+        for _ in 0..500 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(250));
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("it took too long");
+    }
+
+    #[gpui::test]
+    fn a_plan_is_changed_and_saved(cx: &mut TestAppContext) {
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Keep, Plan, PlanStatus, Plans};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let old = crate::form::tests::full();
+        let there = Arc::new(Mutex::new(old.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let service = there.clone();
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Plans => serde_json::to_value(Plans {
+                plans: vec![PlanStatus {
+                    plan: service.lock().unwrap().clone(),
+                    ..PlanStatus::default()
+                }],
+                broken: Vec::new(),
+            })
+            .unwrap(),
+            Call::PlanText(_) => "text".into(),
+            Call::PreviewPlan(_) => serde_json::json!({"next": []}),
+            Call::PreviewSources(_) | Call::PreviewRetention { .. } => serde_json::json!({}),
+            Call::PutPlan(plan) => {
+                *service.lock().unwrap() = *plan;
+                serde_json::Value::Null
+            }
+            _ => serde_json::json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| !it.plans.plans.is_empty())
+        });
+
+        // The folders come after the button to close and the six tabs.
+        view.update(cx, |view, cx| view.edit_plan("home", cx));
+        cx.run_until_parked();
+        for _ in 0..9 {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input("y");
+        let typed = view.read_with(cx, |view, cx| {
+            view.editor.as_ref().unwrap().0.read(cx).plan.clone()
+        });
+        assert_eq!(typed.sources.concat().matches('y').count(), 1, "{typed:?}");
+        assert_eq!(typed.exclude.patterns.concat().matches('x').count(), 1);
+        cx.simulate_keystrokes("escape");
+        click(cx, "discard");
+
+        let save = |cx: &mut VisualTestContext, id: &'static str, text: &str| {
+            view.update(cx, |view, cx| view.edit_plan("home", cx));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("editor").unwrap();
+            assert_eq!(bounds.size, size(px(1100.), px(800.)));
+            // The keyboard stays in the dialog.
+            for keys in ["tab", "shift-tab"] {
+                for _ in 0..60 {
+                    cx.simulate_keystrokes(keys);
+                    let inside = view.update_in(cx, |view, window, cx| {
+                        view.dialog.contains_focused(window, cx)
+                    });
+                    assert!(inside);
+                }
+            }
+            click(cx, "tab-Retention");
+            let field = cx.debug_bounds(id).unwrap();
+            let place = gpui::point(field.right() - px(20.), field.bottom() - px(14.));
+            cx.simulate_click(place, Modifiers::default());
+            cx.simulate_keystrokes("end");
+            cx.simulate_input(text);
+            // Escape asks, because there is a change.
+            cx.simulate_keystrokes("escape");
+            click(cx, "keep-editing");
+            until(cx, |cx| {
+                let editor = view.read_with(cx, |view, _| view.editor.as_ref().unwrap().0.clone());
+                editor.read_with(cx, |editor, _| editor.is_good())
+            });
+            click(cx, "save-plan");
+        };
+        save(cx, "retention.daily", "5");
+        until(cx, |cx| view.read_with(cx, |view, _| view.editor.is_none()));
+        let mut new = old;
+        new.retention.as_mut().unwrap().daily = Some(Keep::Count(35));
+        assert_eq!(*there.lock().unwrap(), new);
+
+        // Somebody else saves while the editor is open.
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| it.plans.plans[0].plan == new)
+        });
+        let theirs = Plan {
+            description: "theirs".into(),
+            ..new
+        };
+        *there.lock().unwrap() = theirs.clone();
+        save(cx, "retention.weekly", "1");
+        until(cx, |cx| {
+            let editor = view.read_with(cx, |view, _| view.editor.as_ref().unwrap().0.clone());
+            editor.read_with(cx, |editor, _| editor.problem.is_some())
+        });
+        assert_eq!(*there.lock().unwrap(), theirs);
+        cx.simulate_keystrokes("escape");
+        click(cx, "discard");
+        assert!(cx.debug_bounds("editor").is_none());
+    }
+
     #[gpui::test]
     fn gallery_matches_artboard_metrics(cx: &mut TestAppContext) {
         cx.update(|app| crate::init(app).unwrap());
-        let (_, cx) = cx.add_window_view(|w, cx| MainWindow::new(Mode::Gallery, w, cx));
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            MainWindow::new(Mode::Gallery, cx.new(|_| Model::empty()), w, cx)
+        });
         cx.simulate_resize(size(px(1440.), px(900.)));
         for scale in [1., 1.5] {
             cx.simulate_scale_factor_change(scale);
@@ -534,7 +1030,9 @@ mod tests {
     #[gpui::test]
     fn sample_buttons_support_mouse_and_keyboard(cx: &mut TestAppContext) {
         cx.update(|app| crate::init(app).unwrap());
-        let (view, cx) = cx.add_window_view(|w, cx| MainWindow::new(Mode::Gallery, w, cx));
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            MainWindow::new(Mode::Gallery, cx.new(|_| Model::empty()), w, cx)
+        });
         cx.simulate_resize(size(px(1440.), px(900.)));
         let last = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.last_button);
         let click = |cx: &mut VisualTestContext, id| {

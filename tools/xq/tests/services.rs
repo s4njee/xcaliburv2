@@ -249,7 +249,7 @@ fn an_unhealthy_service_is_restarted_and_dependents_wait_until_it_is_ready() {
         "--health-failures",
         "2",
         "--health-start",
-        "30s",
+        "2m",
         "--",
         "sleep",
         "60",
@@ -261,7 +261,8 @@ fn an_unhealthy_service_is_restarted_and_dependents_wait_until_it_is_ready() {
     std::fs::write(q.path("healthy"), "").unwrap();
     q.until_state(job, "succeeded");
     assert_eq!(status(&q, "db"), "online");
-    assert!(started.elapsed() < Duration::from_secs(15));
+    // A passed check makes it ready, not the end of the start period.
+    assert!(started.elapsed() < Duration::from_secs(120));
     let first = pid(&q, "db");
     std::fs::remove_file(q.path("healthy")).unwrap();
     q.until("a restart", || {

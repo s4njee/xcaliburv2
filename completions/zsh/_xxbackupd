@@ -1,0 +1,39 @@
+#compdef xxbackupd
+
+autoload -U is-at-least
+
+_xxbackupd() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--config=[Where the settings are \[/etc/xxbackup or ~/.config/xxbackup\]]:DIR:_files' \
+'--socket=[Where to listen \[/run/xxbackup or \$XDG_RUNTIME_DIR/xxbackup, daemon.sock\]]:PATH:_files' \
+'--state=[Where to remember what ran \[/var/lib/xxbackup or ~/.local/state/xxbackup\]]:DIR:_files' \
+'--system[Serve the whole computer and not only the user who starts it]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+&& ret=0
+}
+
+(( $+functions[_xxbackupd_commands] )) ||
+_xxbackupd_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackupd commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_xxbackupd" ]; then
+    _xxbackupd "$@"
+else
+    compdef _xxbackupd xxbackupd
+fi

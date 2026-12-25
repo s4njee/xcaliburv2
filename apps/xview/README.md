@@ -2,7 +2,8 @@
 
 xview is a standalone image, PDF and Word viewer for Linux with xxplorer integration.
 The [plan](plan.md) tracks releases and follow-up features. xview opens JPEG,
-PNG, WebP, GIF, BMP and TIFF. Animated and multipage images show their first view.
+PNG, WebP, GIF, BMP and TIFF. Animated GIF, PNG and WebP images play, and every page of a
+TIFF can be viewed. HEIC, AVIF and camera RAW photos open when libheif and LibRaw are installed.
 PDF reading requires the PDFium runtime. DOC and DOCX previews also require
 LibreOffice Writer and Bubblewrap.
 
@@ -26,6 +27,25 @@ overview at low zoom, and uploads only visible tiles for detailed viewing. Rotat
 temporary. The worker's input limits are 128 MiB, 64 million pixels and 32,768 pixels
 along either edge.
 
+Crop with Ctrl+Shift+C and Enter. Ctrl+Z and Ctrl+Shift+Z undo and redo. **Save Copy…** or
+Ctrl+Shift+S writes the cropped and rotated image to a new file and leaves the original alone.
+
+## Animations and multipage images
+
+Animations play as many times as the file asks for. Space plays and pauses. The comma and
+period keys, or Page Up and Page Down, show the previous and next frame or TIFF page. Each
+TIFF page keeps its own rotation and crop. A saved or printed copy holds the view on screen.
+
+## HEIC, AVIF and camera RAW
+
+xview loads libheif and LibRaw from the system when a photo needs them. On Debian and Ubuntu
+the packages are `libheif1`, `libheif-plugin-libde265` (HEIC), `libheif-plugin-dav1d` (AVIF)
+and `libraw23t64`. Without them these photos show an error that says what is missing.
+
+RAW photos are developed with the camera's white balance. When LibRaw does not know the
+camera, xview shows the JPEG that the camera stored and labels it **Camera's preview**.
+Only the main photo of a HEIC or AVIF file is shown. HDR photos are shown in standard range.
+
 ## PDF reading
 
 Set `XVIEW_PDFIUM` to an absolute path to a compatible `libpdfium.so` for development.
@@ -34,6 +54,27 @@ The tested runtime is PDFium 159.0.8149.0 without V8 or XFA, as described in the
 find text. Ctrl+0 fits the page width. Ctrl+Equals and Ctrl+Minus zoom. Ctrl+G and
 Ctrl+Shift+G move between matches. Drag to select text and press Ctrl+C to copy it.
 Image-only scans can be viewed.
+
+### Mark up a copy
+
+**Markup** or Ctrl+Shift+M shows the highlight, drawing and note tools. **Save Copy…** or
+Ctrl+Shift+S writes a new PDF. xview never writes to the open file and asks before it
+discards changes that were not saved.
+
+### Organize pages
+
+**Organize** or Ctrl+Shift+O shows every page in a grid. Changes go into a new PDF through
+**Save Copy…**.
+
+| Action | Mouse | Keyboard |
+|---|---|---|
+| Select | Click, Shift+click, Ctrl+click | Arrow keys, Shift+arrows, Ctrl+A |
+| Move | Drag, or Move Back and Move Forward | Ctrl+Left, Ctrl+Right |
+| Rotate | Rotate | Ctrl+R |
+| Remove | Remove | Delete |
+| Add the pages of another PDF | Add PDF… | |
+| Undo and redo | Undo, Redo | Ctrl+Z, Ctrl+Shift+Z |
+| Return to reading | Done | Escape |
 
 ## Word previews
 
@@ -67,6 +108,8 @@ Restart a running xxplorer session to refresh its desktop app index. Choose xvie
 Use **Show in Folder** to reveal the original in your file manager.
 The installer preserves the existing default applications. Pass `--pdfium
 /path/to/libpdfium.so` to install the PDF runtime beside xview and register PDF support.
+HEIC, AVIF and RAW are registered when their libraries are present, so run the installer
+again after installing them.
 
 Run the package checks from the workspace root.
 
@@ -75,3 +118,6 @@ cargo fmt -p xview -p xview-core -p xview-ui -p xview-worker --check
 cargo clippy -p xview -p xview-core -p xview-ui -p xview-worker --all-targets -- -D warnings
 cargo test -p xview -p xview-core -p xview-ui -p xview-worker
 ```
+
+The tests that need libheif, LibRaw, PDFium or Writer are ignored by default. With the photo
+libraries installed, run `cargo test -p xview --test image_worker -- --ignored`.

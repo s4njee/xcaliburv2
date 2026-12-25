@@ -18,6 +18,7 @@ use xview_core::pdf::{
 use crate::{button, pdf_client::PdfClient, picture};
 
 mod markup;
+mod organizer;
 mod password;
 mod text;
 mod word;
@@ -40,6 +41,7 @@ gpui::actions!(
 pub fn bind(cx: &mut App) {
     text::bind(cx);
     markup::bind(cx);
+    organizer::bind(cx);
     cx.bind_keys(mkit::text_field::default_key_bindings());
     cx.bind_keys([
         KeyBinding::new("pageup", PageUp, Some(CONTEXT)),
@@ -81,6 +83,7 @@ pub struct PdfReader {
     outer_area: [f32; 2],
     text: text::TextState,
     markup: markup::Markup,
+    organizer: organizer::Organizer,
     position: ReadingPosition,
     scroll: f32,
     horizontal: f32,
@@ -115,6 +118,7 @@ impl PdfReader {
             outer_area: [1.; 2],
             text: text::TextState::new(cx),
             markup: markup::Markup::new(edits, cx),
+            organizer: Default::default(),
             position,
             scroll: 0.,
             horizontal: 0.,
@@ -221,6 +225,10 @@ impl PdfReader {
         std::mem::take(&mut self.markup.edits)
     }
 
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.markup.edits.is_unsaved()
+    }
+
     pub fn print_request(
         &self,
         plan: xview_core::print::PrintPlan,
@@ -249,6 +257,7 @@ impl PdfReader {
 
     pub fn release(&mut self, window: &mut Window) {
         self.worker = None;
+        self.organizer.release(window);
         for image in self.tiles.drain().map(|(_, image)| image) {
             let _ = window.drop_image(image);
         }
@@ -630,6 +639,9 @@ impl PdfReader {
             .when(!self.is_word() && self.outer_area[0] >= 560., |d| {
                 d.child(button("Markup", markup::Toggle, palette))
             })
+            .when(!self.is_word() && self.outer_area[0] >= 640., |d| {
+                d.child(button("Organize", organizer::Toggle, palette))
+            })
             .child(button("Fit Width", FitWidth, palette))
             .when(self.outer_area[0] >= 530., |d| {
                 d.child(button("−", Smaller, palette))
@@ -668,7 +680,7 @@ impl Render for PdfReader {
         let palette = *cx.global::<Palette>();
         let mut root = div()
             .id("pdf-reader")
-            .key_context(CONTEXT)
+            .key_context(self.keys())
             .track_focus(&self.focus)
             .size_full()
             .min_w_0()
@@ -708,6 +720,7 @@ impl Render for PdfReader {
             )
             .on_action(cx.listener(|this, _: &Retry, _, cx| this.open(cx)));
         root = self.bind_markup(root, cx);
+        root = self.bind_organizer(root, cx);
         if self.pages.is_empty() {
             let message = if self.loading {
                 if self.is_word() {
@@ -735,6 +748,11 @@ impl Render for PdfReader {
                 .when(!self.loading && !self.password.visible, |d| {
                     d.child(button("Retry", Retry, palette))
                 });
+        }
+        if self.organizer.visible {
+            return root
+                .child(self.organizer_bar(palette))
+                .child(self.organizer_grid(palette, cx));
         }
         root = root
             .child(self.controls(palette, cx))

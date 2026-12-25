@@ -411,7 +411,7 @@ pub fn take(here: &Here, manifest: &Manifest) -> Result<Answer> {
             // It has collected this for its own mux.
             fs::create_dir_all(path.parent().expect("inside the job's folder"))?;
             let _ = fs::remove_file(&path);
-            fs::hard_link(&artifact.path, &path)
+            files::link_or_copy_no_replace(&artifact.path, &path, artifact.size, &artifact.xxh3)
                 .with_context(|| artifact.path.display().to_string())?;
         }
         let same = files::hash_file(&path)

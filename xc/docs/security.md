@@ -77,7 +77,8 @@ A wrong digest ends with status 5, a missing or bad signature with 10, and an un
   Ctrl-C the destination is as it was before, replaced files included. After a crash, the next
   `xc extract` to the same destination puts that right: it undoes the extraction, or finishes it if
   only the last step was missing.
-  `--keep-partial` keeps what was extracted.
+  `--keep-partial` keeps what was extracted. Of a damaged archive, that can include altered files: a
+  checksum often comes only after the data that it covers.
 - **Archive bombs are stopped.** The files may be at most 1,000 times the archive's size once past
   1 GiB, and no more than the destination has free, with at most 1,000,000 members and 256 levels of
   folders. `--max-ratio`, `--max-entries`, `--max-depth` and `--max-size` change the limits.

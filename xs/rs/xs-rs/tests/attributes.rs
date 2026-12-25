@@ -177,9 +177,10 @@ fn bad_rules_and_crtimes_are_refused_before_any_write() {
     let refused = [
         (&["-a", "--chmod=u+q"][..], "Invalid argument passed to --chmod (u+q)"),
         (&["-aN"][..], "-N/--crtimes is not supported on this platform"),
+        (&["-a", "--fileflags"], "--fileflags is not supported on this platform"),
     ];
     // Only a Mac keeps creation times that can be set (`mac.rs`).
-    for (args, message) in refused.into_iter().take(if cfg!(target_os = "macos") { 1 } else { 2 }) {
+    for (args, message) in refused.into_iter().take(if cfg!(target_os = "macos") { 1 } else { 3 }) {
         let output = Command::new(xs_rs())
             .env("XSYNC_CONFIG", "")
             .env("XSYNC_FALLBACK", "0")

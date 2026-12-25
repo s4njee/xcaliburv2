@@ -683,6 +683,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "deflate64"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1895,6 +1901,12 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "lzma-sys"
@@ -4206,6 +4218,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xb-proto"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "xb-store"
 version = "0.0.1"
 dependencies = [
@@ -4238,13 +4258,16 @@ dependencies = [
  "bzip2",
  "cap-std",
  "crc32fast",
+ "deflate64",
  "encoding_rs",
  "filetime",
  "flate2",
  "globset",
  "ignore",
  "libc",
+ "lz4_flex",
  "lzma-sys",
+ "memchr",
  "rayon",
  "ring",
  "rustix",
@@ -4257,6 +4280,7 @@ dependencies = [
  "unicode-normalization",
  "x-config",
  "xattr",
+ "xxhash-rust",
  "xz2",
  "zeroize",
  "zip",
@@ -4276,9 +4300,16 @@ dependencies = [
  "serde_json",
  "xb-core",
  "xb-format",
+ "xb-proto",
  "xb-store",
  "zstd",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "xz2"

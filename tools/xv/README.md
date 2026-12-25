@@ -249,8 +249,8 @@ but then every rebuild asks for the permissions again.
 <details>
 <summary><b>Windows</b></summary>
 
-Install the Visual Studio C++ Build Tools and Windows SDK, Rust, CMake, and an FFmpeg shared
-development build with matching DLLs. Point `FFMPEG_DIR` at the FFmpeg directory and add its
+Install the Visual Studio C++ Build Tools with the Windows SDK and the Clang component, Rust,
+CMake, and a shared development build of FFmpeg 9.1 with its DLLs. Point `FFMPEG_DIR` at the FFmpeg directory and add its
 `bin` directory to `PATH`.
 
 ```powershell

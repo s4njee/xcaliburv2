@@ -7,6 +7,14 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

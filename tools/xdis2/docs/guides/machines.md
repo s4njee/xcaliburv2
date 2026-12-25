@@ -9,6 +9,30 @@ worker that:
 
 You need no server, open port or shared folder there.
 
+This is what each of them has. Everything goes through ssh, and the coordinator starts every connection:
+
+```mermaid
+flowchart LR
+  subgraph main["main, the coordinator"]
+    V["your videos<br>(only read)"]
+    O["output folder"]
+    H["hosts.toml<br>xdis2.toml"]
+    L[("ledger")]
+    S1["scratch folder:<br>finished chunks,<br>audio, subtitles"]
+  end
+  subgraph work["workstation1, a worker"]
+    R["xdis2 and<br>the runtime"]
+    S2["scratch folder:<br>pieces of sources,<br>its own chunks"]
+  end
+  V -->|"pieces"| S2
+  S2 -->|"checked chunks"| S1
+  S1 -->|"joined file"| O
+```
+
+The coordinator has xdis2, the runtime and pieces too, when it encodes itself. With
+[`mux_host`](../reference/xdis2-toml.md#fleet), another machine collects the chunks and joins them. When a worker is
+lost, its unfinished chunks go to the others. The [paths of all this](../reference/files.md) are in the reference.
+
 ## Add the first machines
 
 On the coordinator, with the [runtime](../install.md#2-install-the-runtime) in place:
@@ -84,6 +108,23 @@ xdis2 doctor
 
 It connects to every machine, compares the tools, copies a file there and back and encodes two seconds. A line that says
 `failed` also says why. `xdis2 doctor workstation1` checks one.
+
+<!-- made by a test: doctor -->
+```text
+workstation1
+  reachable ok · Linux x86_64
+  agent ok · 0.1.0+03e550162cac662a5afd28b36c2ddfa0 (x86_64-linux)
+  runtime ok · a0a4849a1334d941
+  FFmpeg ok · n8.0
+  scratch ok · 753016750080 bytes free at /fast-disk/xdis2
+  push ok · 48211 checked bytes
+  encode ok · 100 checked AV1 frames
+  pull ok · 90536 verified bytes and 100 AV1 frames
+workstation2
+  reachable failed · ssh: connect to host workstation2 port 22: No route to host
+```
+
+What to do about each line is in [doctor says failed](../troubleshooting.md#doctor-says-failed).
 
 ## Update xdis2 on all machines
 

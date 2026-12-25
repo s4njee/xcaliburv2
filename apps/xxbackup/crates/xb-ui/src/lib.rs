@@ -2,13 +2,22 @@
 
 pub mod assets;
 pub mod bb;
+mod editor;
+mod form;
 mod gallery;
+mod jobs;
+pub mod link;
+mod overview;
+mod plans;
+mod protect;
+mod say;
+#[cfg(feature = "shots")]
+mod shots;
 pub mod theme;
 mod window;
 
+pub use link::Scope;
 pub use window::{Mode, open_window};
-
-use xb_proto as _;
 
 pub const APP_ID: &str = "dev.xxbackup.Xxbackup";
 

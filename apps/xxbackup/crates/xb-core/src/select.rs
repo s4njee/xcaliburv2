@@ -217,17 +217,22 @@ pub struct Selection {
     larger_than: Option<u64>,
 }
 
-impl Selection {
-    pub fn new(excludes: &Excludes) -> Result<Self> {
-        let mut lines: Vec<(String, bool)> = Vec::new();
-        for name in &excludes.presets {
+/// A pattern, and whether case does not matter.
+type Line = (String, bool);
+
+impl Excludes {
+    /// All patterns in their order, with the name of the preset they are from.
+    fn lines(&self) -> Result<Vec<(Option<&str>, Line)>> {
+        let mut lines = Vec::new();
+        for name in &self.presets {
             let (_, patterns) = PRESETS
                 .iter()
                 .find(|(preset, _)| preset == name)
                 .ok_or_else(|| bad(name, "there is no such preset"))?;
-            lines.extend(patterns.iter().map(|&line| (line.to_owned(), false)));
+            let patterns = patterns.iter();
+            lines.extend(patterns.map(|&line| (Some(name.as_str()), (line.to_owned(), false))));
         }
-        for file in &excludes.files {
+        for file in &self.files {
             let text = std::fs::read(&file.0).map_err(|error| Error::io(error, "read", &file.0))?;
             let text = String::from_utf8(text)
                 .map_err(|_| Error::invalid_request("an exclude file has to be UTF-8"))?;
@@ -235,11 +240,30 @@ impl Selection {
                 text.lines()
                     .map(|line| line.trim_end_matches('\r'))
                     .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-                    .map(|line| (line.to_owned(), false)),
+                    .map(|line| (None, (line.to_owned(), false))),
             );
         }
-        lines.extend(excludes.patterns.iter().map(|line| (line.clone(), false)));
-        lines.extend(excludes.ignore_case.iter().map(|line| (line.clone(), true)));
+        let own = self.patterns.iter().map(|line| (line.clone(), false));
+        let own = own.chain(self.ignore_case.iter().map(|line| (line.clone(), true)));
+        lines.extend(own.map(|line| (None, line)));
+        Ok(lines)
+    }
+
+    /// Each pattern by itself, with the name that the user knows it by.
+    pub(crate) fn rules(&self) -> Result<Vec<(String, Patterns)>> {
+        let lines = self.lines()?.into_iter();
+        lines
+            .map(|(preset, (line, case))| {
+                let rule = Patterns::new([(line.as_str(), case)])?;
+                Ok((preset.map_or_else(|| line.clone(), str::to_owned), rule))
+            })
+            .collect()
+    }
+}
+
+impl Selection {
+    pub fn new(excludes: &Excludes) -> Result<Self> {
+        let lines = excludes.lines()?;
         let mut markers = excludes
             .if_present
             .iter()
@@ -252,7 +276,7 @@ impl Selection {
             });
         }
         Ok(Self {
-            patterns: Patterns::new(lines.iter().map(|(line, case)| (line.as_str(), *case)))?,
+            patterns: Patterns::new(lines.iter().map(|(_, (line, case))| (line.as_str(), *case)))?,
             markers,
             larger_than: excludes.larger_than,
         })
@@ -267,6 +291,15 @@ impl Selection {
     /// Whether a directory is left out, by itself or with one above it.
     pub fn covers(&self, directory: &Path) -> bool {
         self.patterns.covers(directory, true)
+    }
+
+    /// The same for something that is already in a snapshot. `size` is that of
+    /// a file. Markers do not count.
+    pub fn leaves_out(&self, path: &Path, directory: bool, size: Option<u64>) -> bool {
+        self.patterns.covers(path, directory)
+            || self
+                .larger_than
+                .is_some_and(|max| size.is_some_and(|size| size > max))
     }
 }
 

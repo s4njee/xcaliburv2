@@ -42,6 +42,44 @@ Write the title as `xdis2 queue` shows it.
   reading of its power; a [meter at the wall](monitor.md#add-a-power-meter-or-another-sensor) is the best one.
 - `--html > report.html` makes a page to open in a browser, and `--json` is for programs.
 
+For an invented season, with `--price 0.32`:
+
+<!-- made by a test: report -->
+```text
+My Show, season 1
+  3 of 3 episodes published
+  25.2 GiB → 6.6 GiB (26%)
+  2h, 27.0 frames a second
+  energy: 1.85 kWh, costs 0.59
+
+Episodes
+  episode               size                     time  fps per slot  energy
+  My Show - S01E01.mkv  8.2 GiB → 2.1 GiB (26%)  51m   8.2           0.61 kWh, costs 0.20
+  My Show - S01E02.mkv  7.9 GiB → 1.9 GiB (24%)  52m   8.2           0.58 kWh, costs 0.19
+  My Show - S01E03.mkv  9.1 GiB → 2.6 GiB (29%)  53m   8.2           0.66 kWh, costs 0.21
+
+Machines
+  machine       share  chunks  fps per slot  energy
+  workstation1  58%    47      8.5           1.02 kWh, costs 0.33
+  main          25%    20      7.9           0.51 kWh, costs 0.16
+  workstation2  17%    14      7.6           0.32 kWh, costs 0.10
+
+Where the time went, added up over all slots
+  machine       copying  indexing  encoding  joining  idle
+  workstation1  5m33s    2m28s     3h42m     1m7s     7m24s
+  main          2m33s    1m8s      1h42m     31s      3m24s
+  workstation2  1m48s    48s       1h12m     22s      2m24s
+  all           9m54s    4m24s     6h36m     1m59s    13m12s
+
+Retries
+  what                    times  reason
+  encode on workstation2  1      the machine went offline
+```
+
+And as a page:
+
+<img src="../../assets/report.svg" alt="The same report as a web page, with tables for the episodes, the machines, the time spent and the retries" width="100%">
+
 ## Has a machine become slower?
 
 ```bash
