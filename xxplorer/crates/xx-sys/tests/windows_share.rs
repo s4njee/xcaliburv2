@@ -44,7 +44,7 @@ fn a_mapped_share_is_disconnected_once_nothing_on_it_is_open() {
 
 /// `XXPLORER_TEST_SMB_USER` is `address;user;password` of a share that only that user may open.
 #[test]
-#[ignore = "needs a share of another user"]
+#[ignore = "needs a share of another user and an administrator; drops every connection to a share"]
 fn a_remembered_password_opens_the_share_again() {
     use xx_sys::network::{Credentials, MountResult, Server, mount_smb};
     let given = std::env::var("XXPLORER_TEST_SMB_USER").expect("XXPLORER_TEST_SMB_USER names it");
@@ -57,6 +57,12 @@ fn a_remembered_password_opens_the_share_again() {
         let share = address.replace("smb://", r"\\").replace('/', "\\");
         let status = std::process::Command::new("net")
             .args(["use", &share, "/delete", "/y"])
+            .status();
+        assert!(status.unwrap().success());
+        // Windows keeps the session for a while, and would open the share with it again.
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg("Restart-Service LanmanWorkstation -Force -ErrorAction Stop")
             .status();
         assert!(status.unwrap().success());
     };
