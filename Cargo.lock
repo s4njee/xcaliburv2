@@ -2357,7 +2357,6 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix 1.1.6",
@@ -16023,7 +16022,6 @@ name = "xtop"
 version = "0.1.0"
 dependencies = [
  "crossterm",
- "futures-core",
  "libc",
  "libloading",
  "ratatui",
