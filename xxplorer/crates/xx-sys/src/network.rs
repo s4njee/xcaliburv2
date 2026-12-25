@@ -87,6 +87,60 @@ pub fn host_only(address: &str) -> bool {
         && !address.contains(['/', '\\', ':', ' ', '\t'])
 }
 
+/// The SFTP address of the folder an `xs://` link names: both go through SSH and name folders
+/// alike. A name from hosts.toml becomes its SSH destination, which SFTP wouldn't find. None
+/// for any other address.
+pub fn sftp_for_xs(address: &str) -> Option<anyhow::Result<String>> {
+    let (scheme, rest) = address.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("xs") {
+        return None;
+    }
+    let sftp = format!("sftp://{rest}");
+    #[cfg(unix)]
+    {
+        let Ok(url) = Url::parse(&sftp) else {
+            return Some(Ok(sftp));
+        };
+        // As xs reads one: with a name or a port it isn't looked up.
+        if let Some(name) = url.host_str()
+            && url.username().is_empty()
+            && url.port().is_none()
+        {
+            return Some(match xs_browse::Target::resolve(name) {
+                Ok(xs_browse::Target::Host(host)) => at_host(url, &host),
+                Ok(_) => Ok(sftp),
+                Err(error) => Err(error.into()),
+            });
+        }
+    }
+    Some(Ok(sftp))
+}
+
+/// `url` with the SSH destination of `host`: `HOST`, `USER@HOST` or `ssh://USER@HOST:PORT`.
+#[cfg(unix)]
+fn at_host(mut url: Url, host: &x_hosts::Host) -> anyhow::Result<String> {
+    let destination = (host.ssh.as_deref())
+        .with_context(|| format!("{} is this computer in hosts.toml", host.name))?;
+    let plain = destination.strip_prefix("ssh://").unwrap_or(destination);
+    let at = Url::parse(&format!("sftp://{plain}"))
+        .with_context(|| format!("{} has an SSH destination xxplorer can't read", host.name))?;
+    let option = |name: &str| {
+        (host.ssh_options.iter())
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    let port = at.port().or_else(|| option("Port")?.parse().ok());
+    let unusable = |()| anyhow::anyhow!("{} has an unusable SSH destination", host.name);
+    url.set_host(at.host_str())?;
+    url.set_port(port).map_err(unusable)?;
+    let user = match at.username() {
+        "" => option("User").unwrap_or_default().to_owned(),
+        user => percent_decode_str(user).decode_utf8()?.into_owned(),
+    };
+    url.set_username(&user).map_err(unusable)?;
+    Ok(url.into())
+}
+
 impl Server {
     /// Parse an address and drop any password in it ([`Server::parse_typed`] keeps it).
     pub fn parse(address: &str) -> anyhow::Result<Self> {
@@ -695,6 +749,41 @@ async fn mount_location(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_xs_link_becomes_the_same_folder_over_sftp() {
+        let sftp = |address| sftp_for_xs(address).map(Result::unwrap);
+        assert_eq!(
+            sftp(" xs://al%40b@freya:2222/a%20b ").as_deref(),
+            Some("sftp://al%40b@freya:2222/a%20b")
+        );
+        assert_eq!(sftp("XS://me@freya").as_deref(), Some("sftp://me@freya"));
+        for address in ["sftp://freya", "freya", "smb://nas/x", ""] {
+            assert!(sftp_for_xs(address).is_none(), "{address}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_in_hosts_toml_becomes_its_ssh_destination() {
+        let at = |ssh: Option<&str>, options: &[(&str, &str)]| {
+            let mut host = x_hosts::Host::new("box", ssh.map(str::to_owned));
+            host.ssh_options = (options.iter())
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            at_host(Url::parse("sftp://box/music").unwrap(), &host)
+        };
+        assert_eq!(at(Some("nas"), &[]).unwrap(), "sftp://nas/music");
+        assert_eq!(
+            at(Some("ssh://al@10.0.0.2:2222"), &[]).unwrap(),
+            "sftp://al@10.0.0.2:2222/music"
+        );
+        assert_eq!(
+            at(Some("al@nas"), &[("port", "2200")]).unwrap(),
+            "sftp://al@nas:2200/music"
+        );
+        assert!(at(None, &[]).is_err(), "this computer");
+    }
 
     #[test]
     fn a_host_alone_is_told_from_a_full_address() {

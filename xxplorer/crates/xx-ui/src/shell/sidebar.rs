@@ -294,9 +294,8 @@ impl Shell {
         let Some(nearby) = cx.try_global::<super::network::Nearby>() else {
             return Vec::new();
         };
-        nearby
-            .0
-            .iter()
+        (nearby.0.iter())
+            .filter(|computer| computer.shares())
             .map(|computer| {
                 let icon = match computer.kind {
                     Kind::Laptop => "laptop",
