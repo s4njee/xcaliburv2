@@ -2962,15 +2962,6 @@ fn lock_question(operation: CardOperation, error: &JobError, permit: UnlockPermi
     }
 }
 
-/// The I/O error kind behind a job error, for "Skip all like this".
-fn error_kind(error: &JobError) -> Option<std::io::ErrorKind> {
-    error
-        .error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
-        .map(std::io::Error::kind)
-}
-
 /// Run a journaled attribute job. On a resume, Retry re-reads every failed entry (the user
 /// chose to go ahead), Skip leaves one as it is, Discard stops with what's done.
 fn run_attributes(
@@ -3285,10 +3276,9 @@ impl Render for Operations {
                                         ))
                                     })
                                     .when_some(first.filter(|err| !err.conflict), |d, err| {
-                                        let kind = error_kind(err);
                                         let alike: Vec<usize> = errors
                                             .iter()
-                                            .filter(|e| !e.conflict && error_kind(e) == kind)
+                                            .filter(|e| !e.conflict && e.is_like(err))
                                             .map(|e| e.index)
                                             .collect();
                                         d.when(alike.len() > 1, |d| {

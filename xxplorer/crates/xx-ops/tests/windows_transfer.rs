@@ -468,6 +468,63 @@ fn a_file_in_use_fails_alone_and_can_be_tried_again() -> Result {
     fixture.tidy()
 }
 
+/// Another program prints to a file and works in a folder. Both are named, and are one kind of
+/// failure for "Skip all like this".
+#[test]
+fn a_program_in_the_way_is_named() -> Result {
+    let fixture = Fixture::new(None)?;
+    let (file, folder) = (fixture.from.join("log.txt"), fixture.from.join("Work"));
+    fs::create_dir_all(folder.join("deep"))?;
+    fs::write(folder.join("deep").join("other.txt"), b"other")?;
+    let free = fixture.from.join("free.txt");
+    fs::write(&free, b"free")?;
+    let holds = |file: File, folder: &Path| {
+        Command::new("cmd.exe")
+            .args(["/d", "/q", "/k"])
+            .current_dir(folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(file)
+            .spawn()
+    };
+    let output = File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(1)
+        .open(&file)?;
+    let mut child = holds(output, &folder.join("deep"))?;
+    let check = || -> Result {
+        let sources = [file.clone(), folder.clone(), free.clone()];
+        let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Move, |_| {
+            Ok(())
+        })
+        .map_err(|error| format!("{error:#}"))?;
+        let outcome = run(&mut job)?;
+        let said: Vec<_> = (outcome.errors.iter())
+            .map(|error| error.error.to_string())
+            .collect();
+        println!("{said:?}");
+        assert_eq!(outcome.errors.len(), 2, "{said:?}");
+        for (said, what) in said.iter().zip(["“log.txt” is", "Something in “Work” is"]) {
+            assert_eq!(said, &format!("{what} open in cmd.exe"));
+        }
+        assert!(outcome.errors[0].is_like(&outcome.errors[0]));
+        for index in 0..2 {
+            job.skip(index).map_err(|error| format!("{error:#}"))?;
+        }
+        done(&mut job)?;
+
+        let history = xx_ops::UndoHistory::new(fixture.jobs.clone());
+        let (recycled, errors) = history.trash(&Trash, std::slice::from_ref(&file));
+        assert_eq!(recycled, 0);
+        assert_eq!(errors[0].to_string(), "“log.txt” is open in cmd.exe");
+        Ok(())
+    };
+    let result = check();
+    drop(child.stdin.take());
+    child.wait()?;
+    result
+}
+
 #[test]
 fn a_copy_stopped_anywhere_goes_on() -> Result {
     stop_everywhere(
