@@ -6,7 +6,7 @@ name: xxplorer (Windows)
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/xxplorer-windows-8-test]
     paths:
       - 'xxplorer/crates/**'
       - 'xs/rs/xs-download/**'
