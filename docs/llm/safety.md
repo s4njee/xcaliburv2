@@ -47,8 +47,10 @@ queueing it.
 | `xs undo`, `xs trash restore` | Replaces files with older ones | `-n` |
 | `xs backup prune --yes`, `xs trash empty --yes` | Deletes for good | Leave out `--yes` |
 | `xc --overwrite`, `xc extract --on-conflict overwrite` | Replaces files | `xc extract --dry-run` |
+| `xc extract --sync` | Deletes files that the archive doesn't have | `--dry-run` |
 | `xc add`, `xc rm`, `xc mv` | Rewrites an archive in place | `--dry-run` |
 | `xc append` | Adds to an archive in place | No preview |
+| `xc rekey` | Changes who can open an archive | No preview |
 | `xc compress --rm`, `xc decompress --rm` | Removes the input | No preview |
 | `xc extract --no-limits`, `--no-sandbox` | Turns off protection against hostile archives | No preview |
 | `xct` with `--delete`, `-r`, `-u` or `--remove-files` | Changes the archive, or deletes files | No preview |

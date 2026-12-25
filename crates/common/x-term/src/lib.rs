@@ -14,6 +14,7 @@
 //! - [`live`]: the rows redrawn in place on standard error.
 //! - [`event`]: the NDJSON events of `--progress=json`.
 //! - [`exit`]: the suite's exit codes.
+//! - [`llm`]: `--help-llm`, a tool's page for language models.
 //!
 //! Nothing here reads a tool's own state: tools decide what their rows say, x-term how they look.
 
@@ -23,6 +24,7 @@ pub mod exit;
 pub mod fmt;
 pub mod line;
 pub mod live;
+pub mod llm;
 pub mod text;
 pub mod theme;
 

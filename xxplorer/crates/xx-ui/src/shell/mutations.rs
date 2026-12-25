@@ -17,6 +17,7 @@ use mkit::text_field::TextField;
 use super::Shell;
 use super::pairs::{self, Then};
 use super::typed_name::{editable_name, parse_name, replaced};
+use crate::operations::Template;
 use crate::operations::admin::{self, Again};
 use crate::theme::Palette;
 use xx_core::access::Need;
@@ -61,7 +62,7 @@ enum Intent {
     },
     File {
         directory: PathBuf,
-        template: Option<PathBuf>,
+        template: Option<Template>,
     },
     Rename {
         directory: PathBuf,
@@ -414,13 +415,8 @@ impl Shell {
             crate::operations::templates(cx)
                 .iter()
                 .enumerate()
-                .map(|(index, file)| {
-                    MenuItem::new(
-                        format!("template:{index}"),
-                        file.file_name()
-                            .unwrap_or(file.as_os_str())
-                            .to_string_lossy(),
-                    )
+                .map(|(index, template)| {
+                    MenuItem::new(format!("template:{index}"), template.label())
                 }),
         );
         // Dolphin's Create New ends with links (B11).
@@ -632,7 +628,7 @@ impl Shell {
 
     pub(super) fn new_file(
         &mut self,
-        template: Option<PathBuf>,
+        template: Option<Template>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -962,8 +958,7 @@ impl Shell {
             Intent::File { template, .. } => {
                 let initial = template
                     .as_ref()
-                    .and_then(|file| file.file_name())
-                    .map_or_else(String::new, editable_name);
+                    .map_or_else(String::new, |template| editable_name(&template.name()));
                 ("New file", None, "Create", vec![("Name", initial)])
             }
             Intent::Rename { path, .. } => (
@@ -1084,9 +1079,12 @@ impl Shell {
             Intent::RenameDrive { label, fs, .. } => (
                 "Rename drive",
                 Some(format!(
-                    "The new name for {label} ({}). Where it mounts changes the next time it's \
-                     plugged in.",
-                    fs.name()
+                    "The new name for {label} ({}).{}",
+                    fs.name(),
+                    crate::words::on_windows(
+                        "",
+                        " Where it mounts changes the next time it's plugged in."
+                    )
                 )),
                 "Rename",
                 vec![("Name", label.clone())],
@@ -1935,7 +1933,7 @@ impl Shell {
         };
         let intent = Intent::RenameDrive {
             block,
-            label: v.label.clone(),
+            label: v.name().to_owned(),
             fs,
             mount: v.mount_point.clone(),
         };
@@ -2218,7 +2216,7 @@ impl Shell {
         &mut self,
         directory: PathBuf,
         name: OsString,
-        template: Option<PathBuf>,
+        template: Option<Template>,
         folder: bool,
         cx: &mut Context<Self>,
     ) {
@@ -2238,8 +2236,10 @@ impl Shell {
             let history = xx_ops::UndoHistory::new(crate::operations::job_directory());
             if folder {
                 history.make_folder(&source, &name)
+            } else if let Some(template) = template {
+                template.make(&history, &source, &name)
             } else {
-                history.make_file(&source, &name, template.as_deref())
+                history.make_file(&source, &name, None)
             }
         });
         cx.spawn(async move |this, cx| {
@@ -2538,10 +2538,11 @@ fn trash_question(count: usize, locked: &[PathBuf]) -> String {
 
 /// Added to the question before deleting for good.
 pub(crate) fn locked_note(locked: usize) -> String {
+    const LOCKED: &str = crate::words::on_windows("read-only", "locked");
     match locked {
         0 => String::new(),
-        1 => " This includes 1 locked item.".into(),
-        count => format!(" This includes {count} locked items."),
+        1 => format!(" This includes 1 {LOCKED} item."),
+        count => format!(" This includes {count} {LOCKED} items."),
     }
 }
 

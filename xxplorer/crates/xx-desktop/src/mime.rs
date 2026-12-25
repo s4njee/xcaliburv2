@@ -11,6 +11,8 @@ use xx_core::entry::{self as fsmode, Entry, EntryKind};
 
 use crate::glob;
 use crate::magic::{self, Magic};
+#[cfg(windows)]
+use crate::windows_types::System;
 
 pub const DIRECTORY: &str = "inode/directory";
 pub const OCTET_STREAM: &str = "application/octet-stream";
@@ -45,8 +47,8 @@ pub struct MimeDb {
     /// Parsed on first use: most folders never need it.
     magic: OnceLock<Magic>,
     interned: Mutex<HashSet<Arc<str>>>,
-    /// On a Mac: what the system says about types the built-in table doesn't have.
-    #[cfg(target_os = "macos")]
+    /// What a Mac or Windows says about types the built-in table doesn't have.
+    #[cfg(any(target_os = "macos", windows))]
     system: Option<System>,
 }
 
@@ -101,8 +103,8 @@ impl System {
 }
 
 /// `png` of `a.png`; none for `.profile`.
-#[cfg(target_os = "macos")]
-fn extension(name: &str) -> Option<&str> {
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn extension(name: &str) -> Option<&str> {
     let (stem, extension) = name.rsplit_once('.')?;
     (!stem.is_empty() && !extension.is_empty()).then_some(extension)
 }
@@ -155,7 +157,7 @@ impl MimeDb {
                 .insert(mime.into(), Some(comment.into()));
         }
         self.magic = OnceLock::from(Magic::builtin());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.system = Some(System::default());
         }
@@ -166,6 +168,11 @@ impl MimeDb {
     fn system_type(&self, name: &str) -> Option<String> {
         let found = self.system.as_ref()?.by_extension(name)?;
         Some(found.mime.clone())
+    }
+
+    #[cfg(windows)]
+    fn system_type(&self, name: &str) -> Option<String> {
+        self.system.as_ref()?.by_name(name)?.mime.clone()
     }
 
     pub fn load_from(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
@@ -326,7 +333,7 @@ impl MimeDb {
         let guess = self
             .guess_from_name(&name)
             .map(|m| self.canonical(m).to_string());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let guess = guess.or_else(|| self.system_type(&name));
         guess.unwrap_or_else(|| OCTET_STREAM.into())
     }
@@ -335,7 +342,7 @@ impl MimeDb {
     /// (`text/*` → `text/plain`, everything non-dir → `application/octet-stream`).
     pub fn parents(&self, mime: &str) -> Vec<String> {
         let mut v = self.parents.get(mime).cloned().unwrap_or_default();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if v.is_empty()
             && let Some(found) = self.system.as_ref().and_then(|system| system.by_mime(mime))
         {
@@ -427,7 +434,7 @@ impl MimeDb {
         if !e.is_regular_file() {
             return OCTET_STREAM.into();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(mime) = self.system_type(&e.display_name) {
             return mime;
         }
@@ -497,6 +504,12 @@ impl MimeDb {
         let name = self.describe(&mime, &e.display_name);
         #[cfg(target_os = "macos")]
         let name = (self.system.as_ref().and_then(|system| system.kind(e))).unwrap_or(name);
+        // Our own words for the types in the table; contents alone never say as much as an app.
+        #[cfg(windows)]
+        let name = (!e.is_dir && self.guess_from_name(&e.display_name).is_none())
+            .then(|| self.system.as_ref()?.by_name(&e.display_name)?.name.clone())
+            .flatten()
+            .unwrap_or(name);
         if e.kind == EntryKind::Other
             && let Some(k) = EntryKind::from_mime(&mime)
         {
@@ -673,6 +686,33 @@ mod tests {
             ancestry.iter().any(|mime| mime == "text/plain"),
             "{ancestry:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apps_add_types_on_windows() {
+        let empty = tempfile::tempdir().unwrap();
+        let db = MimeDb::load_or_builtin([empty.path().join("mime")]);
+        let folder = tempfile::tempdir().unwrap();
+        let entry = |name: &str| {
+            std::fs::write(folder.path().join(name), "words").unwrap();
+            let mut e = xx_core::fs::stat_entry(&folder.path().join(name)).unwrap();
+            db.annotate(&mut e);
+            println!("{name}: {:?}, {:?}", e.type_name, e.mime);
+            e
+        };
+        // Windows itself registers these, and the table doesn't have them.
+        for name in ["a.library-ms", "c.cpl"] {
+            assert!(db.guess_from_name(name).is_none(), "{name}");
+            let kind = entry(name).type_name.unwrap();
+            assert!(!kind.ends_with(" file") && kind.len() > 4, "{name}: {kind}");
+        }
+        // Windows has a type for it, and no word but its extension.
+        let contact = entry("b.contact");
+        assert_eq!(contact.type_name.as_deref(), Some("CONTACT file"));
+        assert_eq!(contact.mime.as_deref(), Some("text/x-ms-contact"));
+        assert_eq!(entry("c.rs").type_name.as_deref(), Some("Rust source code"));
+        assert_eq!(entry("f.zzq").mime.as_deref(), Some("text/plain"));
     }
 
     /// A mistyped line in `mime_builtin.txt` would only lose that type.

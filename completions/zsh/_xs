@@ -120,6 +120,7 @@ _xs() {
 '--no-verify[skip reading the written device back (Linux)]' \
 '--server[speak the server side on stdin/stdout]' \
 '--browse[serve a read-only browse session on stdin/stdout (file managers)]' \
+'--help-llm[print how to use xs, written for a language model]' \
 '--download[select HTTP(S) mode explicitly for an input list]' \
 '-c[resume HTTP(S) downloads from verified partial data (default on)]' \
 '--continue[resume HTTP(S) downloads from verified partial data (default on)]' \

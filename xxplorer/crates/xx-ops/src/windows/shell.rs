@@ -13,6 +13,7 @@ use xx_winapi::directory::delete::HeldRemoteDelete;
 use xx_winapi::directory::trash::RecycleRefused;
 
 use super::Dir;
+use super::blame::Blame;
 use super::delete::{PreparedDelete, ReadOnlyPolicy};
 use super::trash::bin::{BinItem, EmptyPlan};
 use super::trash::{Trash, TrashFailure};
@@ -251,7 +252,8 @@ impl ErasePlan {
                 } else {
                     ReadOnlyPolicy::Keep
                 };
-                item.clone().confirm(read_only, report)?;
+                (item.clone().confirm(read_only, report))
+                    .map_err(|error| Blame::default().name(error.into(), &[&self.path]))?;
             }
             Target::Remote(held) => {
                 let held = held

@@ -35,6 +35,7 @@ _xtop() {
 '--no-mouse[Keep the terminal'\''s normal mouse behavior]' \
 '-h[Show this help]' \
 '--help[Show this help]' \
+'--help-llm[Print how to use xtop, written for a language model]' \
 '-V[Show version]' \
 '--version[Show version]' \
 && ret=0

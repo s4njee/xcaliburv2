@@ -4,7 +4,9 @@ use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+#[cfg(not(windows))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use libloading::Library;
 use streetlight_client_core::{GamepadRumble, GamepadState, InputEvent, pad_buttons as button};
 

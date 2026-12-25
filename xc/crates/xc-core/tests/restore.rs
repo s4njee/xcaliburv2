@@ -317,6 +317,92 @@ fn nothing_gets_out_of_the_folder() {
     );
 }
 
+/// Links that lead out come back as they were, and still nothing goes through them.
+#[test]
+fn links_that_lead_out_are_restored_if_the_policy_says_so() {
+    let work = tempfile::tempdir().unwrap();
+    let outside = work.path().join("out");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret"), "secret").unwrap();
+    let before = fs::metadata(outside.join("secret")).unwrap();
+    let mut everything = RestorePolicy::everything();
+    assert!(!RestorePolicy::default().links_out && !everything.links_out);
+    // Whose the files are takes root.
+    everything.owner = Owner::Current;
+    for (at, mut policy) in [
+        with(OnConflict::Fail),
+        with(OnConflict::Replace),
+        with(OnConflict::Backup),
+        with(OnConflict::Skip),
+        everything,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        policy.links_out = true;
+        let inside = work.path().join(format!("in{at}"));
+        let mut restorer = Restorer::new(&inside, policy).unwrap();
+        let targets = [
+            ("etc/abs", outside.to_str().unwrap()),
+            ("etc/up", "../../out"),
+            ("etc/file", "../../out/secret"),
+            ("etc/new", "../../out/new"),
+            ("etc/null", "/dev/null"),
+        ];
+        for (name, target) in targets {
+            let mut meta = MemberMeta::new(name, MemberKind::Symlink(target.into()));
+            meta.modified = Some(Timestamp {
+                seconds: 1_000_000_000,
+                nanos: 0,
+            });
+            meta.mode = 0o777;
+            restorer.restore(&meta, name, &mut io::empty()).unwrap();
+        }
+        for name in ["etc/abs/x", "etc/up/x", "etc/up/secret", "etc/up/d/x"] {
+            assert!(put(&mut restorer, name, "x").is_err(), "{name}");
+        }
+        let mut folder = MemberMeta::new("d", MemberKind::Directory);
+        folder.mode = 0o700;
+        assert!(
+            restorer
+                .restore(&folder, "etc/up/d", &mut io::empty())
+                .is_err()
+        );
+        let through = MemberMeta::new("l", MemberKind::Symlink("/x".into()));
+        assert!(
+            restorer
+                .restore(&through, "etc/abs/l", &mut io::empty())
+                .is_err()
+        );
+        // A name that a link has already is the link's own, not that of the file it leads to.
+        let _ = put(&mut restorer, "etc/file", "mine");
+        let _ = put(&mut restorer, "etc/new", "mine");
+        let _ = restorer.restore(&folder, "etc/up", &mut io::empty());
+        let _ = restorer.link("hard", "etc/up/secret");
+        let _ = restorer.finish();
+
+        let link = fs::symlink_metadata(inside.join("etc/abs")).unwrap();
+        assert_eq!(link.mtime(), 1_000_000_000);
+        assert_eq!(fs::read_link(inside.join("etc/abs")).unwrap(), outside);
+        let null = fs::read_link(inside.join("etc/null")).unwrap();
+        assert_eq!(null, Path::new("/dev/null"));
+        assert!(!inside.join("hard").exists());
+        if policy.conflicts == OnConflict::Fail {
+            for (name, target) in targets {
+                assert_eq!(fs::read_link(inside.join(name)).unwrap(), Path::new(target));
+            }
+        }
+        // Nothing outside was made, changed or linked to.
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+        assert_eq!(fs::read(outside.join("secret")).unwrap(), b"secret");
+        let now = fs::metadata(outside.join("secret")).unwrap();
+        assert_eq!(
+            (now.nlink(), now.mode(), now.ctime(), now.ctime_nsec()),
+            (1, before.mode(), before.ctime(), before.ctime_nsec())
+        );
+    }
+}
+
 #[test]
 fn contents_have_to_fit_their_description() {
     let work = tempfile::tempdir().unwrap();

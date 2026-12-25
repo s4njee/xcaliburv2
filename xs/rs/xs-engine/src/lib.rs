@@ -3016,6 +3016,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     result
 }
 
+/// Prints the page for language models, docs/llm/xs.md. rsync has no such option.
+pub(crate) const HELP_LLM: &str = "--help-llm";
+
 /// `xs`: the whole program, as the `xs` binary and the `xcalibur` multicall binary run it.
 pub fn main() {
     buffers::limit_arenas();
@@ -3029,6 +3032,9 @@ pub fn main() {
     // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
+    }
+    if args.len() == 1 && args[0] == HELP_LLM && !cli::as_rsync() {
+        std::process::exit(x_term::llm::print(include_str!("../../../../docs/llm/xs.md")));
     }
     // The far end of `xs backup`. It outlives a signal, to finish what it has begun.
     if args.first().is_some_and(|arg| arg == backup::KEEPER) {
@@ -3315,6 +3321,7 @@ usage: xs [options] SRC... DEST
        xs /dev/DISK BACKUP.img.zst
        xs --server
        xs --browse
+       xs --help-llm
 
   -a, --archive             archive mode
   -n, --dry-run             show what would change and write nothing
@@ -3435,6 +3442,7 @@ usage: xs [options] SRC... DEST
       --lanes=N             fix the xsh data lane count (0 to use QUIC control only, default adaptive)
       --server              speak the server side on stdin/stdout
       --browse              serve a read-only browse session on stdin/stdout (file managers)
+      --help-llm            print how to use xs, written for a language model
 
 HTTP(S) downloads:
   -s, --split=N             connections per download (also -jN)
@@ -3562,6 +3570,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "no-verify", "skip reading the written device back (Linux)"),
     x_docs::Opt::flag(None, "server", "speak the server side on stdin/stdout"),
     x_docs::Opt::flag(None, "browse", "serve a read-only browse session on stdin/stdout (file managers)"),
+    x_docs::Opt::flag(None, "help-llm", "print how to use xs, written for a language model"),
 ];
 
 // These are mode-specific: for example, rsync's -x still means one filesystem.

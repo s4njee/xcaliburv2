@@ -107,7 +107,13 @@ fn parse_args() -> Args {
             Some("-h" | "--help") => {
                 println!("Usage: xxplorer [--select] [--new-tab|--new-window] [PATH|URL]...");
                 println!("       xxplorer --download URL... [--to DIR]");
+                println!("       xxplorer --help-llm");
                 std::process::exit(0);
+            }
+            Some(x_term::llm::OPTION) => {
+                std::process::exit(x_term::llm::print(include_str!(
+                    "../../../../docs/llm/xxplorer.md"
+                )));
             }
             Some("-V" | "--version") => {
                 println!("xxplorer {}", env!("CARGO_PKG_VERSION"));

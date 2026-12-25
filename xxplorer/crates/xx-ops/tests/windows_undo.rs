@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use xx_ops::{Job, OperationKind, Transfer, Trash, UndoHistory};
 
@@ -180,6 +180,62 @@ fn a_new_item_never_replaces_one() -> Result {
         history.last_operation()?.unwrap().name,
         link.file_name().unwrap()
     );
+    Ok(())
+}
+
+#[test]
+fn a_file_from_a_windows_template_can_be_taken_back() -> Result {
+    let fixture = Fixture::new()?;
+    let history = fixture.history();
+    let catalog = xx_ops::windows::templates::discover_templates();
+    let text = (catalog.entries.iter())
+        .find(|entry| {
+            !entry.requires_explorer()
+                && Path::new(entry.suggested_name()).extension() == Some(OsStr::new("txt"))
+        })
+        .ok_or("no text file")?;
+    let make = |name: &str| history.make_from_template(&fixture.root, OsStr::new(name), text);
+    assert_eq!(make("notes.txt")?, fixture.root.join("notes.txt"));
+    assert_eq!(make("notes.txt")?, fixture.root.join("notes (2).txt"));
+    assert_eq!(fixture.undo()?, Some(1));
+    assert_eq!(fixture.names()?, ["notes.txt"]);
+    assert!(make("a:b").is_err());
+    Ok(())
+}
+
+#[test]
+fn links_to_several_items_are_one_step() -> Result {
+    let fixture = Fixture::new()?;
+    let (root, history) = (&fixture.root, fixture.history());
+    fs::write(root.join("a.txt"), b"a")?;
+    fs::create_dir(root.join("v1.2"))?;
+    fs::create_dir(root.join("to"))?;
+    let targets = [root.join("a.txt"), root.join("gone"), root.join("v1.2")];
+    // Symbolic links, or shortcuts where Windows allows none.
+    let names = |made: &[PathBuf]| -> Vec<String> {
+        made.iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|name| name.strip_suffix(".lnk").unwrap_or(&name).to_owned())
+            .collect()
+    };
+
+    let (made, errors) = history.make_aliases(&root.join("to"), &targets)?;
+    assert_eq!(names(&made), ["a.txt", "v1.2"]);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(fixture.undo()?, Some(2));
+    assert_eq!(fs::read_dir(root.join("to"))?.count(), 0);
+
+    // Next to the originals, twice.
+    let (made, _) = history.make_aliases(root, &targets)?;
+    assert_eq!(names(&made), ["a - Shortcut.txt", "v1.2 - Shortcut"]);
+    let (made, _) = history.make_aliases(root, &targets[..1])?;
+    assert_eq!(names(&made), ["a - Shortcut (2).txt"]);
+    // What took its place isn't taken for the link.
+    fs::remove_file(&made[0])?;
+    fs::write(&made[0], b"mine")?;
+    assert!(fixture.undo().is_err());
+    assert_eq!(fs::read(&made[0])?, b"mine");
+    assert_eq!(fs::read(root.join("a.txt"))?, b"a");
     Ok(())
 }
 
