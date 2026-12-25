@@ -67,6 +67,9 @@ fn entry(multicall: bool) -> ExitCode {
             return ExitCode::from(error.exit_code() as u8);
         }
     };
+    if cli.help_llm {
+        return ExitCode::from(x_term::llm::print(include_str!("../../../docs/llm/xt.md")) as u8);
+    }
     let now = x_time::now();
     let action = cli.action(&now);
     let payload = !cli.cmd().is_empty() && !cli.detach && !cli.dry_run

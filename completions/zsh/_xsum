@@ -30,6 +30,7 @@ _xsum() {
 '--quiet[Suppress successful check output]' \
 '-v[Report verification and comparison counts]' \
 '--verbose[Report verification and comparison counts]' \
+'--help-llm[Print this tool'\''s page for language models]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

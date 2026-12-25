@@ -303,6 +303,22 @@ jobs:
       - name: Smoke test
         if: matrix.run
         run: cargo run --locked ${{ matrix.run }} -- --version
+      - name: Pages for language models
+        if: matrix.project == 'crates/xcalibur'
+        # docs/llm: links, lengths, options and exit codes, and every example with the tools as built.
+        run: |
+          "${CARGO_TARGET_DIR:-target}/debug/xcalibur" --install-links "$RUNNER_TEMP/tools"
+          python3 scripts/llm-docs.py --run "$RUNNER_TEMP/tools"
+      - name: Page for language models
+        if: matrix.project == 'apps/xxbackup' || matrix.project == 'tools/xdis2' || matrix.project == 'xxplorer'
+        # These tools aren't in the combined program.
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          package="${PROJECT##*/}"
+          if [ "$package" = xdis2 ]; then package=xdis-cli; fi
+          cargo build --locked -p "$package"
+          python3 scripts/llm-docs.py --run "${CARGO_TARGET_DIR:-target}/debug" "${PROJECT##*/}"
       - name: What xtop can read here, as the release builds it
         if: matrix.project == 'tools/xtop'
         run: cargo run --locked --release -p xtop -- --diagnose

@@ -628,3 +628,12 @@ fn a_dated_wall_timer_runs_at_the_specified_second() {
     assert_eq!(output.stdout, b"fired");
     assert!(String::from_utf8_lossy(&output.stderr).contains("fires in"));
 }
+
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let output = run(&["--help-llm"]);
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xt: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
+}

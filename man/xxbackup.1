@@ -8,7 +8,7 @@ xxbackup \- Back up files and restore snapshots
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+\fBxxbackup\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 xxbackup keeps snapshots of files in a repository: a directory, an S3 bucket or a place on another
 computer that ssh reaches. Backups are encrypted unless
@@ -51,6 +51,9 @@ Suppress human\-readable progress and summaries
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Show job phases (\-vv also shows individual entries)
+.TP
+\fB\-\-help\-llm\fR
+Print how to use xxbackup, written for a language model
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

@@ -97,6 +97,9 @@ pub struct Cli {
     /// Colour: auto, always or never
     #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
     color: String,
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
     #[command(subcommand)]
     command: Option<Cmd>,
 }
@@ -631,12 +634,9 @@ struct AddArgs {
     #[command(flatten)]
     limits: LimitArgs,
     /// The command and its arguments
-    #[arg(
-        required = true,
-        trailing_var_arg = true,
-        allow_hyphen_values = true,
-        value_name = "COMMAND"
-    )]
+    // Without allow_hyphen_values a misspelled option is an error, not the program to run. What
+    // follows the program, or `--`, may still start with a dash.
+    #[arg(required = true, trailing_var_arg = true, value_name = "COMMAND")]
     command: Vec<OsString>,
 }
 
@@ -733,7 +733,11 @@ pub fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
     };
-    let code = run(cli);
+    let code = if cli.help_llm {
+        x_term::llm::print(include_str!("../../../docs/llm/xq.md"))
+    } else {
+        run(cli)
+    };
     ExitCode::from(code.clamp(0, 255) as u8)
 }
 
@@ -2785,6 +2789,7 @@ mod shorthand_tests {
             "-W",
             "-W1",
             "--version",
+            "--help-llm",
             "help",
             "-v",
             "show enc",
@@ -2794,6 +2799,56 @@ mod shorthand_tests {
                 .map(Into::into)
                 .collect();
             assert_eq!(line(words), expected, "{words:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{Cli, Cmd, queue_shorthand};
+    use clap::{Parser, error::ErrorKind};
+
+    fn parse(words: &str) -> Result<Vec<String>, clap::Error> {
+        let args = std::iter::once("xq")
+            .chain(words.split_whitespace())
+            .map(Into::into)
+            .collect();
+        match Cli::try_parse_from(queue_shorthand(args))?.command {
+            Some(Cmd::Add(add)) => Ok(add
+                .command
+                .into_iter()
+                .map(|word| word.into_string().unwrap())
+                .collect()),
+            other => panic!("{words:?} is not queued: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_misspelled_option_is_not_queued() {
+        for words in [
+            "--timout 2h make",
+            "add --timout 2h make",
+            "--timout=2h make",
+            "-n enc --rety 3 make",
+            "-Z make",
+        ] {
+            let error = parse(words).expect_err(words);
+            assert_eq!(error.kind(), ErrorKind::UnknownArgument, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn what_follows_the_program_or_the_separator_may_start_with_a_dash() {
+        for (words, command) in [
+            ("make -j8 --timout 2h", "make -j8 --timout 2h"),
+            ("-- -odd-name -x", "-odd-name -x"),
+            ("add -- --timout 2h", "--timout 2h"),
+            ("--timeout 2h -- -odd-name", "-odd-name"),
+            ("make -- -x", "make -- -x"),
+            ("-- make -- -x", "make -- -x"),
+            ("printenv --json", "printenv --json"),
+        ] {
+            assert_eq!(parse(words).expect(words).join(" "), command, "{words:?}");
         }
     }
 }

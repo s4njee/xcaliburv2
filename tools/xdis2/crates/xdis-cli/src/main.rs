@@ -44,6 +44,11 @@ fn main() {
         xdis_fleet::serve_xs();
         return;
     }
+    if x_term::llm::asked() {
+        std::process::exit(x_term::llm::print(include_str!(
+            "../../../../../docs/llm/xdis2.md"
+        )));
+    }
     let code = match cli::main() {
         Ok(code) => code,
         Err(e) => {

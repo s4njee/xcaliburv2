@@ -25,6 +25,7 @@ _xon() {
 '(-v --verbose)--quiet[Suppress the summary when every host succeeds]' \
 '-v[Report staging and completion as each host finishes]' \
 '--verbose[Report staging and completion as each host finishes]' \
+'--help-llm[Print this tool'\''s page for language models]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
