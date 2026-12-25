@@ -41,3 +41,61 @@ fn a_mapped_share_is_disconnected_once_nothing_on_it_is_open() {
     assert!(unmount_as_user(root.as_ref()).is_err());
     assert!(unmount_as_user("C:\\Windows".as_ref()).is_err());
 }
+
+/// `XXPLORER_TEST_SMB_USER` is `address;user;password` of a share that only that user may open.
+#[test]
+#[ignore = "needs a share of another user and an administrator; drops every connection to a share"]
+fn a_remembered_password_opens_the_share_again() {
+    use xx_sys::network::{Credentials, MountResult, Server, mount_smb};
+    let given = std::env::var("XXPLORER_TEST_SMB_USER").expect("XXPLORER_TEST_SMB_USER names it");
+    let [address, user, password] = given.splitn(3, ';').collect::<Vec<_>>()[..] else {
+        panic!("three parts");
+    };
+    let server = Server::parse(address).unwrap();
+    let open = |credentials| mount_smb(&server, credentials).unwrap();
+    let close = || {
+        let share = address.replace("smb://", r"\\").replace('/', "\\");
+        let status = std::process::Command::new("net")
+            .args(["use", &share, "/delete", "/y"])
+            .status();
+        assert!(status.unwrap().success());
+        // Windows keeps the session for a while, and would open the share with it again.
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg("Restart-Service LanmanWorkstation -Force -ErrorAction Stop")
+            .status();
+        assert!(status.unwrap().success());
+    };
+    let with = |password: &str, remember| {
+        Some(Credentials {
+            username: user.into(),
+            password: password.into(),
+            remember,
+            ..Default::default()
+        })
+    };
+    let refused = |result| match result {
+        MountResult::Authentication(asked) => asked,
+        MountResult::Mounted(at) => panic!("{} opened", at.display()),
+    };
+    assert!(refused(open(None)).saving_supported);
+    // A wrong one isn't kept.
+    assert!(refused(open(with("wrong", true))).failed);
+    refused(open(None));
+    // Nor is one that was only for now.
+    assert!(matches!(
+        open(with(password, false)),
+        MountResult::Mounted(_)
+    ));
+    close();
+    refused(open(None));
+    assert!(matches!(
+        open(with(password, true)),
+        MountResult::Mounted(_)
+    ));
+    close();
+    let again = open(None);
+    xx_winapi::shares::forget(&server.host()).unwrap();
+    assert!(matches!(again, MountResult::Mounted(_)));
+    close();
+}

@@ -79,40 +79,62 @@ mod system {
         xx_sys::openers::all().into_iter().map(opener).collect()
     }
 
-    /// The app's icon in a file, drawn once and again when the app changes.
     pub fn picture(app: &Opener, _: &App) -> Option<PathBuf> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
         let path = Path::new(&app.id);
-        let changed = std::fs::metadata(path).ok()?.modified().ok()?;
-        let mut hasher = DefaultHasher::new();
-        (path, changed).hash(&mut hasher);
-        let folder = xx_desktop::xdg::cache_home().join("xxplorer/app-icons");
-        let file = folder.join(format!("{:016x}.png", hasher.finish()));
-        if !file.exists() {
-            let png = xx_sys::icons::draw(path, 32)?;
-            std::fs::create_dir_all(&folder).ok()?;
-            std::fs::write(&file, png).ok()?;
-        }
-        Some(file)
+        kept_picture(path, 0, || xx_sys::icons::draw(path, 32))
     }
 }
 
-/// Windows chooses the app, or shows its own window of them ([`choose`]).
+/// The apps Windows recommends; its own window of them ([`choose`]) has the rest.
 #[cfg(windows)]
 mod system {
     use super::*;
+    use xx_sys::openers::Icon;
 
-    pub fn for_file(_: &Path, _: &str, _: &App) -> Vec<Opener> {
-        Vec::new()
+    fn opener(app: xx_sys::openers::Opener) -> Opener {
+        Opener {
+            id: app.id,
+            name: app.name,
+        }
     }
 
-    pub fn default(_: &Path, _: &str, _: &App) -> Option<Opener> {
-        None
+    pub fn for_file(file: &Path, mime: &str, _: &App) -> Vec<Opener> {
+        if mime == xx_desktop::mime::DIRECTORY {
+            return Vec::new();
+        }
+        let apps = xx_sys::openers::for_file(file);
+        apps.into_iter().map(opener).collect()
     }
 
-    pub fn picture(_: &Opener, _: &App) -> Option<PathBuf> {
-        None
+    pub fn default(file: &Path, _: &str, _: &App) -> Option<Opener> {
+        xx_sys::openers::default(file).map(opener)
     }
+
+    pub fn picture(app: &Opener, _: &App) -> Option<PathBuf> {
+        match xx_sys::openers::icon(&app.id)? {
+            Icon::File(file) => Some(file),
+            Icon::Inside(file, index) => {
+                kept_picture(&file, index, || xx_sys::openers::draw(&file, index, 32))
+            }
+        }
+    }
+}
+
+/// An app's icon in a file, drawn once and again when the app changes.
+#[cfg(not(target_os = "linux"))]
+fn kept_picture(app: &Path, index: i32, draw: impl FnOnce() -> Option<Vec<u8>>) -> Option<PathBuf> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let changed = std::fs::metadata(app).ok()?.modified().ok()?;
+    let mut hasher = DefaultHasher::new();
+    (app, index, changed).hash(&mut hasher);
+    let folder = xx_desktop::xdg::cache_home().join("xxplorer/app-icons");
+    let file = folder.join(format!("{:016x}.png", hasher.finish()));
+    if !file.exists() {
+        let png = draw()?;
+        std::fs::create_dir_all(&folder).ok()?;
+        std::fs::write(&file, png).ok()?;
+    }
+    Some(file)
 }
 
 #[cfg(unix)]
@@ -222,9 +244,13 @@ pub fn open(
     #[cfg(windows)]
     {
         use gpui::AppContext;
-        // Each with the app Windows has for it.
-        let _ = (id, cwd);
+        drop(cwd);
+        let id = id.to_owned();
         let task = cx.background_spawn(async move {
+            if !id.is_empty() {
+                return xx_sys::openers::open(&id, &files);
+            }
+            // Each with the app Windows has for it.
             (files.iter()).try_for_each(|file| xx_desktop::executables::run(file, false, None))
         });
         cx.spawn(async move |cx| {

@@ -530,8 +530,15 @@ pub fn add_to_file(file: &Path, title: &str, path: &Path) -> std::io::Result<boo
     )
 }
 
+/// The folders pinned to Explorer's Quick access. Not for the UI thread.
+#[cfg(windows)]
+pub fn pinned_in_explorer() -> std::io::Result<Vec<PathBuf>> {
+    xx_winapi::quick_access::pinned()
+}
+
 /// Add each of `folders` that isn't there yet, in order, with the name and icon it has among the
-/// usual places. A new file gets Home before them and the Trash after, and no other defaults.
+/// usual places. A new file gets Home before them and the Trash after, and no other defaults but on
+/// Windows.
 /// Returns how many were added.
 pub fn import_folders(file: &Path, folders: &[PathBuf]) -> std::io::Result<usize> {
     let home = crate::xdg::home();
@@ -548,7 +555,7 @@ pub fn import_folders(file: &Path, folders: &[PathBuf]) -> std::io::Result<usize
     if folders.is_empty() {
         return Ok(0);
     }
-    if !file.exists() {
+    if !cfg!(windows) && !file.exists() {
         edit_file(file, |text| {
             // The defaults this file would stand for, without the ones Finder hasn't got.
             let mut text = text.to_owned();
@@ -1306,6 +1313,7 @@ mod tests {
         assert_eq!(order().len(), 7);
     }
 
+    #[cfg(unix)]
     #[test]
     fn imported_folders_stand_between_home_and_the_trash() {
         let dir = tempfile::tempdir().unwrap();
@@ -1322,6 +1330,22 @@ mod tests {
         assert_eq!(titles(), ["Home", "b", "a", "c", "Trash"]);
         assert_eq!(import_folders(&dir.path().join("none"), &[]).unwrap(), 0);
         assert!(!dir.path().join("none").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folders_from_explorer_join_the_usual_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("user-places.xbel");
+        let usual = defaults(&crate::xdg::home());
+        let documents = own_folder(&crate::xdg::home(), "Documents");
+        let folders = [documents, r"C:\work\b".into(), r"C:\work\a".into()];
+        assert_eq!(import_folders(&file, &folders).unwrap(), 2);
+        let titles: Vec<_> = (read_from(&file).places.into_iter())
+            .map(|place| place.title)
+            .collect();
+        assert_eq!(titles.len(), usual.len() + 2);
+        assert_eq!(titles[titles.len() - 3..], ["b", "a", TRASH]);
     }
 
     #[test]

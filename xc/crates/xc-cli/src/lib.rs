@@ -111,6 +111,10 @@ struct Cli {
     error_format: ErrorFormat,
     #[command(flatten)]
     progress: ProgressOptions,
+    /// Print how to use xc, written for a language model.
+    #[arg(long, exclusive = true)]
+    #[expect(dead_code, reason = "main answers it before the command line is read")]
+    help_llm: bool,
     #[command(subcommand)]
     command: Action,
 }
@@ -1132,6 +1136,11 @@ pub fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(status) = complete::run(&args) {
         std::process::exit(status);
+    }
+    if x_term::llm::asked() {
+        std::process::exit(x_term::llm::print(include_str!(
+            "../../../../docs/llm/xc.md"
+        )));
     }
     extract::CONFINE.store(true, std::sync::atomic::Ordering::Relaxed);
     passwd::reject_argv();

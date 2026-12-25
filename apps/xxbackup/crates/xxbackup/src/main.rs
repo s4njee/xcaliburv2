@@ -46,6 +46,14 @@ use xc_core::cancel::{self, CancelToken};
 use xc_core::envelope::PluginPrompts;
 
 fn main() -> ExitCode {
+    if x_term::llm::asked() {
+        let code = x_term::llm::print(include_str!("../../../../../docs/llm/xxbackup.md"));
+        return if code == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let matches = match cli::command().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => {

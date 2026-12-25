@@ -316,6 +316,8 @@ impl CodecSelection {
             displays: Vec::new(),
             layout: None,
             curtain: None,
+            cursor_metadata: false,
+            viewer: String::new(),
         };
         let mut measure = |format: &StreamFormat,
                            choices: &[EncoderChoice],
@@ -877,6 +879,8 @@ fn windows_encoder_restarts_with_one_annex_b_idr_after_resize() -> Result<()> {
         displays: Vec::new(),
         layout: None,
         curtain: None,
+        cursor_metadata: false,
+        viewer: String::new(),
     };
     let selection = Selection::probe(EncoderChoice::Auto)?;
     // The output format stays fixed when the captured monitor changes mode.
@@ -946,6 +950,8 @@ fn windows_hevc_av1_keyframes_restart_the_decoder() -> Result<()> {
                 displays: Vec::new(),
                 layout: None,
                 curtain: None,
+                cursor_metadata: false,
+                viewer: String::new(),
             };
             let mut encoder = Encoder::try_open(&format, 12_000, choice)?;
             let mut frame = Desktop::probe_pattern(1920, 1080);
@@ -1030,6 +1036,8 @@ fn windows_hdr10_pattern_survives_hardware_encoding() -> Result<()> {
         displays: Vec::new(),
         layout: None,
         curtain: None,
+        cursor_metadata: false,
+        viewer: String::new(),
     };
     let sei = hdr::hevc_sei(format.hdr_metadata.as_ref().unwrap());
     let scene = Desktop::probe_hdr_pattern(format.width as usize, format.height as usize);

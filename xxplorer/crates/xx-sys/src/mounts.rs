@@ -159,6 +159,14 @@ impl Media {
 }
 
 impl Volume {
+    /// Its name without what the sidebar adds: the letter that Windows' drives have there.
+    pub fn name(&self) -> &str {
+        let letter = (self.block.as_deref()).filter(|_| cfg!(windows));
+        letter
+            .and_then(|letter| self.label.strip_suffix(&format!(" ({letter})")))
+            .unwrap_or(&self.label)
+    }
+
     fn mounted(kind: VolumeKind, label: String, m: &MountEntry) -> Self {
         Self {
             id: m.mount_point.to_string_lossy().into_owned(),
@@ -826,6 +834,11 @@ pub fn current_system_mounts(_listed: &[Volume]) -> Vec<Volume> {
     Vec::new()
 }
 
+/// Set by a change made here that no drive letter tells of.
+#[cfg(windows)]
+pub(crate) static CHANGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Wait until a drive letter comes or goes, or `timeout` passes. Returns whether one did.
 #[cfg(windows)]
 pub fn wait_for_change(timeout: std::time::Duration) -> bool {
@@ -837,7 +850,8 @@ pub fn wait_for_change(timeout: std::time::Duration) -> bool {
             return false;
         }
         std::thread::sleep(left.min(Duration::from_millis(700)));
-        if xx_winapi::volumes::letters() != before {
+        let changed = CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if changed || xx_winapi::volumes::letters() != before {
             return true;
         }
     }

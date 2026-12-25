@@ -448,3 +448,12 @@ fn json_progress_stays_on_stderr() {
         "{stderr}"
     );
 }
+
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let output = Command::new(XSUM).arg("--help-llm").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xsum: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
+}

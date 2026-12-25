@@ -769,7 +769,7 @@ impl Shell {
             if operation == Transfer::Move {
                 self.move_files(paths, destination, window, cx);
             } else if !self.held_by_draft("Copying and linking", cx) {
-                crate::operations::enqueue(paths, destination, operation, cx);
+                self.copy_or_link(paths, destination, operation, cx);
             }
             return;
         }
@@ -786,6 +786,21 @@ impl Shell {
         self.show_menu(choices, paths, window.mouse_position(), window, cx);
         if let Some(menu) = &mut self.menu {
             menu.drop_destination = Some(destination);
+        }
+    }
+
+    pub(super) fn copy_or_link(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        operation: Transfer,
+        cx: &mut Context<Self>,
+    ) {
+        // Links aren't a job on Windows, where some of them turn out shortcuts.
+        if cfg!(windows) && operation == Transfer::Link {
+            self.make_aliases(paths, destination, cx);
+        } else {
+            crate::operations::enqueue(paths, destination, operation, cx);
         }
     }
 

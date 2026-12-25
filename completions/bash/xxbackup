@@ -188,7 +188,7 @@ _xxbackup() {
 
     case "${cmd}" in
         xxbackup)
-            opts="-q -v -h -V --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help --version init backup snapshots ls find diff mount dump restore export plan rewrite copy replicate import-tar check drill forget prune repair key serve role stats daemon unlock fake-job"
+            opts="-q -v -h -V --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help-llm --help --version init backup snapshots ls find diff mount dump restore export plan rewrite copy replicate import-tar check drill forget prune repair key serve role stats daemon unlock fake-job"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

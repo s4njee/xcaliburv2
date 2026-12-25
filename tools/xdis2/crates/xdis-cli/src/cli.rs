@@ -23,6 +23,10 @@ pub(crate) struct Cli {
     /// Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<PathBuf>,
+    /// Print how to use xdis2, written for a language model.
+    #[arg(long, exclusive = true)]
+    #[expect(dead_code, reason = "main answers it before the command line is read")]
+    help_llm: bool,
     #[command(subcommand)]
     command: Command,
 }

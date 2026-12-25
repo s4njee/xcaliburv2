@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod attributes;
+mod blame;
 pub mod copy;
 pub mod delete;
 pub mod durability;

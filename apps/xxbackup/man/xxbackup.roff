@@ -6,7 +6,7 @@ is told otherwise, and content that is there already is not stored again.
 Each snapshot is made of tar parts and text files, so that tar, zstd, b3sum and age can
 restore it without xxbackup.
 .PP
-Commands marked "not yet implemented" exit with an error. The repository format can still change.
+The repository format can still change.
 .SH BACKGROUND SERVICE
 \fBxxbackupd\fR runs backups when nobody is there.
 \fBxxbackup daemon add\fR saves a repository under a name for it. A plan is a file
@@ -37,7 +37,7 @@ Diagnostics go to standard error. Quiet and verbose modes leave JSON events inta
 Success.
 .TP
 .B 1
-Fatal error, cancellation, invalid usage or an unimplemented command.
+Fatal error, cancellation or invalid usage.
 .TP
 .B 3
 Partial success. The job completed but some entries failed.

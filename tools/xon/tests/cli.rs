@@ -362,3 +362,12 @@ fn interrupt_closes_the_ssh_control_stream_and_stops_the_remote_command() {
     assert_eq!(status.code(), Some(20));
     assert!(!alive, "remote command survived the interrupt");
 }
+
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let output = Command::new(XON).arg("--help-llm").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xon: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
+}

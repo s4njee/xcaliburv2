@@ -1175,6 +1175,11 @@ pub fn command() -> Command {
                     .default_value("success").value_parser(value_parser!(Outcome))),
         );
     Options::augment_args(cmd)
+        // `main` answers this one before the command line is read.
+        .arg(
+            arg!(--"help-llm" "Print how to use xxbackup, written for a language model")
+                .exclusive(true),
+        )
 }
 
 #[cfg(test)]

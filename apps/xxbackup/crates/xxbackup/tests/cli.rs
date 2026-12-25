@@ -207,3 +207,13 @@ fn quiet_and_verbose_control_human_output() {
     assert!(verbose.contains("Scanning") && verbose.contains("example.txt"));
     assert!(verbose.contains("1 entry processed"));
 }
+
+/// `--help-llm` (backlog-LLM.md, LLM-D2).
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let output = cli().arg("--help-llm").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xxbackup: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
+}

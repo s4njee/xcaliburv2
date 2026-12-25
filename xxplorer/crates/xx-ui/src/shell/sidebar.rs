@@ -1160,9 +1160,7 @@ impl Shell {
                         crate::words::PROPERTIES,
                     ));
                 }
-                // Windows does neither of the next two here yet (WIN-H05, WIN-H06).
-                let changes = cfg!(not(windows)) && volume.block.is_some();
-                if changes
+                if volume.block.is_some()
                     && !volume.locked
                     && volume.pool.is_none()
                     && xx_sys::format::Filesystem::for_relabel(&volume.fs_type).is_some()
@@ -1171,8 +1169,10 @@ impl Shell {
                 }
                 // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
                 // MAC-D5); the dialog says why when one can't be formatted after all.
+                // Not on Windows yet (WIN-H06).
                 if self.attached
-                    && changes
+                    && cfg!(not(windows))
+                    && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
                     && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
                 {
@@ -1201,6 +1201,12 @@ impl Shell {
             SidebarItem::Section(section) => {
                 if cfg!(target_os = "macos") && *section == Section::Places {
                     top.push(MenuItem::new("sb-finder", "Add Finder's Favorites"));
+                }
+                if cfg!(windows) && *section == Section::Places {
+                    top.push(MenuItem::new(
+                        "sb-explorer",
+                        "Add Explorer's pinned folders",
+                    ));
                 }
                 Some(*section)
             }
@@ -1455,6 +1461,10 @@ impl Shell {
             #[cfg(target_os = "macos")]
             ("sb-finder", _) => {
                 self.change_places(|file| Ok(crate::places::import_finder(file)? > 0), cx)
+            }
+            #[cfg(windows)]
+            ("sb-explorer", _) => {
+                self.change_places(|file| Ok(crate::places::import_explorer(file)? > 0), cx)
             }
             ("sb-up", SidebarItem::Place(place)) => self.nudge_place(&place, false, cx),
             ("sb-down", SidebarItem::Place(place)) => self.nudge_place(&place, true, cx),
