@@ -6,11 +6,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::fs::symlink_dir;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use xx_core::folder_tree::{has_subfolders, list_subfolders};
 use xx_core::fs::{ListOptions, list_dir, stat_entry};
 use xx_ops::windows::Dir;
 use xx_ops::windows::delete::ReadOnlyPolicy;
+use xx_ops::{ErasePlan, Job, OperationKind, Transfer, Trash, UndoHistory};
 use xx_winapi::volumes::{free_space, root_of};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -54,6 +56,10 @@ fn a_mounted_drive_is_a_folder_with_a_volume_of_its_own() -> Result {
     assert!(entry.is_symlink && !entry.mount_point);
     assert_eq!(root_of(&link)?, root);
 
+    // Jobs work in it as elsewhere.
+    works_in(&at.join("inside"))?;
+    works_in(&link.join("inside"))?;
+
     // Deleting the folder takes the drive out of it and leaves what is on the drive.
     let volume = fs::read_link(&at)?;
     let delete = Dir::open_absolute(parent)?.prepare_permanent_delete(name)?;
@@ -88,5 +94,80 @@ fn a_link_to_a_folder_is_listed_without_a_look_at_what_it_leads_to() -> Result {
     assert!(has_subfolders(&temp.path().join("away"), &options));
     assert!(!has_subfolders(&temp.path().join("folder"), &options));
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    Ok(())
+}
+
+/// Make, copy in and out, move, rename, recycle and delete in `folder`, and undo.
+fn works_in(folder: &Path) -> Result {
+    let temp = tempfile::tempdir()?;
+    let jobs = temp.path().join("jobs");
+    let history = UndoHistory::new(&jobs);
+    let undo = || -> Result { Ok(history.undo(&Trash).map(drop)?) };
+    let transfer = |from: &Path, to: &Path, how| -> Result {
+        let mut job = Job::create(&jobs, &[from.to_owned()], to, how, |_| Ok(()))?;
+        let outcome = job.run(|_| Ok(()))?;
+        match outcome.errors.first() {
+            Some(error) => Err(format!("{:#}", error.error).into()),
+            None => Ok(()),
+        }
+    };
+
+    let made = history.make_folder(folder, OsStr::new("made"))?;
+    assert_eq!(made, folder.join("made"));
+    let file = history.make_file(&made, OsStr::new("new.txt"), None)?;
+    fs::write(&file, b"text")?;
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside)?;
+    transfer(&file, &outside, Transfer::Copy)?;
+    assert_eq!(fs::read(outside.join("new.txt"))?, b"text");
+    fs::write(outside.join("other.txt"), b"other")?;
+    transfer(&outside.join("other.txt"), &made, Transfer::Move)?;
+    assert_eq!(fs::read(made.join("other.txt"))?, b"other");
+    assert!(!outside.join("other.txt").exists());
+    undo()?;
+    assert!(outside.join("other.txt").exists() && !made.join("other.txt").exists());
+
+    let (recycled, errors) = history.trash(&Trash, std::slice::from_ref(&file));
+    assert!(recycled == 1 && errors.is_empty(), "{errors:?}");
+    assert!(!file.exists());
+    assert_eq!(
+        history.last_operation()?.map(|last| last.kind),
+        Some(OperationKind::Trash)
+    );
+    undo()?;
+    assert_eq!(fs::read(&file)?, b"text");
+    let erased = ErasePlan::prepare(&made)?;
+    drop(erased);
+    let (parent, name) = (made.parent().unwrap(), made.file_name().unwrap());
+    let delete = Dir::open_shown(parent)?.prepare_permanent_delete(name)?;
+    assert_eq!(
+        delete.confirm(ReadOnlyPolicy::Keep, |_, _| Ok(()))?.removed,
+        2
+    );
+    assert_eq!(fs::read_dir(folder)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn jobs_work_in_a_folder_reached_through_a_link() -> Result {
+    let temp = tempfile::tempdir()?;
+    let real = temp.path().join("real");
+    fs::create_dir_all(real.join("inside"))?;
+    let link = temp.path().join("link");
+    symlink_dir("real", &link)?;
+    let junction = temp.path().join("junction");
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([&junction, &real])
+        .output()?;
+    assert!(made.status.success(), "{made:?}");
+    for way in [&link, &junction] {
+        assert!(Dir::open_absolute(&way.join("inside")).is_err());
+        works_in(way.join("inside").as_path())?;
+        works_in(&real.join("inside"))?;
+    }
+    // The links are still links.
+    assert!(fs::symlink_metadata(&link)?.is_symlink());
+    assert!(fs::symlink_metadata(&junction)?.is_symlink());
     Ok(())
 }

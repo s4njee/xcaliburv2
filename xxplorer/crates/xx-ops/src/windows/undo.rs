@@ -338,7 +338,7 @@ impl UndoHistory {
     }
 
     fn new_folder(&self, parent: &Path, name: &OsStr, for_items: bool) -> anyhow::Result<PathBuf> {
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         drop(dir.claim_folder(name)?);
         Inverse::created(&dir, name)
             .and_then(|made| self.record(vec![made], OperationKind::Create, for_items))
@@ -354,7 +354,7 @@ impl UndoHistory {
         template: Option<&Path>,
     ) -> anyhow::Result<PathBuf> {
         validate_new_name(name)?;
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         match template {
             None => {
                 dir.0.create_staged_file(name)?.finish()?;
@@ -362,7 +362,7 @@ impl UndoHistory {
             Some(template) => {
                 let from = template.parent().context("Missing template folder")?;
                 let leaf = template.file_name().context("Missing template name")?;
-                let from = Dir::open_absolute(from)?;
+                let from = Dir::open_shown(from)?;
                 let stamp = from.open_entry(leaf)?.stamp()?;
                 staged(&dir, |stage, item| {
                     let copy = stage
@@ -393,7 +393,7 @@ impl UndoHistory {
         name: &OsStr,
         template: &NewTemplate,
     ) -> anyhow::Result<PathBuf> {
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         let made = dir.create_from_template_as(template, name)?;
         Inverse::created(&dir, &made.name)
             .and_then(|made| self.record(vec![made], OperationKind::Create, false))
@@ -403,8 +403,8 @@ impl UndoHistory {
 
     /// A link to `target`: a symbolic one where Windows allows that, else a `.lnk` shortcut.
     pub fn make_link(&self, parent: &Path, name: &OsStr, target: &Path) -> anyhow::Result<PathBuf> {
-        let dir = Dir::open_absolute(parent)?;
-        let from = Dir::open_absolute(target.parent().context("A whole drive can't be linked")?)?;
+        let dir = Dir::open_shown(parent)?;
+        let from = Dir::open_shown(target.parent().context("A whole drive can't be linked")?)?;
         let leaf = target.file_name().context("Missing target name")?;
         let made = dir.create_link(&from, leaf, name, &format!(".xxpart-link-{}", fresh()))?;
         Inverse::created(&dir, &made.name)
@@ -420,7 +420,7 @@ impl UndoHistory {
         parent: &Path,
         targets: &[PathBuf],
     ) -> anyhow::Result<(Vec<PathBuf>, Vec<anyhow::Error>)> {
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         let (mut paths, mut made, mut errors) = (Vec::new(), Vec::new(), Vec::new());
         for target in targets {
             let link = (|| {
@@ -428,7 +428,7 @@ impl UndoHistory {
                 let leaf = target.file_name().context("Missing target name")?;
                 let name = free_link_name(parent, target, leaf);
                 let stage = format!(".xxpart-link-{}", fresh());
-                let link = dir.create_link(&Dir::open_absolute(from)?, leaf, &name, &stage)?;
+                let link = dir.create_link(&Dir::open_shown(from)?, leaf, &name, &stage)?;
                 paths.push(parent.join(&link.name));
                 Inverse::created(&dir, &link.name).context("Link created, but it can't be undone")
             })();
@@ -455,7 +455,7 @@ impl UndoHistory {
         let mut name = name.to_owned();
         name.push(".url");
         validate_new_name(&name)?;
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         staged(&dir, |stage, item| {
             let mut file = stage.create_staged_file(item)?;
             write!(file, "[InternetShortcut]\r\nURL={url}\r\n")?;
@@ -490,7 +490,7 @@ impl UndoHistory {
             let result = (|| {
                 let parent = path.parent().context("A whole drive can't be recycled")?;
                 let name = path.file_name().context("Missing source filename")?;
-                let item = Dir::open_absolute(parent)?.prepare_trash(name)?;
+                let item = Dir::open_shown(parent)?.prepare_trash(name)?;
                 let entry = (trash.recycle(item)).map_err(|failure| refusal(failure, path))?;
                 Inverse::trashed(&entry)
                     .context("Moved to the Recycle Bin, but recording Undo failed")

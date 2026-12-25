@@ -169,7 +169,9 @@ impl StagedWriter<'_> {
 
 impl Directory {
     /// Walk an already absolute verbatim path from its drive, UNC share or volume root.
-    /// Each child directory is acquired from the previous handle without following junctions.
+    /// Each child directory is acquired from the previous handle without following junctions or
+    /// symbolic links. A folder that a drive is mounted in leads to that drive: only an
+    /// administrator can make one, and it is where the drive is.
     pub fn open_verbatim(path: &Path) -> io::Result<Self> {
         validate_path(path)?;
         let mut components = path.components();
@@ -178,20 +180,51 @@ impl Directory {
         };
         let mut root = prefix.as_os_str().to_os_string();
         root.push("\\");
-        let root = OpenOptions::new()
-            .access_mode(DIRECTORY_ACCESS)
-            .share_mode(SHARE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(Path::new(&root))?;
-        let mut dir = Self::from_file(root)?;
+        let mut dir = Self::open_root(Path::new(&root))?;
         for component in components {
             match component {
                 Component::RootDir => (),
-                Component::Normal(name) => dir = dir.open_dir(name)?,
+                Component::Normal(name) => {
+                    dir = match dir.open_dir(name) {
+                        Err(error) if is_link_refusal(&error) => match dir.drive_in(name)? {
+                            Some(root) => Self::open_root(&root)?,
+                            None => return Err(error),
+                        },
+                        child => child?,
+                    }
+                }
                 _ => return Err(invalid("Expected a literal Windows path component")),
             }
         }
         Ok(dir)
+    }
+
+    /// The top folder of a drive, a share or a volume, by its path with a last backslash.
+    fn open_root(root: &Path) -> io::Result<Self> {
+        let root = OpenOptions::new()
+            .access_mode(DIRECTORY_ACCESS)
+            .share_mode(SHARE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root)?;
+        Self::from_file(root)
+    }
+
+    /// The volume mounted in the folder `name`, if one is.
+    fn drive_in(&self, name: &OsStr) -> io::Result<Option<PathBuf>> {
+        let link = self.relative_open(
+            component_wide(name)?,
+            RelativeOpen {
+                access: ENTRY_ACCESS,
+                share: SHARE,
+                options: FILE_DIRECTORY_FILE,
+                disposition: FILE_OPEN,
+                attributes: 0,
+                // The item itself is opened, which follows nothing.
+                object_attributes: 0,
+                retry_locks: true,
+            },
+        )?;
+        link_copy::volume_of(&MetadataHandle(link))
     }
 
     fn from_file(file: File) -> io::Result<Self> {
@@ -666,7 +699,7 @@ impl Directory {
         }
         let mut again = request;
         let result = self.relative_open_with_security(wide.clone(), again, None);
-        if !matches!(&result, Err(error) if is_reparse(error)) {
+        if !matches!(&result, Err(error) if is_link_refusal(error)) {
             return result;
         }
         // Windows also refuses what a cloud provider keeps. Open the item itself, which follows
@@ -902,7 +935,8 @@ fn reparse() -> io::Error {
     unsupported(REPARSE)
 }
 
-fn is_reparse(error: &io::Error) -> bool {
+/// Whether a folder or an item was refused because a link is in the way.
+pub fn is_link_refusal(error: &io::Error) -> bool {
     error.raw_os_error().is_none() && error.to_string() == REPARSE
 }
 
