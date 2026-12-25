@@ -238,7 +238,10 @@ impl Shared {
             }
             sent.retried = true;
             // 0.1 s, then twice as long each time.
-            thread::sleep(Duration::from_millis(50 << attempt));
+            // Fuzzing has no server to wait for.
+            if !cfg!(fuzzing) {
+                thread::sleep(Duration::from_millis(50 << attempt));
+            }
         }
     }
 

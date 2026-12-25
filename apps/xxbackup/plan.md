@@ -2091,11 +2091,37 @@ table; CI performance gate on a fixed runner.
 **QA-2 — Fuzzing** · M2 · M · FMT-4, DMN-2
 cargo-fuzz targets (§9.2) with corpora; OSS-Fuzz-style nightly runs.
 **Done when:** each target runs 1 h nightly without crashes.
+**Status report · 2026-12-24 · Implemented; the first nightly run is outstanding**
+
+- [Ten targets](fuzz/README.md) read parts, indexes, records, manifests, checkpoints, both sides of the
+  server protocol, imported tars and typed keys. Two more things are checked than crashes: an entry means
+  the same when it is written again, and neither restore nor the server writes beside its directory.
+- `fuzz/fuzz.sh` needs only the pinned toolchain. Starting inputs come from a real repository.
+- On a Mac every target ran at least 10 minutes, `restore` and `server` 15, without a failure in
+  xxbackup, and 20 seconds each on Linux arm64. The starting inputs of `restore` hold `..`, absolute paths and links that lead outside.
+- The [workflow](../../.github/workflows/xxbackup-nightly.yml) gives each target a minute on a pull
+  request and an hour every night.
+- **Open:** an hour of each target in CI, and the frames of the desktop app (DMN-2).
 
 **QA-3 — Crash and fault injection** · M2 · M · BAK-4
 Fault-injecting backend (errors, latency, partial writes, reordering, eventual list consistency),
 kill -9 loops, ENOSPC, fsync failure emulation.
 **Done when:** 1,000 randomised crash runs leave every repository passing `check --read-data`.
+**Status report · 2026-12-24 · Implemented and verified; power loss is only checked by its system calls**
+
+- [Failing storage](crates/xb-core/tests/faults.rs): random backups, forgets and prunes on storage that
+  crashes, fails once or often, loses answers, fills up, lists late, delays requests and refuses deletion.
+  After each run every committed snapshot is read whole. 40,000 runs passed, 24,973 of which failed as
+  they should.
+- Four bugs put in on purpose, in prune and publication, are all caught. The first version of the test
+  missed all four, so its passing runs had meant little.
+- [A killed program](crates/xxbackup/tests/killed.rs): `kill -9` at random moments, then `unlock`,
+  `check --read-data` and a restore that must match. 1,000
+  runs passed on the Mac, 844 of them killed before the command was done.
+- Traced on Linux, all 30 objects of a small init, backup and prune were flushed before they got their
+  name, and their directories after it.
+- CI runs 100 and 24 of these runs on each change, and 40,000 and 1,000 every night.
+- **Open:** real power loss with `dm-log-writes`, which the test computer's kernel does not have.
 
 **QA-4 — Documentation** · M4 · M · —
 User guide (docs site like Blackbird's), CLI reference, runbooks (restore a host, lost key,
