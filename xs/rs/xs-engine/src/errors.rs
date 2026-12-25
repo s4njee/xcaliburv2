@@ -178,6 +178,11 @@ pub(crate) fn crtime_set(path: &Path, result: io::Result<()>) {
     set(path, "creation time", result);
 }
 
+/// The flags of `path` were set, or not.
+pub(crate) fn flags_set(path: &Path, result: io::Result<()>) {
+    set(path, "flags", result);
+}
+
 fn set(path: &Path, what: &str, result: io::Result<()>) {
     if let Err(error) = result {
         attribute_failed(path, &error, &format!("failed to set {what} on \"{}\": {}", path.display(), describe(&error)));

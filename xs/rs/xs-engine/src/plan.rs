@@ -79,14 +79,23 @@ struct Outcome {
 }
 
 pub(crate) fn code(change: &str) -> &str {
-    change.get(..11).unwrap_or(change)
+    change.get(..width(change)).unwrap_or(change)
+}
+
+/// How wide the code is: `--fileflags` adds a column. After the code there is one space.
+fn width(change: &str) -> usize {
+    match change.as_bytes().get(11..13) {
+        Some([b' ', after]) if *after != b' ' => 11,
+        Some(_) => 12,
+        None => 11,
+    }
 }
 
 /// The name in a change, still escaped.
 pub(crate) fn name(change: &str) -> &str {
     let named = change.rsplit_once("//").map_or(change, |(before, _)| before);
     // After the code, which may hold spaces: size, time, mode and owner.
-    named.get(12..).unwrap_or_default().splitn(5, ' ').nth(4).unwrap_or_default()
+    named.get(width(change) + 1..).unwrap_or_default().splitn(5, ' ').nth(4).unwrap_or_default()
 }
 
 pub(crate) fn deletes(change: &str) -> bool {
