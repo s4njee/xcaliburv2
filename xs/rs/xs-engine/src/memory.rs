@@ -86,23 +86,42 @@ impl Sizes {
 /// Memory this process can still take without swapping: the system's, or its cgroup's if less.
 #[cfg(target_os = "linux")]
 fn available() -> Option<u64> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let system = mem_available(&meminfo)?;
+    let system = mem_available(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
     let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    // Version 2's one line is `0::/path`. A limit on any group above applies too.
-    let path = groups.lines().find_map(|line| line.strip_prefix("0::/")).unwrap_or_default();
-    let mut dir = std::path::Path::new("/sys/fs/cgroup").join(path);
-    let mut least = system;
-    while dir.starts_with("/sys/fs/cgroup") {
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok()?.trim().parse::<u64>().ok();
-        if let (Some(max), Some(used)) = (read("memory.max"), read("memory.current")) {
-            // The page cache counts as used, but the kernel gives it back.
-            let cache = std::fs::read_to_string(dir.join("memory.stat")).ok().and_then(|stat| inactive_file(&stat));
-            least = least.min(max.saturating_sub(used.saturating_sub(cache.unwrap_or(0))));
-        }
-        dir.pop();
-    }
-    Some(least)
+    let group = cgroup_available(&groups, std::path::Path::new("/sys/fs/cgroup"));
+    Some(group.map_or(system, |bytes| bytes.min(system)))
+}
+
+/// What the tightest memory limit above a process leaves it: `groups` is its `/proc/self/cgroup`,
+/// and `root` where cgroups are mounted. In a container the path can be one of the host's, which
+/// is not there; its own limit is then at the root of what it sees.
+#[cfg(any(target_os = "linux", test))]
+fn cgroup_available(groups: &str, root: &std::path::Path) -> Option<u64> {
+    groups
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, ':').skip(1);
+            let (controllers, path) = (fields.next()?, fields.next()?.trim_start_matches('/'));
+            // Version 2 has one line, `0::/path`. Past `memory.high` the kernel slows a group down.
+            // Version 1 has a tree for memory; "no limit" there is a number near 2^63.
+            let (root, limits, used, cache): (_, &[&str], _, _) = if controllers.is_empty() {
+                (root.to_path_buf(), &["memory.max", "memory.high"], "memory.current", "inactive_file ")
+            } else if controllers.split(',').any(|name| name == "memory") {
+                (root.join("memory"), &["memory.limit_in_bytes"], "memory.usage_in_bytes", "total_inactive_file ")
+            } else {
+                return None;
+            };
+            let left = |dir: &std::path::Path| {
+                let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok()?.trim().parse::<u64>().ok();
+                let limit = limits.iter().filter_map(|name| read(name)).min().filter(|&bytes| bytes < 1 << 60)?;
+                // The page cache counts as used, but the kernel gives it back.
+                let stat = std::fs::read_to_string(dir.join("memory.stat")).unwrap_or_default();
+                Some(limit.saturating_sub(read(used)?.saturating_sub(stat_value(&stat, cache).unwrap_or(0))))
+            };
+            // A limit on any group above applies too.
+            root.join(path).ancestors().take_while(|dir| dir.starts_with(&root)).filter_map(left).min()
+        })
+        .min()
 }
 
 /// macOS compresses and gives back memory on demand, so only its size says much.
@@ -126,8 +145,8 @@ fn mem_available(meminfo: &str) -> Option<u64> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn inactive_file(stat: &str) -> Option<u64> {
-    stat.lines().find_map(|line| line.strip_prefix("inactive_file "))?.trim().parse().ok()
+fn stat_value(stat: &str, name: &str) -> Option<u64> {
+    stat.lines().find_map(|line| line.strip_prefix(name))?.trim().parse().ok()
 }
 
 #[cfg(test)]
@@ -149,8 +168,40 @@ mod tests {
     fn the_system_files_are_read() {
         assert_eq!(mem_available("MemTotal:  8 kB\nMemAvailable:     409600 kB\nBuffers: 1 kB\n"), Some(400 << 20));
         assert_eq!(mem_available("MemTotal:  8 kB\n"), None);
-        assert_eq!(inactive_file("anon 5\nactive_file 6\ninactive_file 4096\n"), Some(4096));
+        assert_eq!(stat_value("anon 5\nactive_file 6\ninactive_file 4096\n", "inactive_file "), Some(4096));
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         assert!(available().unwrap() > 0);
+    }
+
+    #[test]
+    fn a_containers_limit_is_what_is_left_of_it() {
+        const MIB: u64 = 1 << 20;
+        let lab = tempfile::tempdir().unwrap();
+        let put = |name: &str, value: String| {
+            let path = lab.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, value).unwrap();
+        };
+        let left = |groups: &str| cgroup_available(groups, lab.path());
+
+        // Version 2: a limit on the slice above, and 100 of the 300 MiB in use are cache.
+        put("a.slice/memory.max", format!("{}\n", 400 * MIB));
+        put("a.slice/memory.high", "max\n".into());
+        put("a.slice/memory.current", format!("{}\n", 300 * MIB));
+        put("a.slice/memory.stat", format!("anon 1\ninactive_file {}\n", 100 * MIB));
+        put("a.slice/b.scope/memory.max", "max\n".into());
+        put("a.slice/b.scope/memory.current", format!("{}\n", 50 * MIB));
+        assert_eq!(left("0::/a.slice/b.scope\n"), Some(200 * MIB));
+        assert_eq!(left("0::/\n"), None);
+        put("a.slice/b.scope/memory.high", format!("{}\n", 150 * MIB));
+        assert_eq!(left("0::/a.slice/b.scope\n"), Some(100 * MIB));
+
+        // Version 1 in a container: the path is the host's, and the limit is at the root.
+        put("memory/memory.limit_in_bytes", format!("{}\n", 400 * MIB));
+        put("memory/memory.usage_in_bytes", format!("{}\n", 390 * MIB));
+        put("memory/memory.stat", format!("inactive_file 1\ntotal_inactive_file {}\n", 40 * MIB));
+        assert_eq!(left("5:cpu,cpuacct:/docker/c\n4:memory:/docker/c\n0::/\n"), Some(50 * MIB));
+        put("memory/memory.limit_in_bytes", "9223372036854771712\n".into());
+        assert_eq!(left("4:memory:/docker/c\n"), None);
     }
 }
