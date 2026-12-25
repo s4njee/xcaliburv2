@@ -1862,6 +1862,18 @@ Vault Transit; documented break-glass procedure.
 **Done when:** daemon unattended start fetches the identity via Vault in an e2e test; revoking the
 Vault policy stops new backups with a clear error.
 
+**Status report · 2026-12-25 · Implemented for Vault with password commands; the clouds are only described**
+
+- No plugin of our own: the password command asks the key service with its own program, and [the
+  guide](docs/daemon.md#from-a-key-service) says how. The computer has a password of its own, wrapped by a key that never
+  leaves the service. The password opens the identity. Age plugins still work with `--identity`.
+- The error of a job has the end of what the command said ([password](crates/xb-core/src/password.rs)). Before, the service only
+  gave the exit code and let the text into its log, whose format it broke.
+- [test-vault.sh](scripts/test-vault.sh) runs OpenBao, which speaks as Vault does, and the service. A backup gets its password from there.
+  Without the policy the next one fails with "permission denied" and saves nothing, the password is in no file, and
+  a person restores without the key service. It passed on Linux arm64 and runs nightly in CI.
+- **Open:** the commands for AWS, Google and Azure are from their documentation and were not run. The nightly run is new.
+
 **SEC-9 — Supply chain** · M5 · M · FD-1
 cargo-deny/vet in CI, `cargo-auditable` binaries, CycloneDX SBOM, reproducible builds verified by
 a second builder, minisign-signed releases.
@@ -2746,3 +2758,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
 | 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
 | 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
+| 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |
