@@ -30,7 +30,7 @@ use xx_core::{
     windows_path::{resolve_folder_argument, validate_new_name},
 };
 use xx_winapi::{
-    directory::{Directory, validate_locator},
+    directory::{Directory, is_link_refusal, validate_locator},
     file_identity::{FileId, MetadataHandle, Reliability, Stamp},
 };
 
@@ -47,6 +47,19 @@ impl Dir {
             ));
         }
         Directory::open_verbatim(&resolve_folder_argument(path)?).map(Self)
+    }
+
+    /// Open the folder that the user sees at `path`. A link on the way is followed, once: what it
+    /// leads to is then opened without following any, so a link put in the way later is refused.
+    /// For a folder the user chose, not for one that a journal remembers.
+    pub fn open_shown(path: &Path) -> io::Result<Self> {
+        match Self::open_absolute(path) {
+            Err(error) if is_link_refusal(&error) => {
+                let real = resolve_folder_argument(path)?.canonicalize()?;
+                Directory::open_verbatim(&real).map(Self)
+            }
+            dir => dir,
+        }
     }
 
     pub fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
@@ -151,7 +164,7 @@ pub struct PinnedDir {
 
 impl PinnedDir {
     pub fn resolve(path: &Path) -> io::Result<Self> {
-        Dir::open_absolute(path)?.pin()
+        Dir::open_shown(path)?.pin()
     }
 
     /// Reopen without following reparses and return only the directory handle that matched.
