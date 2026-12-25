@@ -146,7 +146,12 @@ fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
     // Short names: some of the tools stop at 260 characters.
     let (build, lib) = (out.join("b"), out.join("b").join("lib"));
     let bzip2 = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("windows");
-    let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("no {name}"));
+    // CMake reads a backslash as the start of an escape.
+    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
+    let set = |name: &str| {
+        let path = std::env::var(name).unwrap_or_else(|_| panic!("no {name}"));
+        slashes(Path::new(&path))
+    };
     let library = |root: &str, name: &str| {
         let root = PathBuf::from(set(root));
         [root.join("lib"), root.clone()]
@@ -172,21 +177,21 @@ fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
         .arg(format!("-DZLIB_INCLUDE_DIR={}", set("DEP_Z_INCLUDE")))
         .arg(format!(
             "-DZLIB_LIBRARY={}",
-            library("DEP_Z_ROOT", "z").display()
+            slashes(&library("DEP_Z_ROOT", "z"))
         ))
         .arg(format!("-DZSTD_INCLUDE_DIR={}", set("DEP_ZSTD_INCLUDE")))
         .arg(format!(
             "-DZSTD_LIBRARY={}",
-            library("DEP_ZSTD_ROOT", "zstd").display()
+            slashes(&library("DEP_ZSTD_ROOT", "zstd"))
         ))
         .arg(format!("-DLIBLZMA_INCLUDE_DIR={}", set("DEP_LZMA_INCLUDE")))
         .arg(format!(
             "-DLIBLZMA_LIBRARY={}",
-            library("DEP_LZMA_ROOT", "lzma").display()
+            slashes(&library("DEP_LZMA_ROOT", "lzma"))
         ))
         // libbz2-rs-sys is Rust: a header is all there is, and it is linked with the program.
-        .arg(format!("-DBZIP2_INCLUDE_DIR={}", bzip2.display()))
-        .arg(format!("-DBZIP2_LIBRARIES={}", bzip2.display()));
+        .arg(format!("-DBZIP2_INCLUDE_DIR={}", slashes(&bzip2)))
+        .arg(format!("-DBZIP2_LIBRARIES={}", slashes(&bzip2)));
     options(&mut configure, &["ENABLE_WIN32_XMLLITE", "ENABLE_CNG"]);
     run(&mut configure);
     check(&build, "HAVE_LIBXMLLITE");
