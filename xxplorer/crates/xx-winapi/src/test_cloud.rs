@@ -14,7 +14,9 @@ use windows_sys::Win32::Storage::CloudFilters::*;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
 };
-use windows_sys::core::{GUID, HRESULT};
+use windows_sys::core::GUID;
+
+use crate::errors::check;
 
 /// 2020-01-01, in 100 ns since 1601.
 const DATE: i64 = 132_223_104_000_000_000;
@@ -110,19 +112,6 @@ impl Cloud {
     /// A folder whose list has to be asked for. It turns out empty.
     pub fn unlisted_folder(&self, name: &str) -> io::Result<PathBuf> {
         self.placeholder(name, b"folder", true, CF_PLACEHOLDER_CREATE_FLAG_NONE)
-    }
-
-    /// Make a placeholder an ordinary file or folder.
-    pub fn revert(path: &Path) -> io::Result<()> {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        let file = std::fs::OpenOptions::new()
-            .access_mode(0x0002 | 0x0080 | 0x0100)
-            .custom_flags(0x0220_0000)
-            .open(path)?;
-        // SAFETY: a live handle, used without overlapped I/O.
-        check(unsafe {
-            CfRevertPlaceholder(file.as_raw_handle(), CF_REVERT_FLAG_NONE, ptr::null_mut())
-        })
     }
 
     /// How often Windows asked for a file's contents.
@@ -282,17 +271,4 @@ unsafe extern "system" fn fetch_placeholders(
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
-}
-
-fn check(result: HRESULT) -> io::Result<()> {
-    if result < 0 {
-        // An HRESULT that wraps a Win32 error reads as that error.
-        let code = if (result as u32) >> 16 == 0x8007 {
-            result & 0xffff
-        } else {
-            result
-        };
-        return Err(io::Error::from_raw_os_error(code));
-    }
-    Ok(())
 }

@@ -130,89 +130,37 @@ fn makes_folders(f: &Fixture) -> Result {
     Ok(())
 }
 
-/// The old call for "delete to the Recycle Bin", without questions.
-fn explorer(path: &Path) -> Result<String> {
-    const SCRIPT: &str = r#"
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
-[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-public struct Op { public IntPtr hwnd; public uint func; public string from; public string to;
-  public ushort flags; public int aborted; public IntPtr maps; public string title; }
-public static class Sh { [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-  public static extern int SHFileOperationW(ref Op op); }
-'@
-$op = New-Object Op; $op.func = 3; $op.from = $env:XX_ITEM + "`0`0"; $op.flags = 0x0454
-$code = [Sh]::SHFileOperationW([ref]$op)
-"code $code aborted $($op.aborted) there $(Test-Path -LiteralPath $env:XX_ITEM)"
-$bin = (New-Object -ComObject Shell.Application).Namespace(10)
-$leaf = Split-Path $env:XX_ITEM -Leaf
-$bin.Items() | Where-Object { $_.Name -eq $leaf } | ForEach-Object {
-  "$($_.Path): " + ((Get-ChildItem -LiteralPath $_.Path -Force | ForEach-Object { "$($_.Name) $($_.Attributes)" }) -join ', ') }
-"#;
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .env("XX_ITEM", path)
-        .output()?;
-    Ok(format!(
-        "{} {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    ))
-}
-
 fn recycles(f: &Fixture) -> Result {
     let history = UndoHistory::new(&f.jobs);
     let bin = Trash::system(Path::new(""));
-    let mut failed = Vec::new();
     f.cloud.file("Album/second.txt", b"second")?;
+    f.cloud.folder("Album/Live")?;
+    f.cloud.file("Album/Live/third.txt", b"third")?;
     let here = f.cloud.folder("Here")?;
     fs::write(here.join("own.txt"), b"own")?;
     f.cloud.folder("Empty")?;
     for name in ["here.txt", "away.txt", "Empty", "Here", "Album"] {
         let path = f.root.join(name);
-        let before = f.cloud.downloads();
-        let control = JobControl::default();
         let paths = [path.clone()];
-        let removed = trash_items(&history, &bin, &paths, &control, &mut |_| {});
-        let took = f.cloud.downloads() - before;
-        println!("{name}: {removed:?}, {took} downloads");
+        let removed = trash_items(&history, &bin, &paths, &JobControl::default(), &mut |_| {});
         if let Some(error) = removed.errors.first() {
-            failed.push(format!("{name}: {error:?}"));
-            // What the Shell does with it where it is.
-            let mut root = OsString::from(r"\\?\");
-            root.push(
-                fs::canonicalize(&f.root)?
-                    .to_string_lossy()
-                    .trim_start_matches(r"\\?\"),
-            );
-            let dir = xx_winapi::directory::Directory::open_verbatim(Path::new(&root))?;
-            let direct = dir
-                .inspect_rename(name.as_ref())
-                .and_then(|seen| dir.recycle_staged(name.as_ref(), seen));
-            println!("{name} directly: {direct:?}, {} left", path.exists());
-            for mode in ["1", "2"] {
-                // SAFETY: a test for one run, which nothing else reads from meanwhile.
-                unsafe { std::env::set_var("XX_PHCM", mode) };
-                let direct = dir
-                    .inspect_rename(name.as_ref())
-                    .and_then(|seen| dir.recycle_staged(name.as_ref(), seen));
-                println!("{name} in mode {mode}: {direct:?}, {} left", path.exists());
-                unsafe { std::env::remove_var("XX_PHCM") };
-            }
-            println!("{name} by Explorer's call: {}", explorer(&path)?);
-            continue;
+            return Err(format!("{name}: {error:#?}").into());
         }
         assert!(!path.exists());
-        let undone = history.undo(&bin);
-        println!("{name} back: {undone:?}");
-        assert_eq!(undone?, Some(1));
+        assert_eq!(history.undo(&bin)?, Some(1), "{name}");
         assert!(path.exists());
     }
-    assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(fs::read(f.root.join("here.txt"))?, b"here");
-    assert_eq!(fs::read(f.root.join("away.txt"))?, b"away");
-    assert_eq!(fs::read(f.root.join("Here/own.txt"))?, b"own");
-    assert_eq!(fs::read(f.root.join("Album/song.txt"))?, b"song");
+    assert_eq!(f.cloud.downloads(), 1);
+    for (name, contents) in [
+        ("here.txt", "here"),
+        ("away.txt", "away"),
+        ("Here/own.txt", "own"),
+        ("Album/song.txt", "song"),
+        ("Album/second.txt", "second"),
+        ("Album/Live/third.txt", "third"),
+    ] {
+        assert_eq!(fs::read_to_string(f.root.join(name))?, contents, "{name}");
+    }
     Ok(())
 }
 
@@ -224,113 +172,6 @@ fn deletes(f: &Fixture) -> Result {
     }
     assert!(paths.iter().all(|path| !path.exists()));
     assert_eq!(f.cloud.downloads(), 1);
-    Ok(())
-}
-
-/// TEMPORARY: what Windows allows.
-#[test]
-fn experiments() -> Result {
-    let shown = |path: &Path| -> String {
-        let mut said = String::new();
-        let mut left = vec![path.to_owned()];
-        while let Some(at) = left.pop() {
-            use std::os::windows::fs::MetadataExt;
-            match fs::symlink_metadata(&at) {
-                Ok(meta) => {
-                    said += &format!(
-                        " {}={:x}/{:?}",
-                        at.file_name().unwrap().to_string_lossy(),
-                        meta.file_attributes(),
-                        xx_winapi::file_identity::is_cloud_item(&at)
-                    );
-                    if meta.is_dir() {
-                        left.extend(
-                            fs::read_dir(&at)
-                                .into_iter()
-                                .flatten()
-                                .flatten()
-                                .map(|e| e.path()),
-                        );
-                    }
-                }
-                Err(e) => said += &format!(" {e}"),
-            }
-        }
-        said
-    };
-    for shape in [
-        "cloud+plain",
-        "cloud+here",
-        "cloud+away",
-        "plain+plain",
-        "plain+here",
-        "plain+away",
-        "reverted+plain",
-        "reverted+here",
-        "reverted+away",
-    ] {
-        for way in ["rename", "recycle", "explorer", "job"] {
-            let f = fixture()?;
-            let (folder, inside) = shape.split_once('+').unwrap();
-            let path = f.root.join("Test");
-            if folder == "plain" {
-                fs::create_dir(&path)?;
-            } else {
-                f.cloud.folder("Test")?;
-            }
-            let file = path.join("a.txt");
-            if inside == "plain" {
-                fs::write(&file, b"text")?;
-            } else {
-                f.cloud.file("Test/a.txt", b"text")?;
-                if inside == "here" {
-                    fs::read(&file)?;
-                }
-            }
-            if folder == "reverted" {
-                println!("  revert: {:?}", Cloud::revert(&path));
-            }
-            let before = f.cloud.downloads();
-            println!("{shape} {way}: from{}", shown(&path));
-            match way {
-                "rename" => {
-                    let to = f.out.join("Test");
-                    println!("  {:?}", fs::rename(&path, &to));
-                    println!("  to{}", shown(&to));
-                    println!("  reads {:?}", fs::read(to.join("a.txt")));
-                }
-                "recycle" => {
-                    let mut root = OsString::from(r"\\?\");
-                    root.push(
-                        fs::canonicalize(&f.root)?
-                            .to_string_lossy()
-                            .trim_start_matches(r"\\?\"),
-                    );
-                    let dir = xx_winapi::directory::Directory::open_verbatim(Path::new(&root))?;
-                    let done = dir
-                        .inspect_rename("Test".as_ref())
-                        .and_then(|seen| dir.recycle_staged("Test".as_ref(), seen));
-                    match done {
-                        Ok(done) => {
-                            println!("  in the bin{}", shown(done.path()));
-                            println!("  reads {:?}", fs::read(done.path().join("a.txt")));
-                        }
-                        Err(e) => println!("  {e:?}"),
-                    }
-                }
-                "explorer" => println!("  {}", explorer(&path)?),
-                _ => {
-                    println!("  {:?}", transfer(&f, "Test", &f.out, Transfer::Move));
-                    println!("  to{}", shown(&f.out.join("Test")));
-                }
-            }
-            println!(
-                "  left{}; {} downloads",
-                shown(&path),
-                f.cloud.downloads() - before
-            );
-        }
-    }
     Ok(())
 }
 

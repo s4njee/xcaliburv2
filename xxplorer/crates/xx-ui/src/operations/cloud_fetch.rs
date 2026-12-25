@@ -63,6 +63,8 @@ pub(super) fn sources(work: &Work) -> Vec<PathBuf> {
             ArchiveAction::Extract { source, .. } => vec![source.clone()],
         },
         Work::Convert { request, .. } => request.paths.clone(),
+        // As Explorer does. A provider may not give what was deleted there to the Recycle Bin.
+        Work::Remove(request, _) if cfg!(windows) && request.trash => request.paths.clone(),
         _ => return Vec::new(),
     };
     paths
