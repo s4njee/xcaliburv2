@@ -668,3 +668,26 @@ fn docs_tests_command_reference() {
         "docs/reference/commands.md is out of date: run scripts/gen-docs.sh"
     );
 }
+
+/// Whether a file of these pages is `text`. `XCAL_BLESS=1` writes it.
+pub(crate) fn assert_file(name: &str, text: &str) {
+    let path = root().join(name);
+    if std::env::var_os("XCAL_BLESS").is_some_and(|value| !value.is_empty() && value != "0") {
+        std::fs::write(path, text).unwrap();
+    } else {
+        assert!(
+            std::fs::read_to_string(path).unwrap_or_default() == text,
+            "{name} is not what the program shows today; XCAL_BLESS=1 writes it again"
+        );
+    }
+}
+
+/// Whether `page` has `output` in the block after the line `<!-- made by a test: NAME -->`.
+/// `XCAL_BLESS=1` writes it.
+pub(crate) fn assert_shown(page: &str, name: &str, output: &str) {
+    let text = std::fs::read_to_string(root().join(page)).unwrap();
+    let mark = format!("<!-- made by a test: {name} -->\n```text\n");
+    let (before, rest) = text.split_once(&mark).expect(&mark);
+    let (_, after) = rest.split_once("```\n").unwrap();
+    assert_file(page, &format!("{before}{mark}{output}```\n{after}"));
+}

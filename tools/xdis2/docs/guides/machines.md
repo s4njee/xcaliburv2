@@ -109,6 +109,23 @@ xdis2 doctor
 It connects to every machine, compares the tools, copies a file there and back and encodes two seconds. A line that says
 `failed` also says why. `xdis2 doctor workstation1` checks one.
 
+<!-- made by a test: doctor -->
+```text
+workstation1
+  reachable ok · Linux x86_64
+  agent ok · 0.1.0+03e550162cac662a5afd28b36c2ddfa0 (x86_64-linux)
+  runtime ok · a0a4849a1334d941
+  FFmpeg ok · n8.0
+  scratch ok · 753016750080 bytes free at /fast-disk/xdis2
+  push ok · 48211 checked bytes
+  encode ok · 100 checked AV1 frames
+  pull ok · 90536 verified bytes and 100 AV1 frames
+workstation2
+  reachable failed · ssh: connect to host workstation2 port 22: No route to host
+```
+
+What to do about each line is in [doctor says failed](../troubleshooting.md#doctor-says-failed).
+
 ## Update xdis2 on all machines
 
 All machines need the same build. Install the new one on the coordinator, restart the coordinator, and send it out:

@@ -102,13 +102,7 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
     if args.json {
         println!("{}", serde_json::to_string(&reports)?);
     } else {
-        for host in &reports {
-            println!("{}", host.host);
-            for check in &host.checks {
-                let status = if check.ok { "ok" } else { "failed" };
-                println!("  {} {status} · {}", check.name, check.detail);
-            }
-        }
+        print!("{}", shown(&reports));
     }
     Ok(
         if reports
@@ -121,6 +115,18 @@ pub(crate) fn run(env: &Env, args: Args) -> Result<i32> {
             exit::PARTIAL
         },
     )
+}
+
+fn shown(reports: &[xdis_fleet::doctor::HostReport]) -> String {
+    let mut text = String::new();
+    for host in reports {
+        text += &format!("{}\n", host.host);
+        for check in &host.checks {
+            let status = if check.ok { "ok" } else { "failed" };
+            text += &format!("  {} {status} · {}\n", check.name, check.detail);
+        }
+    }
+    text
 }
 
 fn make_sample(tools: &ResolvedTools, source: &Path) -> Result<()> {
@@ -159,4 +165,54 @@ fn make_sample(tools: &ResolvedTools, source: &Path) -> Result<()> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xdis_fleet::doctor::{Check, HostReport};
+
+    #[test]
+    fn the_guide_shows_what_doctor_says() {
+        let host = |name: &str, checks: &[(&'static str, bool, &str)]| HostReport {
+            host: name.into(),
+            checks: checks
+                .iter()
+                .map(|&(name, ok, detail)| Check {
+                    name,
+                    ok,
+                    detail: detail.into(),
+                })
+                .collect(),
+        };
+        let build = "0.1.0+03e550162cac662a5afd28b36c2ddfa0 (x86_64-linux)";
+        let reports = [
+            host(
+                "workstation1",
+                &[
+                    ("reachable", true, "Linux x86_64"),
+                    ("agent", true, build),
+                    ("runtime", true, "a0a4849a1334d941"),
+                    ("FFmpeg", true, "n8.0"),
+                    (
+                        "scratch",
+                        true,
+                        "753016750080 bytes free at /fast-disk/xdis2",
+                    ),
+                    ("push", true, "48211 checked bytes"),
+                    ("encode", true, "100 checked AV1 frames"),
+                    ("pull", true, "90536 verified bytes and 100 AV1 frames"),
+                ],
+            ),
+            host(
+                "workstation2",
+                &[(
+                    "reachable",
+                    false,
+                    "ssh: connect to host workstation2 port 22: No route to host",
+                )],
+            ),
+        ];
+        crate::pages::assert_shown("docs/guides/machines.md", "doctor", &shown(&reports));
+    }
 }

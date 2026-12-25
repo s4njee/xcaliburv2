@@ -1093,6 +1093,19 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_shows_what_fleet_says() {
+        let recording = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../xdis-monitor/tests/fixtures/monitor/demo.ndjson");
+        let file = std::fs::File::open(recording).unwrap();
+        let model = xdis_monitor::replay(&mut std::io::BufReader::new(file)).unwrap();
+        let mut text = String::new();
+        for host in model.state.hosts.values() {
+            text += &format!("{}\n", host_line(host));
+        }
+        crate::pages::assert_shown("docs/troubleshooting.md", "fleet", &text);
+    }
+
+    #[test]
     fn a_machine_shows_what_is_not_as_usual() {
         let mut host = HostView {
             name: "north".into(),

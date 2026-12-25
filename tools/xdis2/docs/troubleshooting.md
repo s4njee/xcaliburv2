@@ -7,6 +7,14 @@ xdis2 fleet
 ```
 
 This shows every machine, and why it does nothing or less than it could. Mistakes in the settings files are there too.
+Here, somebody uses `workstation2`, so it does less than usual. `by busy` names the rule in `hosts.toml` that did it:
+
+<!-- made by a test: fleet -->
+```text
+main · online · 4/4 slots
+workstation1 · online · 6/6 slots · pieces · from 18:00: slots 8
+workstation2 · online · 2/2 slots by busy (normally 4) · cores 8 by busy (normally all) · yield on by busy (normally off) · pieces · stepped back: blender is running
+```
 
 ```bash
 xdis2 doctor
