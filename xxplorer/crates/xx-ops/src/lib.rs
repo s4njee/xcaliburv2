@@ -16,6 +16,9 @@ mod attributes;
 mod control;
 #[cfg(unix)]
 mod coordinate;
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../tests/disk_image/mod.rs"]
+mod disk_image;
 pub mod downloads;
 pub mod draft;
 pub mod import;

@@ -130,6 +130,36 @@ fn makes_folders(f: &Fixture) -> Result {
     Ok(())
 }
 
+/// The old call for "delete to the Recycle Bin", without questions.
+fn explorer(path: &Path) -> Result<String> {
+    const SCRIPT: &str = r#"
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct Op { public IntPtr hwnd; public uint func; public string from; public string to;
+  public ushort flags; public int aborted; public IntPtr maps; public string title; }
+public static class Sh { [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  public static extern int SHFileOperationW(ref Op op); }
+'@
+$op = New-Object Op; $op.func = 3; $op.from = $env:XX_ITEM + "`0`0"; $op.flags = 0x0454
+$code = [Sh]::SHFileOperationW([ref]$op)
+"code $code aborted $($op.aborted) there $(Test-Path -LiteralPath $env:XX_ITEM)"
+$bin = (New-Object -ComObject Shell.Application).Namespace(10)
+$leaf = Split-Path $env:XX_ITEM -Leaf
+$bin.Items() | Where-Object { $_.Name -eq $leaf } | ForEach-Object {
+  "$($_.Path): " + ((Get-ChildItem -LiteralPath $_.Path -Force | ForEach-Object { "$($_.Name) $($_.Attributes)" }) -join ', ') }
+"#;
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("XX_ITEM", path)
+        .output()?;
+    Ok(format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
+}
+
 fn recycles(f: &Fixture) -> Result {
     let history = UndoHistory::new(&f.jobs);
     let bin = Trash::system(Path::new(""));
@@ -160,6 +190,7 @@ fn recycles(f: &Fixture) -> Result {
                 .inspect_rename(name.as_ref())
                 .and_then(|seen| dir.recycle_staged(name.as_ref(), seen));
             println!("{name} directly: {direct:?}, {} left", path.exists());
+            println!("{name} by Explorer's call: {}", explorer(&path)?);
             continue;
         }
         assert!(!path.exists());
