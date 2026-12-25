@@ -595,6 +595,162 @@ fn throttled_requests_are_retried() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// `run`, in the directory `at`.
+fn run_in(at: &Path, endpoint: &str, args: &[&str]) -> Run {
+    let output = Command::new(xs_rs())
+        .current_dir(at)
+        .args(args)
+        .env("AWS_ENDPOINT_URL_S3", endpoint)
+        .env("AWS_ACCESS_KEY_ID", "AKIDTEST")
+        .env("AWS_SECRET_ACCESS_KEY", "secret")
+        .env("AWS_REGION", "us-east-1")
+        .env("XSYNC_CONFIG", "")
+        .output()
+        .unwrap();
+    Run {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// FEAT-F12: a bucket lists as the same tree on a disk does.
+#[test]
+fn a_bucket_lists_as_a_folder_does() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("list");
+    make_tree(&root.join("t"));
+    fs::write(root.join("t/subway"), "not in sub\n").unwrap();
+    fs::write(root.join("names"), "sub/text.txt\nempty\nsub/deeper/\n").unwrap();
+    let up = run(Some(&endpoint), &["-a", &slash(&root.join("t")), &format!("s3://{BUCKET}/t/")]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    let uploads = store.count("PUT");
+    for options in [
+        &["-r"][..],
+        &["-rl"],
+        &[],
+        &["-a", "--exclude=sub/deeper"],
+        &["-a", "--include=*/", "--include=*.txt", "--exclude=*"],
+        &["-rR"],
+        &["-R"],
+        &["-r", "--files-from=names"],
+        &["--files-from=names"],
+        &["-r", "--chmod=D700,F400"],
+    ] {
+        for source in ["t/", "t", "t/sub", "t/sub/", "t/a.txt", "t/link", "t/./sub"] {
+            let named = options.contains(&"--files-from=names");
+            if named && !matches!(source, "t" | "t/") {
+                continue;
+            }
+            // A bucket has no `./`: it means something with -R only.
+            if source.contains("/./") && !options.iter().any(|option| option.contains('R')) {
+                continue;
+            }
+            let list = |source: &str| {
+                let mut args = vec!["--list-only"];
+                args.extend(options);
+                args.push(source);
+                run_in(&root, &endpoint, &args)
+            };
+            let (here, there) = (list(source), list(&format!("s3://{BUCKET}/{source}")));
+            // What a folder's own size is, its disk says.
+            let plain = |text: &str| -> Vec<String> {
+                let line =
+                    |line: &str| if line.starts_with('d') { format!("d{} {}", &line[1..10], &line[25..]) } else { line.into() };
+                text.lines().map(line).collect()
+            };
+            assert_eq!(plain(&there.stdout), plain(&here.stdout), "{options:?} {source}: {}", there.stderr);
+            assert_eq!((there.code, there.stderr.as_str()), (here.code, ""), "{options:?} {source}");
+        }
+    }
+    assert_eq!(store.count("PUT"), uploads);
+    let gone = run(Some(&endpoint), &["-r", &format!("s3://{BUCKET}/gone/")]);
+    assert_eq!((gone.code, gone.stdout.lines().count()), (Some(0), 1), "{}", gone.stderr);
+    let gone = run(Some(&endpoint), &["-rR", &format!("s3://{BUCKET}/t/gone")]);
+    assert_eq!(gone.code, Some(23), "{}", gone.stdout);
+    assert!(gone.stderr.contains("t/gone: no such object or prefix"), "{}", gone.stderr);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// FEAT-F12: `-R` and `--files-from`, each way, leave what they leave between folders.
+#[test]
+fn names_go_up_and_down_as_between_folders() {
+    let (_store, endpoint) = stand_in();
+    let root = scratch("names");
+    make_tree(&root.join("t"));
+    fs::write(root.join("names"), "sub/text.txt\n./empty\nsub/deeper/\na.txt\nlink\n").unwrap();
+    fs::write(root.join("some"), "a.txt\nnot-there\nsub\n").unwrap();
+    fs::write(root.join("one"), "a.txt\n").unwrap();
+    // The other side has more, and an older version, in and out of the way.
+    fs::create_dir_all(root.join("old/sub/deeper/extra")).unwrap();
+    fs::create_dir_all(root.join("old/t/sub/gone")).unwrap();
+    for name in ["old/extra", "old/sub/extra", "old/sub/deeper/extra/x", "old/sub/text.txt", "old/t/extra", "old/t/sub/gone/x"] {
+        fs::write(root.join(name), "old\n").unwrap();
+    }
+    let up = run(Some(&endpoint), &["-a", &slash(&root.join("t")), &format!("s3://{BUCKET}/t/")]);
+    assert_eq!(up.code, Some(0), "{}", up.stderr);
+    let cases: &[&[&str]] = &[
+        &["-a", "--files-from=names", "t/"],
+        &["-a", "--files-from=names", "t"],
+        &["-a", "-r", "--files-from=names", "t/"],
+        &["-a", "-r", "--delete", "--files-from=names", "t/"],
+        &["-a", "-r", "--files-from=some", "t/"],
+        &["-a", "--files-from=one", "t/"],
+        &["-aR", "t/sub"],
+        &["-aR", "t/sub/"],
+        &["-aR", "--delete", "t/sub/"],
+        &["-aR", "--delete", "t/./sub"],
+        &["-aR", "t/a.txt"],
+        &["-aR", "--exclude=deeper", "t"],
+        &["-aRn", "t/sub"],
+    ];
+    for (n, case) in cases.iter().enumerate() {
+        let (options, source) = (&case[..case.len() - 1], case[case.len() - 1]);
+        let remote = format!("s3://{BUCKET}/{source}");
+        for destination in ["old", "new"] {
+            let place = |kind: &str| {
+                let path = root.join(format!("{kind}-{n}-{destination}"));
+                if destination == "old" {
+                    let status = Command::new("cp").arg("-Rp").arg(root.join("old")).arg(&path).status().unwrap();
+                    assert!(status.success());
+                }
+                path
+            };
+            let copy = |source: &str, destination: &str| {
+                let mut args = options.to_vec();
+                args.extend([source, destination]);
+                run_in(&root, &endpoint, &args)
+            };
+            let (here, down, up) = (place("here"), place("down"), place("up"));
+            let expected = copy(source, &slash(&here));
+            let pulled = copy(&remote, &slash(&down));
+            assert_eq!(pulled.code, expected.code, "{case:?} to {destination}: {}", pulled.stderr);
+            // Folders that a run wrote in and did not list have a time of their own.
+            let names = |path: &Path| -> BTreeMap<String, String> {
+                let tree = if path.exists() { describe(path) } else { BTreeMap::new() };
+                tree.into_iter()
+                    .map(|(name, what)| if what.starts_with("dir") { (name, "dir".into()) } else { (name, what) })
+                    .collect()
+            };
+            assert_eq!(names(&down), names(&here), "pulled {case:?} to {destination}: {}", pulled.stderr);
+
+            // And up: what was there first, the names, then all of it back.
+            let bucket = format!("s3://{BUCKET}/up-{n}-{destination}/");
+            if destination == "old" {
+                let first = run(Some(&endpoint), &["-a", &slash(&up), &bucket]);
+                assert_eq!(first.code, Some(0), "{}", first.stderr);
+            }
+            let pushed = copy(source, &bucket);
+            assert_eq!(pushed.code, expected.code, "{case:?} to {destination}: {}", pushed.stderr);
+            let back = root.join(format!("back-{n}-{destination}"));
+            let all = run(Some(&endpoint), &["-a", &bucket, &slash(&back)]);
+            assert_eq!(all.code, Some(0), "{}", all.stderr);
+            assert_eq!(names(&back), names(&here), "pushed {case:?} to {destination}: {}", pushed.stderr);
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn one_file_and_what_cannot_be_done() {
     let (store, endpoint) = stand_in();
@@ -611,6 +767,13 @@ fn one_file_and_what_cannot_be_done() {
     assert_eq!(down.code, Some(0), "{}", down.stderr);
     assert_eq!(fs::read(back.join("one.txt")).unwrap(), b"hello\n");
     assert_eq!(fs::metadata(back.join("one.txt")).unwrap().mode() & 0o777, 0o600);
+
+    // So is one in a tree, which that tree's index knows.
+    let tree = run(Some(&endpoint), &["-a", &slash(&src), &format!("s3://{BUCKET}/tree/")]);
+    assert_eq!(tree.code, Some(0), "{}", tree.stderr);
+    let down = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/tree/sub/text.txt"), &slash(&back)]);
+    assert_eq!(down.code, Some(0), "{}", down.stderr);
+    assert_eq!(fs::read(back.join("text.txt")).unwrap(), fs::read(src.join("sub/text.txt")).unwrap());
 
     let missing = run(Some(&endpoint), &["-a", &format!("s3://{BUCKET}/no/such"), &slash(&back)]);
     assert_eq!(missing.code, Some(23), "{}", missing.stderr);

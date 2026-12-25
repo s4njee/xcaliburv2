@@ -330,6 +330,22 @@ fn carries_source(features: u64) -> bool {
     features & (feature::CVS_FILTERS | feature::RELATIVE | feature::FILES_FROM) != 0
 }
 
+/// A LIST_ENTRY's payload.
+pub(crate) fn encode(item: &Item, opts: &Options, features: u64) -> Vec<u8> {
+    let wire = |text: &[u8]| crate::charset::to_wire_or_same(opts, text).into_owned();
+    let mut e = Encoder::new();
+    e.str(wire(&item.path))
+        .byte(item.kind)
+        .var(u64::from(item.mode))
+        .var(item.size as u64)
+        .svar(item.mtime)
+        .str(wire(&item.target));
+    if carries_source(features) {
+        e.str(wire(&item.source));
+    }
+    e.bytes
+}
+
 /// The server's side: stream the listing, then LIST_END with the code and the count.
 pub fn serve<W: Write + Send + 'static>(
     writer: W,
@@ -343,21 +359,10 @@ pub fn serve<W: Write + Send + 'static>(
     output.route_records(opts);
     let tx = output.tx();
     let mut count = 0u64;
-    let wire = |text: &[u8]| crate::charset::to_wire_or_same(opts, text).into_owned();
     let code = walk(sources, opts, &mut |event| {
         match event {
             Event::Item(item) => {
-                let mut e = Encoder::new();
-                e.str(wire(&item.path))
-                    .byte(item.kind)
-                    .var(u64::from(item.mode))
-                    .var(item.size as u64)
-                    .svar(item.mtime)
-                    .str(wire(&item.target));
-                if carries_source(features) {
-                    e.str(wire(&item.source));
-                }
-                tx.send_bounded(frame_type::LIST_ENTRY, e.bytes)?;
+                tx.send_bounded(frame_type::LIST_ENTRY, encode(&item, opts, features))?;
                 count += 1;
             }
             Event::Note(text) => {
