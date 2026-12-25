@@ -71,31 +71,36 @@ jobs:
           $failed = 0
           cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
           $failed += $LASTEXITCODE
-          # Another account of this machine, and a share that only it may open.
-          $password = [guid]::NewGuid().ToString() + 'aA1!'
+          # A Linux server beside this machine: Windows never uses a saved password for its own shares.
+          $password = [guid]::NewGuid().ToString()
           echo "::add-mask::$password"
-          New-LocalUser xxshare -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Host
-          icacls $folder /grant 'xxshare:(OI)(CI)F' | Out-Host
-          New-SmbShare -Name xxprivate -Path $folder -FullAccess "$env:COMPUTERNAME\xxshare" | Out-Host
-          $env:XXPLORER_TEST_SMB_USER = "smb://xxnas.test/xxprivate;xxshare;$password"
-          $n = $env:COMPUTERNAME
-          Add-Content "$env:windir\System32\drivers\etc\hosts" "`n127.0.0.1 xxnas.test`n127.0.0.1 xxnas"
-          Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa DisableLoopbackCheck 1 -Type DWord
-          Set-SmbServerConfiguration -EnableStrictNameChecking $false -Force -ErrorAction Continue
-          ipconfig /flushdns | Out-Null
-          Restart-Service LanmanServer -Force
-          foreach ($target in 'xxnas.test', 'xxnas') {
-            foreach ($user in 'xxshare', "$target\xxshare", "$n\xxshare", "none") {
-              cmdkey "/add:$target" "/user:$user" "/pass:$password" | Out-Null
-              $added = $LASTEXITCODE
-              Restart-Service LanmanWorkstation -Force
-              Start-Sleep 2
-              $list = cmd /c "dir \\$target\xxprivate 2>&1" | Select-Object -Last 1
-              $who = (Get-SmbConnection -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ServerName)/$($_.ShareName) as $($_.Credential)" }) -join ', '
-              echo "TRY $target | $user | add $added | $list | $who"
-              cmdkey "/delete:$target" | Out-Null
-            }
-          }
+          $env:WSL_UTF8 = 1
+          $d = 'Ubuntu-24.04'
+          wsl --version | Out-Host
+          wsl --install $d --no-launch | Out-Host
+          echo "INSTALL $LASTEXITCODE"
+          $script = @'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q >/dev/null
+          apt-get install -qy --no-install-recommends samba >/dev/null
+          useradd -M xxshare
+          printf '%s\n%s\n' "$XXPASS" "$XXPASS" | smbpasswd -a -s xxshare
+          mkdir -p /srv/xx; chown xxshare /srv/xx
+          printf '[global]\nserver role = standalone server\n[xxprivate]\npath = /srv/xx\nvalid users = xxshare\nread only = no\n' > /etc/samba/smb.conf
+          testparm -s 2>&1 | tail -8
+          '@
+          $env:XXPASS = $password
+          $env:WSLENV = 'XXPASS'
+          ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+          wsl -d $d -u root -- bash ./setup.sh | Out-Host
+          echo "SETUP $LASTEXITCODE"
+          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '-u', 'root', '--', 'sh', '-c', '"pkill smbd; sleep 1; exec smbd -F --no-process-group"'
+          Start-Sleep 8
+          $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+          $open = Test-NetConnection $address -Port 445
+          echo "SERVER $address $($open.TcpTestSucceeded)"
+          $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
           cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
           $failed += $LASTEXITCODE
           exit $failed
