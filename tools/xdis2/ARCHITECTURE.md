@@ -65,13 +65,24 @@ The obvious way to cut a video is to copy its compressed stream into several fil
 at a keyframe, so the pieces have uneven lengths, and the frames next to a cut can be lost or repeated. With
 interlaced or badly muxed sources this goes wrong without an error.
 
-xdis2 does not cut the source. Every machine opens the **whole** file and encodes frames 2,400 to 4,799 of it, say.
+A chunk is therefore always a range of frames of the **whole** file: frames 2,400 to 4,799, say.
 [BestSource](https://github.com/vapoursynth/bestsource) makes that exact. It decodes the whole file once, writes
 an index, and afterwards returns frame number *n* and no other.
 
-**What it costs.** Every machine needs the whole source, not only its part, and somebody has to read the
-whole file once before the first chunk can start. xdis2 limits the damage: one machine builds the index, and the
-others get a copy of it, which is a megabyte or less.
+**Sending only a part.** A worker does not need tens of gigabytes to encode a few of these ranges. For each chunk the
+coordinator copies a *piece* out of the source, from a keyframe before the chunk to one after it. The piece is only
+transport, and it does not decide what is encoded. With it go the hashes of the chunk's first two and last two frames,
+taken from the whole file. The worker looks for the first two in the piece, checks the last two at the right distance,
+and only then encodes. A lost or repeated frame moves the last ones, and the piece is refused. The job then uses whole
+sources, and no attempt is lost.
+
+We compared 24 pieces of two episodes, frame by frame, with the whole files, and all were exact. A piece was at most 8 %
+larger than its chunk. Chunks with QTGMC, with a filter script of your own or from files with misread timestamps are
+encoded from the whole source, because that check would not be enough or has not been done.
+
+**What it costs.** Somebody has to read the whole file once before the first chunk can start, and the coordinator cuts
+every piece. Where workers need whole sources, one machine builds the index, and the others get a copy of it, which is
+a megabyte or less.
 
 ### What the filters see
 
@@ -92,7 +103,8 @@ xdis2 encodes at constant quality (CRF) only. Every chunk aims for the same qual
 to share. A keyframe is due every 10 seconds anyway, and a 100-second chunk ends where one would be, so by default a
 cut does not add a keyframe.
 
-**What we give up.** There is no target file size and no two-pass encoding. If you set encoder options of your own,
+**What we give up.** There is no exact file size and no two-pass encoding. `--vmaf` and `--max-size` find a CRF from
+samples before the encode starts, and all chunks then use it. If you set encoder options of your own,
 the encoder also picks its keyframes, and each chunk then starts with one that it might not have needed.
 
 ### The alternatives
@@ -100,7 +112,7 @@ the encoder also picks its keyframes, and each chunk then starts with one that i
 | Method | Strengths | Why not here |
 |---|---|---|
 | **Frame ranges of the whole source** | Exact to the frame; filters see across a cut; every chunk has a known length | *Used* |
-| Copying the stream into pieces | Fast; each machine gets only its part | Cuts only at keyframes, and can lose or repeat frames there |
+| Copying the stream into pieces, and encoding those | Simple; nothing to index | Cuts only at keyframes, and can lose or repeat frames there. xdis2 uses pieces for transport, and checks them |
 | Cutting at scene changes | A keyframe belongs at a scene change, so a cut there costs nothing | Needs another pass over the video first; chunks of very different lengths are harder to share out |
 | One file per machine | Nothing to cut or join | The last episode of a season runs on one machine while the others wait. Available as `schedule = "files"` |
 
@@ -233,6 +245,30 @@ start. xdis2 therefore counts everything it started in the last six seconds as i
 keeps the amount that you reserved for yourself (`min_free_mib`). The rule is applied twice: by the
 coordinator when it plans, and by the agent, with fresh numbers, when the chunk arrives.
 
+## Changing the fleet while it runs
+
+A computer that encodes is often somebody's desk. So its limits can change at any time, and a chunk that runs must
+survive that.
+
+Each limit comes from several places: the file, the clock, whether somebody uses the machine, a command by hand, and heat
+or power. They are not mixed. Each one is put on top of the one before, always from the start:
+
+```mermaid
+flowchart LR
+  A["hosts.toml"] --> B["the hours of<br>its schedule"] --> C["somebody<br>uses it"] --> D["your command"] --> E["heat and power"] --> F["what counts now"]
+```
+
+So when a reason ends, nothing has to be restored: the same sum without it gives the right value.
+
+Cores, priority and the share of the processor change for running chunks. Slots and memory count for the next chunk,
+because taking them away would throw work away. A pause stops the processes where they are.
+
+**What it costs.** A paused chunk keeps its memory, and the episode may have to wait for it. A limit on heat reacts to a
+reading, so the machine is above it for a moment first.
+
+*Tests:* `live_limits_reach_a_running_encode`, `a_machine_follows_its_schedule`,
+`a_machine_steps_back_for_other_programs`, `a_paused_host_keeps_its_chunk_until_it_resumes_or_gives_it_back`.
+
 ## xq for the queues
 
 Episodes need an order, priorities, pausing, start times and retries. [xq](../xq/README.md), the job queue of
@@ -254,8 +290,9 @@ xq is not running, the coordinator has to notice and say so.
 
 ## Moving bytes
 
-A source can be tens of gigabytes, and every machine needs all of it. xdis2 copies it to a fast disk on each
-machine before the episode's turn comes, and keeps it until that disk gets full.
+A source can be tens of gigabytes. By default a worker gets a [piece](#where-the-cut-is) of it for each chunk, one chunk
+ahead for each slot, and deletes it when the chunk is done. Where whole sources are needed, xdis2 copies them to a fast
+disk on each machine before the episode's turn comes, and keeps them until that disk gets full.
 
 The copies are made by the engine of [xs](../../xs/README.md), which is built into the program. Sources and
 results travel in batches and not one by one, because many small transfers would each pay for a new start. Every
@@ -265,20 +302,21 @@ Copies run outside the coordinator's loop. A slow disk or a slow network delays 
 
 | Method | Strengths | Why not here |
 |---|---|---|
-| **Copy to each machine's disk** | Needs only ssh; reads are local; the network can fail during an encode | *Used* |
+| **Copy each chunk's piece to the machine's disk** | Least to copy; needs only ssh; reads are local; the network can fail during an encode | *Used* |
+| **Copy whole sources** | The same, and always possible | *Used* where a piece is not, or with `staging = "whole"` |
 | A network share (NFS, SMB) | No copies; no space needed on the workers | Every chunk decodes over the network, and if the share stops, so do all encodes |
 | Sending decoded frames | The worker needs neither source nor filters | A 1080p frame is about 3 MB, so one busy machine fills a gigabit network |
-| Sending only a chunk's part | Less to copy | Needs the stream cut at a keyframe, which is the problem we avoided above |
 
 If you already have a share, set `library` for a machine, and it reads sources there without copying.
 
-**What it costs.** Disk space on every machine, about four sources' worth. Old copies are deleted, oldest first,
-when free space falls below a limit that you can set.
+**What it costs.** With pieces, the coordinator's disk and network do most of the work. With whole sources, every machine
+needs disk space for about four of them. Old copies are deleted, oldest first, when free space falls below a limit that
+you can set.
 
 ## The ledger
 
 Everything that must survive a crash is in one SQLite file: the queues, the episodes, every chunk's state, which
-machine has which source, and the last 10,000 events. The [monitor](docs/events.md) is only a reader of that event
+machine has which source, and the last 10,000 events. The [monitor](docs/guides/monitor.md) is only a reader of that event
 stream, which is why it can show the same screen from another machine.
 
 States can only change in ways that make sense. The ledger refuses every other change, so a mistake in the
@@ -313,6 +351,28 @@ no longer match. Rename the episode or choose other subtitles, and they still do
 | **SQLite** | One file; transactions that survive power loss; nothing to run | *Used* |
 | PostgreSQL | Many writers; access from other machines | A server to run. There is only one writer here |
 | Files in folders | Easy to look at | "Mark the chunk as checked *and* record its file" is two writes, and a crash can fall between them |
+
+### Copies of the ledger
+
+The ledger is one file on one disk. The coordinator copies it once a day. A copy is always older than the ledger, so each
+published file is also written to a list beside the copies. A restored ledger reads that list, compares each file with
+its checksum, and takes over those that fit.
+
+**What it costs.** Titles that were added after the copy have to be added again, and unfinished chunks from that time are
+encoded again.
+
+*Test:* `a_restored_ledger_finds_files_published_after_the_copy`.
+
+### Moving it to another machine
+
+There must never be two coordinators, and a connection can break at any moment. The old one stops first, and marks its
+ledger as moved. Then the other machine gets the ledger and the checked chunks, and takes over in one step. A coordinator
+whose ledger is marked does not start.
+
+**What it costs.** If the connection breaks just before the last answer, neither side can know whether the move is done.
+Then nobody coordinates, until you repeat the move or take the ledger back. Running chunks carry on meanwhile.
+
+*Test:* `the_coordinator_moves_to_another_machine_while_a_chunk_runs`.
 
 ## Publishing
 
@@ -407,10 +467,10 @@ ruin a season if it is wrong:
 | Publishing | A crash at any moment leaves either no file or the whole file |
 | Keeping | Finished work is never done again, and work that no longer matches is never reused |
 
-The code is laid out along the same lines. The [README](README.md#project-layout) has the list of crates.
+The code is laid out along the same lines. [CONTRIBUTING](CONTRIBUTING.md#where-do-i-change-) says what each crate is for.
 
 ## Read more
 
 - [plan.md](plan.md): the design in detail, what was rejected, what is left, and the measurements behind this page.
-- [docs/events.md](docs/events.md): the event stream, the monitor and notifications.
+- [docs/reference/events.md](docs/reference/events.md): the event stream.
 - [xq](../xq/README.md) and [xs](../../xs/README.md): the job queue and the copy engine.

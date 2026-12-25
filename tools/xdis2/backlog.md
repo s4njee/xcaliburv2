@@ -129,7 +129,7 @@ xdis2 fleet set workstation1 slots=4 cores=12 cpu=75% yield=on min-free=6G
 **G12.4 Say what changed.** P1 · S · **done 2026-12-23**
 - AC: each change is an event with the machine, the old and the new value, and where it came from: command, monitor,
   file, timer or rule. It is in the monitor's log.
-- AC: the event stream's version and [docs/events.md](docs/events.md) are updated with the new fields.
+- AC: the event stream's version and [docs/reference/events.md](docs/reference/events.md) are updated with the new fields.
 - Done: a `setting` event per change, from `command`, `monitor`, `file` (an edit of `hosts.toml`, seen at the next
   start), `timer` or `agent` (it refused the cores). New fields are optional, so the protocol's version stays 2.
 
@@ -672,7 +672,7 @@ would do before.
 - Today there are notices for a machine that is away and for a finished queue, and xq's for jobs.
 - AC: also for: a machine that gets much slower, a disk that will be full tonight, the same failure on every machine.
 - AC: one message for one cause, and one more when it is over.
-- Done: the rule `attention` in xq.toml's `[notify] when` sends them (docs/events.md has the causes). Tests:
+- Done: the rule `attention` in xq.toml's `[notify] when` sends them (docs/reference/events.md has the causes). Tests:
   `a_concern_is_told_once_and_once_when_it_is_over`, and unit tests of the comparisons. The slow machine and the same
   failure everywhere have not been seen on a real fleet.
 
@@ -755,8 +755,8 @@ would do before.
 ## G27: Send pieces, not sources
 
 **P1 · L.** Today every machine gets the whole source, however few of its chunks it encodes. A 4K remux is about
-27 GB an episode (Stranger Things S02 runs at 77 Mbps). A machine that encodes 6 of its 28 chunks still receives all
-27 GB and keeps them on its disk. With pieces, the coordinator (freya, which reads the library in place) cuts the
+27 GB an episode (one series runs at 77 Mbps). A machine that encodes 6 of its 28 chunks still receives all
+27 GB and keeps them on its disk. With pieces, the coordinator (main, which reads the library in place) cuts the
 video of each chunk out of the source, and only the chunks a machine will encode are sent to it: about 6 GB in that
 example.
 
@@ -767,7 +767,7 @@ whole file's frames before a single frame is encoded.
 
 ### Evidence (2026-12-15)
 
-A test (`/mnt/raid6/temp/piece-test/piece_test.py`, with its results there) decoded each chunk with BestSource from the whole
+A test (`/media/temp/piece-test/piece_test.py`, with its results there) decoded each chunk with BestSource from the whole
 file, as xdis2 does today, and hashed every frame. It then cut the chunk's piece with `ffmpeg -ss KEYFRAME -i SRC
 -t … -map 0:v:0 -c copy`, indexed the piece with BestSource, hashed every frame, and searched the piece for the
 chunk's frames. Four margins were tried, from none to one GOP before and two keyframes after.
@@ -775,7 +775,7 @@ chunk's frames. Four margins were tried, from none to one GOP before and two key
 | Source | Chunks | Pieces | Exact | Size of a piece |
 |---|---|---|---|---|
 | Breaking Bad S02E01, 1080p AVC Blu-ray remux (open GOP) | 3 of 100 s | 12 | 12 | +0.4% with no margin, +4% with the widest |
-| Stranger Things S02E01, 4K HEVC UHD remux, Dolby Vision 7.6 with an enhancement layer | 3 of 50 s | 12 | 12 | +0.4% to +8% (50 s chunks, so the margin weighs double) |
+| A series in 4K HEVC UHD remux, Dolby Vision 7.6 with an enhancement layer | 3 of 50 s | 12 | 12 | +0.4% to +8% (50 s chunks, so the margin weighs double) |
 
 "Exact" means all of the chunk's frames were in the piece, in order, with the same hash, and none were missing. The
 chunk began at a different frame of each piece (26 to 60), so the position has to be found, not assumed.
@@ -855,8 +855,8 @@ How it went:
 
 **G27.3 Choose per machine.** P1 · S · **done 2026-12-16** (branch `xdis2-g27-pieces`), except the report
 - AC: `[host.xdis] staging = "pieces"` or `"whole"`. Pieces by default for machines without `library`.
-  `xdis2 fleet set apollo staging=whole` changes it live (G12.1).
-- AC: the monitor shows "piece 14 → apollo 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
+  `xdis2 fleet set workstation1 staging=whole` changes it live (G12.1).
+- AC: the monitor shows "piece 14 → workstation1 62%", and `xdis2 report` (G24.1) shows the bytes sent per episode.
 - Done: owner decision 5, 2026-12-16: pieces by default for every machine without `library`. A live change is kept
   in the ledger (`hosts.staging`, schema 10) on top of `hosts.toml`, like `slots`, and `fleet reset` ends it.
   `xdis2 fleet` shows "pieces" or "whole sources", with "(normally …)" during a live change. `fleet set` is the
