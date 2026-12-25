@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::mem;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use gpui::{App, BorrowAppContext, Global, WindowId};
@@ -11,8 +13,12 @@ use xx_core::session::{SessionStore, WindowState};
 
 enum Write {
     Save(Vec<WindowState>),
-    Flush(Sender<()>),
+    Flush(mpsc::Sender<()>),
 }
+
+/// How long quitting waits for the last save. It takes a moment, but longer on a busy computer
+/// or a slow disk.
+const LEAVE: Duration = Duration::from_secs(3);
 
 struct Session {
     live: BTreeMap<WindowId, WindowState>,
@@ -72,17 +78,21 @@ pub(crate) fn init(cx: &mut App) {
     });
     cx.on_app_quit(|cx| {
         note_native(cx);
-        let (done, wait) = async_channel::bounded(1);
-        let pending = cx
-            .try_global::<Session>()
-            .is_some_and(|session| session.tx.try_send(Write::Flush(done)).is_ok());
-        async move {
-            if pending {
-                let _ = wait.recv().await;
-            }
+        // Here and not in the future below, for which GPUI waits only a fifth of a second.
+        if let Some(session) = cx.try_global::<Session>()
+            && !flush(&session.tx, LEAVE)
+        {
+            tracing::warn!("the workspace may not be saved: it took too long");
         }
+        async {}
     })
     .detach();
+}
+
+/// Wait until everything sent before this is on the disk, but no longer than `limit`.
+fn flush(tx: &Sender<Write>, limit: Duration) -> bool {
+    let (done, wait) = mpsc::channel();
+    tx.try_send(Write::Flush(done)).is_ok() && wait.recv_timeout(limit).is_ok()
 }
 
 /// Which Space each window is on (MAC-A12). macOS doesn't say when one moves.
@@ -109,7 +119,7 @@ fn save_loop(mut store: SessionStore, rx: &Receiver<Write>) {
                 Write::Save(windows) => snapshot = Some(windows),
                 Write::Flush(done) => {
                     write_pending(&mut store, &mut snapshot);
-                    let _ = done.try_send(());
+                    let _ = done.send(());
                 }
             }
         }
@@ -201,5 +211,28 @@ impl Session {
                 .collect();
             let _ = self.tx.try_send(Write::Save(windows));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A disk slower than GPUI's patience with a quitting app.
+    #[test]
+    fn quitting_waits_for_a_slow_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SessionStore::FILE);
+        let store = SessionStore::open(&path).unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            save_loop(store, &rx);
+        });
+        let window = WindowState::single(dir.path().to_owned());
+        tx.try_send(Write::Save(vec![window])).unwrap();
+        assert!(!flush(&tx, Duration::from_millis(1)), "it says so");
+        assert!(flush(&tx, Duration::from_secs(20)));
+        assert_eq!(SessionStore::open(&path).unwrap().load().unwrap().len(), 1);
     }
 }
