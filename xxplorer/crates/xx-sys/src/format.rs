@@ -246,13 +246,13 @@ impl Filesystem {
     }
 
     /// The label rules for renaming an existing filesystem, by its mountinfo or blkid type
-    /// (`vfat`, `ntfs3`, `ext3`, …); `None` where udisks2 can't set a label (or it isn't a
+    /// (`vfat`, `ntfs3`, `ext3`, …) or as Windows writes it; `None` where udisks2 can't set a label (or it isn't a
     /// label: a ZFS pool's name).
     pub fn for_relabel(fs_type: &str) -> Option<Self> {
         Some(match fs_type {
-            "vfat" | "msdos" => Filesystem::Fat32,
-            "exfat" => Filesystem::Exfat,
-            "ntfs" | "ntfs3" => Filesystem::Ntfs,
+            "vfat" | "msdos" | "FAT32" | "FAT" => Filesystem::Fat32,
+            "exfat" | "exFAT" => Filesystem::Exfat,
+            "ntfs" | "ntfs3" | "NTFS" => Filesystem::Ntfs,
             "ext2" | "ext3" | "ext4" => Filesystem::Ext4,
             "xfs" => Filesystem::Xfs,
             "btrfs" => Filesystem::Btrfs,

@@ -37,6 +37,8 @@ mod get_info;
 mod look;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod notes;
+#[cfg(windows)]
+mod windows;
 
 use super::Shell;
 use crate::operations::admin::{self, Again};
@@ -173,6 +175,9 @@ pub(crate) struct PropertiesView {
     /// Once read.
     #[cfg(target_os = "linux")]
     access: Option<access::AccessTab>,
+    /// Once read.
+    #[cfg(windows)]
+    flags: Option<windows::Flags>,
     _subs: Vec<Subscription>,
 }
 
@@ -282,6 +287,8 @@ impl PropertiesView {
             notes,
             #[cfg(target_os = "linux")]
             access: None,
+            #[cfg(windows)]
+            flags: None,
             _subs: subscribers,
         };
         #[cfg(target_os = "macos")]
@@ -555,6 +562,8 @@ impl PropertiesView {
             }));
             self.app_choices(&info.entry, cx);
         }
+        #[cfg(windows)]
+        self.load_flags(info.attributes, cx);
         self.info = Some(info);
         #[cfg(target_os = "macos")]
         self.sync_levels(cx);
@@ -1679,11 +1688,6 @@ impl PropertiesView {
         Some(self.notes.clone().into_any_element())
     }
 
-    #[cfg(windows)]
-    fn get_info_panel(&self, _: Palette, _: &Context<Self>) -> Option<gpui::AnyElement> {
-        None
-    }
-
     /// Owner, group and everyone as one choice each, and whether to show every permission.
     #[cfg(not(target_os = "macos"))]
     fn level_rows(&self, _: Palette, _: &Context<Self>) -> Option<(gpui::Div, bool)> {
@@ -2289,7 +2293,7 @@ mod tests {
         );
     }
 
-    fn open<'a>(
+    pub(super) fn open<'a>(
         cx: &'a mut gpui::TestAppContext,
         dir: &Path,
     ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
@@ -2307,7 +2311,7 @@ mod tests {
         (shell, visual)
     }
 
-    fn view_of(
+    pub(super) fn view_of(
         shell: &Entity<Shell>,
         visual: &mut gpui::VisualTestContext,
     ) -> Entity<PropertiesView> {

@@ -345,3 +345,47 @@ fn termination_before_and_after_native_write_resumes_without_replaying_it() -> i
     }
     Ok(())
 }
+
+/// The shell's names for the same jobs.
+#[test]
+fn a_folder_is_changed_as_properties_asks_and_an_interrupted_job_is_offered() -> anyhow::Result<()>
+{
+    use xx_ops::{AttributeChange, AttributeJob, EntryAttributes, pending_attribute_jobs};
+    let disk = tempfile::tempdir()?;
+    let (tree, jobs) = (disk.path().join("tree"), disk.path().join("jobs"));
+    fs::create_dir_all(tree.join("inside"))?;
+    let file = tree.join("inside").join("a.txt");
+    fs::write(&file, "x")?;
+    let known = EntryAttributes::from(&fs::symlink_metadata(&tree)?);
+    let edit = AttributeChange::Windows {
+        mask: READONLY | HIDDEN,
+        desired: READONLY | HIDDEN,
+    };
+    let mut job = AttributeJob::create(&jobs, &tree, known, edit)?;
+    assert_eq!(job.item_count(), 3);
+    let stopped = job.run(|done, _| {
+        if done == 1 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    });
+    assert!(stopped.is_err());
+    assert_eq!(attrs(&file)? & 3, 0);
+    drop(job);
+
+    let pending = pending_attribute_jobs(&jobs);
+    assert_eq!(pending.len(), 1);
+    assert_eq!((pending[0].done, pending[0].items), (1, 3));
+    assert_eq!(pending[0].root.file_name(), Some(OsStr::new("tree")));
+    let mut job = AttributeJob::open(&pending[0].journal)?;
+    let outcome = job.run(|_, _| Ok(()))?;
+    assert_eq!((outcome.updated, outcome.failed.len()), (3, 0));
+    assert_eq!(attrs(&tree)? & 3, HIDDEN, "a folder isn't read-only itself");
+    assert_eq!(attrs(&file)? & 3, READONLY | HIDDEN);
+    drop(job);
+    assert!(pending_attribute_jobs(&jobs).is_empty());
+    // What was known of the folder no longer holds.
+    assert!(AttributeJob::create(&jobs, &tree, known, edit).is_err());
+    set_readonly(&file, false)?;
+    Ok(())
+}

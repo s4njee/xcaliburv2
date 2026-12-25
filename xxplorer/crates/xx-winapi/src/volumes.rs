@@ -7,7 +7,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-    GetVolumeNameForVolumeMountPointW,
+    GetVolumeNameForVolumeMountPointW, SetVolumeLabelW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
@@ -36,6 +36,18 @@ pub fn free_space(folder: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((free, total))
+}
+
+/// Name the volume of drive `letter`; empty for no name. Windows lets only an administrator name a
+/// disk that isn't removable.
+pub fn set_label(letter: char, label: &str) -> io::Result<()> {
+    let (root, label) = (format!("{letter}:\\"), wide(label.as_ref())?);
+    let root = wide(root.as_ref())?;
+    // SAFETY: both strings end in NUL and outlive the call.
+    if unsafe { SetVolumeLabelW(root.as_ptr(), label.as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Whether `path` is on another computer: a network path, or a drive letter given to one. The
