@@ -9,21 +9,25 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use xb_core::browse::{self, Catalog, Difference, Node};
+use xb_core::browse::{self, Catalog, Difference, Node, Query};
 use xb_core::dump;
 use xb_core::job::{Request, Silent};
 use xb_core::restore::restore;
 use xb_core::snapshots::{self, GroupBy, Summary};
 use xb_format::snapshot::EntryType;
 use xb_proto::{
-    About, Change, Changes, EntryKind, FailureKind, FileEntry, Folder, Name, Repository,
-    RestorePreview, Snapshot, Version, Versions,
+    About, Change, Changes, EntryKind, FailureKind, FileEntry, Folder, Match, Matches, Name,
+    Repository, RestorePreview, Snapshot, Version, Versions,
 };
 
 /// After this long without a question a repository is closed.
 const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How long one question about versions may read snapshots.
 const READING: Duration = Duration::from_secs(2);
+/// While somebody types, new snapshots are looked for this often.
+const LISTED: Duration = Duration::from_secs(10);
+/// Files that a search shows.
+const MATCHES: usize = 200;
 /// Entries in one answer.
 const PAGE: usize = 1000;
 /// Their names, in bytes. A name that is not UTF-8 takes four times as much.
@@ -35,6 +39,7 @@ struct Opened {
     catalog: Catalog,
     /// The oldest first.
     snapshots: Vec<Summary>,
+    listed: Option<Instant>,
     used: Instant,
 }
 
@@ -74,6 +79,23 @@ fn entry(node: &Node, name: &[u8], change: Option<Change>) -> FileEntry {
             .as_ref()
             .map(|target| Name(target.0.as_os_str().as_bytes().to_vec())),
         change,
+    }
+}
+
+fn told(summary: &Summary, previous: Option<String>) -> Snapshot {
+    let paths = summary.paths.iter();
+    Snapshot {
+        id: summary.id.clone(),
+        time: summary.time.clone(),
+        host: summary.host.clone(),
+        paths: paths
+            .map(|path| Name(path.0.as_os_str().as_bytes().to_vec()))
+            .collect(),
+        tags: summary.tags.clone(),
+        description: summary.description.clone(),
+        files: summary.files,
+        bytes: summary.bytes,
+        previous,
     }
 }
 
@@ -118,6 +140,7 @@ impl Browser {
                 repository,
                 catalog,
                 snapshots: Vec::new(),
+                listed: None,
                 used: Instant::now(),
             });
         }
@@ -217,21 +240,7 @@ impl Browser {
                 .map(|summary| {
                     let group = GroupBy::default().key(summary);
                     let group = serde_json::to_string(&group).unwrap_or_default();
-                    Snapshot {
-                        id: summary.id.clone(),
-                        time: summary.time.clone(),
-                        host: summary.host.clone(),
-                        paths: summary
-                            .paths
-                            .iter()
-                            .map(|path| Name(path.0.as_os_str().as_bytes().to_vec()))
-                            .collect(),
-                        tags: summary.tags.clone(),
-                        description: summary.description.clone(),
-                        files: summary.files,
-                        bytes: summary.bytes,
-                        previous: newest.insert(group, summary.id.clone()),
-                    }
+                    told(summary, newest.insert(group, summary.id.clone()))
                 })
                 .collect();
             found.reverse();
@@ -355,22 +364,8 @@ impl Browser {
                 .filter(|summary| Some(group(summary)) == wanted)
                 .cloned()
                 .collect();
-            let started = Instant::now();
             opened.read(&[id])?;
-            // The newest are of the most interest.
-            for summary in all.iter().rev() {
-                if started.elapsed() >= READING {
-                    break;
-                }
-                if !opened.catalog.knows(&summary.id) {
-                    opened.read(&[&summary.id])?;
-                }
-            }
-            let known: Vec<Summary> = all
-                .iter()
-                .filter(|summary| opened.catalog.knows(&summary.id))
-                .cloned()
-                .collect();
+            let known = opened.read_some(&all)?;
             let history = opened.catalog.history(&known, path(file));
             let mut at: BTreeMap<usize, Node> = BTreeMap::new();
             for (node, places) in history.map_err(failed)? {
@@ -407,6 +402,52 @@ impl Browser {
             })
         })
     }
+
+    pub fn search(&self, settings: &Repository, text: &str) -> Result<Matches> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Matches::default());
+        }
+        let query =
+            Query::words(text).map_err(|error| failure(FailureKind::Invalid, error.message()))?;
+        self.with(settings, |opened| {
+            if opened.listed.is_none_or(|at| at.elapsed() >= LISTED) {
+                opened.list()?;
+            }
+            let all = opened.snapshots.clone();
+            let known = opened.read_some(&all)?;
+            let found = opened.catalog.search(&known, &query, MATCHES);
+            let (hits, mut more) = found.map_err(failed)?;
+            let mut matches = Vec::new();
+            let mut within: BTreeMap<&str, Snapshot> = BTreeMap::new();
+            let mut names = 0;
+            for hit in &hits {
+                let path = hit.node.path.0.as_os_str().as_bytes();
+                names += path.len();
+                if names > NAMES {
+                    more = true;
+                    break;
+                }
+                let newest = &hit.newest;
+                within
+                    .entry(&newest.id)
+                    .or_insert_with(|| told(newest, opened.previous(&newest.id)));
+                matches.push(Match {
+                    entry: entry(&hit.node, path, None),
+                    snapshot: newest.id.clone(),
+                    versions: hit.versions as u64,
+                    snapshots: hit.snapshots as u64,
+                });
+            }
+            Ok(Matches {
+                matches,
+                within: within.into_values().collect(),
+                more,
+                snapshots: known.len() as u64,
+                unread: (all.len() - known.len()) as u64,
+            })
+        })
+    }
 }
 
 impl Opened {
@@ -416,7 +457,25 @@ impl Opened {
         self.snapshots = snapshots::list(&self.repository, caches.as_ref()).map_err(failed)?;
         self.snapshots
             .sort_by_key(|summary| (summary.instant(), summary.id.clone()));
+        self.listed = Some(Instant::now());
         Ok(())
+    }
+
+    /// Have as many of these in the catalog as there is time for, and give those
+    /// that it has.
+    fn read_some(&mut self, all: &[Summary]) -> Result<Vec<Summary>> {
+        let started = Instant::now();
+        // The newest are of the most interest.
+        for summary in all.iter().rev() {
+            if started.elapsed() >= READING {
+                break;
+            }
+            if !self.catalog.knows(&summary.id) {
+                self.read(&[&summary.id])?;
+            }
+        }
+        let known = all.iter().filter(|it| self.catalog.knows(&it.id));
+        Ok(known.cloned().collect())
     }
 
     /// Make sure that the snapshot is in the list, which can be an old one.

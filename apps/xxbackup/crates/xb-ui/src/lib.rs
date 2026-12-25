@@ -15,6 +15,7 @@ mod plans;
 mod protect;
 mod restore;
 mod say;
+mod search;
 mod settings;
 #[cfg(feature = "shots")]
 mod shots;

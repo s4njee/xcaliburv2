@@ -55,6 +55,11 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
                 let _ = crate::look::choose(size, cx);
             }
         })?,
+        "search" => window.update(cx, |this, _, cx| {
+            let field = this.search.read(cx).field.clone();
+            field.update(cx, |field, cx| field.set_value(rest, cx));
+            this.search.update(cx, |search, cx| search.search(rest, cx));
+        })?,
         "channel" => window.update(cx, |this, _, cx| {
             if let Some(settings) = &this.settings {
                 let channel = xb_proto::Channel {

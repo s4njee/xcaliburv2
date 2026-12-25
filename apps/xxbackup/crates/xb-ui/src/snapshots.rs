@@ -10,8 +10,8 @@ use crate::window::{empty, row};
 use blackbird::{scale::px, widgets};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight, Render, Role,
-    SharedString, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, svg,
-    uniform_list,
+    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::*, svg, uniform_list,
 };
 use jiff::{Timestamp, tz::TimeZone};
 use mkit::text_field;
@@ -245,6 +245,8 @@ pub(crate) struct Browser {
     mounted: bool,
     /// It is mounted or unmounted now.
     mounting: bool,
+    /// The list goes to the open file once it is there.
+    aim: bool,
     scroll: UniformListScrollHandle,
     _list: Task<()>,
     _rows: Task<()>,
@@ -291,6 +293,7 @@ impl Browser {
             last_job: 0,
             mounted: false,
             mounting: false,
+            aim: false,
             scroll: UniformListScrollHandle::new(),
             _list: Task::ready(()),
             _rows: Task::ready(()),
@@ -456,7 +459,45 @@ impl Browser {
         self.load(cx);
     }
 
+    /// Show something that a search found.
+    pub(crate) fn reveal(
+        &mut self,
+        repository: &str,
+        snapshot: &Snapshot,
+        entry: &FileEntry,
+        cx: &mut Context<Self>,
+    ) {
+        if self.repository.as_deref() != Some(repository) {
+            self.open(repository.into(), cx);
+        }
+        // It can be newer than the list.
+        if !self.snapshots.iter().any(|it| it.id == snapshot.id) {
+            self.snapshots.insert(0, snapshot.clone());
+            self.list(cx);
+        }
+        self.of = Of::All;
+        self.deep = false;
+        self.selected = Some(snapshot.id.clone());
+        let path = entry.name.clone();
+        if entry.kind == EntryKind::Dir {
+            self.enter(path, cx);
+            return;
+        }
+        self.enter(path.parent().unwrap_or_else(|| "/".into()), cx);
+        self.aim = true;
+        let name = path.last();
+        self.look_at(
+            path,
+            FileEntry {
+                name,
+                ..entry.clone()
+            },
+            cx,
+        );
+    }
+
     fn enter(&mut self, folder: Name, cx: &mut Context<Self>) {
+        self.aim = false;
         self.folder = folder;
         self.checked.clear();
         self.file = None;
@@ -577,6 +618,14 @@ impl Browser {
             .filter(|(_, row)| fits(row))
             .map(|(at, _)| at)
             .collect();
+        if self.aim
+            && let Some((path, _)) = &self.file
+        {
+            let is_it = |at: &usize| self.path(&self.rows[*at]) == *path;
+            if let Some(at) = self.visible.iter().position(is_it) {
+                self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+            }
+        }
     }
 
     /// The whole path of a row.
@@ -593,6 +642,7 @@ impl Browser {
             return;
         };
         let (path, row) = (self.path(row), row.clone());
+        self.aim = false;
         if row.kind == EntryKind::Dir && !self.deep && row.change != Some(Change::Removed) {
             self.enter(path, cx);
         } else {

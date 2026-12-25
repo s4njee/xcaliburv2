@@ -17,6 +17,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use xb_format::snapshot::{Entry, EntryType, SnapshotId};
@@ -164,6 +165,8 @@ pub fn parse_digest(text: &str) -> io::Result<[u8; 32]> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "this is not a BLAKE3 digest"))?;
     Ok(bytes)
 }
+
+type Each<'a> = dyn FnMut(Node, &[&Summary]) -> Result<ControlFlow<()>> + 'a;
 
 pub struct Catalog {
     db: Connection,
@@ -552,6 +555,66 @@ impl Catalog {
         query: &Query,
         each: &mut dyn FnMut(Found) -> Result<()>,
     ) -> Result<()> {
+        self.scan(snapshots, query, &mut |node, inside| {
+            each(Found {
+                host: inside[0].host.clone(),
+                snapshots: inside.iter().map(|snapshot| snapshot.id.clone()).collect(),
+                node,
+            })?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
+    /// As `find`, with all versions of an entry together. Ends after `limit`
+    /// entries, and says whether there are more.
+    pub fn search(
+        &self,
+        snapshots: &[Summary],
+        query: &Query,
+        limit: usize,
+    ) -> Result<(Vec<Hit>, bool)> {
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut contents = HashSet::new();
+        let mut more = false;
+        self.scan(snapshots, query, &mut |node, inside| {
+            let newest = inside[inside.len() - 1];
+            // One file after the other, on one computer after the other.
+            let same = hits.last_mut().filter(|hit| {
+                hit.node.path == node.path
+                    && (&hit.newest.host, &hit.newest.paths) == (&newest.host, &newest.paths)
+            });
+            let target = node.target.as_ref().map(|target| target.0.clone());
+            // Two names of a file have the same content.
+            let kind = (!has_content(node.kind)).then_some(node.kind);
+            let content = (kind, node.b3, target);
+            if let Some(hit) = same {
+                contents.insert(content);
+                hit.versions = contents.len();
+                hit.snapshots += inside.len();
+                if hit.newest.instant() <= newest.instant() {
+                    (hit.newest, hit.node) = (newest.clone(), node);
+                }
+                return Ok(ControlFlow::Continue(()));
+            }
+            if hits.len() == limit {
+                more = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            contents = HashSet::from([content]);
+            hits.push(Hit {
+                node,
+                versions: 1,
+                snapshots: inside.len(),
+                newest: newest.clone(),
+            });
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok((hits, more))
+    }
+
+    /// Call `each` with every version that fits and the snapshots that have it,
+    /// the oldest first. There is at least one.
+    fn scan(&self, snapshots: &[Summary], query: &Query, each: &mut Each<'_>) -> Result<()> {
         let mut chains: BTreeMap<i64, BTreeMap<i64, &Summary>> = BTreeMap::new();
         for snapshot in snapshots {
             let (chain, position) = self.place(&snapshot.id)?;
@@ -577,11 +640,9 @@ impl Catalog {
                 }
                 inside.sort_by_key(|snapshot| (snapshot.instant(), &snapshot.id));
                 let node = Node::read(row).map_err(failed)?;
-                each(Found {
-                    host: inside[0].host.clone(),
-                    snapshots: inside.iter().map(|snapshot| snapshot.id.clone()).collect(),
-                    node,
-                })?;
+                if each(node, &inside)?.is_break() {
+                    return Ok(());
+                }
             }
         }
         Ok(())
@@ -938,6 +999,27 @@ pub struct Query {
 }
 
 impl Query {
+    /// What somebody types to find a file: the digest of its content, a pattern
+    /// with `*` or `?`, or a part of the path that reaches into the name.
+    /// Upper and lower case are the same.
+    pub fn words(text: &str) -> Result<Self> {
+        if let Ok(b3) = parse_digest(text) {
+            return Ok(Self {
+                b3: Some(b3),
+                ..Self::default()
+            });
+        }
+        let pattern = if text.contains(['*', '?']) {
+            text.to_owned()
+        } else {
+            format!("re:{}[^/]*$", regex::escape(text))
+        };
+        Ok(Self {
+            patterns: Patterns::new([(pattern.as_str(), true)])?,
+            ..Self::default()
+        })
+    }
+
     /// Looks at the columns that decide, the cheap ones first.
     fn may_match(&self, row: &Row<'_>) -> rusqlite::Result<bool> {
         let kind = KINDS.get(usize::from(row.get::<_, u16>(1)?));
@@ -985,6 +1067,17 @@ pub struct Found {
     pub snapshots: Vec<String>,
     #[serde(flatten)]
     pub node: Node,
+}
+
+/// An entry with all of its versions that fit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// As in the newest snapshot that has it.
+    pub node: Node,
+    /// How many differ in content.
+    pub versions: usize,
+    pub snapshots: usize,
+    pub newest: Summary,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1225,6 +1318,18 @@ mod tests {
             let took = started.elapsed().as_millis();
             println!("{count} versions in {took} ms");
             assert!(took < limit);
+        }
+        // What somebody types in the app, the last of which finds nothing.
+        for text in ["*.odt", "report", "e", &"0".repeat(64)] {
+            let query = Query::words(text).unwrap();
+            let started = Instant::now();
+            let (hits, more) = catalog.search(&snapshots, &query, 200).unwrap();
+            println!(
+                "{text}: {} hits, {more}, {:?}",
+                hits.len(),
+                started.elapsed()
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
         }
     }
 }

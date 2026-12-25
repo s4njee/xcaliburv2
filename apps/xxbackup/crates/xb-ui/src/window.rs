@@ -13,6 +13,7 @@ use crate::{
     protect,
     restore::{self, Restorer},
     say,
+    search::{self, Search},
     settings::SettingsPage,
     snapshots::{Browser, Wanted},
     storage::{Storage, Task},
@@ -21,8 +22,8 @@ use crate::{
 };
 use blackbird::{csd, scale::px, widgets};
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, MouseButton, Render, Role,
-    Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    App, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Render,
+    Role, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, div, prelude::*, size, svg,
 };
 use jiff::Timestamp;
@@ -35,7 +36,13 @@ pub enum Mode {
 
 gpui::actions!(
     xxbackup,
-    [FocusNext, FocusPrevious, CloseWindow, CloseDialog]
+    [
+        FocusNext,
+        FocusPrevious,
+        CloseWindow,
+        CloseDialog,
+        StartSearch
+    ]
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -46,6 +53,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("tab", FocusNext, Some("Xxbackup")),
         gpui::KeyBinding::new("shift-tab", FocusPrevious, Some("Xxbackup")),
         gpui::KeyBinding::new("escape", CloseDialog, Some("Xxbackup")),
+        gpui::KeyBinding::new("ctrl-f", StartSearch, Some("Xxbackup")),
         gpui::KeyBinding::new("ctrl-w", CloseWindow, Some("Xxbackup")),
     ]);
 }
@@ -96,6 +104,9 @@ pub(crate) struct MainWindow {
     /// The job whose view is open.
     pub(crate) shown: Option<Shown>,
     pub(crate) editor: Option<(Entity<Editor>, Subscription)>,
+    pub(crate) search: Entity<Search>,
+    /// The section from which somebody began to search.
+    before: &'static str,
     /// Of snapshots, once somebody has looked at them.
     pub(crate) browser: Option<(Entity<Browser>, Subscription)>,
     pub(crate) restorer: Option<(Entity<Restorer>, Subscription)>,
@@ -110,7 +121,7 @@ pub(crate) struct MainWindow {
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
     pub(crate) refocus: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl MainWindow {
@@ -122,7 +133,32 @@ impl MainWindow {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let search = {
+            let model = model.clone();
+            cx.new(|cx| Search::new(model, cx))
+        };
         let _subscriptions = [
+            cx.subscribe(&search, |this, _, wish: &search::Wish, cx| match wish {
+                search::Wish::Show(true) => this.go("Search", cx),
+                search::Wish::Show(false) => {
+                    if this.section == "Search" {
+                        this.go(this.before, cx);
+                    }
+                }
+                search::Wish::Open {
+                    repository,
+                    snapshot,
+                    found,
+                } => {
+                    this.go("Snapshots", cx);
+                    if let Some((browser, _)) = &this.browser {
+                        browser.update(cx, |browser, cx| {
+                            browser.reveal(repository, snapshot, &found.entry, cx);
+                        });
+                    }
+                }
+                search::Wish::Restore(wanted) => this.restore(wanted, cx),
+            }),
             cx.observe(&model, |this, model, cx| {
                 let model = model.read(cx);
                 let none = model.plans.plans.is_empty()
@@ -149,6 +185,8 @@ impl MainWindow {
             range: Range::Day,
             shown: None,
             editor: None,
+            search,
+            before: "Overview",
             browser: None,
             restorer: None,
             storage: None,
@@ -163,6 +201,9 @@ impl MainWindow {
     }
 
     pub(crate) fn go(&mut self, section: &'static str, cx: &mut Context<Self>) {
+        if section == "Search" && self.section != section {
+            self.before = self.section;
+        }
         self.section = section;
         if section == "Snapshots" && self.browser.is_none() {
             let model = self.model.clone();
@@ -535,6 +576,12 @@ impl Render for MainWindow {
             .key_context("Xxbackup")
             .on_action(cx.listener(|this, _: &FocusNext, w, cx| this.step(true, w, cx)))
             .on_action(cx.listener(|this, _: &FocusPrevious, w, cx| this.step(false, w, cx)))
+            .on_action(cx.listener(|this, _: &StartSearch, w, cx| {
+                if !this.is_open() {
+                    let field = this.search.read(cx).field.clone();
+                    w.focus(&field.focus_handle(cx), cx);
+                }
+            }))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
                 if let Some((dialog, _)) = &this.storage_dialog {
@@ -635,38 +682,32 @@ impl MainWindow {
                         .child(if compact { short } else { words }),
                 )
                 .child(
-                    row()
+                    div()
                         .id("search")
                         .debug_selector(|| "search".into())
-                        .role(Role::TextInput)
-                        .aria_label("Search all snapshots")
-                        .a11y_synthetic_children(|b| b.parent_node().set_disabled())
+                        .role(Role::Search)
                         .on_mouse_down(MouseButton::Left, widgets::stop)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // Back to what was found before.
+                            if !this.search.read(cx).field.read(cx).text().is_empty() {
+                                this.go("Search", cx);
+                            }
+                        }))
+                        .relative()
                         .flex_1()
                         .flex_basis(px(300.))
                         .min_w(px(80.))
                         .max_w(px(560.))
-                        .h(px(26.))
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .border_1()
-                        .border_color(p.border_control)
-                        .rounded(px(p.radius_control))
-                        .bg(p.bg_control)
-                        .text_color(p.text_dim)
-                        .overflow_hidden()
+                        .child(self.search.read(cx).field.clone())
                         .child(
                             svg()
                                 .path(Icon::Search.path())
-                                .flex_none()
-                                .size(px(16.))
+                                .absolute()
+                                .left(px(8.))
+                                .top(px(6.))
+                                .size(px(14.))
                                 .text_color(p.text_muted),
-                        )
-                        .child(div().truncate().child(if compact {
-                            "Search snapshots…"
-                        } else {
-                            "Search all snapshots — name, path or BLAKE3…"
-                        })),
+                        ),
                 )
                 .child(div().min_w(px(8.)).flex_grow_1())
                 .child(self.back_up_button(p, cx))
@@ -783,6 +824,7 @@ impl MainWindow {
                 Some((browser, _)) => browser.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            "Search" => self.search.clone().into_any_element(),
             "Restore" => {
                 let text = "Choose files or a folder in a snapshot. Before anything is written \
                             you see what a restore would do.";
@@ -1144,6 +1186,94 @@ mod tests {
         until(cx, |cx| {
             cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
         });
+    }
+
+    #[gpui::test]
+    fn all_repositories_are_searched(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use xb_proto::Call;
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let snapshot = json!({"id": "x-new", "time": "2026-12-25T10:00:00Z", "host": "here",
+                              "paths": ["/home"]});
+        let unread = AtomicU64::new(2);
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Repositories => json!([
+                {"name": "far", "url": "/far"}, {"name": "nas", "url": "/nas"},
+            ]),
+            Call::Search { repository, text } => {
+                // Only what was typed at last.
+                assert_eq!(text, "rep");
+                if repository == "far" {
+                    return json!({"snapshots": 1});
+                }
+                let left = unread.load(Ordering::Relaxed);
+                unread.store(left.saturating_sub(1), Ordering::Relaxed);
+                json!({"matches": [
+                    {"entry": {"name": "/home/docs/report", "kind": "file", "size": 5},
+                     "snapshot": "x-new", "versions": 2, "snapshots": 3},
+                ], "within": [snapshot], "snapshots": 3, "unread": left})
+            }
+            Call::Snapshots { .. } => json!([snapshot]),
+            Call::Folder { path, .. } if path.text() == "/home/docs" => {
+                json!({"entries": [{"name": "report", "kind": "file", "size": 5}]})
+            }
+            Call::Folder { .. } => json!({"entries": []}),
+            Call::Changes { .. } => json!({"entries": []}),
+            Call::Versions { path, .. } => {
+                assert_eq!(path.text(), "/home/docs/report");
+                json!({"versions": [], "snapshots": 3})
+            }
+            Call::Plans => json!({"plans": [], "broken": []}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| it.repositories.len() == 2)
+        });
+        click(cx, "Jobs");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("r");
+        cx.simulate_input("ep");
+        until(cx, |cx| cx.debug_bounds("match-nas-0").is_some());
+        assert!(cx.debug_bounds("match-far-0").is_none());
+        // It goes on by itself until all snapshots were read.
+        let search = view.read_with(cx, |view, _| view.search.clone());
+        until(cx, |cx| {
+            search.read_with(cx, |it, _| it.state() == "1 match in 4 snapshots")
+        });
+        click(cx, "restore-match-nas-0");
+        let restorer = view.read_with(cx, |view, _| view.restorer.is_some());
+        assert!(restorer && view.read_with(cx, |view, _| view.section == "Search"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        click(cx, "match-nas-0");
+        until(cx, |cx| {
+            cx.debug_bounds("file-0").is_some() && cx.debug_bounds("details").is_some()
+        });
+        let browser = view.read_with(cx, |view, _| view.browser.as_ref().unwrap().0.clone());
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(
+            (&*wanted.repository, &*wanted.folder.text()),
+            ("nas", "/home/docs")
+        );
+        // What was found is still there. Without words it goes back.
+        click(cx, "search");
+        assert!(cx.debug_bounds("match-nas-0").is_some());
+        cx.simulate_keystrokes("ctrl-a backspace");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.section), "Snapshots");
     }
 
     #[gpui::test]

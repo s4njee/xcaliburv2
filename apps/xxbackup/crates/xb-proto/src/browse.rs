@@ -186,6 +186,35 @@ pub struct Version {
     pub entry: FileEntry,
 }
 
+/// What a search found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Matches {
+    pub matches: Vec<Match>,
+    /// Those that `matches` names.
+    pub within: Vec<Snapshot>,
+    /// There are more than fit here.
+    pub more: bool,
+    /// The snapshots that were looked at.
+    pub snapshots: u64,
+    /// Those that were not. The next call goes on with them.
+    pub unread: u64,
+}
+
+/// A file or directory with all of its versions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Match {
+    /// As in the newest snapshot that has it, with the whole path.
+    pub entry: FileEntry,
+    /// The ID of that snapshot.
+    pub snapshot: String,
+    /// How many differ in content.
+    pub versions: u64,
+    /// How many snapshots have it.
+    pub snapshots: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

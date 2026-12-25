@@ -16,9 +16,9 @@ use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
     About, Call, Change, Changes, Channel, ChannelKind, Channels, Client, Destination, Ended,
-    Error, FailureKind, Folder, Hidden, Immutable, Job, Keep, Line, Name, On, Plan, Plans, Preview,
-    Push, Repository, RestorePreview, Retention, RetentionPreview, Role, Schedule, Service,
-    Settings, Size, Snapshot, SourcesPreview, State, Status, Versions, read_line,
+    Error, FailureKind, Folder, Hidden, Immutable, Job, Keep, Line, Matches, Name, On, Plan, Plans,
+    Preview, Push, Repository, RestorePreview, Retention, RetentionPreview, Role, Schedule,
+    Service, Settings, Size, Snapshot, SourcesPreview, State, Status, Versions, read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -996,6 +996,23 @@ fn snapshots_are_browsed() {
     let same = versions("stays").versions;
     assert_eq!((same.len(), same[0].count), (1, 2));
     assert_eq!((&same[0].since, &same[0].until), (&old.time, &new.time));
+
+    let mut search = |text: &str| -> Matches {
+        let (repository, text) = (named(), text.to_owned());
+        client.call(Call::Search { repository, text }).unwrap()
+    };
+    let found = search("er/CHANG");
+    assert_eq!((found.snapshots, found.unread, found.more), (2, 0, false));
+    let [hit] = found.matches.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!(hit.entry.name, folder.join(&"deep/er/changes".into()));
+    assert_eq!((hit.entry.size, hit.versions, hit.snapshots), (2, 2, 2));
+    assert_eq!((&hit.snapshot, &found.within[0]), (&new.id, new));
+    let same = search(same[0].entry.b3.as_ref().unwrap()).matches;
+    // Two that stayed or went, and the old version of the one that changed.
+    assert_eq!(same.len(), 3);
+    assert_eq!(search(" ").matches, []);
 
     // Restore one of them to where it was, and another to an archive.
     write("deep/er/changes", "333");

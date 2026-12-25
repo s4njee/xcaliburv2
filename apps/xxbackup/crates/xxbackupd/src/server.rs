@@ -263,6 +263,7 @@ impl Connection<'_> {
             | Call::Folder { .. }
             | Call::Changes { .. }
             | Call::Versions { .. }
+            | Call::Search { .. }
             | Call::Start { .. }
             | Call::Cancel { .. }
             | Call::Answer { .. } => Right::Manage,
@@ -401,6 +402,10 @@ impl Connection<'_> {
                 let repository = config.repository(&repository)?;
                 let browser = &self.server.browser;
                 value(&browser.versions(&repository, &snapshot, &path)?)
+            }
+            Call::Search { repository, text } => {
+                let repository = config.repository(&repository)?;
+                value(&self.server.browser.search(&repository, &text)?)
             }
             Call::History {
                 plan,

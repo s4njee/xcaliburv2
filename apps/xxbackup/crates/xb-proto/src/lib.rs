@@ -175,6 +175,12 @@ pub enum Call {
         snapshot: String,
         path: Name,
     },
+    /// Files in all snapshots of a repository by a part of their path, a pattern
+    /// or the BLAKE3 of their content. Answered with [`Matches`].
+    Search {
+        repository: String,
+        text: String,
+    },
     /// Start a job. `request` is what `xb_core::job::Request` reads, with the
     /// name of a repository as its `repo`. Answered with the [`Job`].
     Start {
