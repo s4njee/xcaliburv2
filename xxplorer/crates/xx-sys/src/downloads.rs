@@ -466,6 +466,11 @@ mod windows {
             let album = cloud.folder("Album").unwrap();
             let songs = ["Album/one", "Album/two"].map(|name| cloud.file(name, b"song").unwrap());
             let other = cloud.file("other", b"other").unwrap();
+            let provider = |path| crate::cloud::provider_of(std::slice::from_ref(path), &root);
+            assert_eq!(provider(&plain), None);
+            for path in [&other, &songs[0]] {
+                assert_eq!(provider(path).as_deref(), Some("xxplorer tests"));
+            }
             for path in [&album, &songs[0], &other] {
                 assert!(crate::downloads::may_need(path), "{path:?}");
             }

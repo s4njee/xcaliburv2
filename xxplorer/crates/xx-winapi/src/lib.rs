@@ -5,6 +5,7 @@
 pub mod apartment;
 pub mod awake;
 pub mod clipboard;
+pub mod cloud;
 pub mod console;
 pub mod directory;
 pub mod drag_out;
