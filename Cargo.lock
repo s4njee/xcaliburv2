@@ -15581,6 +15581,7 @@ dependencies = [
  "noq",
  "qrcode",
  "rustls",
+ "tempfile",
  "tokio",
  "xs-access",
  "xs-wire",
