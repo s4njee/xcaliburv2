@@ -57,7 +57,7 @@ jobs:
       - name: Test
         run: |
           cargo clippy --locked -p xx-winapi -p xx-sys --lib --tests -- -D warnings
-          cargo test --locked -p xx-winapi --lib --no-fail-fast -- --nocapture eject processes owner
+          cargo test --locked -p xx-winapi --lib --no-fail-fast -- --nocapture --include-ignored eject processes owner wake
       - name: Eject
         # Two volumes on one disk image, which the test ejects.
         if: success() || failure()
