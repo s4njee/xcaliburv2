@@ -730,6 +730,21 @@ pub enum Overwrite {
 }
 
 #[derive(Args)]
+pub struct Mount {
+    /// An empty directory
+    #[arg(value_name = "DIRECTORY", value_hint = ValueHint::DirPath)]
+    pub target: PathBuf,
+    /// Let other users in, each as far as the modes of the files allow
+    #[arg(long)]
+    pub allow_other: bool,
+    /// Do not lock the repository, for one that cannot be written to. Prune can then take files away
+    #[arg(long)]
+    pub no_lock: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
 pub struct Restore {
     /// A snapshot ID or latest, with the path in it to restore
     #[arg(value_name = "SNAPSHOT[:PATH]")]
@@ -1043,8 +1058,6 @@ pub enum Outcome {
     Cancelled,
 }
 
-const STUBS: &[(&str, &str)] = &[("mount", "Mount snapshots read-only with FUSE")];
-
 pub fn command() -> Command {
     let cmd = Command::new("xxbackup")
         .version(env!("CARGO_PKG_VERSION"))
@@ -1053,11 +1066,6 @@ pub fn command() -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
-        .subcommands(STUBS.iter().map(|&(name, about)| {
-            Command::new(name)
-                .about(format!("{about} (not yet implemented)"))
-                .arg(arg!([OPERAND] ... "Reserved command arguments").value_parser(OsStringValueParser::new()))
-        }))
         .subcommand(Init::augment_args(Command::new("init").about(
             "Create a repository",
         )))
@@ -1075,6 +1083,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Diff::augment_args(Command::new("diff").about(
             "Compare two snapshots",
+        )))
+        .subcommand(Mount::augment_args(Command::new("mount").about(
+            "Show snapshots as folders, and every version of each file (Linux)",
         )))
         .subcommand(Dump::augment_args(Command::new("dump").about(
             "Write a file or directory from a snapshot to standard output",

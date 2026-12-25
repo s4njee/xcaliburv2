@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
+default = ["fuse"]
+# `mount`, on Linux.
 fuse = ["dep:xb-fuse"]
 # ZIP and 7z in `dump`. Needs libarchive.
 zip = ["xb-core/zip"]

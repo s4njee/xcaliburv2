@@ -100,3 +100,12 @@ Somebody has the password who should not. Take a new one and a new key, also for
 xxbackup key rotate \-\-rewrite \-\-remove\-others \-\-new\-password\-file new
 xxbackup prune
 .fi
+.PP
+Look around in all snapshots with other programs (Linux), and see how a file has changed.
+.PP
+.nf
+xxbackup mount /mnt/backups &
+ls /mnt/backups/latest/home/me
+diff /mnt/backups/versions/home/me/notes.txt/*
+umount /mnt/backups
+.fi

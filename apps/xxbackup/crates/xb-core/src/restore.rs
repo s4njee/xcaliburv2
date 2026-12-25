@@ -502,7 +502,7 @@ impl Queue<'_> {
     }
 }
 
-fn chunk_id(id: &str) -> Result<[u8; 32]> {
+pub(crate) fn chunk_id(id: &str) -> Result<[u8; 32]> {
     blake3::Hash::from_hex(id)
         .map(|hash| *hash.as_bytes())
         .map_err(|_| Error::corrupt("a chunk has no valid ID"))
@@ -523,7 +523,7 @@ struct ChunkAt {
     length: u64,
 }
 
-type Part = PartReader<Box<dyn Object>>;
+pub(crate) type Part = PartReader<Box<dyn Object>>;
 
 impl<S: Store> Content<'_, S> {
     fn open(&self, part: usize) -> io::Result<Part> {
@@ -712,7 +712,7 @@ struct Indexed {
 }
 
 /// A standalone snapshot can have files that do not fit into the memory.
-const LARGE: u64 = 64 << 20;
+pub(crate) const LARGE: u64 = 64 << 20;
 
 struct Hashing<W> {
     out: W,
@@ -732,7 +732,7 @@ impl<W: io::Write> io::Write for Hashing<W> {
 }
 
 /// Give `use_it` the content of a member once it is known to be right.
-fn whole(
+pub(crate) fn whole(
     part: &mut Part,
     offset: u64,
     entry: &Entry,

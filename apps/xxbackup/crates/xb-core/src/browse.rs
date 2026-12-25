@@ -14,8 +14,8 @@ use crate::sqlite;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -569,6 +569,102 @@ impl Catalog {
         Ok(())
     }
 
+    /// The versions of a file or link that differ in content, in the order of
+    /// the snapshots, which are sorted and which `sync` has read.
+    pub fn versions(&self, snapshots: &[Summary], path: &Path) -> Result<Vec<Version>> {
+        let mut found = Vec::new();
+        let mut find = self
+            .db
+            .prepare_cached(
+                "SELECT kind, b3, target, extra, first, last, mtime FROM versions
+                 WHERE chain = ?1 AND path = ?2 ORDER BY first",
+            )
+            .map_err(failed)?;
+        for (chain, members) in self.chains(snapshots)? {
+            let mut rows = find
+                .query(params![chain, path.as_os_str().as_bytes()])
+                .map_err(failed)?;
+            while let Some(row) = rows.next().map_err(failed)? {
+                let (kind, inside, mtime_ns) = (|| {
+                    let inside = members.range(row.get::<_, i64>(4)?..=row.get(5)?);
+                    let kind: usize = row.get(0)?;
+                    Ok((kind, inside.map(|(_, index)| *index).min(), row.get(6)?))
+                })()
+                .map_err(failed)?;
+                let Some(snapshot) = inside else { continue };
+                // Two names of a file have the same content.
+                let content: Content = match KINDS.get(kind) {
+                    None | Some(EntryType::Dir) => continue,
+                    Some(EntryType::File | EntryType::Hardlink) => {
+                        (0, row.get(1).map_err(failed)?, None, None)
+                    }
+                    Some(_) => (
+                        kind,
+                        None,
+                        row.get(2).map_err(failed)?,
+                        row.get(3).map_err(failed)?,
+                    ),
+                };
+                found.push((snapshot, content, mtime_ns));
+            }
+        }
+        found.sort();
+        let mut seen = HashSet::new();
+        found.retain(|(_, content, _)| seen.insert(content.clone()));
+        let version = |(snapshot, _, mtime_ns)| Version { snapshot, mtime_ns };
+        Ok(found.into_iter().map(version).collect())
+    }
+
+    /// The names that a directory has in any of these snapshots.
+    pub fn names(&self, snapshots: &[Summary], path: &Path) -> Result<BTreeSet<OsString>> {
+        let mut names = BTreeSet::new();
+        let mut below = path.as_os_str().as_bytes().to_vec();
+        if below != b"/" {
+            below.push(b'/');
+        }
+        let mut end = below.clone();
+        *end.last_mut().expect("it has a slash") += 1;
+        let mut find = self
+            .db
+            .prepare_cached(
+                "SELECT path, first, last FROM versions
+                 WHERE chain = ?1 AND path >= ?2 AND path < ?3 ORDER BY path, first",
+            )
+            .map_err(failed)?;
+        for (chain, members) in self.chains(snapshots)? {
+            let mut from = below.clone();
+            'search: loop {
+                let mut rows = find.query(params![chain, from, end]).map_err(failed)?;
+                while let Some(row) = rows.next().map_err(failed)? {
+                    let (path, first, last): (Vec<u8>, i64, i64) =
+                        (|| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))().map_err(failed)?;
+                    let rest = &path[below.len()..];
+                    if let Some(slash) = rest.iter().position(|&byte| byte == b'/') {
+                        // Go on after all that is in this directory.
+                        from = path[..below.len() + slash].to_vec();
+                        from.push(b'/' + 1);
+                        continue 'search;
+                    }
+                    if !rest.is_empty() && members.range(first..=last).next().is_some() {
+                        names.insert(OsStr::from_bytes(rest).to_owned());
+                    }
+                }
+                break;
+            }
+        }
+        Ok(names)
+    }
+
+    /// Positions in chains, with the places of the snapshots in the list.
+    fn chains(&self, snapshots: &[Summary]) -> Result<BTreeMap<i64, BTreeMap<i64, usize>>> {
+        let mut chains: BTreeMap<i64, BTreeMap<i64, usize>> = BTreeMap::new();
+        for (index, snapshot) in snapshots.iter().enumerate() {
+            let (chain, position) = self.place(&snapshot.id)?;
+            chains.entry(chain).or_default().insert(position, index);
+        }
+        Ok(chains)
+    }
+
     /// Tell what `path` has in `new` that it does not have in `old`, and the
     /// other way round. The order is that of the paths.
     pub fn diff(
@@ -614,6 +710,16 @@ impl Catalog {
             )))
         }
     }
+}
+
+/// Kind, digest, target and the rest.
+type Content = (usize, Option<[u8; 32]>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// A version of a file.
+pub struct Version {
+    /// The first snapshot that has it, as its place in the list.
+    pub snapshot: usize,
+    pub mtime_ns: i64,
 }
 
 /// An absolute path without `.` and double slashes.

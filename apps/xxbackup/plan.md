@@ -489,7 +489,7 @@ xxbackup/
     xb-ui/       GPUI views. Depends on xb-proto (talks to the daemon), gpui, mkit.
     xxbackup-desktop/  GUI binary.
     xb-console/  Fleet console server (axum + Postgres). M5.
-    xb-fuse/     FUSE mount (fuser). Optional feature.
+    xb-fuse/     FUSE mount (fuser), on Linux. Feature `fuse`, on by default.
 ```
 
 Dependency direction: `xxbackup-desktop → xb-ui → xb-proto`; `xxbackupd, xxbackup → xb-core →
@@ -1507,6 +1507,22 @@ cached range reads.
 **Done when:** `rsync -a` out of the mount equals `restore`; `ls` of a 100k-entry directory in
 < 1 s.
 
+**Status report · 2026-12-25 · Implemented and verified on Linux arm64**
+
+- `mount DIR` shows the [view](crates/xb-core/src/view.rs) of the engine with [fuser](crates/xb-fuse/src/linux.rs),
+  which needs no library. It runs until Ctrl-C or `umount`, and prune waits for it. `--allow-other` lets other
+  users in as far as the modes of the files allow.
+- `snapshots/ID/` has the files. `hosts/HOST/TIME`, `tags/TAG/TIME` and `latest` are links to it, and so are the
+  files in `versions/PATH/`, one for each content that the file had.
+- A manifest goes into a temporary database when somebody first looks into its snapshot. Chunks that were read stay
+  in memory, up to 128 MiB.
+- `scripts/test-mount.sh` compares `rsync -aHX` out of a mount with a restore, as root in a container: modes, owners,
+  times, hard links, devices, attributes and contents are the same. The first `ls` of 100 000 names took 0.7 s in
+  a release build.
+- **Open:** `ls -l` of the same took 10 s and rsync 91 s, about 1 ms for each file. Nothing reads ahead, so a large file
+  from slow storage comes chunk by chunk. New snapshots show up only in a new mount. ACLs are not shown. macOS
+  has no mounts.
+
 **RES-7 — Remote partial restore** · M2 · M · FMT-3, STO-2
 Range reads planned from the seek table and age STREAM offsets; coalesce nearby ranges; cold
 storage aware (STO-8).
@@ -2516,6 +2532,7 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
 | 2026-12-25 | SEC-7: a rotation deletes the wrappers of the old identity, as `key remove` does, and wraps the old identity for the new one. No objects of a new kind, so format v1 stays, with a note in its specification. |
 | 2026-12-25 | BAK-10: recipes store logical dumps, uncompressed so that they deduplicate, below `/xxbackup-apps`. A failed recipe prevents the whole snapshot, because one without its database looks complete. |
+| 2026-12-25 | RES-6: links lead from hosts, tags and versions to one tree for each snapshot, so a file has one inode. `mount` is in every build, since fuser needs no C library. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
 | 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |
 | 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |

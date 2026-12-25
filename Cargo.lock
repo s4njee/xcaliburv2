@@ -14849,7 +14849,9 @@ dependencies = [
 name = "xb-fuse"
 version = "0.0.1"
 dependencies = [
+ "fuser",
  "xb-core",
+ "xb-format",
 ]
 
 [[package]]

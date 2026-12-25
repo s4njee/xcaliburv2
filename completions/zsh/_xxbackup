@@ -40,26 +40,7 @@ _xxbackup() {
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:xxbackup-command-$line[1]:"
         case $line[1] in
-            (mount)
-_arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
-'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
-'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
-'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
-'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
-'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
-'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
-'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
-'-q[Suppress human-readable progress and summaries]' \
-'--quiet[Suppress human-readable progress and summaries]' \
-'*-v[Show job phases (-vv also shows individual entries)]' \
-'*--verbose[Show job phases (-vv also shows individual entries)]' \
-'-h[Print help]' \
-'--help[Print help]' \
-'*::OPERAND -- Reserved command arguments:_default' \
-&& ret=0
-;;
-(init)
+            (init)
 _arguments "${_arguments_options[@]}" : \
 '--encryption=[How the repository is encrypted]:HOW:((age\:"Encrypt with age and open with a password"
 off\:"Anyone who can read the repository can read the backups"))' \
@@ -255,6 +236,32 @@ _arguments "${_arguments_options[@]}" : \
 ':old -- The older snapshot\: an ID, how it starts, or latest:_default' \
 ':new -- The newer snapshot:_default' \
 '::place -- Compare only what is here:_files' \
+&& ret=0
+;;
+(mount)
+_arguments "${_arguments_options[@]}" : \
+'*--host=[Only snapshots of this host]:NAME:_default' \
+'*--tag=[Only snapshots with all of these tags ("" for those without)]:TAG[,TAG...]:_default' \
+'*--path=[Only snapshots of this path]:PATH:_files' \
+'--after=[Only snapshots made at TIME or later]:TIME:_default' \
+'--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--allow-other[Let other users in, each as far as the modes of the files allow]' \
+'--no-lock[Do not lock the repository, for one that cannot be written to. Prune can then take files away]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':target -- An empty directory:_files -/' \
 && ret=0
 ;;
 (dump)
@@ -1399,13 +1406,13 @@ esac
 (( $+functions[_xxbackup_commands] )) ||
 _xxbackup_commands() {
     local commands; commands=(
-'mount:Mount snapshots read-only with FUSE (not yet implemented)' \
 'init:Create a repository' \
 'backup:Back up files and directories' \
 'snapshots:List and filter snapshots' \
 'ls:List files in a snapshot' \
 'find:Search snapshots for files by name, digest, size or time' \
 'diff:Compare two snapshots' \
+'mount:Show snapshots as folders, and every version of each file (Linux)' \
 'dump:Write a file or directory from a snapshot to standard output' \
 'restore:Restore a snapshot or selected paths' \
 'export:How to open the repository that gets a copy' \

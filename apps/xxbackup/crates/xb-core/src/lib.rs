@@ -39,5 +39,6 @@ pub mod snapshots;
 mod sqlite;
 pub mod stats;
 pub mod stdin;
+pub mod view;
 
 pub use xc_core::resources::parse_size;

@@ -61,9 +61,6 @@ Print version
 .el .ds Aq '
 .SH SUBCOMMANDS
 .TP
-xxbackup\-mount(1)
-Mount snapshots read\-only with FUSE (not yet implemented)
-.TP
 xxbackup\-init(1)
 Create a repository
 .TP
@@ -81,6 +78,9 @@ Search snapshots for files by name, digest, size or time
 .TP
 xxbackup\-diff(1)
 Compare two snapshots
+.TP
+xxbackup\-mount(1)
+Show snapshots as folders, and every version of each file (Linux)
 .TP
 xxbackup\-dump(1)
 Write a file or directory from a snapshot to standard output
@@ -233,4 +233,13 @@ Somebody has the password who should not. Take a new one and a new key, also for
 .nf
 xxbackup key rotate \-\-rewrite \-\-remove\-others \-\-new\-password\-file new
 xxbackup prune
+.fi
+.PP
+Look around in all snapshots with other programs (Linux), and see how a file has changed.
+.PP
+.nf
+xxbackup mount /mnt/backups &
+ls /mnt/backups/latest/home/me
+diff /mnt/backups/versions/home/me/notes.txt/*
+umount /mnt/backups
 .fi

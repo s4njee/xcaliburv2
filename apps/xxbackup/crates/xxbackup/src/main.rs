@@ -37,11 +37,11 @@ use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
 use xb_core::stdin::Input;
+#[cfg(feature = "fuse")]
+use xb_core::view::View;
 use xb_core::{ledger, lock, password, repository, signing};
 use xb_format::SecretString;
 use xb_format::snapshot::{Compression, LockMode, ObjectLock};
-#[cfg(feature = "fuse")]
-use xb_fuse as _;
 use xc_core::cancel::{self, CancelToken};
 use xc_core::envelope::PluginPrompts;
 
@@ -97,6 +97,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "find" => browse::find(&parsed(args), options),
         "diff" => browse::diff(&parsed(args), options),
         "dump" => dump(&parsed(args), options),
+        "mount" => mount(&parsed(args), options),
         "restore" => restore(parsed(args), options),
         "export" => copy_out(&parsed(args), options),
         "copy" => copy(&parsed(args), options),
@@ -124,11 +125,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
             let repo = options.repo.clone().unwrap_or_else(|| "example".into());
             follow(fake::fake_job(repo, path.clone(), outcome)?, options)
         }
-        _ => Ok(failure(
-            options.json,
-            "not_implemented",
-            &format!("xxbackup {name} is not yet implemented"),
-        )),
+        _ => unreachable!("clap knows no other commands"),
     }
 }
 
@@ -789,6 +786,50 @@ fn dump(args: &cli::Dump, options: &Options) -> Result<ExitCode> {
         )
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(feature = "fuse")]
+fn mount(args: &cli::Mount, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    if !args.target.is_dir() {
+        return Err(Error::invalid_request(format!(
+            "{} is not a directory",
+            args.target.display()
+        )));
+    }
+    let (access, repo) = open(options)?;
+    let lease = (!args.no_lock)
+        .then(|| access.lock_shared(&repo))
+        .transpose()?;
+    let caches = access.caches(&repo).ok();
+    let mut found = snapshots::list(&repo, caches.as_ref())?;
+    found.retain(|snapshot| filter.matches(snapshot));
+    let count = found.len();
+    let view = View::new(repo, caches, lease, found)?;
+    xb_fuse::mount(view, &args.target, args.allow_other, |mut unmount| {
+        let set = ctrlc::set_handler(move || {
+            if let Err(error) = unmount() {
+                eprintln!("error: cannot unmount: {error}");
+            }
+        });
+        set.map_err(|error| Error::invalid_request(error.to_string()))?;
+        if !options.quiet {
+            let s = if count == 1 { "" } else { "s" };
+            eprintln!(
+                "{count} snapshot{s} in {}. Ctrl-C or `umount` ends this",
+                args.target.display()
+            );
+        }
+        Ok(())
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(feature = "fuse"))]
+fn mount(_: &cli::Mount, _: &Options) -> Result<ExitCode> {
+    Err(Error::invalid_request(
+        "this xxbackup was built without `mount`",
+    ))
 }
 
 fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
