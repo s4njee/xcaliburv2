@@ -10,6 +10,7 @@ use std::{
 };
 
 const DRM: &str = "/sys/class/drm";
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A GPU reading plus a stable key (PCI slot) for history bookkeeping.
 pub struct Reading {
@@ -30,15 +31,18 @@ struct Device {
 #[derive(Default)]
 pub struct GpuProbe {
     devices: Vec<Device>,
-    scanned: bool,
+    /// When to look for devices again: some come late, or go and come back.
+    look: Option<std::time::Instant>,
     nvml: Option<super::nvml::Nvml>,
 }
 
 impl GpuProbe {
     pub fn sample(&mut self) -> Result<Vec<Reading>, String> {
-        if !self.scanned {
+        let gone = self.devices.iter().any(|device| !device.device.exists());
+        let nothing = self.devices.is_empty() && self.nvml.is_none();
+        if (gone || nothing) && self.look.is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
+            self.look = Some(std::time::Instant::now());
             self.devices = discover(Path::new(DRM));
-            self.scanned = true;
             self.nvml = super::nvml::Nvml::load();
         }
         let mut readings: Vec<Reading> = self

@@ -7,6 +7,7 @@ pub use xb_format::snapshot::{Object, Store};
 
 use std::io::{self, ErrorKind, Read, SeekFrom};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::SystemTime;
 use xs_wire as _;
 
@@ -60,4 +61,25 @@ pub trait Backend: Store + Send + Sync {
     fn delete(&self, key: &str) -> io::Result<()>;
 
     fn stat(&self, key: &str) -> io::Result<ObjectStat>;
+}
+
+impl<T: Backend + ?Sized> Backend for Arc<T> {
+    fn capabilities(&self) -> Capabilities {
+        (**self).capabilities()
+    }
+    fn get(&self, key: &str) -> io::Result<Box<dyn Object>> {
+        (**self).get(key)
+    }
+    fn get_range(&self, key: &str, range: Range<u64>) -> io::Result<Box<dyn Read>> {
+        (**self).get_range(key, range)
+    }
+    fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
+        (**self).list(prefix)
+    }
+    fn delete(&self, key: &str) -> io::Result<()> {
+        (**self).delete(key)
+    }
+    fn stat(&self, key: &str) -> io::Result<ObjectStat> {
+        (**self).stat(key)
+    }
 }

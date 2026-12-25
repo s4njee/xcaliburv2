@@ -1,5 +1,7 @@
 //! Real selective image metadata round-trips. The fixture deliberately stores
 //! coordinates in both Exif and XMP, and puts a private marker inside its preview.
+#![cfg(unix)]
+
 use std::{
     fs::{self, File, FileTimes},
     io::Cursor,

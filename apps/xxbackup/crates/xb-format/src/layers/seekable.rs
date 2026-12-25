@@ -6,39 +6,48 @@ const FRAME: usize = 1 << 20;
 const BLOCK: usize = 1 << 17;
 const TABLE_MAGIC: u32 = 0x184d_2a5e;
 const FOOTER_MAGIC: u32 = 0x8f92_eab1;
+/// Frames a thread compresses before its output is written.
+const RUN: usize = 4;
 const MAX_FRAMES: usize = 1 << 22;
 
 pub(super) struct V1;
 
 impl PartCodec for V1 {
     fn encode(&self, input: &mut dyn Read, output: &mut dyn Write, auto: bool) -> io::Result<()> {
-        let mut compressor = zstd::bulk::Compressor::new(3)?;
-        let mut frame = vec![0; FRAME];
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let mut compressors = (0..threads)
+            .map(|_| zstd::bulk::Compressor::new(3))
+            .collect::<io::Result<Vec<_>>>()?;
+        // Each compressor takes a run of frames. Frames are independent, so
+        // the bytes do not depend on the number of threads.
+        let mut batch = vec![0; threads * RUN * FRAME];
         let mut sizes = Vec::new();
         loop {
-            let mut len = 0;
-            while len < FRAME {
-                match input.read(&mut frame[len..]) {
-                    Ok(0) => break,
-                    Ok(n) => len += n,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(error),
-                }
-            }
+            let len = fill(input, &mut batch)?;
             if len == 0 {
                 break;
             }
-            if sizes.len() == MAX_FRAMES {
+            if sizes.len() + len.div_ceil(FRAME) > MAX_FRAMES {
                 return Err(invalid("too many zstd frames"));
             }
-            let compressed = compressor.compress(&frame[..len])?;
-            let size = if auto && compressed.len() * 100 > len * 97 {
-                raw_frame(output, &frame[..len])?
-            } else {
-                output.write_all(&compressed)?;
-                compressed.len()
-            };
-            sizes.push((size as u32, len as u32));
+            let runs = std::thread::scope(|scope| {
+                let workers: Vec<_> = batch[..len]
+                    .chunks(RUN * FRAME)
+                    .zip(&mut compressors)
+                    .map(|(run, compressor)| scope.spawn(|| compress(run, compressor, auto)))
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().expect("compressing does not panic"))
+                    .collect::<io::Result<Vec<_>>>()
+            })?;
+            for (bytes, frames) in runs {
+                output.write_all(&bytes)?;
+                sizes.extend(frames);
+            }
+            if len < batch.len() {
+                break;
+            }
         }
         if sizes.is_empty() {
             return Err(invalid("empty zstd part"));
@@ -57,6 +66,43 @@ impl PartCodec for V1 {
     fn open(&self, input: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
         Ok(Box::new(Reader::open(input)?))
     }
+}
+
+fn fill(input: &mut dyn Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut len = 0;
+    while len < buffer.len() {
+        match input.read(&mut buffer[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(len)
+}
+
+/// The stored and the plain size of each frame.
+type FrameSizes = Vec<(u32, u32)>;
+
+/// Compress a run of frames. Returns the bytes and each (stored, decoded) size.
+fn compress(
+    run: &[u8],
+    compressor: &mut zstd::bulk::Compressor<'_>,
+    auto: bool,
+) -> io::Result<(Vec<u8>, FrameSizes)> {
+    let mut bytes = Vec::with_capacity(run.len());
+    let mut sizes = Vec::with_capacity(RUN);
+    for frame in run.chunks(FRAME) {
+        let compressed = compressor.compress(frame)?;
+        let size = if auto && compressed.len() * 100 > frame.len() * 97 {
+            raw_frame(&mut bytes, frame)?
+        } else {
+            bytes.extend_from_slice(&compressed);
+            compressed.len()
+        };
+        sizes.push((size as u32, frame.len() as u32));
+    }
+    Ok((bytes, sizes))
 }
 
 fn raw_frame(output: &mut dyn Write, bytes: &[u8]) -> io::Result<usize> {
@@ -200,21 +246,20 @@ impl Seek for Reader {
 mod tests {
     use super::*;
     use crate::{Metadata, PartReader, PartWriter, SealedPart};
-    use std::cell::RefCell;
     use std::io::Cursor;
     use std::ops::Range;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
 
     struct Measured {
         input: Cursor<Vec<u8>>,
-        reads: Rc<RefCell<Vec<Range<u64>>>>,
+        reads: Arc<Mutex<Vec<Range<u64>>>>,
     }
 
     impl Read for Measured {
         fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
             let offset = self.input.position();
             let n = self.input.read(bytes)?;
-            self.reads.borrow_mut().push(offset..offset + n as u64);
+            self.reads.lock().unwrap().push(offset..offset + n as u64);
             Ok(n)
         }
     }
@@ -264,23 +309,28 @@ mod tests {
         assert_eq!(zstd::stream::decode_all(encoded.as_slice()).unwrap(), tar);
         assert_eq!(encoded[4], 0xa0);
         assert_eq!(encoded[9] & 6, 0);
-        let reads = Rc::new(RefCell::new(Vec::new()));
+        let reads = Arc::new(Mutex::new(Vec::new()));
         let reader = Reader::open(Box::new(Measured {
             input: Cursor::new(encoded),
-            reads: Rc::clone(&reads),
+            reads: Arc::clone(&reads),
         }))
         .unwrap();
         assert!(reader.frames[1].stored < 1024);
         let offsets: Vec<_> = reader.frames.iter().map(|frame| frame.offset).collect();
-        reads.borrow_mut().clear();
+        reads.lock().unwrap().clear();
         let mut reader = PartReader::from_index(reader, &part.sidecar, false).unwrap();
-        assert!(reads.borrow().is_empty());
+        assert!(reads.lock().unwrap().is_empty());
         let mut restored = Vec::new();
         reader
             .read_at(record.header_offset, 8192, &mut restored)
             .unwrap();
         assert_eq!(restored, [83; 8192]);
-        let touched: Vec<_> = reads.borrow().iter().map(|read| read.start).collect();
+        let touched: Vec<_> = reads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|read| read.start)
+            .collect();
         assert_eq!(touched, offsets[..2]);
     }
 

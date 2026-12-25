@@ -17,6 +17,11 @@ impl MountTable {
         root == device
     }
 
+    /// The drive or share `path` is on.
+    pub fn top_of_path(&self, path: &std::path::Path) -> std::path::PathBuf {
+        path.ancestors().last().unwrap_or(path).to_path_buf()
+    }
+
     pub fn is_kernel_fs(&self, _: DeviceId) -> bool {
         false
     }

@@ -120,7 +120,10 @@ impl Global for Thumbs {}
 /// The helper sits next to the main binary (both are built by `cargo build -p xxplorer`).
 fn helper_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let helper = exe.with_file_name("xxplorer-thumbnailer");
+    let helper = exe.with_file_name(format!(
+        "xxplorer-thumbnailer{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     helper.is_file().then_some(helper)
 }
 
@@ -827,7 +830,7 @@ fn produce(
     if cancel.load(Ordering::Relaxed) || on_dropped_share(path) {
         return None;
     }
-    let child = Command::new(helper?)
+    let child = xx_core::paths::no_window(&mut Command::new(helper?))
         .arg(&target)
         .arg(flavor)
         .arg(req.mimes.as_ref()?)

@@ -27,6 +27,14 @@ impl std::error::Error for DriveError {}
 
 type Result<T> = std::result::Result<T, DriveError>;
 
+#[cfg(windows)]
+fn unavailable<T>() -> Result<T> {
+    Err(DriveError {
+        message: "Changing drives isn't available on Windows yet".into(),
+        busy: None,
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn with<T>(
     mount: Option<&Path>,
@@ -46,6 +54,11 @@ pub(crate) fn with<T>(
 
 /// Mount it and say where.
 pub fn mount(block: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let _ = block;
+        unavailable()
+    }
     #[cfg(target_os = "linux")]
     return with(None, |udisks| udisks.mount(block));
     #[cfg(target_os = "macos")]
@@ -57,6 +70,11 @@ pub fn mount(block: &str) -> Result<PathBuf> {
 
 /// Unlock an encrypted volume and mount it. The passphrase goes over a pipe, never in an argument.
 pub fn unlock_and_mount(block: &str, passphrase: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let _ = (block, passphrase);
+        unavailable()
+    }
     #[cfg(target_os = "linux")]
     return with(None, |udisks| udisks.unlock_and_mount(block, passphrase));
     #[cfg(target_os = "macos")]
@@ -76,6 +94,11 @@ pub fn unlock_and_mount(block: &str, passphrase: &str) -> Result<PathBuf> {
 
 /// Set a volume's name. Returns where it is mounted now, if that changed.
 pub fn rename(block: &str, label: &str, mount: Option<&Path>) -> Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    {
+        let _ = (block, label, mount);
+        unavailable()
+    }
     #[cfg(target_os = "linux")]
     return with(mount, |udisks| {
         udisks.relabel(block, label, mount.is_some())
@@ -89,6 +112,11 @@ pub fn rename(block: &str, label: &str, mount: Option<&Path>) -> Result<Option<P
 
 /// Unmount this volume and leave the drive's others alone.
 pub fn unmount(block: &str, mount: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = (block, mount);
+        unavailable()
+    }
     #[cfg(target_os = "linux")]
     return with(Some(mount), |udisks| udisks.unmount(block));
     #[cfg(target_os = "macos")]
@@ -100,6 +128,11 @@ pub fn unmount(block: &str, mount: &Path) -> Result<()> {
 
 /// Unmount everything on the drive and let go of it, so that it can be unplugged.
 pub fn eject(block: &str, mount: Option<&Path>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = (block, mount);
+        unavailable()
+    }
     #[cfg(target_os = "linux")]
     return with(mount, |udisks| udisks.eject(block));
     #[cfg(target_os = "macos")]
@@ -199,6 +232,11 @@ fn unlock_with_saved_in(store: &keychain::Store, block: &str) -> Saved {
 
 /// Unlock `block`, then keep the password in the Keychain if it worked and `remember` is set.
 pub fn unlock_and_remember(block: &str, passphrase: &str, remember: bool) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let _ = (block, passphrase, remember);
+        unavailable()
+    }
     #[cfg(target_os = "macos")]
     return unlock_and_remember_in(&keychain::Store::default(), block, passphrase, remember);
     #[cfg(target_os = "linux")]

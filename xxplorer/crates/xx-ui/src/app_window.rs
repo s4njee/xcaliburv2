@@ -2,9 +2,8 @@
 //! Imager (`xximg`). A slim header where the window draws its own, and the view under it.
 
 use gpui::{
-    AnyElement, App, Bounds, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Size,
-    Styled, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div,
-    prelude::*, size,
+    AnyElement, App, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Size, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, size,
 };
 
 use crate::scale::px;
@@ -19,13 +18,13 @@ pub(crate) fn options(
     cx: &App,
 ) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, opens, cx))),
+        window_bounds: Some(WindowBounds::Windowed(crate::centered(opens, cx))),
         window_min_size: Some(size(px(640.), px(400.))),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             ..Default::default()
         }),
-        window_decorations: Some(if cfg!(target_os = "macos") {
+        window_decorations: Some(if crate::SYSTEM_TITLE_BAR {
             WindowDecorations::Server
         } else {
             WindowDecorations::Client
@@ -124,7 +123,7 @@ pub(crate) fn frame(
         .font_family(p.font)
         .text_size(px(p.text_size.0))
         .line_height(px(p.text_size.1))
-        .when(!cfg!(target_os = "macos"), |root| root.child(header))
+        .when(!crate::SYSTEM_TITLE_BAR, |root| root.child(header))
         .child(div().flex_1().min_h_0().child(body))
         .children(over)
         .into_any_element();

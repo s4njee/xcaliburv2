@@ -609,7 +609,7 @@ fn audio_args(args: &mut Vec<OsString>, index: usize, track: &crate::audio::Plan
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};

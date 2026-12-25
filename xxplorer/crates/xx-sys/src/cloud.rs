@@ -244,8 +244,10 @@ pub fn status(path: &Path) -> Option<CloudStatus> {
     {
         macos::facts(path).map(xx_core::cloud::CloudFacts::status)
     }
-    #[cfg(not(target_os = "macos"))]
-    crate::sync_clients::session().status(path)
+    #[cfg(target_os = "linux")]
+    return crate::sync_clients::session().status(path);
+    #[cfg(windows)]
+    None
 }
 
 /// Who has an iCloud item that is shared (MAC-C6). macOS names the owner and the last editor

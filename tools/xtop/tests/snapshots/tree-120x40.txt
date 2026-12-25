@@ -21,7 +21,7 @@
 │ swap    512 MiB / 8.00 GiB │ │      └─ Safari Web Content                              7712    18.4  1.23 GiB      16│
 │ ━━──────────────────────── │ │    └─ mds_stores                                         541     6.5   193 MiB      12│
 ╰ NORMAL ────────────────────╯ │    └─ Terminal                                          1892     4.1   108 MiB       9│
-╭ 3 disk / all physical disks╮ │    └─ Finder                                             691     2.8   184 MiB       7│
+╭ 3 disk / tank 97% ─────────╮ │    └─ Finder                                             691     2.8   184 MiB       7│
 │ read            24.8 MiB/s │ │    └─ coreaudiod                                         442     1.9    36 MiB      10│
 │ ⠤⠤⠤⢤⣀⣠⠴⠒⠦⣄⣠⠤⠤⢤⡤⠤⠤⠤⠤⣄⣠⠴⠒⠦⣄⣠ │ │    └─ photolibraryd                                     1138     1.2   242 MiB      14│
 │ write            8.2 MiB/s │ │    └─ - xtop                                            9042     0.7    78 MiB       8│

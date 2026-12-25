@@ -14,6 +14,7 @@ mod acls;
 mod after;
 pub mod api;
 mod awake;
+mod background;
 mod backup;
 mod buffers;
 mod charset;
@@ -297,11 +298,21 @@ pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS
     | extended::DELETE_MISSING
     | extended::NO_IMPLIED_DIRS
     | extended::ICONV
+    | extended::BACKGROUND
+    | extended::RATE_SCHEDULE
     | if cfg!(target_os = "macos") { extended::MAC_ACLS } else { 0 };
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
 pub fn version_line() -> String {
     format!("xs {} (protocol {}, git {})", env!("CARGO_PKG_VERSION"), VERSION, env!("XS_RS_GIT"))
+}
+
+/// The second of the day here, for a `--bwlimit` with times.
+pub(crate) fn second_of_day() -> u32 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = ffi::broken_down(since.map_or(0, |since| since.as_secs() as i64));
+    // A leap second is the last one once more.
+    (now.hour * 3600 + now.minute * 60 + now.second.min(59)) as u32
 }
 
 /// The `extended` bits a client asks of a peer: what only `--progress=json` reports, and of a
@@ -386,6 +397,13 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     if cli.options.iconv.is_some() {
         wanted |= extended::ICONV;
     }
+    if cli.options.nice {
+        wanted |= extended::BACKGROUND;
+    }
+    if !push && cli.options.rates.is_some() {
+        // A receiver sends next to nothing.
+        wanted |= extended::RATE_SCHEDULE;
+    }
     if cli.options.want_mac_acls {
         // The other end tells from this which sort of ACL it is sent.
         wanted |= extended::MAC_ACLS;
@@ -395,12 +413,16 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
 
 /// The `extended` bits a server has. Only a local copy's peer reads the paths it is told to,
 /// and not from inside a sandbox, which hides them.
+/// Nor does one that shares its process, or whose sandbox is up, change its priority.
 fn server_extended(local_peer: bool, sandboxed: bool) -> u64 {
-    if local_peer && !sandboxed {
-        EXTENDED_SUPPORTED
-    } else {
-        EXTENDED_SUPPORTED & !extended::LOCAL_COPY
+    let mut supported = EXTENDED_SUPPORTED;
+    if !local_peer || sandboxed {
+        supported &= !extended::LOCAL_COPY;
     }
+    if sandboxed || context::with(|context| context.library) {
+        supported &= !extended::BACKGROUND;
+    }
+    supported
 }
 
 /// Starts of large files that wait for the next run (`Options::keeps_large`) are neither sent
@@ -1140,6 +1162,9 @@ fn server<R: Read, W: Write + Send + 'static>(
     // Whatever the client asked for, only what was offered.
     hello.options.extended &= server_extended(server_options.local_peer, sandbox_root.is_some());
     hello.options.direct_new = hello.options.extended & extended::DIRECT_NEW != 0;
+    if hello.options.extended & extended::BACKGROUND != 0 {
+        background::enter();
+    }
     if let Some(charset) = hello.options.iconv.take() {
         let charset = charset::resolve(&charset);
         if let Err(text) = charset::check(&charset) {
@@ -2020,7 +2045,9 @@ fn open_peer(
         let _ = child.wait();
         return Ok(Err(4));
     }
-    if (cli.options.bwlimit != 0 || cli.options.timeout != 0) && features & feature::IO_CONTROL == 0 {
+    if (cli.options.bwlimit != 0 || cli.options.rates.is_some() || cli.options.timeout != 0)
+        && features & feature::IO_CONTROL == 0
+    {
         eprintln!("xs: peer does not support bandwidth limits and idle timeouts");
         let _ = child.kill();
         let _ = child.wait();
@@ -2146,6 +2173,12 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if cli.options.memory != 0 && peer.extended & extended::MEMORY == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --memory; it applies to this end only");
     }
+    if cli.options.nice && peer.extended & extended::BACKGROUND == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know --nice; it applies to this end only");
+    }
+    if !push && cli.options.rates.is_some() && peer.extended & extended::RATE_SCHEDULE == 0 && cli.verbose >= 0 {
+        progress::eprint("xs: warning: the other end does not know a --bwlimit with times and keeps to the rate of now");
+    }
     if push && cli.options.block_size != 0 && peer.extended & extended::BLOCK_SIZE == 0 && cli.verbose >= 0 {
         progress::eprint("xs: warning: the other end does not know --block-size and chooses the size itself");
     }
@@ -2185,6 +2218,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // Of --trash and xs mv, the peer has what is asked for: checked above.
         let trash = cli.options.trash_request.as_ref().filter(|_| wanted & extended::TRASH != 0);
         let run = cli.options.verify.as_ref().or(trash).map(|run| run.text().into_bytes());
+        // As with --memory, an older peer would not expect what follows this bit.
+        let wanted = if *server_extended & extended::RATE_SCHEDULE != 0 { wanted } else { wanted & !extended::RATE_SCHEDULE };
+        let rates = cli.options.rates.as_ref().filter(|_| wanted & extended::RATE_SCHEDULE != 0);
         let config = Config::Extended {
             word: wanted,
             memory,
@@ -2193,6 +2229,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
             maps,
             run,
             charset: cli.options.peer_iconv.clone().filter(|_| wanted & extended::ICONV != 0),
+            rates: rates.map(|rates| (u64::from(second_of_day()), rates.text().as_bytes().to_vec())),
         }
         .encode();
         xs_wire::write_frame(output, config.kind, &config.payload)?;
@@ -2202,6 +2239,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
     if features & feature::IO_CONTROL != 0 {
         let config = Config::Io { bwlimit: cli.options.bwlimit, timeout: u64::from(cli.options.timeout) }.encode();
         control.configure(cli.options.bwlimit, cli.options.timeout, true);
+        if let Some(rates) = &cli.options.rates {
+            control.follow(rates.clone(), second_of_day());
+        }
         xs_wire::write_frame(output, config.kind, &config.payload)?;
         output.flush()?;
         control.note_write(true);
@@ -3073,6 +3113,9 @@ pub fn main() {
         std::process::exit(1);
     }
     if !cli.server {
+        if cli.options.nice {
+            background::enter();
+        }
         awake::keep(&cli);
     }
     let result = if cli.server {
@@ -3276,6 +3319,8 @@ usage: xs [options] SRC... DEST
       --notify[=COMMAND]    say on the desktop when the run has ended, or run COMMAND with
                             $XS_EXIT, $XS_SUMMARY and $XS_DEST
       --allow-sleep         let this computer sleep during a long copy
+      --nice                give way to other programs, at the processors and the disks of
+                            both ends
       --remote-sudo         run the other end as root, where sudo needs no password for it
       --usermap=FROM:TO,... give files of some owners to others; --groupmap for groups
       --fake-super          keep owners, set-id bits and devices in an attribute of each
@@ -3406,6 +3451,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "then-if-changed", "COMMAND", "as --then, if the copy changed files"),
     x_docs::Opt::flag(None, "notify", "say on the desktop when the run has ended, or run COMMAND"),
     x_docs::Opt::flag(None, "allow-sleep", "let this computer sleep during a long copy"),
+    x_docs::Opt::flag(None, "nice", "give way to other programs, at the processors and the disks of both ends"),
     x_docs::Opt::flag(None, "remote-sudo", "run the other end as root, where sudo needs no password for it"),
     x_docs::Opt::value(None, "usermap", "FROM:TO,...", "give files of some owners to others"),
     x_docs::Opt::value(None, "groupmap", "FROM:TO,...", "give files of some groups to others"),

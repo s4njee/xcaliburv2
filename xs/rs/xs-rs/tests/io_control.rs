@@ -126,6 +126,93 @@ fn an_idle_rust_client_times_out_with_code_30() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A `TZ` by which it is `second` of the day now, for this process's children.
+fn zone_where_it_is(second: i64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let west = (now - second).rem_euclid(86_400);
+    format!("XST+{}:{:02}:{:02}", west / 3600, west / 60 % 60, west % 60)
+}
+
+#[test]
+fn a_rate_limit_follows_the_time_of_day_in_both_directions() {
+    let root = temp_root("schedule");
+    let source = root.join("source");
+    make_source(&source, 1 << 20);
+    for pull in [false, true] {
+        let dest = root.join(format!("dest-{pull}"));
+        let mut command = Command::new(xs_rs());
+        // Until 08:00 this would take over a minute, but it is three seconds to 08:00.
+        command.env("TZ", zone_where_it_is(8 * 3600 - 3)).args(["-a", "--bwlimit=0-8:16k,0", "--no-auto-compress", "-e"]);
+        command.arg(fakessh()).arg(format!("--rsync-path={}", xs_rs()));
+        let (from, to) = (format!("{}/", source.display()), format!("{}/", dest.display()));
+        if pull {
+            command.arg(format!("fake:{from}")).arg(to);
+        } else {
+            command.arg(from).arg(format!("fake:{to}"));
+        }
+        let started = Instant::now();
+        let output = run(command);
+        let elapsed = started.elapsed();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        assert_same(&source, &dest);
+        assert!(elapsed > Duration::from_millis(1500), "pull {pull}: the limit did not hold before 08:00: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(40), "pull {pull}: the limit stayed after 08:00: {elapsed:?}");
+    }
+    let output = run({
+        let mut command = Command::new(xs_rs());
+        command.args(["-a", "--bwlimit=8-8:1M", "a", "b"]).current_dir(&root);
+        command
+    });
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--bwlimit takes a rate, or times and rates"));
+    let _ = fs::remove_dir_all(root);
+}
+
+fn niceness(pid: u32) -> i32 {
+    let output = Command::new("ps").args(["-o", "nice=", "-p", &pid.to_string()]).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().parse().unwrap()
+}
+
+#[test]
+fn nice_lowers_the_priority_of_both_ends() {
+    let own = niceness(std::process::id());
+    let root = temp_root("nice");
+    let source = root.join("source");
+    make_source(&source, 1 << 20);
+    for (options, expected) in [(&["--nice"][..], own.max(10)), (&["--nice", "--no-nice"], own)] {
+        let dest = root.join(format!("dest-{}", options.len()));
+        let mut command = Command::new(xs_rs());
+        command.args(["-a", "--bwlimit=256k", "--no-auto-compress"]).args(options);
+        let mut child = command.arg(format!("{}/", source.display())).arg(&dest).spawn().unwrap();
+        // It has a few seconds to go; the destination is there once it has begun.
+        let started = Instant::now();
+        while !dest.exists() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(niceness(child.id()), expected, "{options:?}");
+        assert!(child.wait().unwrap().success());
+        assert_same(&source, &dest);
+    }
+    // The far end, which over ssh inherits nothing.
+    let mut server = open_server(feature::CORE | feature::EXTENDED, &root);
+    let hello = next(&mut server);
+    assert_eq!(hello.kind, frame_type::HELLO);
+    assert_eq!(niceness(server.child.id()), own);
+    let word = xs_wire::consts::extended::BACKGROUND;
+    let config =
+        Config::Extended { word, memory: None, age: None, block: None, maps: None, run: None, charset: None, rates: None }
+            .encode();
+    write_frame(&mut server.input, config.kind, &config.payload).unwrap();
+    let started = Instant::now();
+    while niceness(server.child.id()) == own && own < 10 && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(niceness(server.child.id()), own.max(10));
+    drop(server);
+    let _ = fs::remove_dir_all(root);
+}
+
 struct Server {
     child: Child,
     input: ChildStdin,
@@ -184,7 +271,8 @@ fn the_rust_server_refuses_invalid_and_unnegotiated_keepalives() {
         write_frame(&mut bad, frame_type::KEEPALIVE, b"bad").unwrap();
         std::io::Write::write_all(&mut server.input, &bad).unwrap();
         let mut fatal = None;
-        for _ in 0..2 {
+        // On a busy computer its own keep-alives may come first.
+        for _ in 0..20 {
             let frame = next(&mut server);
             if frame.kind == frame_type::MSG {
                 fatal = Some(frame);
@@ -203,7 +291,8 @@ fn the_rust_server_refuses_invalid_and_unnegotiated_keepalives() {
         let heartbeat = keepalive();
         write_frame(&mut server.input, heartbeat.kind, &heartbeat.payload).unwrap();
         let mut fatal = None;
-        for _ in 0..2 {
+        // On a busy computer its own keep-alives may come first.
+        for _ in 0..20 {
             let frame = next(&mut server);
             if frame.kind == frame_type::MSG {
                 fatal = Some(frame);

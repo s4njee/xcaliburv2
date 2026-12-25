@@ -1,6 +1,7 @@
 use crate::{
     actions::{ActionRequest, ProcessAction, current_uid},
     config::{Config, FilterMode},
+    history::Histories,
     model::{Process, ProcessId, Snapshot},
     theme::Theme,
 };
@@ -33,8 +34,10 @@ impl Focus {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sort {
+    #[default]
     Cpu,
     Memory,
     Disk,
@@ -124,6 +127,8 @@ pub struct App {
     pub searching: bool,
     pub overlay: Option<Overlay>,
     pub quit: bool,
+    /// Ctrl+Z: stop until the shell continues xtop.
+    pub suspend: bool,
     pub table_rows: Rect,
     pub paused: bool,
     pub scope: Scope,
@@ -145,8 +150,12 @@ pub struct App {
     pub detail_scroll: u16,
     /// Which of `snapshot.gpus` the GPU panel shows; `g` cycles it.
     pub gpu_index: usize,
+    /// The chosen interface. While it is gone the busiest one stands in for it.
     pub network_name: Option<String>,
+    /// What each interface had received and sent when its totals were set to zero.
+    network_since: HashMap<String, (u64, u64)>,
     pub disk_index: Option<usize>,
+    pub drives: crate::drive_view::DriveView,
     pub hit_regions: Vec<(Rect, ClickAction)>,
     pub filter_error: Option<String>,
     pub aggregates: HashMap<usize, (Option<f64>, Option<u64>)>,
@@ -159,12 +168,18 @@ pub struct App {
     pub nested: bool,
     pub back: bool,
     latest_processes: Option<Vec<Process>>,
+    histories: Histories,
+    /// The histories as they were when the processes were paused.
+    frozen: Option<Histories>,
     all_disk: crate::model::IoStats,
     auto_select_first_cpu: bool,
 }
 
 impl App {
     pub fn new(config: Config) -> Self {
+        let workspace = config.workspace.clone();
+        // --interface fixes the one that is sampled for.
+        let interface = workspace.interface.filter(|_| config.interface.is_none());
         let mut app = Self {
             snapshot: Snapshot {
                 status: "starting sampler".into(),
@@ -176,21 +191,22 @@ impl App {
                 ..Snapshot::default()
             },
             theme: Theme::new(&config),
+            query: config.filter.clone(),
             config,
             table: TableState::default(),
             visible: Vec::new(),
             selected: None,
             focus: Focus::Processes,
-            sort: Sort::Cpu,
-            descending: true,
-            query: String::new(),
+            sort: workspace.sort,
+            descending: !workspace.ascending,
             searching: false,
             overlay: None,
             quit: false,
+            suspend: false,
             table_rows: Rect::default(),
             paused: false,
             scope: Scope::All,
-            tree: false,
+            tree: workspace.tree,
             depths: HashMap::new(),
             tree_parents: HashSet::new(),
             collapsed: HashSet::new(),
@@ -207,8 +223,10 @@ impl App {
             viewport: Rect::new(0, 0, 120, 40),
             detail_scroll: 0,
             gpu_index: 0,
-            network_name: None,
+            network_name: interface,
+            network_since: HashMap::new(),
             disk_index: None,
+            drives: Default::default(),
             hit_regions: Vec::new(),
             filter_error: None,
             aggregates: HashMap::new(),
@@ -219,6 +237,8 @@ impl App {
             nested: false,
             back: false,
             latest_processes: None,
+            histories: Histories::default(),
+            frozen: None,
             all_disk: Default::default(),
             auto_select_first_cpu: true,
         };
@@ -228,9 +248,13 @@ impl App {
 
     pub fn fixture(config: Config) -> Self {
         let mut app = Self::new(config);
-        app.current_uid = Some(501); // deterministic sample-user scope on every host
-        app.update_snapshot(Snapshot::fixture());
+        app.show_fixture(Snapshot::fixture());
         app
+    }
+
+    pub(crate) fn show_fixture(&mut self, snapshot: Snapshot) {
+        self.current_uid = Some(501); // deterministic sample-user scope on every host
+        self.update_snapshot(snapshot);
     }
 
     pub fn update_snapshot(&mut self, mut snapshot: Snapshot) {
@@ -238,17 +262,28 @@ impl App {
             self.selected = None;
             self.auto_select_first_cpu = false;
         }
+        if snapshot.fixture {
+            self.histories = Histories::fixture(&snapshot.processes);
+        } else {
+            self.histories.push(snapshot.at, &snapshot.processes);
+        }
         if self.paused {
             self.latest_processes = Some(std::mem::take(&mut snapshot.processes));
             snapshot.processes = std::mem::take(&mut self.snapshot.processes);
         } else {
             self.process_captured = snapshot.captured;
         }
+        self.config.drives.apply(&mut snapshot);
         self.all_disk = snapshot.disk_stats.clone();
         self.snapshot = snapshot;
         self.select_gpu();
         self.select_resources();
         self.rebuild();
+    }
+
+    /// The last minute of the processes on screen.
+    pub fn histories(&self) -> &Histories {
+        self.frozen.as_ref().unwrap_or(&self.histories)
     }
 
     fn select_gpu(&mut self) {
@@ -271,6 +306,7 @@ impl App {
 
     pub fn toggle_pause(&mut self) {
         self.paused = !self.paused;
+        self.frozen = self.paused.then(|| self.histories.clone());
         if !self.paused {
             if let Some(processes) = self.latest_processes.take() {
                 self.snapshot.processes = processes;
@@ -366,7 +402,17 @@ impl App {
             }
             self.visible = included.into_iter().collect();
         }
+        let averages: HashMap<ProcessId, Option<f64>> =
+            if self.config.view.average_cpu && self.sort == Sort::Cpu {
+                let histories = self.histories();
+                (self.visible.iter().map(|&i| processes[i].id))
+                    .map(|id| (id, histories.average_cpu(id)))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         let metric = |p: &Process| match self.sort {
+            Sort::Cpu if self.config.view.average_cpu => averages.get(&p.id).copied().flatten(),
             Sort::Cpu => p.cpu,
             Sort::Memory | Sort::MemoryPercent => p.rss_mib.map(|v| v as f64),
             Sort::Disk => p.disk_mib,
@@ -507,12 +553,24 @@ impl App {
 
     /// Returns whether input changed the display; release events never repeat actions.
     pub fn handle(&mut self, event: Event) -> bool {
+        let changed = self.act(event);
+        if !(self.expanded && self.focus == Focus::Disk) {
+            self.drives.close();
+        }
+        changed
+    }
+
+    fn act(&mut self, event: Event) -> bool {
         match event {
             Event::Resize(_, _) => true,
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 self.auto_select_first_cpu = false;
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                     self.quit = true;
+                    return true;
+                }
+                if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    self.suspend = true;
                     return true;
                 }
                 if self.overlay.is_some() {
@@ -609,6 +667,12 @@ impl App {
                     }
                     return true;
                 }
+                if self.shows_drives()
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.drives.handle(key.code, &self.snapshot)
+                {
+                    return true;
+                }
                 if self.expanded && self.focus == Focus::Disk {
                     match key.code {
                         KeyCode::Down | KeyCode::PageDown => {
@@ -633,6 +697,17 @@ impl App {
                     KeyCode::Char('i') => {
                         self.config.view.sparklines = !self.config.view.sparklines
                     }
+                    KeyCode::Char('a') => {
+                        self.config.view.average_cpu = !self.config.view.average_cpu;
+                        self.sort = Sort::Cpu;
+                        self.descending = true;
+                        self.rebuild();
+                    }
+                    KeyCode::Char('S') => {
+                        let scale = &mut self.config.view.network_scale;
+                        *scale = scale.next(false);
+                    }
+                    KeyCode::Char('R') => self.reset_totals(),
                     KeyCode::Char('f') => {
                         self.config.view.filter = self.config.view.filter.next();
                         self.rebuild();
@@ -851,6 +926,11 @@ impl App {
         }
     }
 
+    /// The list of drives, or one of them, is over the overview.
+    pub fn shows_drives(&self) -> bool {
+        self.expanded && self.focus == Focus::Disk && !self.snapshot.drives.is_empty()
+    }
+
     fn cycle_theme(&mut self, backwards: bool) {
         self.config.themes.cycle(backwards);
         self.theme = Theme::new(&self.config);
@@ -948,7 +1028,7 @@ impl App {
                 self.settings_row = self.settings_row.saturating_sub(1)
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.settings_row = (self.settings_row + 1).min(28)
+                self.settings_row = (self.settings_row + 1).min(30)
             }
             KeyCode::Char('w') => self.save_requested = true,
             KeyCode::Char('P') => {
@@ -1001,6 +1081,11 @@ impl App {
                     25 => self.config.view.boxes[2] = !self.config.view.boxes[2],
                     26 => self.config.view.boxes[3] = !self.config.view.boxes[3],
                     27 => self.config.view.boxes[4] = !self.config.view.boxes[4],
+                    28 => self.config.view.average_cpu = !self.config.view.average_cpu,
+                    29 => {
+                        let scale = &mut self.config.view.network_scale;
+                        *scale = scale.next(backwards);
+                    }
                     _ => self.cycle_preset(),
                 }
                 self.rebuild();
@@ -1023,6 +1108,55 @@ impl App {
         };
         self.config.interval = std::time::Duration::from_millis(intervals[i] as u64);
     }
+    /// Count what the shown interface receives and sends from now on.
+    fn reset_totals(&mut self) {
+        let stats = &self.snapshot.network_stats;
+        if let Some(now) = stats.received.zip(stats.transmitted) {
+            self.network_since.insert(stats.label.clone(), now);
+        }
+    }
+
+    /// What the shown interface received and sent since xtop started or the totals were reset.
+    pub fn network_totals(&self) -> (Option<u64>, Option<u64>) {
+        let stats = &self.snapshot.network_stats;
+        let (received, sent) = self
+            .network_since
+            .get(&stats.label)
+            // A replaced interface counts from zero again.
+            .filter(|(r, s)| stats.received >= Some(*r) && stats.transmitted >= Some(*s))
+            .copied()
+            .unwrap_or_default();
+        (
+            stats.received.map(|now| now - received),
+            stats.transmitted.map(|now| now - sent),
+        )
+    }
+
+    /// Put what the next start should open with into the settings to save.
+    pub fn save_preferences(&mut self) -> Result<String, String> {
+        self.config.workspace = crate::config::Workspace {
+            sort: self.sort,
+            ascending: !self.descending,
+            tree: self.tree,
+            interface: self.network_name.clone(),
+        };
+        self.config.save_preferences()
+    }
+
+    /// The file system to name in the overview: the first, unless another is nearly full.
+    pub fn telling_mount(&self) -> Option<&crate::model::Mount> {
+        let used = |mount: &crate::model::Mount| {
+            let used = mount.total.saturating_sub(mount.free);
+            used as f64 / mount.total.max(1) as f64
+        };
+        let mounts = &self.snapshot.mounts;
+        // Images that are only read are always full.
+        (mounts.iter().filter(|mount| !mount.read_only))
+            .filter(|mount| used(mount) >= 0.85)
+            .max_by(|a, b| used(a).total_cmp(&used(b)))
+            .or(mounts.first())
+    }
+
     fn cycle_interface(&mut self, backwards: bool) {
         let list = &self.snapshot.interfaces;
         if list.is_empty() {
@@ -1037,12 +1171,10 @@ impl App {
         self.select_resources();
     }
     fn select_resources(&mut self) {
-        if let Some(name) = &self.network_name {
-            if let Some(stats) = self.snapshot.interfaces.iter().find(|s| &s.label == name) {
-                self.snapshot.network_stats = stats.clone();
-            } else {
-                self.network_name = None;
-            }
+        if let Some(name) = &self.network_name
+            && let Some(stats) = self.snapshot.interfaces.iter().find(|s| &s.label == name)
+        {
+            self.snapshot.network_stats = stats.clone();
         }
         if self.disk_index.is_none() {
             self.snapshot.disk_stats = self.all_disk.clone();

@@ -92,7 +92,7 @@ fn a_folders_contents_are_compared_with_the_scan() {
     write(&root.join("gone"), b"1");
     write(&root.join("sub/inside"), b"x");
     let mut tree = scan(&root);
-    let changed = |tree: &Tree| contents_changed(tree, xx_du::ROOT, |name| name == b"skipped");
+    let changed = |tree: &Tree| contents_changed(tree, xx_du::ROOT, |name| name == "skipped");
     assert!(!changed(&tree));
 
     // Deeper changes, and what the scan leaves out, don't count.

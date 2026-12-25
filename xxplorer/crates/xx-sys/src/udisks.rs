@@ -5,8 +5,6 @@
 //! The LUKS passphrase is passed straight to `Encrypted.Unlock` and never logged or stored.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -106,7 +104,7 @@ pub(crate) fn bytes_to_path(mut b: Vec<u8>) -> PathBuf {
     while b.last() == Some(&0) {
         b.pop();
     }
-    PathBuf::from(OsString::from_vec(b))
+    PathBuf::from(crate::os_string(b))
 }
 
 /// Turn `GetManagedObjects` output into plain data.
@@ -591,6 +589,12 @@ impl UDisks {
         }
     }
 
+    #[cfg(windows)]
+    fn loop_setup(&self, _image: &Path) -> std::io::Result<zbus::Result<String>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(unix)]
     fn loop_setup(&self, image: &Path) -> std::io::Result<zbus::Result<String>> {
         let file =
             zbus::zvariant::OwnedFd::from(std::os::fd::OwnedFd::from(std::fs::File::open(image)?));
@@ -754,7 +758,7 @@ pub fn busy_processes_in(proc_root: &Path, mount_point: &Path) -> Vec<(u32, Stri
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::mounts::{parse_mountinfo, volumes_from_mounts};

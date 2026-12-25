@@ -25,23 +25,23 @@ pub struct Trash;
 /// Observation from the selected row, made before committing the operation.
 #[derive(Clone, Debug)]
 pub struct PreparedTrash {
-    parent: PinnedDir,
-    display_folder: PathBuf,
-    name: OsString,
-    stamp: RenameStamp,
-    disk_usage: bool,
+    pub(super) parent: PinnedDir,
+    pub(super) display_folder: PathBuf,
+    pub(super) name: OsString,
+    pub(super) stamp: RenameStamp,
+    pub(super) disk_usage: bool,
 }
 
-/// Session undo record. Persistent undo belongs to WIN-T04.
+/// What Undo needs. `undo` keeps it on disk.
 #[derive(Clone, Debug)]
-pub struct TrashEntry {
-    original: PreparedTrash,
-    recycled: Recycled,
-    restored_stage: Option<PinnedDir>,
-    restored: bool,
+pub struct Receipt {
+    pub(super) original: PreparedTrash,
+    pub(super) recycled: Recycled,
+    pub(super) restored_stage: Option<PinnedDir>,
+    pub(super) restored: bool,
 }
 
-impl TrashEntry {
+impl Receipt {
     pub fn has_pending_restore(&self) -> bool {
         self.restored_stage.is_some() && !self.restored
     }
@@ -133,13 +133,10 @@ impl Dir {
 impl Trash {
     /// Recycle a prepared selection in order, stopping at the first failure.
     /// Return every completed receipt for undo. There is no permanent-delete fallback.
-    pub fn put_batch(
-        &self,
-        originals: Vec<PreparedTrash>,
-    ) -> (Vec<TrashEntry>, Option<TrashFailure>) {
+    pub fn put_batch(&self, originals: Vec<PreparedTrash>) -> (Vec<Receipt>, Option<TrashFailure>) {
         let mut completed = Vec::with_capacity(originals.len());
         for original in originals {
-            match self.put(original) {
+            match self.recycle(original) {
                 Ok(entry) => completed.push(entry),
                 Err(error) => return (completed, Some(error)),
             }
@@ -147,7 +144,7 @@ impl Trash {
         (completed, None)
     }
 
-    pub fn put(&self, original: PreparedTrash) -> Result<TrashEntry, TrashFailure> {
+    pub fn recycle(&self, original: PreparedTrash) -> Result<Receipt, TrashFailure> {
         let unchanged = |source| TrashFailure {
             source,
             staged: None,
@@ -200,7 +197,7 @@ impl Trash {
         match handoff {
             Ok(recycled) => {
                 let _ = clean_stage(&parent, stage, &stage_name);
-                Ok(TrashEntry {
+                Ok(Receipt {
                     original,
                     recycled,
                     restored_stage: None,
@@ -236,13 +233,13 @@ impl Trash {
 
     /// Retry with the same record after resolving a destination collision. The
     /// Recycle Bin's own dialog and overwrite rules are never used.
-    pub fn restore(&self, entry: &mut TrashEntry) -> io::Result<RestoreOutcome> {
+    pub fn undo_recycle(&self, entry: &mut Receipt) -> io::Result<RestoreOutcome> {
         self.restore_inner(entry, || Ok(()))
     }
 
     fn restore_inner(
         &self,
-        entry: &mut TrashEntry,
+        entry: &mut Receipt,
         before_publish: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<RestoreOutcome> {
         if entry.restored {
@@ -355,7 +352,7 @@ mod tests {
         let name = "original.txt";
         fs::write(path.join(name), b"original payload")?;
         let mut entry = Trash
-            .put(dir.prepare_trash(OsStr::new(name))?)
+            .recycle(dir.prepare_trash(OsStr::new(name))?)
             .map_err(io::Error::other)?;
         let error = Trash
             .restore_inner(&mut entry, || fs::write(path.join(name), b"late arrival"))
@@ -364,7 +361,7 @@ mod tests {
         assert_eq!(fs::read(path.join(name))?, b"late arrival");
         assert!(entry.restored_stage.is_some());
         fs::rename(path.join(name), path.join("preserved.txt"))?;
-        let outcome = Trash.restore(&mut entry)?;
+        let outcome = Trash.undo_recycle(&mut entry)?;
         assert!(
             outcome.metadata_error.is_none() && outcome.cleanup_error.is_none(),
             "{outcome:?}"

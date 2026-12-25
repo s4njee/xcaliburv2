@@ -13,6 +13,34 @@ use std::path::{Path, PathBuf};
 
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
+/// "a.tar.gz" → ("a", "tar.gz"): known double extensions stay together, so a kept copy is
+/// "a (2).tar.gz" rather than "a.tar (2).gz". Dotfiles keep their name as the stem.
+pub fn split_extension(name: &OsStr) -> (&OsStr, Option<&OsStr>) {
+    let bytes = name.as_encoded_bytes();
+    let parts = |dot: usize| {
+        // SAFETY: both are parts of an `OsStr`, cut right before and after a `.`.
+        let part = |bytes| unsafe { OsStr::from_encoded_bytes_unchecked(bytes) };
+        (part(&bytes[..dot]), Some(part(&bytes[dot + 1..])))
+    };
+    let lower = bytes.to_ascii_lowercase();
+    for compound in [
+        &b".tar.gz"[..],
+        b".tar.xz",
+        b".tar.zst",
+        b".tar.bz2",
+        b".tar.lz",
+        b".tar.lzma",
+    ] {
+        if lower.len() > compound.len() && lower.ends_with(compound) {
+            return parts(bytes.len() - compound.len());
+        }
+    }
+    match bytes.iter().rposition(|&b| b == b'.') {
+        Some(0) | None => (name, None),
+        Some(dot) => parts(dot),
+    }
+}
+
 /// The composed form (NFC).
 pub fn composed(text: &str) -> Cow<'_, str> {
     if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {

@@ -110,7 +110,10 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
         Some((DiskUsage, "Size on disk or apparent size")),
     ),
     ("DiskUsageRescan", Some((DiskUsage, "Rescan"))),
-    ("DiskUsageTrash", Some((DiskUsage, "Move to Trash"))),
+    (
+        "DiskUsageTrash",
+        Some((DiskUsage, crate::words::MOVE_TO_TRASH)),
+    ),
     ("DiskUsageDelete", Some((DiskUsage, "Delete permanently"))),
     ("DiskUsageReveal", Some((DiskUsage, "Show in its folder"))),
     ("DiskUsageUndo", Some((DiskUsage, "Undo"))),
@@ -199,14 +202,14 @@ const ACTIONS: &[(&str, Option<(Section, &str)>)] = &[
     ),
     ("NewFolder", Some((Files, "New folder"))),
     ("RenameFiles", Some((Files, "Rename"))),
-    ("TrashFiles", Some((Files, "Move to Trash"))),
+    ("TrashFiles", Some((Files, crate::words::MOVE_TO_TRASH))),
     ("DeleteFiles", Some((Files, "Delete permanently"))),
     ("DuplicateFiles", Some((Files, "Duplicate here"))),
     (
         "NewFolderWithSelection",
         Some((Files, "New folder with the selection")),
     ),
-    ("EmptyTrash", Some((Files, "Empty Trash"))),
+    ("EmptyTrash", Some((Files, crate::words::EMPTY_TRASH))),
     (
         "ToggleDraft",
         Some((Files, "Start or stop a draft (experimental)")),
@@ -485,9 +488,12 @@ pub(crate) fn about_content(cx: &App) -> AnyElement {
         )
         .child(line(format!("Version {VERSION} · commit {COMMIT}")))
         .child(line(
-            pick(
-                "A file manager for KDE Plasma",
-                "A file manager for the Mac",
+            crate::words::on_windows(
+                "A file manager for Windows",
+                pick(
+                    "A file manager for KDE Plasma",
+                    "A file manager for the Mac",
+                ),
             )
             .into(),
         ))

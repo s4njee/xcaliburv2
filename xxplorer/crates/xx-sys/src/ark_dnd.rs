@@ -10,8 +10,6 @@
 //! `x-kde-ark-dndextract`, NUL, the service, NUL, the object path. [`from_paths`] reads it
 //! back. Without the patch, Ark's drag is refused before it reaches the app, as before.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use zbus::blocking::Connection;
@@ -43,11 +41,11 @@ pub fn from_paths(paths: &[PathBuf]) -> Option<ArkDrag> {
 pub fn is_ark_marker(paths: &[PathBuf]) -> bool {
     paths
         .iter()
-        .any(|path| path.as_os_str().as_bytes().starts_with(MARKER))
+        .any(|path| path.as_os_str().as_encoded_bytes().starts_with(MARKER))
 }
 
 fn parse(path: &Path) -> Option<ArkDrag> {
-    let rest = path.as_os_str().as_bytes().strip_prefix(MARKER)?;
+    let rest = path.as_os_str().as_encoded_bytes().strip_prefix(MARKER)?;
     let split = rest.iter().position(|&b| b == 0)?;
     let service = std::str::from_utf8(&rest[..split]).ok()?;
     let object = std::str::from_utf8(&rest[split + 1..]).ok()?;
@@ -60,7 +58,7 @@ fn parse(path: &Path) -> Option<ArkDrag> {
 /// The marker GPUI builds for an Ark drag (for tests, and to document the format).
 pub fn marker(service: &str, object: &str) -> PathBuf {
     let bytes = [MARKER, service.as_bytes(), b"\0", object.as_bytes()].concat();
-    PathBuf::from(OsStr::from_bytes(&bytes))
+    PathBuf::from(crate::os_string(bytes))
 }
 
 /// Why Ark couldn't be asked to extract.
@@ -104,9 +102,11 @@ impl ArkDrag {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn a_marker_round_trips() {
@@ -146,7 +146,7 @@ mod tests {
                 "{service:?} {object:?}"
             );
         }
-        let no_split = PathBuf::from(OsStr::from_bytes(b"\0x-kde-ark-dndextract\0:1.2"));
+        let no_split = PathBuf::from("\0x-kde-ark-dndextract\0:1.2");
         assert_eq!(from_paths(&[no_split]), None);
     }
 

@@ -13,8 +13,8 @@ use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Action, Format, Placement, Progress, Source, Stage, archive_location, compress_impl,
-    extract_impl,
+    Action, Format, PendingArchive, Placement, Progress, Source, Stage, archive_location,
+    compress_impl, extract_impl,
 };
 use crate::control::{JobControl, Reservation};
 use crate::tree::{Bytes, Dir, Inode, Kind, PinnedDir, Stamp, component};
@@ -129,12 +129,6 @@ impl Status {
     fn pending(&self) -> bool {
         self.finished.is_none() && !self.discarded
     }
-}
-
-pub struct PendingArchive {
-    pub journal: PathBuf,
-    pub output: PathBuf,
-    pub completed: &'static str,
 }
 
 pub struct ArchiveJob {

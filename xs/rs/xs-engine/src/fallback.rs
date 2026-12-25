@@ -12,6 +12,8 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use xs_wire::io_control::Schedule;
+
 use crate::cli::Cli;
 
 /// Long options of xs that take a value as the next argument when not given `=VALUE`.
@@ -68,6 +70,7 @@ const LONG_WITH_VALUE: &[&str] = &[
 /// Long options rsync does not have: dropped, with their value.
 const XS_ONLY: &[&str] = &[
     "allow-sleep",
+    "nice",
     "notify",
     "snapshot-dest",
     "remote-sudo",
@@ -127,6 +130,12 @@ pub fn wants_value(arg: &OsStr) -> bool {
     }
 }
 
+/// rsync knows one rate for a whole run: of a `--bwlimit` with times, the one of now.
+fn plain_rate(value: &OsStr) -> OsString {
+    let schedule = value.to_str().filter(|value| Schedule::is(value)).and_then(|value| Schedule::parse(value).ok());
+    schedule.map_or_else(|| value.into(), |rates| (rates.rate_at(crate::second_of_day()) / 1024).to_string().into())
+}
+
 /// The arguments to give rsync: `args` without xs's own options, `--progress=json` as
 /// plain `--progress` (refused separately), and `-j` taken out of short-option bundles.
 pub fn rsync_arguments(args: &[OsString]) -> Vec<OsString> {
@@ -153,10 +162,16 @@ pub fn rsync_arguments(args: &[OsString]) -> Vec<OsString> {
                 }
                 continue;
             }
+            if let Some(value) = bytes.strip_prefix(b"--bwlimit=") {
+                let mut limit = OsString::from("--bwlimit=");
+                limit.push(plain_rate(OsStr::from_bytes(value)));
+                kept.push(limit);
+                continue;
+            }
             kept.push(if bytes == b"--progress=json" { OsString::from("--progress") } else { arg.clone() });
             if separate {
                 if let Some(value) = iter.next() {
-                    kept.push(value.clone());
+                    kept.push(if name == "bwlimit" { plain_rate(value) } else { value.clone() });
                 }
             }
             continue;
@@ -332,6 +347,10 @@ mod tests {
         assert_eq!(strip(&["--lanes", "3", "--lanes=4", "x"]), ["x"]);
         assert_eq!(strip(&["-a", "--", "-j", "--jobs"]), ["-a", "--", "-j", "--jobs"]);
         assert_eq!(strip(&["-f", "- *.o", "-j2"]), ["-f", "- *.o"]);
+        assert_eq!(strip(&["--nice", "--no-nice", "x"]), ["x"]);
+        // One rate, whatever the time.
+        assert_eq!(strip(&["--bwlimit=0-24:2M,0", "--bwlimit", "0-24:100", "x"]), ["--bwlimit=2048", "--bwlimit", "100", "x"]);
+        assert_eq!(strip(&["--bwlimit=1.5m", "x"]), ["--bwlimit=1.5m", "x"]);
     }
 
     #[test]

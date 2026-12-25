@@ -101,7 +101,6 @@ impl<'a> Saver<'a> {
 mod tests {
     use super::*;
     use crate::stage::resume_prefix;
-    use std::os::unix::fs::FileExt;
 
     fn sum(bytes: &[u8]) -> PrefixHash {
         let mut sum = PrefixHash::new();
@@ -114,7 +113,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stage = Stage::open(&dir.path().join("file")).unwrap();
         stage.prepare("key", 20, true).unwrap();
-        stage.payload.write_all_at(b"0123456789", 0).unwrap();
+        crate::sys::write_all_at(&stage.payload, b"0123456789", 0).unwrap();
         let saver = Saver::new(&stage);
         saver.range(0, 0, 4, &sum(b"0123")).unwrap();
         saver.range(0, 0, 8, &sum(b"01234567")).unwrap();

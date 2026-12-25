@@ -666,6 +666,10 @@ pub struct Options {
     pub skip_compress_set: bool,
     pub ownership: Ownership,
     pub bwlimit: u64,
+    /// A `--bwlimit` that follows the time of day; `bwlimit` is then the rate at the start.
+    pub rates: Option<xs_wire::io_control::Schedule>,
+    /// `--nice`: low priority for the processor and the disks, at both ends.
+    pub nice: bool,
     pub timeout: u32,
     pub itemize_level: u32,
     pub out_format: Vec<u8>,
@@ -884,6 +888,8 @@ impl Default for Options {
             skip_compress_set: false,
             ownership: Ownership::default(),
             bwlimit: 0,
+            rates: None,
+            nice: false,
             timeout: 0,
             itemize_level: 0,
             out_format: Vec::new(),

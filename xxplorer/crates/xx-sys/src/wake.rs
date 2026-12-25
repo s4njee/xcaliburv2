@@ -29,6 +29,12 @@ pub enum Wake {
     Online,
 }
 
+/// Windows connects its shares again by itself, so nothing is watched.
+#[cfg(windows)]
+pub fn watch(_: impl Fn(Wake) + Send + Sync + 'static) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 /// Watch the system bus; `on_wake` runs on listener threads. Errors if the system bus or the
 /// match rules aren't available; a missing logind or NetworkManager just never signals.

@@ -25,7 +25,7 @@
 │     ⣀⣀               ⣀⣀        │ │  Finder                                                                           691 sanjee         2.8   184 MiB       7│
 │ ⠉⠉⠉⠉⠁⠈⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁⠈⠉⠉⠉⠉⠉⠉⠉ │ │  coreaudiod                                                                       442 _coreaudi…     1.9    36 MiB      10│
 ╰ NORMAL ────────────────────────╯ │  photolibraryd                                                                   1138 sanjee         1.2   242 MiB      14│
-╭ 3 disk / all physical disks ───╮ │  xtop                                                                            9042 sanjee         0.7    78 MiB       8│
+╭ 3 disk / tank 97% ─────────────╮ │  xtop                                                                            9042 sanjee         0.7    78 MiB       8│
 │ read                24.8 MiB/s │ │  Dock                                                                             685 sanjee         0.4    67 MiB       5│
 │        ⢀⣀⡀              ⢀⣀⡀    │ │  bluetoothd                                                                       364 root           0.3    22 MiB       6│
 │ ⢲⡤⠶⢤⡀ ⣀⡼·⣇· ⣠⠴⠦⣄⣀⣤⣠⠖⠦⣄·⢀⣸ ⢧⡀·⢰ │ │  sharingd                                                                         801 sanjee         0.2    31 MiB       5│

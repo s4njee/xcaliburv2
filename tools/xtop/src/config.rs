@@ -1,4 +1,4 @@
-use crate::theme::ThemeCatalog;
+use crate::{app::Sort, theme::ThemeCatalog};
 use serde::{Deserialize, Serialize};
 use std::{env, path::PathBuf, time::Duration};
 
@@ -75,6 +75,124 @@ impl FilterMode {
         }
     }
 }
+/// What the top of the network graphs stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum NetworkScale {
+    /// Each direction by its own last minute.
+    #[default]
+    #[serde(rename = "own")]
+    Own,
+    /// Both directions by the larger one, so they can be compared.
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "100M")]
+    Mbit100,
+    #[serde(rename = "1G")]
+    Gbit1,
+    #[serde(rename = "10G")]
+    Gbit10,
+}
+impl NetworkScale {
+    const ALL: [Self; 5] = [
+        Self::Own,
+        Self::Shared,
+        Self::Mbit100,
+        Self::Gbit1,
+        Self::Gbit10,
+    ];
+    pub fn next(self, backwards: bool) -> Self {
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(at + if backwards { Self::ALL.len() - 1 } else { 1 }) % Self::ALL.len()]
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Shared => "shared",
+            Self::Mbit100 => "100 Mbit/s",
+            Self::Gbit1 => "1 Gbit/s",
+            Self::Gbit10 => "10 Gbit/s",
+        }
+    }
+    /// The scales of the two directions, in bytes a second.
+    pub fn apply(self, receive: u64, send: u64) -> (u64, u64) {
+        let same = match self {
+            Self::Own => return (receive, send),
+            Self::Shared => receive.max(send),
+            Self::Mbit100 => 12_500_000,
+            Self::Gbit1 => 125_000_000,
+            Self::Gbit10 => 1_250_000_000,
+        };
+        (same, same)
+    }
+}
+
+/// Which drives and file systems to list. A pattern that begins with `/` is about file systems and
+/// any other about drives and pools; `*` stands for anything.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Listed {
+    /// If there are any for that kind, only what fits one of them.
+    pub show: Vec<String>,
+    pub hide: Vec<String>,
+}
+impl Listed {
+    /// Whether something with these names is listed.
+    fn has(&self, names: &[&str], path: bool) -> bool {
+        let fits = |patterns: &[String]| {
+            let mut kind = patterns
+                .iter()
+                .filter(|p| p.starts_with('/') == path)
+                .peekable();
+            kind.peek()?;
+            Some(kind.any(|pattern| names.iter().any(|name| matches(pattern, name))))
+        };
+        fits(&self.show).unwrap_or(true) && !fits(&self.hide).unwrap_or(false)
+    }
+
+    pub fn apply(&self, snapshot: &mut crate::model::Snapshot) {
+        if self.show.is_empty() && self.hide.is_empty() {
+            return;
+        }
+        snapshot.mounts.retain(|m| self.has(&[&m.name], true));
+        snapshot.disks.retain(|d| self.has(&[&d.label], false));
+        snapshot.drives.retain(|drive| {
+            let mut names = vec![drive.name.as_str(), &drive.id];
+            names.extend(drive.pool.as_deref());
+            self.has(&names, false)
+        });
+    }
+}
+
+fn matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts: Vec<_> = parts.collect();
+    let Some(last) = parts.pop() else {
+        return rest.is_empty();
+    };
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// What the next start opens with again.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Workspace {
+    pub sort: Sort,
+    pub ascending: bool,
+    pub tree: bool,
+    /// Shown whenever it is there; otherwise the busiest one.
+    pub interface: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ViewOptions {
@@ -84,6 +202,9 @@ pub struct ViewOptions {
     pub total_cpu: bool,
     pub tree_context: bool,
     pub sparklines: bool,
+    /// Sort by the CPU use of the last ten seconds, so that rows jump less.
+    pub average_cpu: bool,
+    pub network_scale: NetworkScale,
     pub filter: FilterMode,
     pub graphs: [GraphSymbol; 5],
 }
@@ -96,6 +217,8 @@ impl Default for ViewOptions {
             total_cpu: false,
             tree_context: true,
             sparklines: false,
+            average_cpu: false,
+            network_scale: NetworkScale::Own,
             filter: FilterMode::Literal,
             graphs: [GraphSymbol::Braille; 5],
         }
@@ -145,11 +268,17 @@ pub struct Config {
     pub interval: Duration,
     pub interface: Option<String>,
     pub fixture: bool,
+    /// Show in the footer what each part of a sample costs.
+    pub debug: bool,
     pub themes: ThemeCatalog,
     pub layout: LayoutPreset,
     pub columns: Columns,
     pub view: ViewOptions,
     pub presets: std::collections::BTreeMap<String, NamedLayout>,
+    pub workspace: Workspace,
+    pub drives: Listed,
+    /// The process filter to start with.
+    pub filter: String,
     pub btop_theme: Option<PathBuf>,
     pub preferences_path: Option<PathBuf>,
 }
@@ -171,11 +300,15 @@ impl Default for Config {
             interval: Duration::from_secs(1),
             interface: None,
             fixture: false,
+            debug: false,
             themes: ThemeCatalog::default(),
             layout: LayoutPreset::Auto,
             columns: Columns::default(),
             view: ViewOptions::default(),
             presets: std::collections::BTreeMap::new(),
+            workspace: Workspace::default(),
+            drives: Listed::default(),
+            filter: String::new(),
             btop_theme: None,
             preferences_path: default_theme_config().map(|path| preferences_path(&path)),
         }
@@ -186,6 +319,7 @@ pub enum Command {
     Run(Config),
     Remote(Config, Remote),
     Sample(Config, SampleKind),
+    Diagnose(Config),
     Help,
     Version,
     Themes(ThemeCatalog),
@@ -224,6 +358,8 @@ impl Config {
         let mut interval_override = None;
         let mut layout_override = None;
         let mut list_themes = false;
+        let mut diagnose = false;
+        let mut preferences = true;
         let mut btop_theme = None;
         let mut remote = None;
         let mut sample = None;
@@ -235,6 +371,16 @@ impl Config {
                 "--ascii" => config.ascii = true,
                 "--no-mouse" => config.mouse = false,
                 "--fixture" => config.fixture = true,
+                "--debug" => config.debug = true,
+                "--diagnose" => diagnose = true,
+                "--no-preferences" => preferences = false,
+                "--filter" => {
+                    let filter = args.next().ok_or("--filter requires a text")?;
+                    if filter.len() > 256 || filter.chars().any(char::is_control) {
+                        return Err("invalid filter".into());
+                    }
+                    config.filter = filter;
+                }
                 "--host" | "--hosts" => {
                     let value = args
                         .next()
@@ -275,15 +421,12 @@ impl Config {
                 }
                 "--theme" => theme_name = Some(args.next().ok_or("--theme requires a theme name")?),
                 "--layout" => {
-                    layout_override = Some(parse_layout(
-                        &args
-                            .next()
-                            .ok_or("--layout requires auto, compact, or processes")?,
-                    )?)
+                    layout_override =
+                        Some(args.next().ok_or(
+                            "--layout requires auto, compact, processes, or a saved layout",
+                        )?)
                 }
-                _ if arg.starts_with("--layout=") => {
-                    layout_override = Some(parse_layout(&arg[9..])?)
-                }
+                _ if arg.starts_with("--layout=") => layout_override = Some(arg[9..].to_owned()),
                 _ if arg.starts_with("--config=") => config_path = Some(PathBuf::from(&arg[9..])),
                 _ if arg.starts_with("--theme=") => theme_name = Some(arg[8..].to_owned()),
                 "--interval" => {
@@ -325,7 +468,10 @@ impl Config {
             }
             let saved = config.preferences_path.clone().unwrap();
             match std::fs::metadata(&saved) {
-                Ok(_) => config.apply_file(&saved)?,
+                Ok(_) if !preferences => {}
+                Ok(_) => config.apply_file(&saved).map_err(|error| {
+                    format!("{error}\nxtop --no-preferences starts without these saved settings.")
+                })?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("{}: {error}", saved.display())),
             }
@@ -340,10 +486,16 @@ impl Config {
             config.interval = interval;
         }
         if let Some(layout) = layout_override {
-            config.layout = layout;
+            config.select_layout(&layout)?;
         }
         if list_themes {
             return Ok(Command::Themes(config.themes));
+        }
+        if diagnose {
+            if remote.is_some() || config.fixture {
+                return Err("--diagnose reads this machine; run it on the other one".into());
+            }
+            return Ok(Command::Diagnose(config));
         }
         if let Some(kind) = sample {
             return Ok(Command::Sample(config, kind));
@@ -357,7 +509,40 @@ impl Config {
         Ok(Command::Run(config))
     }
 
+    fn select_layout(&mut self, name: &str) -> Result<(), String> {
+        if let Ok(layout) = parse_layout(name) {
+            self.layout = layout;
+            return Ok(());
+        }
+        let Some(saved) = self.presets.get(name) else {
+            let saved: Vec<_> = self.presets.keys().map(String::as_str).collect();
+            return Err(format!(
+                "no layout is called {name:?}: choose auto, compact, processes{}{}",
+                if saved.is_empty() {
+                    ""
+                } else {
+                    ", or a saved one: "
+                },
+                saved.join(", ")
+            ));
+        };
+        self.layout = saved.layout;
+        self.view.boxes = saved.boxes;
+        Ok(())
+    }
+
     fn apply_file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let shown = path.display().to_string();
+        self.read_file(path).map_err(|error| {
+            if error.contains(&shown) {
+                error
+            } else {
+                format!("{shown}: {error}")
+            }
+        })
+    }
+
+    fn read_file(&mut self, path: &std::path::Path) -> Result<(), String> {
         let yaml = crate::theme::read_yaml(path)?;
         let values: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(&yaml).map_err(|e| e.to_string())?;
@@ -399,12 +584,17 @@ impl Config {
                 .transpose()?;
             Ok((themes, interval, layout, columns))
         };
-        let (themes, interval, layout, columns) =
-            apply().map_err(|e| format!("{}: {e}", path.display()))?;
+        let (themes, interval, layout, columns) = apply()?;
         let values: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(&yaml).map_err(|e| e.to_string())?;
         if let Some(value) = values.get("view") {
             self.view = serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(value) = values.get("workspace") {
+            self.workspace = serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(value) = values.get("drives") {
+            self.drives = serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string())?;
         }
         if let Some(value) = values.get("presets") {
             self.presets = serde_yaml_ng::from_value(value.clone()).map_err(|e| e.to_string())?;
@@ -452,6 +642,7 @@ impl Config {
             columns: &'a Columns,
             view: &'a ViewOptions,
             presets: &'a std::collections::BTreeMap<String, NamedLayout>,
+            workspace: &'a Workspace,
             btop_theme: &'a Option<PathBuf>,
         }
         let path = self
@@ -465,6 +656,7 @@ impl Config {
             columns: &self.columns,
             view: &self.view,
             presets: &self.presets,
+            workspace: &self.workspace,
             btop_theme: &self.btop_theme,
         })
         .map_err(|e| e.to_string())?;
@@ -558,7 +750,7 @@ fn parse_color(value: &str) -> Result<ColorMode, String> {
     }
 }
 
-pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout MODE  auto, compact, or processes (default: auto)\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
+pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --diagnose     Say what xtop can read here and what that costs, then exit\n  --debug        Show in the footer what each part of a sample costs\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout NAME  auto, compact, processes, or a saved layout (default: auto)\n  --filter TEXT  Start with this process filter, as after /\n  --no-preferences  Leave out what was saved from within xtop\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
 
 #[cfg(test)]
 mod default_path_tests {
@@ -600,6 +792,16 @@ mod default_path_tests {
             "fixture",
             "Display deterministic sample data instead of live metrics",
         ),
+        x_docs::Opt::flag(
+            None,
+            "diagnose",
+            "Say what xtop can read here and what that costs, then exit",
+        ),
+        x_docs::Opt::flag(
+            None,
+            "debug",
+            "Show in the footer what each part of a sample costs",
+        ),
         x_docs::Opt::value(None, "btop-theme", "PATH", "Import a btop .theme file"),
         x_docs::Opt::value(
             None,
@@ -617,8 +819,19 @@ mod default_path_tests {
         x_docs::Opt::value(
             None,
             "layout",
-            "MODE",
-            "auto, compact, or processes (default: auto)",
+            "NAME",
+            "auto, compact, processes, or a saved layout (default: auto)",
+        ),
+        x_docs::Opt::value(
+            None,
+            "filter",
+            "TEXT",
+            "Start with this process filter, as after /",
+        ),
+        x_docs::Opt::flag(
+            None,
+            "no-preferences",
+            "Leave out what was saved from within xtop",
         ),
         x_docs::Opt::value(
             None,
@@ -696,5 +909,70 @@ mod default_path_tests {
         std::fs::create_dir_all(new.parent().unwrap()).unwrap();
         std::fs::write(&new, "").unwrap();
         assert_eq!(default_theme_config_in(&dirs), Some(new));
+    }
+
+    #[test]
+    fn lists_leave_out_what_does_not_fit() {
+        for (pattern, name, fits) in [
+            ("sd*", "sda", true),
+            ("sda", "sdab", false),
+            ("/snap/*", "/snap/core/1", true),
+            ("/snap/*", "/", false),
+            ("*book*2", "macbook-2", true),
+            ("*book*2", "macbook-3", false),
+            ("a*a", "a", false),
+        ] {
+            assert_eq!(matches(pattern, name), fits, "{pattern} {name}");
+        }
+        let mut snapshot = crate::model::Snapshot::fixture();
+        let lists = |show: &[&str], hide: &[&str]| Listed {
+            show: show.iter().map(|s| s.to_string()).collect(),
+            hide: hide.iter().map(|s| s.to_string()).collect(),
+        };
+        lists(&["/"], &["sd*"]).apply(&mut snapshot);
+        assert_eq!(snapshot.mounts.len(), 1);
+        assert_eq!(snapshot.drives.len(), 1);
+        lists(&["tank"], &["/"]).apply(&mut snapshot);
+        assert_eq!(snapshot.mounts.len() + snapshot.drives.len(), 0);
+    }
+
+    #[test]
+    fn a_layout_can_be_a_saved_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.yaml");
+        std::fs::write(
+            &file,
+            "presets: {Small: {layout: compact, boxes: [true, false, true, false, false]}}\n",
+        )
+        .unwrap();
+        let parse = |more: &[&str]| {
+            let file = file.to_str().unwrap();
+            let args = ["--config", file].into_iter().chain(more.iter().copied());
+            match Config::parse(args.map(String::from)) {
+                Ok(Command::Run(config)) => Ok(config),
+                Ok(_) => panic!("not the monitor"),
+                Err(error) => Err(error),
+            }
+        };
+        let config = parse(&["--layout", "Small", "--filter", "cargo"]).unwrap();
+        assert_eq!(config.layout, LayoutPreset::Compact);
+        assert!(!config.view.boxes[1]);
+        assert_eq!(config.filter, "cargo");
+        let error = parse(&["--layout=Gone"]).unwrap_err();
+        assert!(error.contains("Gone") && error.contains("Small"), "{error}");
+        // Saved settings that cannot be read say where they are, and can be left out.
+        let saved = dir.path().join("x.preferences.yaml");
+        for broken in [
+            "interval: 3",
+            "view: {boxes: 1}",
+            "workspace: [",
+            "nonsense: 1",
+        ] {
+            std::fs::write(&saved, broken).unwrap();
+            let error = parse(&[]).unwrap_err();
+            assert!(error.contains(saved.to_str().unwrap()), "{broken}: {error}");
+            assert!(error.contains("--no-preferences"), "{error}");
+            assert!(parse(&["--no-preferences"]).is_ok(), "{broken}");
+        }
     }
 }

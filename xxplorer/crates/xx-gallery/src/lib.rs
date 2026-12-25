@@ -10,24 +10,19 @@
 //!   skipped everywhere, so no photo shows twice.
 //! - A cache keyed by (path, size, mtime) means only new or changed files are opened again.
 
-use std::collections::HashMap;
-#[cfg(unix)]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::io::BufReader;
 #[cfg(unix)]
-use std::io::{self, BufReader, Write};
+use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::sync::Mutex;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-#[cfg(unix)]
 use std::time::UNIX_EPOCH;
 
 use jiff::tz::TimeZone;
-#[cfg(unix)]
 use xx_core::cloud;
 
 #[cfg(windows)]
@@ -57,7 +52,6 @@ const VIDEOS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "mts", "m2ts", "wmv", "mpg", "mpeg",
 ];
 /// Containers `kamadak-exif` reads: JPEG, HEIF, PNG, WebP and TIFF-based raws.
-#[cfg(unix)]
 const EXIF: &[&str] = &[
     "jpg", "jpeg", "jpe", "heic", "heif", "avif", "png", "webp", "tif", "tiff", "dng", "nef",
     "cr2", "arw", "pef", "srw",
@@ -167,7 +161,6 @@ fn parse_offset(text: &str) -> Option<jiff::tz::Offset> {
 }
 
 /// A photo's date taken from its EXIF, if it has one and is on this computer.
-#[cfg(unix)]
 pub fn exif_taken(path: &Path, tz: &TimeZone) -> Option<i64> {
     let _local = cloud::no_downloads();
     cloud::local(path).ok()?;
@@ -341,7 +334,6 @@ pub fn default_cache() -> PathBuf {
 }
 
 /// `roots` without any inside another (that one's walk covers it), in their order.
-#[cfg(unix)]
 fn outermost(roots: &[PathBuf]) -> Vec<PathBuf> {
     roots
         .iter()
@@ -361,7 +353,6 @@ fn outermost(roots: &[PathBuf]) -> Vec<PathBuf> {
         })
 }
 
-#[cfg(unix)]
 fn seconds(time: std::io::Result<std::time::SystemTime>) -> i64 {
     time.ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -372,7 +363,6 @@ fn seconds(time: std::io::Result<std::time::SystemTime>) -> i64 {
 /// doesn't know at this size and time. Nothing is downloaded: online-only photos go by their
 /// file's date, and online-only folders are skipped. `progress` gets the running count now and
 /// then.
-#[cfg(unix)]
 pub fn scan(
     roots: &[PathBuf],
     cache: &Cache,

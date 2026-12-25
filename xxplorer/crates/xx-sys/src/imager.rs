@@ -24,6 +24,9 @@ pub mod mac;
 /// turns it on.
 pub fn available() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if cfg!(windows) {
+        return false;
+    }
     cfg!(target_os = "macos")
         || *ON.get_or_init(|| {
             std::env::var_os("XXPLORER_IMAGER").is_some_and(|v| v == "1")
@@ -55,6 +58,19 @@ fn open(snapshot: &Snapshot, target: &Target) -> Result<(linux::BlockDisk, usize
         .open_for_writing(snapshot, target)?;
     let align = disk.block_size();
     Ok((disk, align))
+}
+
+#[cfg(windows)]
+const UNAVAILABLE: &str = "Writing and saving disk images isn't available on Windows yet";
+
+#[cfg(windows)]
+fn open(_: &Snapshot, _: &Target) -> Result<(std::fs::File, usize), String> {
+    Err(UNAVAILABLE.into())
+}
+
+#[cfg(windows)]
+fn open_for_reading(_: &Snapshot, _: &Target) -> Result<(std::fs::File, usize), String> {
+    Err(UNAVAILABLE.into())
 }
 
 /// Once the device is closed: have the system see what is on it now.
@@ -109,6 +125,13 @@ pub fn snapshot(disks: &crate::format::Snapshot) -> Snapshot {
 }
 
 /// Every disk, read now.
+#[cfg(windows)]
+pub fn read_snapshot() -> Result<Snapshot, String> {
+    Err(UNAVAILABLE.into())
+}
+
+/// Every disk, read now.
+#[cfg(unix)]
 pub fn read_snapshot() -> Result<Snapshot, String> {
     #[cfg(target_os = "macos")]
     let disks = crate::diskutil::read_snapshot()?;
@@ -342,6 +365,8 @@ fn open_for_reading(
 }
 
 fn mount_again(_snapshot: &Snapshot, target: &Target) {
+    #[cfg(windows)]
+    let _ = target;
     #[cfg(target_os = "macos")]
     if let Err(e) = mac::mount_again(&target.block.device) {
         tracing::info!("the drive isn't mounted again: {e}");

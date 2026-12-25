@@ -74,14 +74,23 @@ struct Loaded {
     pools: Vec<String>,
 }
 
+/// The drives as they are now.
+fn snapshot() -> Result<format::Snapshot, String> {
+    #[cfg(target_os = "linux")]
+    return xx_sys::udisks::UDisks::system()
+        .map_err(|e| e.to_string())
+        .and_then(|udisks| udisks.format_snapshot().map_err(|e| e.to_string()));
+    // MAC-D5: what diskutil says, judged by the same rules.
+    #[cfg(target_os = "macos")]
+    return xx_sys::diskutil::read_snapshot();
+    #[cfg(windows)]
+    Err("Formatting a drive isn't on Windows yet".into())
+}
+
 fn load() -> Result<Loaded, String> {
     #[cfg(target_os = "linux")]
     let udisks = xx_sys::udisks::UDisks::system().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    let snapshot = udisks.format_snapshot().map_err(|e| e.to_string())?;
-    // MAC-D5: what diskutil says, judged by the same rules.
-    #[cfg(target_os = "macos")]
-    let snapshot = xx_sys::diskutil::read_snapshot()?;
+    let snapshot = snapshot()?;
     let allow = format::allowed_loop_folder();
     let mut choices = Vec::new();
     for whole in snapshot.blocks.iter().filter(|b| b.partition_of.is_none()) {
@@ -120,7 +129,7 @@ fn load() -> Result<Loaded, String> {
         .map(|fs| (*fs, udisks.can_format(*fs)))
         .collect();
     // diskutil makes every one the Mac offers.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     let available = Filesystem::for_platform(Platform::current())
         .iter()
         .map(|fs| (*fs, Ok(())))
@@ -406,12 +415,7 @@ impl FormatView {
 
 /// Off the UI thread: check the drive again, then carry out the plan.
 fn run(choice: &Choice, request: &Request) -> Result<Option<std::path::PathBuf>, String> {
-    #[cfg(target_os = "linux")]
-    let udisks = xx_sys::udisks::UDisks::system().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    let fresh = udisks.format_snapshot().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    let fresh = xx_sys::diskutil::read_snapshot()?;
+    let fresh = snapshot()?;
     let target = format::recheck(
         &choice.target.identity(),
         &fresh,
@@ -425,7 +429,14 @@ fn run(choice: &Choice, request: &Request) -> Result<Option<std::path::PathBuf>,
         &format::current_user(),
     )?;
     #[cfg(target_os = "linux")]
-    let result = udisks.run_format(&steps).map_err(|e| e.to_string());
+    let result = xx_sys::udisks::UDisks::system()
+        .map_err(|e| e.to_string())
+        .and_then(|udisks| udisks.run_format(&steps).map_err(|e| e.to_string()));
+    #[cfg(windows)]
+    let result: Result<Option<std::path::PathBuf>, String> = {
+        let _ = steps;
+        Err("Formatting a drive isn't on Windows yet".into())
+    };
     #[cfg(target_os = "macos")]
     let result = xx_sys::diskutil::run(&steps);
     tracing::info!(ok = result.is_ok(), "format: finished");

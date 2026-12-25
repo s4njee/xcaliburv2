@@ -351,6 +351,8 @@ pub fn serve(
 mod tests {
     use super::*;
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn uris_and_paths() {
         let p = to_paths(&[
@@ -439,6 +441,15 @@ pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<
     Ok(())
 }
 
+/// In Explorer.
+#[cfg(windows)]
+pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
+    for path in paths {
+        xx_winapi::shell_item::show(path, properties)?;
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub fn file_manager_show(paths: &[PathBuf], properties: bool) -> anyhow::Result<()> {
     let mut command;
@@ -490,9 +501,7 @@ impl DiskImagerService {
     /// Open a window with an image chosen, or none for an empty path. It is a byte array for Unix
     /// names. Nothing is written without the confirmation there.
     fn open(&self, image: Vec<u8>) {
-        use std::os::unix::ffi::OsStringExt;
-
-        let image = PathBuf::from(std::ffi::OsString::from_vec(image));
+        let image = PathBuf::from(crate::os_string(image));
         let _ = self.tx.try_send(image.is_absolute().then_some(image));
     }
 
@@ -509,12 +518,10 @@ pub fn disk_imager_instance(
     tx: async_channel::Sender<Option<PathBuf>>,
     locations: LocationsSnapshot,
 ) -> anyhow::Result<Option<Connection>> {
-    use std::os::unix::ffi::OsStrExt;
-
     let conn = Connection::session()?;
     let dbus = zbus::blocking::fdo::DBusProxy::new(&conn)?;
     if dbus.name_has_owner(IMG_NAME.try_into()?)? {
-        let image = image.map_or(&[][..], |path| path.as_os_str().as_bytes());
+        let image = image.map_or(&[][..], |path| path.as_os_str().as_encoded_bytes());
         conn.call_method(Some(IMG_NAME), IMG_PATH, Some(IMG_IFACE), "Open", &(image,))?;
         return Ok(None);
     }
@@ -566,10 +573,8 @@ impl DiskUsageService {
         one_filesystem: bool,
         exclude: Vec<String>,
     ) {
-        use std::os::unix::ffi::OsStringExt;
-
         let _ = self.tx.try_send(DiskUsageScan {
-            path: PathBuf::from(std::ffi::OsString::from_vec(path)),
+            path: PathBuf::from(crate::os_string(path)),
             overrides: DiskUsageOverrides {
                 apparent,
                 one_filesystem: override_filesystem.then_some(one_filesystem),
@@ -602,15 +607,13 @@ pub fn disk_usage_instance(
         {
             conn.call_method(Some(DU_NAME), DU_PATH, Some(DU_IFACE), "Analyze", &(path,))?;
         } else {
-            use std::os::unix::ffi::OsStrExt;
-
             conn.call_method(
                 Some(DU_NAME),
                 DU_PATH,
                 Some(DU_IFACE),
                 "AnalyzeWithOptions",
                 &(
-                    path.as_os_str().as_bytes(),
+                    path.as_os_str().as_encoded_bytes(),
                     overrides.apparent,
                     overrides.one_filesystem.is_some(),
                     overrides.one_filesystem.unwrap_or_default(),

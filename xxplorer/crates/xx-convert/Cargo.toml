@@ -12,17 +12,19 @@ base64.workspace = true
 crc32fast.workspace = true
 jiff.workspace = true
 kamadak-exif.workspace = true
-libc.workspace = true
 moxcms.workspace = true
 quick-xml.workspace = true
 rusqlite.workspace = true
-rustix = { workspace = true, features = ["event", "fs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
 toml = { workspace = true, features = ["default"] }
 xx-core.workspace = true
 xx-ops.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["event", "fs"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

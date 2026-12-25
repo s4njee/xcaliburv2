@@ -18,7 +18,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,7 +88,7 @@ fn group_stem(path: &Path) -> Vec<u8> {
     let stem = path
         .file_stem()
         .unwrap_or_default()
-        .as_bytes()
+        .as_encoded_bytes()
         .to_ascii_uppercase();
     match stem.strip_prefix(b"IMG_E") {
         Some(digits) if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) => {
@@ -105,7 +104,7 @@ fn rank(path: &Path) -> u8 {
     let edited = path
         .file_name()
         .unwrap_or_default()
-        .as_bytes()
+        .as_encoded_bytes()
         .starts_with(b"IMG_E");
     let video = ["mov", "mp4", "m4v", "avi", "mts", "m2ts", "mpg", "3gp"].contains(&ext.as_str());
     if STILLS.contains(&ext.as_str()) {
@@ -130,7 +129,7 @@ pub fn find(card: &Path) -> io::Result<Vec<Group>> {
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
-            if entry.file_name().as_bytes().starts_with(b".") {
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
             let path = entry.path();
@@ -167,10 +166,10 @@ struct Seen {
 }
 
 fn path_key(path: &Path) -> String {
-    match std::str::from_utf8(path.as_os_str().as_bytes()) {
+    match std::str::from_utf8(path.as_os_str().as_encoded_bytes()) {
         Ok(text) if !text.starts_with("hex:") => text.to_owned(),
         _ => {
-            let hex: String = (path.as_os_str().as_bytes().iter())
+            let hex: String = (path.as_os_str().as_encoded_bytes().iter())
                 .map(|b| format!("{b:02x}"))
                 .collect();
             format!("hex:{hex}")
@@ -461,13 +460,13 @@ fn numbered(file: &Path, n: usize) -> OsString {
     if n == 1 {
         return name.to_owned();
     }
-    let stem = file.file_stem().unwrap_or_default().as_bytes();
-    let mut out = [stem, format!(" ({n})").as_bytes()].concat();
+    let mut out = file.file_stem().unwrap_or_default().to_owned();
+    out.push(format!(" ({n})"));
     if let Some(ext) = file.extension() {
-        out.push(b'.');
-        out.extend_from_slice(ext.as_bytes());
+        out.push(".");
+        out.push(ext);
     }
-    OsString::from_vec(out)
+    out
 }
 
 /// The first number under which no file of the group meets a different file of the same name.
@@ -547,9 +546,9 @@ fn copy_checked(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, Copy> {
-    let hidden = folder.join(OsString::from_vec(
-        [b".xxpart-import-".as_slice(), name.as_bytes()].concat(),
-    ));
+    let mut hidden = OsString::from(".xxpart-import-");
+    hidden.push(name);
+    let hidden = folder.join(hidden);
     let result = (|| {
         let mut from = File::open(file)?;
         let modified = from.metadata()?.modified().ok();
@@ -581,31 +580,42 @@ fn copy_checked(
                 "the copy doesn't match the card; the card may be failing",
             )));
         }
-        crate::publish_noreplace(
-            File::open(folder)?,
-            hidden.file_name().unwrap(),
-            File::open(folder)?,
-            Path::new(name),
-        )
-        .or_else(|e| {
-            // exFAT and FAT have no rename that refuses to replace.
-            let unsupported = e
-                .raw_os_error()
-                .map(rustix::io::Errno::from_raw_os_error)
-                .is_some_and(crate::tree::rename_flags_unsupported);
-            if unsupported && !folder.join(name).exists() {
-                fs::rename(&hidden, folder.join(name))
-            } else {
-                Err(e)
-            }
-        })?;
-        File::open(folder)?.sync_all()?;
+        publish(&hidden, folder, name)?;
         Ok(total)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&hidden);
     }
     result
+}
+
+/// Gives the copy at `hidden` its `name` in `folder`, unless that is taken.
+#[cfg(unix)]
+fn publish(hidden: &Path, folder: &Path, name: &OsStr) -> io::Result<()> {
+    crate::publish_noreplace(
+        File::open(folder)?,
+        hidden.file_name().unwrap(),
+        File::open(folder)?,
+        Path::new(name),
+    )
+    .or_else(|e| {
+        // exFAT and FAT have no rename that refuses to replace.
+        let unsupported = e
+            .raw_os_error()
+            .map(rustix::io::Errno::from_raw_os_error)
+            .is_some_and(crate::tree::rename_flags_unsupported);
+        if unsupported && !folder.join(name).exists() {
+            fs::rename(hidden, folder.join(name))
+        } else {
+            Err(e)
+        }
+    })?;
+    File::open(folder)?.sync_all()
+}
+
+#[cfg(windows)]
+fn publish(hidden: &Path, folder: &Path, name: &OsStr) -> io::Result<()> {
+    crate::windows::shell::name_new(hidden, &folder.join(name))
 }
 
 /// Whether two files hold the same bytes, read from the disk.

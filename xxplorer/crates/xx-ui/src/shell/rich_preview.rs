@@ -208,11 +208,10 @@ pub(super) fn load(item: &Item) -> (Option<Special>, Vec<(&'static str, String)>
     if !item.regular {
         return (None, Vec::new());
     }
-    use std::os::unix::ffi::OsStrExt;
     let name = item
         .path
         .file_name()
-        .map(|n| n.as_bytes())
+        .map(|n| n.as_encoded_bytes())
         .unwrap_or_default();
     let mut details = Vec::new();
     let read_text = || -> Result<String, String> {

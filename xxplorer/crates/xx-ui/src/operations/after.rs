@@ -190,7 +190,7 @@ pub(super) fn into_place(job: &mut ArchiveJob, name: &OsStr) -> anyhow::Result<M
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -6,14 +6,12 @@
 //! Every real item is checked to be the one that was drafted, by device and inode, right before
 //! its step: a file put in its place since then stops the Apply there.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
 use xx_core::draft::{Draft, Key, Step};
 
-use crate::journal::{Job, JobProgress};
-use crate::{Trash, UndoHistory};
+use crate::{Job, JobProgress, Trash, UndoHistory};
 
 /// How far an Apply got.
 #[derive(Debug)]
@@ -110,12 +108,9 @@ fn same_item(draft: &Draft, path: &Path) -> anyhow::Result<()> {
         .file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
-    let meta = std::fs::symlink_metadata(path).with_context(|| format!("“{name}” is gone"))?;
-    if let Some((dev, ino)) = draft.id_of(path) {
-        ensure!(
-            (meta.dev(), meta.ino()) == (dev, ino),
-            "“{name}” was replaced since it was drafted"
-        );
+    let now = xx_core::draft::identity(path).with_context(|| format!("“{name}” is gone"))?;
+    if let Some(drafted) = draft.id_of(path) {
+        ensure!(now == drafted, "“{name}” was replaced since it was drafted");
     }
     Ok(())
 }

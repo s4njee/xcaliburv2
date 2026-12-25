@@ -7,6 +7,7 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
+xx-desktop.workspace = true
 xx-core.workspace = true
 anyhow.workspace = true
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
@@ -17,7 +18,6 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
-xx-desktop.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 xx-winapi.workspace = true

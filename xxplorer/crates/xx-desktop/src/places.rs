@@ -375,7 +375,7 @@ const TRASH: &str = if cfg!(windows) {
 
 /// Where the account's own folders are: Windows lets each be moved, as OneDrive does.
 #[cfg(windows)]
-fn own_folder(home: &Path, name: &str) -> PathBuf {
+pub fn own_folder(home: &Path, name: &str) -> PathBuf {
     use xx_winapi::known_folders::KnownFolder;
     let known = match name {
         "Desktop" => KnownFolder::Desktop,
@@ -388,7 +388,7 @@ fn own_folder(home: &Path, name: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn own_folder(home: &Path, name: &str) -> PathBuf {
+pub fn own_folder(home: &Path, name: &str) -> PathBuf {
     home.join(name)
 }
 
