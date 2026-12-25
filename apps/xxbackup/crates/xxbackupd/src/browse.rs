@@ -455,8 +455,6 @@ impl Opened {
         let access = access(&self.settings);
         let caches = access.caches(&self.repository).ok();
         self.snapshots = snapshots::list(&self.repository, caches.as_ref()).map_err(failed)?;
-        self.snapshots
-            .sort_by_key(|summary| (summary.instant(), summary.id.clone()));
         self.listed = Some(Instant::now());
         Ok(())
     }

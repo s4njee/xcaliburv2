@@ -2,7 +2,7 @@
 //! `forget`: https://restic.readthedocs.io/en/stable/060_forget.html
 
 use crate::job::{Error, Result, is_default};
-use crate::snapshots::{Filter, Group, GroupBy, Summary, replaced};
+use crate::snapshots::{self, Filter, Group, GroupBy, Summary, replaced};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, Zoned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -321,10 +321,16 @@ impl Policy {
     /// stay or go.
     pub fn apply(
         &self,
-        snapshots: Vec<Summary>,
+        mut snapshots: Vec<Summary>,
         now: Timestamp,
         zone: &TimeZone,
     ) -> Result<Vec<Decision>> {
+        snapshots::sort(&mut snapshots);
+        let order: HashMap<String, usize> = snapshots
+            .iter()
+            .enumerate()
+            .map(|(at, snapshot)| (snapshot.id.clone(), at))
+            .collect();
         let replaced = replaced(&snapshots);
         let (old, single): (Vec<_>, _) = snapshots
             .into_iter()
@@ -350,19 +356,18 @@ impl Policy {
                 snapshot,
             });
         }
-        decisions.sort_by_cached_key(|it| (it.snapshot.instant(), it.snapshot.id.clone()));
+        decisions.sort_by_key(|it| order.get(&it.snapshot.id).copied());
         Ok(decisions)
     }
 
+    /// About sorted snapshots.
     fn decide(
         &self,
         mut snapshots: Vec<Summary>,
         now: Timestamp,
         zone: &TimeZone,
     ) -> Result<Vec<Decision>> {
-        snapshots.sort_by_cached_key(|snapshot| {
-            std::cmp::Reverse((snapshot.instant(), snapshot.id.clone()))
-        });
+        snapshots.reverse();
         // A wrong clock must not make all the others look old.
         let newest = snapshots
             .iter()

@@ -2717,4 +2717,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-12: a long list is one stop for the Tab key with its own row, because rows that are not drawn cannot have the keyboard. |
 | 2026-12-25 | QA-4: a test runs the commands of the runbooks from the page itself, so that they cannot become wrong unnoticed. |
 | 2026-12-25 | QA-5: two packages, because servers need no Vulkan. The command line and the service are static musl programs, so one build runs everywhere. `dpkg-deb` and `rpmbuild` make the packages, without another tool to trust. |
+| 2026-12-25 | BAK-3: a backup waits up to a second when the repository has a snapshot of the same second, because times in the format are whole seconds. `latest`, parents and `forget` could take the older of two before. There is one order of snapshots now (`snapshots::sort`), and in it a snapshot comes after a parent of the same second. |
+| 2026-12-25 | DMN-6: messages go to the journal only when `JOURNAL_STREAM` names the standard error of the service. A daemon that was started by hand below a systemd service wrote nothing to the terminal before. |
 | 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. xb-core makes them itself until the `Restorer` of xc can, and nothing is written through a link. |

@@ -62,7 +62,7 @@ fn write(level: Level, message: &str, fields: &[(&str, &str)]) {
     }
     static SOCKET: OnceLock<Option<UnixDatagram>> = OnceLock::new();
     static UNDER_SYSTEMD: OnceLock<bool> = OnceLock::new();
-    let journal = *UNDER_SYSTEMD.get_or_init(|| std::env::var_os("JOURNAL_STREAM").is_some());
+    let journal = *UNDER_SYSTEMD.get_or_init(in_journal);
     if !journal {
         eprintln!("{text}");
         return;
@@ -78,6 +78,14 @@ fn write(level: Level, message: &str, fields: &[(&str, &str)]) {
     if !sent {
         eprintln!("<{}>{text}", level as u8);
     }
+}
+
+/// Whether standard error goes to the journal. Programs that a service starts inherit the variable, also
+/// when their output goes elsewhere, so it has the device and the inode of the stream to compare.
+fn in_journal() -> bool {
+    let stream = std::env::var("JOURNAL_STREAM").unwrap_or_default();
+    nix::sys::stat::fstat(std::io::stderr())
+        .is_ok_and(|stat| stream == format!("{}:{}", stat.st_dev, stat.st_ino))
 }
 
 fn json(level: Level, message: &str, fields: &[(&str, &str)]) -> String {

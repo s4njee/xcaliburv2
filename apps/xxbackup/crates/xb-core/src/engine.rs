@@ -521,6 +521,17 @@ fn snapshot_time(time: Option<&str>) -> Result<String> {
     })
 }
 
+/// When this backup is. Times are whole seconds, and two in the same one have no order, so that
+/// `latest` could be the older one. Unless the time was given, wait for a second without a snapshot.
+fn time_after(known: &[Summary], time: String, given: bool) -> String {
+    let mut time = time;
+    while !given && known.iter().any(|snapshot| snapshot.time == time) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        time = repository::timestamp();
+    }
+    time
+}
+
 fn run_import(
     access: &Access,
     path: &JobPath,
@@ -546,6 +557,7 @@ fn run_import(
     let lease = access.lock(&repo, Mode::Shared, ctx)?;
     let caches = access.caches(&repo)?;
     let known = snapshots::list(&repo, Some(&caches))?;
+    let time = time_after(&known, time, options.time.is_some());
     let mut index = caches.index()?;
     index.sync_where(&repo, |id| known.iter().any(|snapshot| snapshot.id == id))?;
     let mut tags = options.tags.clone();
@@ -826,6 +838,7 @@ fn run_backup(
     let lease = access.lock(&repo, Mode::Shared, ctx)?;
     let caches = access.caches(&repo)?;
     let known = snapshots::list(&repo, Some(&caches))?;
+    let time = time_after(&known, time, options.time.is_some() || dry_run);
     let mut next = Summary {
         id: String::new(),
         time: time.clone(),

@@ -615,10 +615,10 @@ impl Catalog {
     /// Call `each` with every version that fits and the snapshots that have it,
     /// the oldest first. There is at least one.
     fn scan(&self, snapshots: &[Summary], query: &Query, each: &mut Each<'_>) -> Result<()> {
-        let mut chains: BTreeMap<i64, BTreeMap<i64, &Summary>> = BTreeMap::new();
-        for snapshot in snapshots {
+        let mut chains: BTreeMap<i64, BTreeMap<i64, usize>> = BTreeMap::new();
+        for (index, snapshot) in snapshots.iter().enumerate() {
             let (chain, position) = self.place(&snapshot.id)?;
-            chains.entry(chain).or_default().insert(position, snapshot);
+            chains.entry(chain).or_default().insert(position, index);
         }
         let mut statement = self
             .db
@@ -634,11 +634,13 @@ impl Catalog {
                 }
                 let (first, last): (i64, i64) =
                     (|| Ok((row.get(12)?, row.get(13)?)))().map_err(failed)?;
-                let mut inside: Vec<_> = members.range(first..=last).map(|(_, s)| *s).collect();
+                let mut inside: Vec<_> = members.range(first..=last).map(|(_, at)| *at).collect();
                 if inside.is_empty() {
                     continue;
                 }
-                inside.sort_by_key(|snapshot| (snapshot.instant(), &snapshot.id));
+                // As in the list, which has the oldest first.
+                inside.sort_unstable();
+                let inside: Vec<_> = inside.into_iter().map(|at| &snapshots[at]).collect();
                 let node = Node::read(row).map_err(failed)?;
                 if each(node, &inside)?.is_break() {
                     return Ok(());

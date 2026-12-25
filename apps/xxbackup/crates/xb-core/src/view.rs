@@ -180,7 +180,7 @@ impl View {
         lease: Option<Lease>,
         mut snapshots: Vec<Summary>,
     ) -> Result<Self> {
-        snapshots.sort_by_key(|snapshot| (snapshot.instant(), snapshot.id.clone()));
+        crate::snapshots::sort(&mut snapshots);
         let mut view = Self {
             repo,
             caches,

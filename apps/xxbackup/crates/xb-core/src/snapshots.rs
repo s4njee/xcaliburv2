@@ -232,7 +232,8 @@ pub fn parent<'a>(snapshots: &'a [Summary], next: &Summary, by: GroupBy) -> Opti
     snapshots
         .iter()
         .filter(|snapshot| by.key(snapshot) == key && snapshot.instant() <= next.instant())
-        .max_by_key(|snapshot| (snapshot.instant(), &snapshot.id))
+        // The last of those from the same second.
+        .max_by_key(|snapshot| snapshot.instant())
 }
 
 /// Find the snapshot that `name` means: `latest`, or the start of an ID or
@@ -322,19 +323,36 @@ pub(crate) fn replaced(snapshots: &[Summary]) -> HashMap<String, String> {
     replaced
 }
 
-/// Oldest first. A snapshot that replaces another has its time, and comes
-/// after it, so that `latest` is the repaired one.
-fn sort(snapshots: &mut [Summary]) {
+/// Oldest first, the one order of snapshots for `latest`, for parents and for the rules of `forget`.
+///
+/// Backups take care that no two have the same second. Where two have it all the same, such as from
+/// before they did, a snapshot comes after its parent. One that replaces another has its time and
+/// comes after it, so that `latest` is the repaired one.
+pub fn sort(snapshots: &mut [Summary]) {
     let marks: HashSet<String> = snapshots
         .iter()
         .filter_map(|snapshot| Some(snapshot.id.parse::<SnapshotId>().ok()?.successor_prefix()))
         .collect();
-    snapshots.sort_by_cached_key(|snapshot| {
+    // Only the parents of the same second matter.
+    let parents: HashMap<&str, &str> = snapshots
+        .iter()
+        .filter_map(|snapshot| Some((&*snapshot.id, snapshot.parent.as_deref()?)))
+        .collect();
+    let second = |id: &str| id.split_once('-').map(|(time, _)| time.to_owned());
+    let mut keys: HashMap<String, _> = HashMap::with_capacity(snapshots.len());
+    for snapshot in snapshots.iter() {
         let id = &snapshot.id;
         let mark = id.len().checked_sub(8).and_then(|end| id.get(..end));
         let replaces = mark.is_some_and(|mark| marks.contains(mark));
-        (snapshot.instant(), replaces, id.clone())
-    });
+        // What a repository says about parents may be made up, so the way back has an end.
+        let ancestors = std::iter::successors(Some(&**id), |id| {
+            let parent = *parents.get(id)?;
+            (second(parent) == second(id)).then_some(parent)
+        });
+        let depth = ancestors.take(1000).count();
+        keys.insert(id.clone(), (snapshot.instant(), depth, replaces));
+    }
+    snapshots.sort_by_cached_key(|snapshot| (keys.get(&snapshot.id).copied(), snapshot.id.clone()));
 }
 
 fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {

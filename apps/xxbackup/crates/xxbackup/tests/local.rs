@@ -747,6 +747,21 @@ fn dump_streams_a_file_or_an_archive() {
     }
 }
 
+/// Times are whole seconds, and these backups are faster.
+#[test]
+fn latest_is_the_last_of_quick_backups() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    for number in 0..5 {
+        let text = number.to_string();
+        fs::write(place.path("src/docs/a.txt"), &text).unwrap();
+        place.run(&["backup", "src/docs", "-q", "--description", &text], 0);
+        let listed = place.json(&["snapshots", "--json"]);
+        let last = listed.as_array().unwrap().last().unwrap();
+        assert_eq!(last["description"], *text, "{listed}");
+    }
+}
+
 #[test]
 fn the_output_of_a_command_is_backed_up() {
     let place = Place::new();

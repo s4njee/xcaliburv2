@@ -374,7 +374,12 @@ fn a_folder_that_others_can_change_is_refused() {
     let run = dir.path().join("run");
     fs::create_dir(&run).unwrap();
     fs::set_permissions(&run, fs::Permissions::from_mode(0o777)).unwrap();
-    let out = command(dir.path()).output().unwrap();
+    // A program that a service of systemd starts, such as a terminal, passes this on. The
+    // output does not go to the journal then.
+    let out = command(dir.path())
+        .env("JOURNAL_STREAM", "8:1")
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("others can change"));
 }
