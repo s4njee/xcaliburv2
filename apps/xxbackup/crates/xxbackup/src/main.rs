@@ -854,6 +854,8 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
         target: args.target.into(),
         filter: Box::new(filter(&args.select)?),
         options: Box::new(RestoreOptions {
+            only: Vec::new(),
+            measure: false,
             path: path.map(|path| JobPath(path.into())),
             include: args.include,
             exclude: args.exclude,

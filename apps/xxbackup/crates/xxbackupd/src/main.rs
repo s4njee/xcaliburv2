@@ -1,6 +1,7 @@
 //! The backup service (DMN-1): it runs jobs for clients that connect to its
 //! socket, and goes on when they leave.
 
+mod browse;
 mod conditions;
 mod config;
 mod edit;
@@ -168,12 +169,20 @@ fn run(options: Options) -> io::Result<ExitCode> {
         notifier: notifier.clone(),
         metrics,
         wake,
+        browser: browse::Browser::default(),
         system,
         since: jiff::Timestamp::now().to_string(),
     });
     if let Some(address) = settings.metrics {
         metrics::listen(address, Arc::clone(&server));
     }
+    let looked_at = Arc::clone(&server);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(60));
+            looked_at.browser.close_idle();
+        }
+    });
     thread::spawn(move || server::listen(&listener, &server));
     let scheduler = Scheduler::new(store, outlooks);
     let (queue, teller) = (jobs.clone(), notifier.clone());

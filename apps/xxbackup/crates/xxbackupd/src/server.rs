@@ -1,7 +1,8 @@
 //! One thread reads what a client asks, and one writes to it.
 
+use crate::browse::Browser;
 use crate::config::{Config, Result, access, failure};
-use crate::jobs::{Jobs, Subscriber};
+use crate::jobs::{Jobs, Subscriber, resolve};
 use crate::log::{Level, log};
 use crate::metrics::Metrics;
 use crate::notify::Notifier;
@@ -39,6 +40,7 @@ pub struct Server {
     /// Tells the scheduler that plans changed.
     pub metrics: Arc<Metrics>,
     pub wake: Sender<()>,
+    pub browser: Browser,
     pub system: bool,
     pub since: String,
 }
@@ -237,7 +239,13 @@ impl Connection<'_> {
             | Call::PreviewSources(_)
             | Call::PreviewRetention { .. }
             | Call::PlanText(_)
+            | Call::PreviewRestore { .. }
             | Call::TestChannel { .. }
+            // The names of files are nothing for everybody.
+            | Call::Snapshots { .. }
+            | Call::Folder { .. }
+            | Call::Changes { .. }
+            | Call::Versions { .. }
             | Call::Start { .. }
             | Call::Cancel { .. }
             | Call::Answer { .. } => Right::Manage,
@@ -285,6 +293,43 @@ impl Connection<'_> {
                 value(&kept(&Ready::new(*plan)?, &repository)?)
             }
             Call::PlanText(plan) => value(&config.plan_text(&plan)?.1),
+            Call::PreviewRestore { request } => {
+                let (repository, request) = resolve(config, request)?;
+                value(&self.server.browser.preview(&repository, request)?)
+            }
+            Call::Snapshots { repository } => {
+                let repository = config.repository(&repository)?;
+                value(&self.server.browser.snapshots(&repository)?)
+            }
+            Call::Folder {
+                repository,
+                snapshot,
+                path,
+                after,
+            } => {
+                let repository = config.repository(&repository)?;
+                let browser = &self.server.browser;
+                value(&browser.folder(&repository, &snapshot, &path, after.as_ref())?)
+            }
+            Call::Changes {
+                repository,
+                snapshot,
+                path,
+                deep,
+            } => {
+                let repository = config.repository(&repository)?;
+                let browser = &self.server.browser;
+                value(&browser.changes(&repository, &snapshot, &path, deep)?)
+            }
+            Call::Versions {
+                repository,
+                snapshot,
+                path,
+            } => {
+                let repository = config.repository(&repository)?;
+                let browser = &self.server.browser;
+                value(&browser.versions(&repository, &snapshot, &path)?)
+            }
             Call::History {
                 plan,
                 before,

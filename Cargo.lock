@@ -16630,6 +16630,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "getrandom 0.3.4",
+ "hex",
  "jiff 0.2.46",
  "nix 0.32.0",
  "serde",

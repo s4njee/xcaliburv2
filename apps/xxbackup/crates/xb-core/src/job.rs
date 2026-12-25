@@ -16,6 +16,7 @@ pub use xc_core::questions::{
 };
 
 use crate::drill::{self, DrillOptions};
+use crate::dump::Archive;
 use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
 use crate::rekey;
@@ -57,6 +58,19 @@ pub enum Request {
         snapshot: String,
         target: JobPath,
         /// Which snapshots `latest` can mean.
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<RestoreOptions>,
+    },
+    /// Put what `options` select into a new file: an archive, or the content of
+    /// one file.
+    Dump {
+        repo: JobPath,
+        snapshot: String,
+        target: JobPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive: Option<Archive>,
         #[serde(default, skip_serializing_if = "is_default")]
         filter: Box<Filter>,
         #[serde(default, skip_serializing_if = "is_default")]
@@ -183,6 +197,9 @@ impl Request {
             }
             Self::Restore {
                 snapshot, target, ..
+            }
+            | Self::Dump {
+                snapshot, target, ..
             } if snapshot.is_empty() || target.is_empty() => {
                 return Err(Error::invalid_request(
                     "restore needs a snapshot and target",
@@ -225,6 +242,7 @@ impl Request {
             | Self::Backup { repo, .. }
             | Self::Snapshots { repo }
             | Self::Restore { repo, .. }
+            | Self::Dump { repo, .. }
             | Self::Check { repo, .. }
             | Self::Drill { repo, .. }
             | Self::Forget { repo, .. }

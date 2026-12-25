@@ -6,10 +6,12 @@
 //! between to those who subscribed. Neither side has to know all fields that
 //! the other sends.
 
+mod browse;
 mod client;
 mod line;
 mod plan;
 
+pub use browse::*;
 pub use client::{Client, Error, Result, socket};
 pub use line::{MAX_LINE, read_line, write_line};
 pub use plan::*;
@@ -79,6 +81,41 @@ pub enum Call {
     /// Send a test message to a channel of `notify.toml`, and wait until it is there.
     TestChannel {
         name: String,
+    },
+    /// What a request to restore would do, or one to put files into an archive.
+    /// Nothing is written. Answered with [`RestorePreview`].
+    PreviewRestore {
+        request: serde_json::Value,
+    },
+    /// The snapshots of a repository, the newest first, as a list of [`Snapshot`].
+    /// At first this opens the repository, and always it looks for new ones.
+    Snapshots {
+        repository: String,
+    },
+    /// What a directory of a snapshot has, in the order of the names from the one
+    /// after `after` on. Answered with [`Folder`].
+    Folder {
+        repository: String,
+        snapshot: String,
+        path: Name,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Name>,
+    },
+    /// What is in a directory, or with `deep` anywhere below it, and differs from
+    /// the snapshot before. Answered with [`Changes`].
+    Changes {
+        repository: String,
+        snapshot: String,
+        path: Name,
+        #[serde(default)]
+        deep: bool,
+    },
+    /// All versions of a file in the snapshots of the same computer and paths.
+    /// Answered with [`Versions`].
+    Versions {
+        repository: String,
+        snapshot: String,
+        path: Name,
     },
     /// Start a job. `request` is what `xb_core::job::Request` reads, with the
     /// name of a repository as its `repo`. Answered with the [`Job`].
@@ -226,6 +263,25 @@ pub struct Repository {
     pub limit_upload: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_download: Option<u64>,
+}
+
+/// What a restore would do. Folders are not counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RestorePreview {
+    pub create: u64,
+    /// Files that would be put in the place of others.
+    pub replace: u64,
+    pub keep: u64,
+    /// Files and folders.
+    pub delete: u64,
+    /// To write.
+    pub bytes: u64,
+    /// Files in the repository to read, and how much of them.
+    pub parts: u64,
+    pub fetch: u64,
+    /// Bytes that the target has room for.
+    pub free: Option<u64>,
 }
 
 /// A repository as it was after a job.

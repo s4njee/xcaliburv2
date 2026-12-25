@@ -67,6 +67,9 @@ pub enum Overwrite {
 pub struct RestoreOptions {
     /// Restore what is in this directory of the snapshot, or this one file.
     pub path: Option<job::JobPath>,
+    /// Only these paths of the snapshot and what is below them, if there are any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<job::JobPath>,
     /// Restore only what matches, with the directories that lead to it.
     pub include: Vec<String>,
     pub exclude: Vec<String>,
@@ -92,20 +95,31 @@ pub struct RestoreOptions {
     /// How often to look whether it is there.
     #[serde(skip)]
     pub thaw_every: Option<Duration>,
+    /// Let a dry run find out what has to be read from the repository, which
+    /// can need more of its indexes.
+    #[serde(skip)]
+    pub measure: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     pub entries: u64,
     pub files: u64,
+    pub folders: u64,
     pub bytes: u64,
     /// Files that stayed as they were.
     pub kept: u64,
+    /// Files that a dry run would put in the place of others.
+    pub replaced: u64,
     pub deleted: u64,
     pub verified: u64,
     pub failed: u64,
     /// Until all was written, without `verify`.
     pub took: Duration,
+    /// Files in the repository that have the content, and how many bytes of
+    /// them are needed. With `measure` only.
+    pub parts: u64,
+    pub fetch: u64,
 }
 
 /// An entry to restore and where it goes.
@@ -155,6 +169,7 @@ fn absolute(path: &Path) -> PathBuf {
 
 pub(crate) struct Selected {
     path: PathBuf,
+    only: HashSet<PathBuf>,
     include: Patterns,
     exclude: Patterns,
 }
@@ -162,13 +177,16 @@ pub(crate) struct Selected {
 impl Selected {
     pub fn new(options: &RestoreOptions) -> Result<Self> {
         let patterns = |lines: &[String]| Patterns::new(lines.iter().map(|line| (&**line, false)));
+        let relative = |path: &Path| {
+            let clean: PathBuf = path.components().collect();
+            clean
+                .strip_prefix("/")
+                .map_or_else(|_| path.to_owned(), Path::to_owned)
+        };
         let path = options.path.as_ref().map_or(Path::new(""), |path| &path.0);
         Ok(Self {
-            path: path
-                .components()
-                .collect::<PathBuf>()
-                .strip_prefix("/")
-                .map_or_else(|_| path.to_owned(), Path::to_owned),
+            path: relative(path),
+            only: options.only.iter().map(|path| relative(&path.0)).collect(),
             include: patterns(&options.include)?,
             exclude: patterns(&options.exclude)?,
         })
@@ -180,6 +198,9 @@ impl Selected {
     }
 
     fn takes(&self, path: &Path, directory: bool) -> bool {
+        if !self.only.is_empty() && !path.ancestors().any(|path| self.only.contains(path)) {
+            return false;
+        }
         let path = absolute(path);
         (self.include.is_empty() || self.include.covers(&path, directory))
             && !self.exclude.covers(&path, directory)
@@ -238,6 +259,8 @@ pub(crate) struct Select<'a> {
     waiting: Vec<Item>,
     groups: HashMap<u64, ByteName>,
     found: bool,
+    /// How many of `Selected::only` are there.
+    named: usize,
 }
 
 impl<'a> Select<'a> {
@@ -249,6 +272,7 @@ impl<'a> Select<'a> {
             waiting: Vec::new(),
             groups: HashMap::new(),
             found: selected.path.as_os_str().is_empty(),
+            named: 0,
         }
     }
 
@@ -258,6 +282,7 @@ impl<'a> Select<'a> {
             self.found = true;
             self.chosen.top = entry.kind == EntryType::Dir;
         }
+        self.named += usize::from(selected.only.contains(&entry.path.0));
         let Some(path) = selected.place(&entry) else {
             return Ok(());
         };
@@ -300,6 +325,11 @@ impl<'a> Select<'a> {
                 "the snapshot has no {}",
                 absolute(&self.selected.path).display()
             )));
+        }
+        if self.named < self.selected.only.len() {
+            return Err(Error::no_such_member(
+                "the snapshot does not have all that was chosen",
+            ));
         }
         Ok(self.chosen)
     }
@@ -1062,6 +1092,7 @@ impl Progress<'_> {
         match result {
             Ok(()) => {
                 self.counters.entries += 1;
+                self.counters.folders += u64::from(item.entry.kind == EntryType::Dir);
                 if item.entry.is_regular() {
                     self.counters.files += 1;
                     if item.link.is_none() {
@@ -1181,8 +1212,14 @@ pub(crate) fn restore_from<S: Store + Sync>(
             progress.outcome(i, EntryOutcome::Skipped)?;
         } else if item.entry.kind == EntryType::Dir {
             directories.push(i, &item)?;
-        } else if !options.dry_run && item.entry.is_regular() && item.link.is_none() {
+        } else if (!options.dry_run || options.measure)
+            && item.entry.is_regular()
+            && item.link.is_none()
+        {
             files.push(i, &item)?;
+            if options.dry_run {
+                others.push(i, &item)?;
+            }
         } else {
             others.push(i, &item)?;
         }
@@ -1193,11 +1230,14 @@ pub(crate) fn restore_from<S: Store + Sync>(
         for row in directories.iter()?.chain(others.iter()?) {
             let (i, item) = row?;
             progress.started(i, &item)?;
-            let replaced = item.entry.kind != EntryType::Dir
-                && there
-                    .as_ref()
-                    .is_some_and(|dir| dir.symlink_metadata(&item.path.0).is_ok());
+            // A folder that is there already stays.
+            let folder = item.entry.kind == EntryType::Dir;
+            let replaced = there
+                .as_ref()
+                .and_then(|dir| dir.symlink_metadata(&item.path.0).ok())
+                .is_some_and(|there| !(folder && there.is_dir()));
             if replaced {
+                progress.counters.replaced += 1;
                 progress.warn(&item.path.0, "would be replaced")?;
             }
             progress.finished(i, &item, Ok(()))?;
@@ -1211,6 +1251,17 @@ pub(crate) fn restore_from<S: Store + Sync>(
                 options,
             }
             .run(snapshot, top, &items, &mut progress)?;
+        }
+        if options.measure {
+            // Parts with whole files are read as they are, and of the others the chunks.
+            let mut parts = files.needed;
+            let size = |part: &u32| snapshot.parts[*part as usize].size;
+            progress.counters.fetch = parts.iter().map(size).sum();
+            for at in chunk_places(repo, snapshot, files.wanted)? {
+                parts.insert(at.part);
+                progress.counters.fetch += at.length;
+            }
+            progress.counters.parts = parts.len() as u64;
         }
         return Ok(progress.counters);
     }

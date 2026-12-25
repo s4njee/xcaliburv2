@@ -6,6 +6,7 @@ use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
 use crate::dedup::{DedupIndex, MemoryIndex};
 use crate::drill::{self, DrillOptions};
+use crate::dump;
 use crate::files_cache::Mode as CacheMode;
 use crate::fs_snapshot::{self, Provider};
 use crate::hooks::Hooks;
@@ -228,6 +229,7 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         request,
         Request::Backup { .. }
             | Request::Restore { .. }
+            | Request::Dump { .. }
             | Request::Check { .. }
             | Request::Drill { .. }
             | Request::Prune { .. }
@@ -266,6 +268,19 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             filter,
             options,
         } => run_restore(&access, &repo, &snapshot, &target.0, &filter, &options, ctx),
+        Request::Dump {
+            repo,
+            snapshot,
+            target,
+            archive,
+            filter,
+            options,
+        } => {
+            let repo = access.open_for(&repo, ctx)?;
+            let _lease = access.lock_to_read(&repo, ctx)?;
+            let snapshot = find(&access, &repo, &snapshot, &filter)?;
+            dump::save(&repo, &snapshot, &options, archive, &target.0, ctx)
+        }
         Request::Drill {
             repo,
             snapshot,

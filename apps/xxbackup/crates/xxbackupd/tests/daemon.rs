@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
-    Call, Client, Destination, Error, FailureKind, Job, Keep, Line, Plan, Plans, Preview, Push,
-    Repository, Retention, RetentionPreview, Role, Schedule, Size, SourcesPreview, State, Status,
-    read_line,
+    Call, Change, Changes, Client, Destination, Error, FailureKind, Folder, Job, Keep, Line, Name,
+    Plan, Plans, Preview, Push, Repository, RestorePreview, Retention, RetentionPreview, Role,
+    Schedule, Size, Snapshot, SourcesPreview, State, Status, Versions, read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -904,4 +904,139 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// GUI-5: what the snapshot browser of the app asks.
+#[test]
+fn snapshots_are_browsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    subscribe(&mut client);
+    let source = dir.path().join("source");
+    fs::create_dir_all(source.join("deep/er")).unwrap();
+    let write = |name: &str, text: &str| fs::write(source.join(name), text).unwrap();
+    write("stays", "1");
+    write("goes", "1");
+    write("deep/er/changes", "1");
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+    // Snapshots have the time in seconds.
+    thread::sleep(Duration::from_millis(1100));
+    fs::remove_file(source.join("goes")).unwrap();
+    write("comes", "2");
+    write("deep/er/changes", "22");
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+
+    let named = || "local".to_owned();
+    let list = |client: &mut Client| -> Vec<Snapshot> {
+        let repository = named();
+        client.call(Call::Snapshots { repository }).unwrap()
+    };
+    let snapshots = list(&mut client);
+    assert_eq!(snapshots.len(), 2);
+    let (new, old) = (&snapshots[0], &snapshots[1]);
+    assert_eq!(new.previous.as_ref(), Some(&old.id));
+    assert_eq!((&old.previous, new.files), (&None, 3));
+
+    let folder = Name(source.as_os_str().as_encoded_bytes().to_vec());
+    let page: Folder = client
+        .call(Call::Folder {
+            repository: named(),
+            snapshot: old.id.clone(),
+            path: folder.clone(),
+            after: None,
+        })
+        .unwrap();
+    let names: Vec<_> = page.entries.iter().map(|it| it.name.text()).collect();
+    assert_eq!(
+        (names, page.more),
+        (vec!["deep".into(), "goes".into(), "stays".into()], false)
+    );
+
+    let mut changes = |deep| -> Vec<(String, Change)> {
+        let call = Call::Changes {
+            repository: named(),
+            snapshot: new.id.clone(),
+            path: folder.clone(),
+            deep,
+        };
+        let changes: Changes = client.call(call).unwrap();
+        let entries = changes.entries.iter();
+        let all = entries.map(|it| (it.name.last().text().into(), it.change.unwrap()));
+        all.filter(|(_, change)| *change != Change::Metadata)
+            .collect()
+    };
+    let of = |name: &str, change| (name.to_owned(), change);
+    let (added, removed) = (of("comes", Change::Added), of("goes", Change::Removed));
+    let below = of("deep", Change::Modified);
+    assert_eq!(changes(false), [added.clone(), below, removed.clone()]);
+    let below = of("changes", Change::Modified);
+    assert_eq!(changes(true), [added, below, removed]);
+
+    let mut versions = |name: &str| -> Versions {
+        let call = Call::Versions {
+            repository: named(),
+            snapshot: new.id.clone(),
+            path: folder.join(&name.into()),
+        };
+        client.call(call).unwrap()
+    };
+    let all = versions("deep/er/changes");
+    assert_eq!((all.snapshots, all.unread), (2, 0));
+    let sizes: Vec<_> = all
+        .versions
+        .iter()
+        .map(|it| (it.entry.size, it.count))
+        .collect();
+    assert_eq!(sizes, [(2, 1), (1, 1)]);
+    let same = versions("stays").versions;
+    assert_eq!((same.len(), same[0].count), (1, 2));
+    assert_eq!((&same[0].since, &same[0].until), (&old.time, &new.time));
+
+    // Restore one of them to where it was, and another to an archive.
+    write("deep/er/changes", "333");
+    write("comes", "333");
+    let request = |target: &Path, more: serde_json::Value| {
+        let mut request = serde_json::json!({
+            "op": "restore", "repo": "local", "snapshot": new.id, "target": target,
+            "options": {"path": source, "only": [source.join("deep")], "overwrite": "if-changed"},
+        });
+        for (key, value) in more.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    let mut preview = |request| client.call::<RestorePreview>(Call::PreviewRestore { request });
+    let found = preview(request(&source, serde_json::json!({}))).unwrap();
+    let counts = (found.create, found.replace, found.keep, found.delete);
+    assert_eq!((counts, found.bytes, found.parts), ((0, 1, 0, 0), 2, 1));
+    assert!(found.free.is_some_and(|free| free > 0));
+    let archive = dir.path().join("deep.tar");
+    let dump = || serde_json::json!({"op": "dump", "archive": "tar"});
+    let found = preview(request(&archive, dump())).unwrap();
+    assert_eq!((found.create, found.replace), (1, 0));
+    assert!(preview(request(&source, dump())).is_err());
+    assert!(!archive.exists());
+
+    let mut start = |request| {
+        let job: Job = client.call(Call::Start { request }).unwrap();
+        let job = wait(&mut client, job.id);
+        assert_eq!(job.state, State::Succeeded, "{job:?}");
+    };
+    start(request(&source, serde_json::json!({})));
+    start(request(&archive, dump()));
+    let read = |name: &str| fs::read_to_string(source.join(name)).unwrap();
+    assert_eq!(
+        (read("deep/er/changes"), read("comes")),
+        ("22".into(), "333".into())
+    );
+    assert!(archive.metadata().unwrap().len() > 1024);
+
+    // A new snapshot is seen without opening the repository again.
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+    assert_eq!(list(&mut client).len(), 3);
 }

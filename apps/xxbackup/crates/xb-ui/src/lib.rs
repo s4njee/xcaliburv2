@@ -7,12 +7,15 @@ mod form;
 mod gallery;
 mod jobs;
 pub mod link;
+mod mount;
 mod overview;
 mod plans;
 mod protect;
+mod restore;
 mod say;
 #[cfg(feature = "shots")]
 mod shots;
+mod snapshots;
 pub mod theme;
 mod window;
 

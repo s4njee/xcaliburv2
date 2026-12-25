@@ -25,6 +25,7 @@ fn kind(job: &Job) -> &'static str {
     match job.kind.as_str() {
         "backup" => "Backup",
         "restore" => "Restore",
+        "dump" => "Archive",
         "check" => "Check",
         "drill" => "Restore drill",
         "prune" => "Prune",
@@ -92,6 +93,7 @@ fn phases(job: &Job) -> &'static [&'static str] {
             "finishing_extraction",
             "verifying",
         ],
+        "dump" => &["scanning", "extracting"],
         "check" => &["reading", "verifying"],
         _ => &[],
     }

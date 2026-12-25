@@ -294,7 +294,7 @@ pub fn traffic(
         };
         let (into, bytes) = match job.kind.as_str() {
             "backup" | "import_tar" => (&mut up, job.progress.uploaded),
-            "restore" => (&mut down, job.progress.written),
+            "restore" | "dump" => (&mut down, job.progress.written),
             _ => continue,
         };
         let start = start.as_millisecond() as f64 / 1000.;

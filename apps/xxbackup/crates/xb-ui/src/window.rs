@@ -9,7 +9,10 @@ use crate::{
     jobs::Shown,
     link::{Connection, Model, Scope, Started},
     overview::Range,
-    protect, say,
+    protect,
+    restore::{self, Restorer},
+    say,
+    snapshots::{Browser, Wanted},
     theme::{self, Palette},
 };
 use blackbird::{csd, scale::px, widgets};
@@ -89,6 +92,9 @@ pub(crate) struct MainWindow {
     /// The job whose view is open.
     pub(crate) shown: Option<Shown>,
     pub(crate) editor: Option<(Entity<Editor>, Subscription)>,
+    /// Of snapshots, once somebody has looked at them.
+    pub(crate) browser: Option<(Entity<Browser>, Subscription)>,
+    pub(crate) restorer: Option<(Entity<Restorer>, Subscription)>,
     /// Of the dialog that is open.
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
@@ -120,6 +126,8 @@ impl MainWindow {
             range: Range::Day,
             shown: None,
             editor: None,
+            browser: None,
+            restorer: None,
             dialog: cx.focus_handle(),
             refocus: false,
             _subscriptions,
@@ -128,12 +136,51 @@ impl MainWindow {
 
     pub(crate) fn go(&mut self, section: &'static str, cx: &mut Context<Self>) {
         self.section = section;
+        if section == "Snapshots" && self.browser.is_none() {
+            let model = self.model.clone();
+            let browser = cx.new(|cx| Browser::new(model, cx));
+            let wanted = cx.subscribe(&browser, |this, _, wanted: &Wanted, cx| {
+                this.restore(wanted, cx);
+            });
+            self.browser = Some((browser, wanted));
+        }
         cx.notify();
+    }
+
+    fn restore(&mut self, wanted: &Wanted, cx: &mut Context<Self>) {
+        if self.is_open() {
+            return;
+        }
+        let (model, wanted) = (self.model.clone(), wanted.clone());
+        let restorer = cx.new(|cx| Restorer::new(model, wanted, cx));
+        let closed = cx.subscribe(&restorer, |this, _, _: &restore::Closed, cx| {
+            this.restorer = None;
+            this.refocus = true;
+            cx.notify();
+        });
+        self.restorer = Some((restorer, closed));
+        self.refocus = true;
+        cx.notify();
+    }
+
+    /// From anywhere: what is chosen in the snapshots, once they are there.
+    fn start_restore(&mut self, cx: &mut Context<Self>) {
+        match &self.browser {
+            Some((browser, _)) if self.section == "Snapshots" => {
+                browser.update(cx, |browser, cx| browser.restore(false, cx));
+            }
+            _ => self.go("Snapshots", cx),
+        }
+    }
+
+    /// Whether there is a dialog.
+    fn is_open(&self) -> bool {
+        self.shown.is_some() || self.editor.is_some() || self.restorer.is_some()
     }
 
     /// To the next control. What is behind a dialog is not among them.
     fn step(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.shown.is_some() || self.editor.is_some();
+        let open = self.is_open();
         let editor = self.editor.as_ref().map(|(editor, _)| editor.clone());
         if let Some(editor) = &editor {
             editor.update(cx, |editor, cx| editor.swap_focus(true, window, cx));
@@ -348,7 +395,7 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.refocus) {
-            let open = self.shown.is_some() || self.editor.is_some();
+            let open = self.is_open();
             window.focus(if open { &self.dialog } else { &self.focus }, cx);
         }
         let p = theme::palette(cx);
@@ -394,9 +441,10 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &FocusPrevious, w, cx| this.step(false, w, cx)))
             .on_action(|_: &CloseWindow, w, _| w.remove_window())
             .on_action(cx.listener(|this, _: &CloseDialog, _, cx| {
-                match &this.editor {
-                    Some((editor, _)) => editor.update(cx, |editor, cx| editor.leave(cx)),
-                    None => {
+                match (&this.editor, &this.restorer) {
+                    (Some((editor, _)), _) => editor.update(cx, |editor, cx| editor.leave(cx)),
+                    (_, Some((restorer, _))) => restorer.update(cx, |it, cx| it.leave(cx)),
+                    _ => {
                         this.shown = None;
                         this.refocus = true;
                     }
@@ -406,7 +454,8 @@ impl Render for MainWindow {
             .when(shell, |d| d.child(self.sidebar(p, cx)))
             .child(panel)
             .children(self.job_dialog(p, cx))
-            .children(self.plan_dialog());
+            .children(self.plan_dialog())
+            .children(self.restore_dialog());
         csd::decorate(content.into_any_element(), csd::Frame::of(&p), window, cx)
     }
 }
@@ -520,11 +569,10 @@ impl MainWindow {
                 )
                 .child(div().min_w(px(8.)).flex_grow_1())
                 .child(self.back_up_button(p, cx))
-                .child(widgets::unavailable(
-                    bb::button("restore", "Restore…", bb::Button::Disabled, true, p)
-                        .text_color(p.text_dim),
-                    "Restore",
-                    "Comes with the snapshot browser",
+                .child(bb::activate(
+                    bb::button("restore", "Restore…", bb::Button::Default, true, p),
+                    p,
+                    Self::act(cx, |this, _, cx| this.start_restore(cx)),
                 ))
             })
             .child(
@@ -630,8 +678,26 @@ impl MainWindow {
             "Overview" => self.overview(p, cx).into_any_element(),
             "Plans" => self.plans(p, cx).into_any_element(),
             "Jobs" => self.jobs(p, cx).into_any_element(),
-            "Snapshots" => later(Icon::Snapshots, "Until then use `xxbackup snapshots`."),
-            "Restore" => later(Icon::Restore, "Until then use `xxbackup restore`."),
+            "Snapshots" => match &self.browser {
+                Some((browser, _)) => browser.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            "Restore" => {
+                let text = "Choose files or a folder in a snapshot. Before anything is written \
+                            you see what a restore would do.";
+                let title = "Bring files back";
+                let button = bb::button(
+                    "open-snapshots",
+                    "Choose a snapshot",
+                    bb::Button::Primary,
+                    true,
+                    p,
+                );
+                let act = Self::act(cx, |this, _, cx| this.go("Snapshots", cx));
+                empty(Icon::Restore, title, Some(text.into()), p)
+                    .child(row().mt(px(10.)).child(bb::activate(button, p, act)))
+                    .into_any_element()
+            }
             "Repositories" => later(
                 Icon::Repositories,
                 "Until then use `xxbackup daemon add` and `xxbackup daemon repositories`.",
@@ -882,6 +948,203 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("it took too long");
+    }
+
+    #[gpui::test]
+    fn snapshots_are_browsed(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use xb_proto::Call;
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let snapshot = |id: &str, time: &str, previous: Option<&str>| {
+            json!({"id": id, "time": time, "host": "here", "paths": ["/home"],
+                   "tags": ["plan:home"], "previous": previous})
+        };
+        let all = json!([
+            snapshot("new", "2026-12-25T10:00:00Z", Some("old")),
+            snapshot("old", "2026-12-24T10:00:00Z", None),
+        ]);
+        let file = |name: &str, size: u64| json!({"name": name, "kind": "file", "size": size});
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::Repositories => json!([{"name": "nas", "url": "/nas"}]),
+            Call::Snapshots { .. } => all.clone(),
+            Call::Folder { path, after, .. } => match (&*path.text(), after) {
+                ("/home", None) => {
+                    json!({"entries": [{"name": "docs", "kind": "dir"}], "more": true})
+                }
+                ("/home", Some(last)) => {
+                    assert_eq!(last.text(), "docs");
+                    json!({"entries": [file("a", 5)], "more": false})
+                }
+                ("/home/docs", _) => json!({"entries": [file("b", 7)], "more": false}),
+                (path, _) => panic!("{path}"),
+            },
+            Call::Changes { deep: true, .. } => {
+                json!({"entries": [
+                    {"name": "/home/gone", "kind": "file", "size": 1, "change": "removed"},
+                ], "more": false})
+            }
+            Call::Changes { .. } => {
+                json!({"entries": [
+                    {"name": "gone", "kind": "file", "size": 1, "change": "removed"},
+                ], "more": false})
+            }
+            Call::Versions { snapshot, path, .. } => {
+                assert_eq!((&*snapshot, &*path.text()), ("new", "/home/a"));
+                json!({"versions": [
+                    {"snapshot": "new", "since": "2026-12-24T10:00:00Z",
+                     "until": "2026-12-25T10:00:00Z", "count": 2, "entry": file("a", 5)},
+                ], "snapshots": 2, "unread": 0})
+            }
+            Call::Plans => json!({"plans": [], "broken": []}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        click(cx, "Snapshots");
+        // The folder comes in two pages, and what is gone after them.
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+        click(cx, "file-1");
+        until(cx, |cx| cx.debug_bounds("version-new").is_some());
+        assert_eq!(cx.debug_bounds("details").unwrap().size.width, px(310.));
+        click(cx, "check-0");
+        let browser = view.read_with(cx, |view, _| view.browser.as_ref().unwrap().0.clone());
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(wanted.snapshot.id, "new");
+        assert_eq!(wanted.folder.text(), "/home");
+        assert_eq!(wanted.items, ["docs".into()]);
+        // The check box did not open the folder. The rest of the row does.
+        click(cx, "file-0");
+        until(cx, |cx| cx.debug_bounds("crumb-2").is_some());
+        let wanted = browser.read_with(cx, |it, _| it.wanted().unwrap());
+        assert_eq!(
+            (&*wanted.folder.text(), wanted.items.len()),
+            ("/home/docs", 0)
+        );
+        click(cx, "crumb-1");
+        until(cx, |cx| cx.debug_bounds("file-2").is_some());
+        click(cx, "diff");
+        until(cx, |cx| {
+            cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
+        });
+    }
+
+    #[gpui::test]
+    fn nothing_is_replaced_without_a_second_question(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Snapshot};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let jobs = started.clone();
+        crate::link::tests::service(&socket, move |call| match call {
+            Call::PreviewRestore { request } if request["op"] == "dump" => {
+                json!({"create": 214})
+            }
+            Call::PreviewRestore { request } if request["target"] == "/home/thesis" => {
+                json!({"create": 12, "replace": 214, "keep": 3, "delete": 1})
+            }
+            Call::PreviewRestore { .. } => json!({"create": 229}),
+            Call::Start { request } => {
+                jobs.lock().unwrap().push(request);
+                serde_json::to_value(job(5, xb_proto::State::Running)).unwrap()
+            }
+            Call::Plans => json!({"plans": [], "broken": []}),
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let wanted = Wanted {
+            repository: "nas".into(),
+            snapshot: Snapshot {
+                id: "an-id".into(),
+                time: "2026-12-25T10:00:00Z".into(),
+                paths: vec!["/home".into()],
+                ..Snapshot::default()
+            },
+            folder: "/home/thesis".into(),
+            items: vec!["a".into(), "b".into()],
+            plain: false,
+            archive: false,
+        };
+        let open = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.restore(&wanted, cx));
+            cx.run_until_parked();
+        };
+        let ready = |cx: &mut VisualTestContext| {
+            until(cx, |cx| {
+                let it = view.read_with(cx, |view, _| view.restorer.as_ref().unwrap().0.clone());
+                it.read_with(cx, |it, _| it.is_ready())
+            });
+        };
+        let state = |cx: &mut VisualTestContext| {
+            let it = view.read_with(cx, |view, _| view.restorer.as_ref().unwrap().0.clone());
+            it.read_with(cx, |it, _| it.is_asking())
+        };
+        open(cx);
+        let bounds = cx.debug_bounds("restorer").unwrap();
+        assert_eq!(bounds.size, size(px(880.), px(680.)));
+        click(cx, "to-original");
+        // Before the service has answered the button does nothing.
+        click(cx, "restore-go");
+        assert!(started.lock().unwrap().is_empty());
+        ready(cx);
+        click(cx, "restore-go");
+        assert!(state(cx) && started.lock().unwrap().is_empty());
+        // Escape goes back, and only then closes. Any change needs a new answer.
+        cx.simulate_keystrokes("escape");
+        assert!(!state(cx));
+        click(cx, "restore-go");
+        click(cx, "delete");
+        assert!(!state(cx));
+        ready(cx);
+        click(cx, "restore-go");
+        click(cx, "restore-go");
+        until(cx, |_| !started.lock().unwrap().is_empty());
+        let request = started.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            request,
+            json!({
+                "op": "restore", "repo": "nas", "snapshot": "an-id", "target": "/home/thesis",
+                "options": {
+                    "path": "/home/thesis", "only": ["/home/thesis/a", "/home/thesis/b"],
+                    "overwrite": "if-changed", "delete": true, "verify": true,
+                },
+            })
+        );
+        assert!(view.read_with(cx, |view, _| view.restorer.is_none()));
+
+        // An archive replaces nothing, so there is no question.
+        view.update(cx, |view, _| view.shown = None);
+        open(cx);
+        click(cx, "to-archive");
+        click(cx, "Format-.tar");
+        ready(cx);
+        click(cx, "restore-go");
+        until(cx, |_| !started.lock().unwrap().is_empty());
+        let request = started.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (&request["op"], &request["archive"]),
+            (&json!("dump"), &json!("tar"))
+        );
+        assert!(request["target"].as_str().unwrap().ends_with(".tar"));
     }
 
     #[gpui::test]

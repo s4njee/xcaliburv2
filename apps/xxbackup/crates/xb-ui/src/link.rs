@@ -525,6 +525,14 @@ fn attend(socket: &Path, events: &Sender<Event>) -> Result<(), (bool, String)> {
     }
 }
 
+/// The program that came with this one, or else the one that is installed.
+pub(crate) fn program(name: &str) -> PathBuf {
+    let beside = std::env::current_exe().ok();
+    let beside = beside.map(|program| program.with_file_name(name));
+    let beside = beside.filter(|program| program.exists());
+    beside.unwrap_or_else(|| name.into())
+}
+
 fn start_service(system: bool) -> Result<(), String> {
     if cfg!(target_os = "linux") {
         let mut command = Command::new("systemctl");
@@ -542,11 +550,7 @@ fn start_service(system: bool) -> Result<(), String> {
         }
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let beside = std::env::current_exe()
-        .ok()
-        .map(|program| program.with_file_name("xxbackupd"))
-        .filter(|program| program.exists());
-    let program = beside.unwrap_or_else(|| "xxbackupd".into());
+    let program = program("xxbackupd");
     let mut child = Command::new(&program)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

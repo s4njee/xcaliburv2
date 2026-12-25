@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Does what the lines of standard input say, and ends with them: `wait SECONDS`,
-/// `go SECTION`, `keys KEYS`, `job` for the newest job, `edit PLAN`, `tab TAB`, `save`, and `shot FILE`.
+/// `go SECTION`, `keys KEYS`, `job` for the newest job, `edit PLAN`, `tab TAB`, `save`,
+/// `restore`, `file ROW` of the snapshot browser, and `shot FILE`.
 pub(crate) fn follow(window: WindowHandle<MainWindow>, cx: &App) {
     let (sender, lines) = async_channel::unbounded();
     std::thread::spawn(move || {
@@ -45,6 +46,21 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
             let newest = model.jobs.keys().next_back().copied();
             if let Some(job) = newest {
                 this.show_job(job, cx);
+            }
+        })?,
+        "file" => window.update(cx, |this, _, cx| {
+            if let (Some((browser, _)), Ok(row)) = (&this.browser, rest.parse()) {
+                browser.update(cx, |browser, cx| browser.click(row, cx));
+            }
+        })?,
+        "restore" => window.update(cx, |this, _, cx| {
+            if let Some((browser, _)) = &this.browser {
+                browser.update(cx, |browser, cx| browser.restore(rest == "archive", cx));
+            }
+        })?,
+        "place" => window.update(cx, |this, _, cx| {
+            if let Some((restorer, _)) = &this.restorer {
+                restorer.update(cx, |it, cx| it.choose_original(cx));
             }
         })?,
         "edit" => window.update(cx, |this, _, cx| this.edit_plan(rest, cx))?,

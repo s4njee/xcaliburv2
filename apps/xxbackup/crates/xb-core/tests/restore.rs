@@ -6,13 +6,14 @@ use common::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use xb_core::backup::Source;
 use xb_core::dedup::MemoryIndex;
-use xb_core::job::{Event, Reporter, Result};
+use xb_core::job::{Event, Reporter, Result, Silent};
 use xb_core::restore::{Counters, Overwrite, RestoreOptions, restore, restore_entries};
 use xb_format::RepositoryIdentity;
 use xb_format::snapshot::{
@@ -802,4 +803,67 @@ fn a_restore_asks_only_for_the_cold_parts_that_it_needs() {
     try_with(speed(Speed::Standard)).unwrap();
     assert_eq!(fs::read(target.join("f7")).unwrap(), noise(7, 1_000_000));
     assert_eq!(asked(), 1);
+}
+
+#[test]
+fn only_what_was_chosen_is_restored_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("src");
+    fs::create_dir_all(source.join("one/deep")).unwrap();
+    fs::create_dir_all(source.join("two")).unwrap();
+    // Not a name in UTF-8 where the file system takes it.
+    let odd = std::ffi::OsStr::from_bytes(b"one/deep/\xff*?[");
+    let odd = match fs::write(source.join(odd), b"odd") {
+        Ok(()) => odd,
+        Err(_) => std::ffi::OsStr::new("one/deep/*?["),
+    };
+    for name in [
+        "one/file".as_ref(),
+        odd,
+        "two/file".as_ref(),
+        "file".as_ref(),
+    ] {
+        fs::write(source.join(name), b"backed up").unwrap();
+    }
+    let repo = open(&root.join("repo"), small_chunks());
+    let mut spec = spec(&source);
+    spec.sources = vec![Source::absolute(&source).unwrap()];
+    let ran = run_spec(&repo, &spec, &mut MemoryIndex::default(), None);
+
+    fs::write(source.join("one/file"), b"changed").unwrap();
+    fs::write(source.join("two/file"), b"changed").unwrap();
+    fs::remove_file(source.join(odd)).unwrap();
+    fs::write(source.join("one/extra"), b"").unwrap();
+    fs::write(source.join("two/extra"), b"").unwrap();
+    fs::write(source.join("extra"), b"").unwrap();
+    let options = |only: &str, dry_run| RestoreOptions {
+        path: Some(source.as_path().into()),
+        only: vec![source.join(only).into()],
+        overwrite: Overwrite::IfChanged,
+        delete: true,
+        dry_run,
+        measure: true,
+        ..RestoreOptions::default()
+    };
+    let before = state(&source);
+    let (counters, log) = bring(&repo, &ran.snapshot, &source, &options("one", true));
+    assert_eq!(state(&source), before);
+    // `one`, `one/deep`, `one/file` and the odd one.
+    let found = (counters.entries, counters.folders, counters.replaced);
+    assert_eq!((found, counters.deleted), ((4, 2, 1), 1), "{log:?}");
+    assert_eq!((counters.parts > 0, counters.fetch > 0), (true, true));
+
+    let (real, _) = bring(&repo, &ran.snapshot, &source, &options("one", false));
+    assert_eq!((real.entries, real.deleted, real.failed), (4, 1, 0));
+    assert_eq!(fs::read(source.join("one/file")).unwrap(), b"backed up");
+    assert!(source.join(odd).exists());
+    assert!(!source.join("one/extra").exists());
+    assert_eq!(fs::read(source.join("two/file")).unwrap(), b"changed");
+    assert!(source.join("two/extra").exists() && source.join("extra").exists());
+
+    // `on` is the start of a name, not a folder above it.
+    let options = options("on", true);
+    let result = restore(&repo, &ran.snapshot, &source, &options, &mut Silent);
+    assert!(result.unwrap_err().to_string().contains("chosen"));
 }

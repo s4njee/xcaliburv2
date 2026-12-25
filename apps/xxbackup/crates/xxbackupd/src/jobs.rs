@@ -54,7 +54,10 @@ enum Use {
 impl Use {
     fn of(request: &Request) -> Self {
         match request {
-            Request::Restore { .. } | Request::Check { .. } | Request::Drill { .. } => Self::Read,
+            Request::Restore { .. }
+            | Request::Dump { .. }
+            | Request::Check { .. }
+            | Request::Drill { .. } => Self::Read,
             Request::Prune { dry_run: true, .. }
             | Request::RepairIndex { dry_run: true, .. }
             | Request::RepairSnapshots { dry_run: true, .. }
@@ -693,7 +696,7 @@ impl Jobs {
             let age = time.duration_until(Timestamp::now());
             !age.is_negative() && age.unsigned_abs() < MEASURE
         });
-        if matches!(kind, "restore" | "check" | "drill") || (recent && kind == "backup") {
+        if matches!(kind, "restore" | "dump" | "check" | "drill") || (recent && kind == "backup") {
             return;
         }
         match size(what) {
@@ -800,6 +803,7 @@ fn kind(request: &Request) -> &'static str {
     match request {
         Request::Backup { .. } => "backup",
         Request::Restore { .. } => "restore",
+        Request::Dump { .. } => "dump",
         Request::Check { .. } => "check",
         Request::Drill { .. } => "drill",
         Request::Prune { .. } => "prune",
@@ -813,7 +817,7 @@ fn kind(request: &Request) -> &'static str {
 }
 
 /// Put the address of the repository in the place of its name.
-fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)> {
+pub(crate) fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)> {
     let invalid = |message: String| failure(FailureKind::Invalid, message);
     let Some(Value::String(name)) = request.get("repo").cloned() else {
         return Err(invalid("the request names no repository".into()));
@@ -834,7 +838,7 @@ fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)>
             paths.extend(sources);
             input = options.input.as_ref();
         }
-        Request::Restore { target, .. } => paths.push(target),
+        Request::Restore { target, .. } | Request::Dump { target, .. } => paths.push(target),
         Request::ImportTar { tar, .. } => paths.push(tar),
         Request::Drill { options, .. } => paths.extend(&options.scratch),
         _ => {}

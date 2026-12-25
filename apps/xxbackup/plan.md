@@ -2208,7 +2208,7 @@ reconnect and "daemon not running" empty state with a start button (polkit).
 - [`link.rs`](crates/xb-ui/src/link.rs) follows the daemon and connects again every second. Tests take the
   service away under the window and bring it back. In a dialog the Tab key stays inside.
 - **Open:** Linux with Wayland and X11, and the start button with systemd and polkit. The search in the title
-  bar comes with GUI-5.
+  bar comes with GUI-11.
 
 **GUI-2 — Overview dashboard** · M3 · M · GUI-1, RET-6
 Stat cards, 3-2-1-1-0 checklist per plan (copies, media, offsite, immutable, last verification),
@@ -2257,12 +2257,38 @@ Timeline (by plan/host, zoomable), tree of a snapshot from the catalog, file ver
 Mount / Download as archive / Copy path.
 **Done when:** matches `Snapshots.dc.html`; 1M-entry snapshot browsable within budget.
 
+**Status report · 2026-12-25 · Implemented; mounting from the app is not tried yet**
+
+- [`snapshots.rs`](crates/xb-ui/src/snapshots.rs) shows the timeline, the folders, what changed and the versions
+  of a file. The daemon ([`browse.rs`](crates/xxbackupd/src/browse.rs)) reads them from the catalog and keeps a
+  repository open for ten minutes after the last question.
+- In a snapshot with a million files a folder opens in 5 ms and its changes take 140 ms at most (Apple silicon,
+  release build). Versions are searched for two seconds at a time, the newest first, and appear as they are found.
+- **Not as in the artboard:** the panel does not name the part and member that have a file, because the catalog
+  does not know them, and it has no Compare. A list ends after 200,000 rows.
+- **Open:** the Mount button on a Linux desktop. It runs `xxbackup mount` under `$XDG_RUNTIME_DIR/xxbackup`, also
+  after the window closes, and is not there for the repositories of the computer's service, whose passwords only
+  root can read. macOS has no mount yet.
+
 **GUI-6 — Restore wizard** · M4 · M · GUI-5, RES-4
 What (selection), where (original location / other folder / download as archive), conflicts (xc
 policies), verify, dry-run summary, then progress (GUI-4). Questions from xc's conflict model
 appear as dialogs.
 **Done when:** matches `Restore.dc.html`; restore to original location requires an explicit
 confirmation naming how many files will be replaced.
+
+**Status report · 2026-12-25 · Implemented; differences from the artboard below**
+
+- [`restore.rs`](crates/xb-ui/src/restore.rs) asks the daemon for a dry run after every change, and cannot start
+  before its answer. When files would be replaced or deleted, in any place, a second question names how many.
+  A test checks both, and Escape at each step.
+- `only` in the options of a restore names files byte for byte, so that no name is taken for a pattern. The new
+  job `dump` writes an archive, or one file as it is, and never replaces a file. A dry run also finds how much
+  has to be read from the repository.
+- **Not as in the artboard:** there is no Ask each time, because the second question takes its place, and no
+  choice about owners and attributes, which are always restored as far as the daemon may. It shows no signature.
+- **Open:** ZIP and 7z need a daemon built with the feature `zip`, and the wizard says so when it was not. Folders
+  are typed, without a dialog to choose one. It cannot ask for parts in cold storage.
 
 **GUI-7 — Repositories** · M4 · M · GUI-1, SEC-2
 List with backend, encryption, immutability window, size, dedup, last check, health; add/init
@@ -2571,3 +2597,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |
 | 2026-12-25 | RET-4: a repair changes and deletes nothing. `--sign` repairs only what the same key has signed, so nobody vouches for snapshots of others. `latest` prefers a successor to what it replaces. |
 | 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |
+| 2026-12-25 | GUI-6: a restore from the app names files with `only` and not with patterns, and confirms the counts of a fresh dry run. Archives are a job of the daemon, which writes a new file and never replaces one. |
