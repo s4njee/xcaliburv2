@@ -15,7 +15,7 @@ use xb_core::snapshots::GroupBy;
 
 #[derive(Args)]
 pub struct Options {
-    /// Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
+    /// Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
     #[arg(long, global = true, value_name = "REPO", value_hint = ValueHint::AnyPath)]
     pub repo: Option<PathBuf>,
     /// Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]

@@ -1,9 +1,12 @@
 //! Object storage over the network, through OpenDAL.
 
+use crate::cloud::{self, Publish};
+use crate::key::PENDING_PREFIX;
 use crate::object_lock::{self, Credentials, Locking};
+use crate::rclone::{self, Rclone};
 use crate::window::{CountAndHash, WHOLE, Window, holds, read_chunk};
-use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store, key};
-use futures_util::TryStreamExt;
+use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store, key, random_name};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use opendal::layers::{RetryEvent, RetryLayer, TimeoutLayer};
 use opendal::{Buffer, HttpTransporter, OperationContext, Operator, services};
 use std::io::{self, ErrorKind, Read};
@@ -23,14 +26,20 @@ const RETRIES: usize = 8;
 /// For one chunk, so it must suffice on a slow line.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Write-once objects in S3 or storage that is compatible with it.
+/// Directories that are listed at the same time.
+const LISTED: usize = 8;
+
+/// Write-once objects in S3, storage that is compatible with it, and others.
 pub struct RemoteStore {
     /// Without the retry layer.
     operator: Operator,
     retry: RetryLayer,
+    publish: Publish,
     runtime: Arc<Runtime>,
     /// For objects that storage has to keep.
     locked: Option<Locked>,
+    /// The server behind the operator.
+    _rclone: Option<Rclone>,
 }
 
 struct Locked {
@@ -40,11 +49,11 @@ struct Locked {
     lock: Arc<OnceLock<ObjectLock>>,
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
+pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message.into())
 }
 
-fn failed(error: opendal::Error) -> io::Error {
+pub(crate) fn failed(error: opendal::Error) -> io::Error {
     use opendal::ErrorKind as Kind;
     let kind = match error.kind() {
         Kind::NotFound => ErrorKind::NotFound,
@@ -142,16 +151,24 @@ fn timeout() -> TimeoutLayer {
 impl RemoteStore {
     /// Whether an address names remote storage. Everything else is a path.
     pub fn is_address(address: &str) -> bool {
-        address.starts_with("s3://")
+        cloud::is_address(address) || rclone::is_address(address)
     }
 
-    /// Open `s3://BUCKET/PREFIX`. Credentials come from where the AWS tools
-    /// look for them: the environment, a profile or the machine's role.
+    /// Open the storage at an address like `s3://BUCKET/PREFIX`. Credentials come from where the AWS tools
+    /// look for them, such as the environment, a profile or the machine's role.
     pub fn open(address: &str) -> io::Result<Self> {
-        if !Self::is_address(address) {
-            return Err(invalid("the address does not start with s3://"));
-        }
         opendal::install_default();
+        if rclone::is_address(address) {
+            let program = std::env::var_os("XXB_RCLONE").unwrap_or_else(|| "rclone".into());
+            let (operator, publish, rclone) = rclone::open(address, &program)?;
+            let mut store = Self::with(operator, publish)?;
+            store._rclone = Some(rclone);
+            return Ok(store);
+        }
+        if !address.starts_with("s3://") {
+            let (operator, publish) = cloud::open(address)?;
+            return Self::with(operator, publish);
+        }
         let mut store = Self::with_operator(Operator::new(s3(address)?).map_err(failed)?)?;
         let credentials = Credentials::new();
         let lock = Arc::default();
@@ -185,6 +202,16 @@ impl RemoteStore {
                 "this storage cannot refuse to replace an object",
             ));
         }
+        Self::with(operator, Publish::Conditional)
+    }
+
+    /// The same for one without it.
+    pub fn with_look(operator: Operator) -> io::Result<Self> {
+        opendal::install_default();
+        Self::with(operator, Publish::Look)
+    }
+
+    fn with(operator: Operator, publish: Publish) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("xb-store")
@@ -196,8 +223,10 @@ impl RemoteStore {
                 .with_jitter()
                 .with_max_times(RETRIES)
                 .with_max_delay(Duration::from_secs(30)),
+            publish,
             runtime: Arc::new(runtime),
             locked: None,
+            _rclone: None,
         })
     }
 
@@ -299,11 +328,14 @@ impl RemoteStore {
 
     fn entries(&self, prefix: &str) -> io::Result<Vec<opendal::Entry>> {
         key::check_prefix(prefix)?;
-        let operator = self.operator();
-        let entries = self
-            .runtime
-            .block_on(async { operator.list_with(prefix).recursive(true).await })
-            .map_err(failed)?;
+        let entries = if matches!(self.publish, Publish::Move { .. }) {
+            self.walk(prefix)?
+        } else {
+            let operator = self.operator();
+            self.runtime
+                .block_on(async { operator.list_with(prefix).recursive(true).await })
+                .map_err(failed)?
+        };
         let mut entries: Vec<_> = entries
             .into_iter()
             .filter(|entry| entry.metadata().is_file())
@@ -311,6 +343,90 @@ impl RemoteStore {
             .collect();
         entries.sort_unstable_by(|a, b| a.path().cmp(b.path()));
         Ok(entries)
+    }
+
+    /// All below a prefix, also what is no object, from storage that lists one
+    /// directory at a time.
+    fn walk(&self, prefix: &str) -> io::Result<Vec<opendal::Entry>> {
+        let operator = &self.operator();
+        let list = |directory: String| async move {
+            match operator.list(&directory).await {
+                Ok(mut entries) => {
+                    let own = directory.trim_matches('/');
+                    entries.retain(|entry| entry.path().trim_matches('/') != own);
+                    Ok(entries)
+                }
+                Err(error) if error.kind() == opendal::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(error) => Err(error),
+            }
+        };
+        let top = prefix.rfind('/').map_or("", |slash| &prefix[..=slash]);
+        let mut level = vec![top.to_owned()];
+        let mut found = Vec::new();
+        while !level.is_empty() {
+            let listed: Vec<_> = self
+                .runtime
+                .block_on(
+                    stream::iter(std::mem::take(&mut level))
+                        .map(list)
+                        .buffer_unordered(LISTED)
+                        .try_collect(),
+                )
+                .map_err(failed)?;
+            for entry in listed.into_iter().flatten() {
+                if !entry.path().starts_with(prefix) {
+                    continue;
+                }
+                if entry.metadata().is_dir() {
+                    level.push(entry.path().to_owned());
+                }
+                found.push(entry);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Store an object under another name first, and then give it its own.
+    fn put_and_move(&self, raw: &Operator, name: &str, data: &mut dyn Read) -> io::Result<()> {
+        let mut whole = Vec::new();
+        data.read_to_end(&mut whole)?;
+        let size = whole.len() as u64;
+        let hash = blake3::hash(&whole);
+        // It goes as one request.
+        let time = CHUNK_TIMEOUT * (1 + (size / CHUNK as u64) as u32);
+        let retried = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&retried);
+        let retry = self
+            .retry
+            .clone()
+            .with_notify(move |_: RetryEvent<'_>| seen.store(true, Ordering::Relaxed));
+        let operator = raw
+            .clone()
+            .layer(TimeoutLayer::new().with_timeout(time).with_io_timeout(time))
+            .layer(retry);
+        let pending = random_name(PENDING_PREFIX)?;
+        let sent = self.runtime.block_on(async {
+            operator.write(&pending, whole).await?;
+            retried.store(false, Ordering::Relaxed);
+            operator
+                .rename_with(&pending, name)
+                .if_not_exists(true)
+                .await
+        });
+        let Err(error) = sent else {
+            return Ok(());
+        };
+        let _ = self.runtime.block_on(self.operator().delete(&pending));
+        let error = failed(error);
+        // An attempt whose answer was lost can have moved it already.
+        if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound)
+            && retried.load(Ordering::Relaxed)
+            && let Ok(mut there) = self.open_object(name)
+            && holds(&mut there, size, &hash)?
+        {
+            return Ok(());
+        }
+        Err(error)
     }
 }
 
@@ -321,6 +437,16 @@ impl Store for RemoteStore {
 
     fn put_once(&self, name: &str, data: &mut dyn Read) -> io::Result<()> {
         key::check(name)?;
+        match &self.publish {
+            Publish::Conditional => {}
+            Publish::Move { operator, .. } => return self.put_and_move(operator, name, data),
+            Publish::Look => match self.stat(name) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+            },
+        }
+        let conditional = matches!(self.publish, Publish::Conditional);
         let retried = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&retried);
         let retry = self
@@ -337,7 +463,7 @@ impl Store for RemoteStore {
             .block_on(async {
                 operator
                     .writer_with(name)
-                    .if_not_exists(true)
+                    .if_not_exists(conditional)
                     .chunk(CHUNK)
                     .concurrent(CONCURRENT)
                     .await
@@ -392,10 +518,10 @@ impl Store for RemoteStore {
 
 impl RemoteStore {
     fn in_snapshots(&self, directories: bool) -> io::Result<Vec<String>> {
-        let entries = self
-            .runtime
-            .block_on(self.operator().list("snapshots/"))
-            .map_err(failed)?;
+        let entries = match self.runtime.block_on(self.operator().list("snapshots/")) {
+            Err(error) if error.kind() == opendal::ErrorKind::NotFound => Vec::new(),
+            entries => entries.map_err(failed)?,
+        };
         Ok(entries
             .iter()
             .filter(|entry| entry.metadata().is_dir() == directories)
@@ -410,7 +536,11 @@ impl RemoteStore {
 impl Backend for RemoteStore {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            atomic_create: true,
+            atomic_create: match self.publish {
+                Publish::Conditional => true,
+                Publish::Look => false,
+                Publish::Move { atomic, .. } => atomic,
+            },
             range_read: true,
             object_lock: self.locked.is_some(),
             // STO-8 uses this.
@@ -500,6 +630,45 @@ impl Backend for RemoteStore {
             object_lock::extend(&operator, &locked.credentials, lock, name).await?;
             Ok(true)
         })
+    }
+
+    fn clean(&self, before: SystemTime) -> io::Result<u64> {
+        // Only this storage has unfinished files and real directories.
+        if !matches!(self.publish, Publish::Move { .. }) {
+            return Ok(0);
+        }
+        let operator = self.operator();
+        let mut removed = 0;
+        let mut empty = std::collections::BTreeSet::new();
+        let mut full = std::collections::BTreeSet::new();
+        for entry in self.walk("")? {
+            let path = entry.path();
+            let trimmed = path.trim_end_matches('/');
+            let (parent, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+            if entry.metadata().is_file()
+                && name.starts_with(PENDING_PREFIX)
+                && entry
+                    .metadata()
+                    .last_modified()
+                    .is_some_and(|time| SystemTime::from(time) < before)
+            {
+                self.runtime
+                    .block_on(operator.delete(path))
+                    .map_err(failed)?;
+                removed += 1;
+                continue;
+            }
+            full.insert(parent.to_owned());
+            if entry.metadata().is_dir() && parent == "snapshots" {
+                empty.insert(trimmed.to_owned());
+            }
+        }
+        for directory in empty.difference(&full) {
+            self.runtime
+                .block_on(operator.delete(&format!("{directory}/")))
+                .map_err(failed)?;
+        }
+        Ok(removed)
     }
 
     fn stat(&self, name: &str) -> io::Result<ObjectStat> {

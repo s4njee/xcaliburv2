@@ -1681,9 +1681,28 @@ not hash to its name is rejected.
 Via OpenDAL with the same conformance suite.
 **Done when:** suite passes on each emulator available (Azurite, fake-gcs-server).
 
+**Status report · 2026-12-25 · Implemented; B2 is untested**
+
+- The addresses are `azure://`, `gs://`, `b2://`, `swift://` and `webdav+https://`. [docs/storage.md](docs/storage.md)
+  has them all, with the credentials of each.
+- [`RemoteStore`](crates/xb-store/src/remote.rs) publishes in three ways: with a condition (S3, Azure, Google),
+  under another name that a move without overwriting changes (WebDAV), or after a look (B2 and Swift, which have no
+  condition). `Capabilities::atomic_create` is false for the last.
+- `scripts/test-cloud.sh` passed the conformance suite and a backup, prune and restore with Azurite, fake-gcs-server,
+  Swift's all-in-one image and Apache's WebDAV, on macOS arm64 with the servers in containers.
+- **Open:** no run on a real cloud. B2 has no emulator. Keystone logins are untested. There are no roles for Azure and Google,
+  and no Object Lock.
+
 **STO-7 — rclone backend** · M4 · S · STO-1
 Spawn `rclone serve restic`-style or `rclone rcat`/`cat` for anything else.
 **Done when:** conformance suite passes through rclone to a local remote.
+
+**Status report · 2026-12-25 · Implemented and verified on macOS arm64**
+
+- `rclone://REMOTE/PATH` starts [`rclone serve webdav`](crates/xb-store/src/rclone.rs) on a free port of this computer with a
+  random password, and stops it with the store, also when xxbackup is killed.
+- `scripts/test-cloud.sh rclone` passed the conformance suite and a backup, prune and restore in a directory.
+- **Open:** no run with a remote in a cloud.
 
 **STO-8 — Cost-aware and cold storage** · M4 · M · STO-2
 Storage class per object kind (metadata hot, parts cold: Glacier IR / Deep Archive / Azure
@@ -2532,6 +2551,8 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
 | 2026-12-25 | SEC-7: a rotation deletes the wrappers of the old identity, as `key remove` does, and wraps the old identity for the new one. No objects of a new kind, so format v1 stays, with a note in its specification. |
 | 2026-12-25 | BAK-10: recipes store logical dumps, uncompressed so that they deduplicate, below `/xxbackup-apps`. A failed recipe prevents the whole snapshot, because one without its database looks complete. |
+| 2026-12-25 | STO-6: storage without a condition for writes is allowed. A look comes first, and only `config.json` has a name that two computers could choose. |
+| 2026-12-25 | STO-7: rclone serves WebDAV and not restic's protocol, which has fixed names for objects. |
 | 2026-12-25 | RES-6: links lead from hosts, tags and versions to one tree for each snapshot, so a file has one inode. `mount` is in every build, since fuser needs no C library. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
 | 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |

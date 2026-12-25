@@ -51,6 +51,15 @@ fn remote_backend_conforms_in_memory() {
 }
 
 #[test]
+fn remote_backend_conforms_without_conditions() {
+    let backend = RemoteStore::with_look(memory()).unwrap();
+    assert!(!backend.capabilities().atomic_create);
+    xb_store::check_write_once(&backend).unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+}
+
+#[test]
 fn remote_backend_survives_errors() {
     use opendal::layers::{ChaosLayer, RetryLayer};
     let wait = Duration::from_millis(1);
@@ -154,6 +163,33 @@ fn sftp_backend_conforms_over_ssh() {
     for key in backend.list("").unwrap() {
         backend.delete(&key).unwrap();
     }
+}
+
+/// `scripts/test-cloud.sh` starts servers and sets the address of a place where
+/// nothing is.
+#[test]
+#[ignore = "needs a server"]
+fn cloud_backend_conforms() {
+    let address = std::env::var("XXB_TEST_CLOUD").expect("XXB_TEST_CLOUD names the repository");
+    let backend = xb_store::open_address(&address).unwrap();
+    xb_store::check_write_once(&backend).unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+    // At the same time, in directories that are not there.
+    std::thread::scope(|scope| {
+        for n in 0..16 {
+            let backend = &backend;
+            scope.spawn(move || {
+                let key = format!("parts/{:02}/{n}.tar", n % 3);
+                backend.put_once(&key, &mut [n; 1000].as_slice()).unwrap();
+            });
+        }
+    });
+    for key in backend.list("").unwrap() {
+        backend.delete(&key).unwrap();
+    }
+    backend.clean(std::time::SystemTime::now()).unwrap();
+    assert!(backend.snapshot_names().unwrap().is_empty());
 }
 
 /// `scripts/test-s3.sh` starts a server and sets the address of an empty

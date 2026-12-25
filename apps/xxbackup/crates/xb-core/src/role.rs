@@ -46,7 +46,7 @@ pub fn policy(
             authorized_key(role, &path, key)
         }
         Place::Other => Err(Error::invalid_request(
-            "Only s3:// and ssh:// can tell adding from deleting. For a server with SFTP, install \
+            "Roles work with s3:// and ssh:// only. For a server with SFTP, install \
              xxbackup there and use ssh://",
         )),
     }

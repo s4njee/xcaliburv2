@@ -1,9 +1,11 @@
 //! Repository storage backends for xxbackup.
 
+mod cloud;
 mod key;
 mod limit;
 mod local;
 mod object_lock;
+mod rclone;
 mod remote;
 pub mod serve;
 mod sftp;
@@ -144,9 +146,9 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
 
 /// Whether an address names remote storage. Everything else is a path.
 pub fn is_address(address: &str) -> bool {
-    ["s3://", "sftp://", "ssh://"]
-        .iter()
-        .any(|scheme| address.starts_with(scheme))
+    RemoteStore::is_address(address)
+        || address.starts_with("sftp://")
+        || address.starts_with("ssh://")
 }
 
 /// What an address says about a repository, without a look at it.
@@ -159,7 +161,7 @@ pub enum Place {
     },
     /// The path is below the home directory if it is relative.
     Ssh { path: String },
-    /// SFTP or a directory.
+    /// Storage without roles, or a directory.
     Other,
 }
 
@@ -168,7 +170,7 @@ pub fn place(address: &str) -> io::Result<Place> {
         let path = ssh::Target::parse("ssh://", address)?.root;
         return Ok(Place::Ssh { path });
     }
-    if RemoteStore::is_address(address) {
+    if address.starts_with("s3://") {
         return remote::place(address);
     }
     Ok(Place::Other)
