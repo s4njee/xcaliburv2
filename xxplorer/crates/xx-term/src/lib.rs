@@ -8,6 +8,7 @@ mod screen;
 
 use std::borrow::Cow;
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -123,8 +124,13 @@ impl EventListener for Listener {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     shared: Arc<Shared>,
+    #[cfg(unix)]
     pty: OwnedFd,
     child: i32,
+    /// Windows doesn't say which folder a shell is in. This is the last one it was sent to, for
+    /// as long as no command of the user's can have changed that.
+    #[cfg(windows)]
+    at: Option<PathBuf>,
     shell: Shell,
     /// Something was typed since the last Enter, so the prompt's line isn't ours to use.
     typed: bool,
@@ -146,7 +152,12 @@ impl Terminal {
         });
         let options = tty::Options {
             shell: Some(tty::Shell::new(
-                shell.program().to_owned(),
+                // Windows takes one command line, not a program and its arguments.
+                if cfg!(windows) {
+                    format!("\"{}\"", shell.program())
+                } else {
+                    shell.program().to_owned()
+                },
                 shell.arguments(),
             )),
             working_directory: Some(folder.to_owned()),
@@ -154,8 +165,14 @@ impl Terminal {
             ..Default::default()
         };
         let pty = tty::new(&options, size.window(), 0)?;
+        #[cfg(unix)]
         let child = pty.child().id() as i32;
+        #[cfg(unix)]
         let master = pty.file().try_clone()?.into();
+        #[cfg(windows)]
+        let child = (pty.child_watcher().pid())
+            .ok_or_else(|| io::Error::other("The shell's process has no number"))?
+            .get() as i32;
         let config = Config {
             osc52: Osc52::Disabled,
             ..Default::default()
@@ -170,8 +187,11 @@ impl Terminal {
         Ok(Self {
             term,
             shared,
+            #[cfg(unix)]
             pty: master,
             child,
+            #[cfg(windows)]
+            at: Some(folder.to_owned()),
             shell,
             typed: false,
         })
@@ -223,6 +243,10 @@ impl Terminal {
         };
         // Enter, Ctrl+C and Ctrl+D leave an empty line.
         self.typed = !matches!(bytes.as_slice(), b"\r" | b"\x03" | b"\x04");
+        #[cfg(windows)]
+        if bytes == b"\r" {
+            self.at = None;
+        }
         self.input(bytes);
         true
     }
@@ -233,6 +257,10 @@ impl Terminal {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let text = keys::pasted(text, bracketed);
         self.typed = true;
+        #[cfg(windows)]
+        if text.contains(['\r', '\n']) {
+            self.at = None;
+        }
         self.input(text.into_bytes());
     }
 
@@ -305,9 +333,17 @@ impl Terminal {
     }
 
     /// Whether the shell waits for a command, instead of running one.
+    #[cfg(unix)]
     pub fn is_idle(&self) -> bool {
         // SAFETY: the descriptor is ours and open.
         unsafe { libc::tcgetpgrp(self.pty.as_raw_fd()) == self.child }
+    }
+
+    /// Whether the shell runs no program. Windows doesn't say when it is busy with a command of
+    /// its own, such as PowerShell's `Start-Sleep`; what is typed then waits.
+    #[cfg(windows)]
+    pub fn is_idle(&self) -> bool {
+        xx_winapi::processes::has_children(self.child as u32).is_ok_and(|busy| !busy)
     }
 
     /// The shell's process.
@@ -317,6 +353,9 @@ impl Terminal {
 
     /// The folder the shell is in, if the system says.
     pub fn folder(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        return self.at.clone();
+        #[cfg(unix)]
         folder::of_process(self.child)
     }
 
@@ -333,6 +372,10 @@ impl Terminal {
             return false;
         };
         self.input(command.into_bytes());
+        #[cfg(windows)]
+        {
+            self.at = Some(folder.to_owned());
+        }
         true
     }
 }
@@ -349,7 +392,7 @@ fn side(right: bool) -> Side {
     if right { Side::Right } else { Side::Left }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};

@@ -20,6 +20,10 @@ const PREVIEW: &str = "/System/Applications/Preview.app";
 
 /// Whether a file of this name can be turned.
 fn turns(path: &Path) -> bool {
+    // Files aren't changed in place there yet.
+    if cfg!(windows) {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if pictures::turns(path) {
         return true;
@@ -302,6 +306,7 @@ mod tests {
         assert!(ids(&[]).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn turned_photos_come_back_with_undo() {
         let temp = tempfile::tempdir().unwrap();
@@ -342,6 +347,10 @@ mod tests {
                 .map(|(_, label)| label)
                 .collect()
         };
+        if cfg!(windows) {
+            assert_eq!(labels("a.jpg"), ["Quick Look"]);
+            return;
+        }
         if cfg!(target_os = "linux") {
             assert_eq!(labels("a.jpg"), ["Quick Look", "Rotate Left"]);
             assert_eq!(labels("a.mkv"), ["Quick Look"]);

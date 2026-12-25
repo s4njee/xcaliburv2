@@ -89,10 +89,12 @@ pub(super) fn image_path(folder: &Path, dest: &str) -> Option<PathBuf> {
     if dest.contains(&0) {
         return None;
     }
+    #[cfg(unix)]
+    let dest: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(dest);
+    #[cfg(windows)]
+    let dest = String::from_utf8(dest).ok()?;
     let mut path = folder.to_owned();
-    for part in
-        Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&dest)).components()
-    {
+    for part in Path::new(&dest).components() {
         match part {
             Component::Normal(name) => path.push(name),
             Component::ParentDir => {
@@ -103,7 +105,10 @@ pub(super) fn image_path(folder: &Path, dest: &str) -> Option<PathBuf> {
         }
     }
     // Still under the same folder of the disk's top.
-    let top = |p: &Path| p.components().nth(1).map(|c| c.as_os_str().to_owned());
+    let top = |p: &Path| -> PathBuf {
+        let drive = p.components().filter(|c| matches!(c, Component::Prefix(_)));
+        p.components().take(2 + drive.count()).collect()
+    };
     (top(&path) == top(folder)).then_some(path)
 }
 
@@ -470,7 +475,10 @@ mod tests {
         let rest: Vec<String> = b[1..]
             .iter()
             .map(|b| match b {
-                Block::Image(p) => format!("{} = {}", p.entry.path.display(), p.alt),
+                Block::Image(p) => {
+                    let path = p.entry.path.to_string_lossy().replace('\\', "/");
+                    format!("{path} = {}", p.alt)
+                }
                 Block::Paragraph(t) | Block::Item { text: t, .. } => t.text.to_string(),
                 other => panic!("{other:?}"),
             })

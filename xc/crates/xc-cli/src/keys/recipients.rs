@@ -53,8 +53,8 @@ pub(super) fn add(name: &str, recipients: &[Recipient], replace: bool) -> Result
         && recipients.iter().any(|key| !key.post_quantum)
     {
         return Err(Error::invalid_request(
-            "a list can't mix X25519 and post-quantum recipients: no archive can be encrypted to \
-             both",
+            "a list can't mix post-quantum recipients with X25519 or hardware keys: no archive can be \
+             encrypted to both",
         ));
     }
     let path = path(name)

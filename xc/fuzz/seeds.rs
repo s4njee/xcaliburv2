@@ -9,6 +9,7 @@ use xc_core::browse::{IndexCache, OpenOptions};
 use xc_core::codec::Filter;
 use xc_core::job::{self, Create, Request};
 use xc_core::progress::Progress;
+use xc_core::stream::frame::{FrameSettings, FramedEncoder};
 
 #[path = "fuzz_targets/common.rs"]
 mod common;
@@ -25,6 +26,22 @@ fn main() {
             save(target, name, bytes);
         }
     };
+
+    // The lengths are right, and the contents are not: decoding doesn't check them.
+    let minisign = b"untrusted comment: x\nAAAA\ntrusted comment: xc manifest v1\nAAAA\n";
+    for version in 1..=3u8 {
+        let mut bytes = [&b"XCMFSIG\0"[..], &[version]].concat();
+        if version > 1 {
+            bytes.extend([&b"Ed"[..], &[1; 40], &[2; 1952]].concat());
+            bytes.extend([3; 48].iter().filter(|_| version == 3));
+            bytes.extend(b"\x05\0a.tar");
+        }
+        bytes.extend((minisign.len() as u16).to_le_bytes());
+        bytes.extend(minisign);
+        bytes.extend([4; 3309]);
+        bytes.extend([5; 35_664].iter().filter(|_| version == 3));
+        save("signature", &format!("v{version}"), &bytes);
+    }
 
     let work = common::work().join("seeds");
     fs::create_dir_all(work.join("t/dir")).unwrap();
@@ -71,6 +88,15 @@ fn main() {
         let mut encoder = filter.encoder(vec![choice as u8], None).unwrap();
         encoder.write_all(&b"text to compress ".repeat(20)).unwrap();
         save("codec", &choice.to_string(), &encoder.finish().unwrap());
+    }
+    for (choice, filter) in [Filter::Zstd, Filter::Xz].into_iter().enumerate() {
+        let mut settings = FrameSettings::new(filter);
+        settings.frame_size = Some(1000);
+        let mut encoder = FramedEncoder::new(vec![choice as u8, 0x80], settings).unwrap();
+        encoder
+            .write_all(&b"text to compress ".repeat(200))
+            .unwrap();
+        save("frames", &choice.to_string(), &encoder.finish().unwrap().0);
     }
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");

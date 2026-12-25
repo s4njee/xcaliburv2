@@ -1,4 +1,5 @@
 //! `scripts/install-system.sh`, which the Arch packages are made with (PLAN-PKG).
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -15,7 +15,6 @@ pub mod ncdu;
 #[cfg(unix)]
 pub mod protect;
 pub mod scan;
-#[cfg(unix)]
 pub mod total;
 pub mod tree;
 pub mod treemap;
@@ -24,6 +23,5 @@ pub mod verify;
 
 pub use classes::Class;
 pub use scan::{Progress, ScanOptions, firmlinked, scan, scan_path};
-#[cfg(unix)]
 pub use total::total_size;
 pub use tree::{Kind, NodeData, NodeId, ROOT, ScanError, ScanInfo, SizeMode, Tree, flags};

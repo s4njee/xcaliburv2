@@ -1,15 +1,13 @@
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use xxhash_rust::xxh3::Xxh3Default;
 
 use crate::pieces::covers;
+use crate::sys::{self, sync_folder};
 
 /// The XXH3-128 of a staged prefix, as the C library's `XXH3_128bits` gives it, so stage files
 /// written before this crate existed still resume.
@@ -67,12 +65,14 @@ pub(crate) struct Stage {
     pub dir: PathBuf,
     lock: File,
     pub payload: File,
+    /// Last, so that it goes after the files are closed.
+    _tidy: sys::Tidy,
 }
 
 /// The private folder that holds the partial file for `dest`.
 fn stage_dir(dest: &Path) -> io::Result<PathBuf> {
     let name = dest.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output filename"))?;
-    let hash = Sha256::digest(name.as_bytes());
+    let hash = Sha256::digest(name.as_encoded_bytes());
     Ok(parent(dest).join(format!(".xs-download-{:x}.part", hash)))
 }
 
@@ -83,7 +83,7 @@ pub fn saved(dest: &Path) -> Option<u64> {
     fs::symlink_metadata(dir.join("identity")).ok()?;
     let mut bytes = 0u64;
     for entry in fs::read_dir(&dir).ok()?.flatten() {
-        if entry.file_name().as_bytes().starts_with(b"range-") {
+        if entry.file_name().as_encoded_bytes().starts_with(b"range-") {
             let record = fs::read_to_string(entry.path()).ok()?;
             bytes = bytes.saturating_add(record.split_whitespace().next()?.parse().ok()?);
         }
@@ -109,8 +109,10 @@ pub fn discard(dest: &Path) -> io::Result<()> {
 
 /// Renames `staged` to `dest` where no rename refuses to replace and there are no hard links, as on
 /// exFAT: the name is taken by an empty file first, which only this could have made.
+#[cfg(unix)]
 fn claim_name(staged: &Path, dest: &Path) -> io::Result<()> {
-    let claim = OpenOptions::new().write(true).create_new(true).open(dest)?.metadata()?;
+    use std::os::unix::fs::MetadataExt;
+    let claim = fs::OpenOptions::new().write(true).create_new(true).open(dest)?.metadata()?;
     let ours = |meta: &fs::Metadata| meta.len() == 0 && (meta.dev(), meta.ino()) == (claim.dev(), claim.ino());
     let result = match fs::symlink_metadata(dest) {
         Ok(now) if ours(&now) => fs::rename(staged, dest),
@@ -122,12 +124,6 @@ fn claim_name(staged: &Path, dest: &Path) -> io::Result<()> {
     result
 }
 
-/// The filesystem has neither a rename that refuses to replace nor hard links. macOS has two codes
-/// for that; on Linux they are one.
-fn no_links(e: &io::Error) -> bool {
-    e.raw_os_error().is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS, libc::EPERM].contains(&code))
-}
-
 /// Renames `staged` to `dest`, which must be free.
 pub(crate) fn name_file(staged: &Path, dest: &Path) -> io::Result<()> {
     // Prefer an atomic no-replace rename, including on filesystems
@@ -135,12 +131,13 @@ pub(crate) fn name_file(staged: &Path, dest: &Path) -> io::Result<()> {
     let mut temp = tempfile::TempPath::try_from_path(staged)?;
     temp.disable_cleanup(true);
     match temp.persist_noclobber(dest).map_err(|e| e.error) {
-        Err(e) if no_links(&e) => {
+        #[cfg(unix)]
+        Err(e) if sys::no_links(&e) => {
             claim_name(staged, dest)?;
         }
         other => other?,
     }
-    File::open(parent(dest))?.sync_all()
+    sync_folder(parent(dest))
 }
 
 /// Whether the folder of `dest` can hold its partial file: a private folder that locks, and a
@@ -148,7 +145,7 @@ pub(crate) fn name_file(staged: &Path, dest: &Path) -> io::Result<()> {
 /// can't. An error is one that a file there would meet too.
 pub fn can_stage(dest: &Path) -> io::Result<bool> {
     let dir = stage_dir(dest)?;
-    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+    match sys::make_private_folder(&dir) {
         Ok(()) => {}
         // One from an earlier run, which was possible then.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(true),
@@ -156,10 +153,10 @@ pub fn can_stage(dest: &Path) -> io::Result<bool> {
     }
     let tried: io::Result<bool> = (|| {
         let stage = Stage::open(dest)?;
-        stage.payload.write_all_at(b"b", 1)?;
-        stage.payload.write_all_at(b"a", 0)?;
+        sys::write_all_at(&stage.payload, b"b", 1)?;
+        sys::write_all_at(&stage.payload, b"a", 0)?;
         let mut read = [0; 2];
-        stage.payload.read_exact_at(&mut read, 0)?;
+        sys::read_exact_at(&stage.payload, &mut read, 0)?;
         stage.payload.sync_all()?;
         stage.payload.set_len(0)?;
         stage.lock.sync_all()?;
@@ -182,42 +179,14 @@ pub fn can_stage(dest: &Path) -> io::Result<bool> {
 impl Stage {
     pub fn open(dest: &Path) -> io::Result<Self> {
         let dir = stage_dir(dest)?;
-        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        match sys::make_private_folder(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
-        let lock = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&dir)?;
-        let meta = lock.metadata()?;
-        if
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "partial directory must be private and owned by the current user",
-            ));
-        }
-        // SAFETY: lock owns a valid descriptor and is held for the entire download.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::other("could not lock partial directory (another download may be using it)"));
-        }
-        let named = fs::symlink_metadata(&dir)?;
-        if (named.dev(), named.ino()) != (meta.dev(), meta.ino()) {
-            return Err(io::Error::other("partial directory changed while opening it"));
-        }
-        let payload = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join("payload"))?;
-        let meta = payload.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 {
-            return Err(io::Error::other("partial payload is not a private regular file"));
-        }
-        Ok(Self { dir, lock, payload })
+        let lock = sys::lock_folder(&dir)?;
+        let payload = sys::open_payload(&dir.join("payload"))?;
+        Ok(Self { _tidy: sys::Tidy::new(dir.clone()), dir, lock, payload })
     }
 
     /// A different representation or range layout must never reuse old checkpoints.
@@ -286,7 +255,7 @@ impl Stage {
         check_destination(dest, overwrite)?;
         if overwrite && dest.exists() {
             fs::rename(self.path(), dest)?;
-            File::open(parent(dest))?.sync_all()?;
+            sync_folder(parent(dest))?;
         } else {
             name_file(&self.path(), dest)?;
         }
@@ -298,7 +267,8 @@ impl Stage {
         // This folder is private and contains only this transfer's temporary files.
         if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
-                if entry.file_name() == "payload" || is_record(&entry.file_name()) {
+                let name = entry.file_name();
+                if name == "payload" || name == sys::LOCK || is_record(&name) {
                     let _ = fs::remove_file(entry.path());
                 }
             }
@@ -308,7 +278,7 @@ impl Stage {
 }
 
 fn is_record(name: &std::ffi::OsStr) -> bool {
-    let bytes = name.as_bytes();
+    let bytes = name.as_encoded_bytes();
     bytes == b"identity"
         || bytes == b"layout"
         || bytes.starts_with(b".record-")
@@ -334,8 +304,6 @@ pub(crate) fn looks_complete(stage: &Stage, id: usize, first: u64, len: u64) -> 
 }
 
 pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> io::Result<(u64, PrefixHash)> {
-    use std::os::unix::fs::FileExt;
-
     let mut sum = PrefixHash::new();
     let Some((pos, saved)) = recorded(stage, id, first) else { return Ok((0, sum)) };
     if pos == 0 || pos > len {
@@ -345,7 +313,7 @@ pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> i
     let mut offset = 0;
     while offset < pos {
         let size = (pos - offset).min(buffer.len() as u64) as usize;
-        stage.payload.read_exact_at(&mut buffer[..size], first + offset)?;
+        sys::read_exact_at(&stage.payload, &mut buffer[..size], first + offset)?;
         sum.update(&buffer[..size]);
         offset += size as u64;
     }
@@ -360,6 +328,7 @@ pub(crate) fn resume_prefix(stage: &Stage, id: usize, first: u64, len: u64) -> i
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_name_is_claimed_without_replacing_anything() {
         let dir = tempfile::tempdir().unwrap();

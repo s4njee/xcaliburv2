@@ -13,13 +13,12 @@ mod save;
 mod sites;
 mod speed;
 mod stage;
+mod sys;
 mod waiting;
 
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -29,7 +28,7 @@ use url::Url;
 
 pub use control::Control;
 use hosts::{Hosts, Permit};
-pub use name::{disposition_name, remote_name, safe_name, url_name};
+pub use name::{disposition_name, os_name, remote_name, safe_name, url_name};
 use pieces::{even, Next, Piece, Pieces};
 use progress::Stream;
 pub use progress::{Progress, ServerAnswer, Snapshot, StreamSnapshot, StreamState, ValidatorKind};
@@ -269,7 +268,7 @@ impl Checksum {
 
 /// Whether an argument looks like a download: `http://` or `https://`, in any case.
 pub fn is_url(arg: &std::ffi::OsStr) -> bool {
-    let b = arg.as_bytes();
+    let b = arg.as_encoded_bytes();
     b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
         || b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
 }
@@ -775,7 +774,7 @@ impl Job<'_> {
                     if n == 0 {
                         break;
                     }
-                    stage.payload.write_all_at(&buf[..n], first + pos)?;
+                    sys::write_all_at(&stage.payload, &buf[..n], first + pos)?;
                     if pos + n as u64 == asked {
                         before_end = Some((pos, sum.clone()));
                     }
@@ -868,7 +867,7 @@ impl Job<'_> {
                 if n == 0 {
                     break;
                 }
-                stage.payload.write_all_at(&buf[..n], pos)?;
+                sys::write_all_at(&stage.payload, &buf[..n], pos)?;
                 pos += n as u64;
                 progress.add(stream, n as u64);
             }
@@ -987,7 +986,7 @@ impl Job<'_> {
         control.wait()?;
         let (probe, name) = self.probe()?;
         let path = match name.filter(|_| self.request.rename) {
-            Some(name) => self.request.path.with_file_name(std::ffi::OsStr::from_bytes(&name)),
+            Some(name) => self.request.path.with_file_name(os_name(name)),
             None => self.request.path.clone(),
         };
         let path = match self.place {

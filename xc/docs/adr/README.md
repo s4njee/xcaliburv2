@@ -14,6 +14,7 @@ and mark the old one as superseded.
 | [0005](0005-versioning.md) | `xc-core` follows semver from 0.x with a written stability policy | Accepted |
 | [0006](0006-workspace-layout.md) | The repository is a workspace of `xc-core`, `xct` and `xc-cli` | Accepted |
 | [0007](0007-crypto-libraries.md) | Encryption uses the `age` crate whole; ML-DSA uses `aws-lc-rs` and SLH-DSA RustCrypto | Accepted |
+| [0008](0008-streaming-layer.md) | A supported streaming layer writes and reads members, parts and frames; it knows nothing of backups | Accepted |
 
 Format: context, decision, consequences, and the alternatives that were
 considered. Dates are when the record was accepted.

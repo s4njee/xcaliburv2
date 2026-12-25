@@ -73,6 +73,14 @@ pub(crate) struct FileSource {
     pub identity: Identity,
 }
 
+impl FileSource {
+    /// The archive in `file`, from its start wherever its offset is.
+    pub fn open(file: File) -> io::Result<Arc<dyn Source>> {
+        let identity = Identity::of(&file)?;
+        Ok(Arc::new(Self { file, identity }))
+    }
+}
+
 impl Source for FileSource {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
         self.file.read_at(buf, offset)

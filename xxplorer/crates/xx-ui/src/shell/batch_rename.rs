@@ -15,7 +15,8 @@ use mkit::text_field::TextField;
 use xx_core::rename::batch::{Batch, Counting, Item, Place};
 
 use super::Shell;
-use super::mutations::{AcceptFileOperation, CONTEXT, parse_name};
+use super::mutations::{AcceptFileOperation, CONTEXT};
+use super::typed_name::parse_name;
 use crate::scale::px;
 use crate::theme::palette;
 

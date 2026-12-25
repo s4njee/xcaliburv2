@@ -393,6 +393,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancellation_removes_the_private_validation_stage() {
         let test = tempfile::tempdir().unwrap();

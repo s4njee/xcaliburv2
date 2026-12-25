@@ -1,0 +1,225 @@
+//! Files on the clipboard as Explorer puts them there: a list of paths (`CF_HDROP`), and whether
+//! they were cut (`Preferred DropEffect`).
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, POINT};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows_sys::Win32::System::Ole::{
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+};
+use windows_sys::Win32::UI::Shell::{DROPFILES, DragQueryFileW};
+
+/// The clipboard, open on this thread until dropped.
+struct Open;
+
+impl Open {
+    fn new() -> io::Result<Self> {
+        // Another program may have it for a moment.
+        for _ in 0..20 {
+            // SAFETY: no window is needed to read, or to write what isn't promised for later.
+            if unsafe { OpenClipboard(null_mut()) } != 0 {
+                return Ok(Self);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err(io::Error::last_os_error())
+    }
+
+    fn put(&self, format: u32, bytes: &[u8]) -> io::Result<()> {
+        // SAFETY: the memory is ours until the clipboard takes it, locked while it is written, and
+        // as long as what is copied to it.
+        unsafe {
+            let memory: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+            if memory.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let to = GlobalLock(memory);
+            if to.is_null() {
+                let error = io::Error::last_os_error();
+                GlobalFree(memory);
+                return Err(error);
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast(), bytes.len());
+            GlobalUnlock(memory);
+            if SetClipboardData(format, memory).is_null() {
+                let error = io::Error::last_os_error();
+                GlobalFree(memory);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn empty(&self) -> io::Result<()> {
+        // SAFETY: the clipboard is open on this thread.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // SAFETY: opened on this thread; the type can't leave it unnoticed as it is never returned.
+        unsafe { CloseClipboard() };
+    }
+}
+
+fn effect_format() -> io::Result<u32> {
+    let name: Vec<u16> = OsStr::new("Preferred DropEffect")
+        .encode_wide()
+        .chain([0])
+        .collect();
+    // SAFETY: the name is NUL-terminated.
+    match unsafe { RegisterClipboardFormatW(name.as_ptr()) } {
+        0 => Err(io::Error::last_os_error()),
+        format => Ok(format),
+    }
+}
+
+/// Replace what is on the clipboard with files, for Explorer to paste too.
+pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    let header = DROPFILES {
+        pFiles: size_of::<DROPFILES>() as u32,
+        pt: POINT { x: 0, y: 0 },
+        fNC: 0,
+        fWide: 1,
+    };
+    let mut bytes = Vec::new();
+    bytes.extend(header.pFiles.to_ne_bytes());
+    bytes.extend(header.pt.x.to_ne_bytes());
+    bytes.extend(header.pt.y.to_ne_bytes());
+    bytes.extend(header.fNC.to_ne_bytes());
+    bytes.extend(header.fWide.to_ne_bytes());
+    debug_assert_eq!(bytes.len(), size_of::<DROPFILES>());
+    for path in paths {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) || !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        bytes.extend(wide.into_iter().chain([0]).flat_map(u16::to_ne_bytes));
+    }
+    bytes.extend([0, 0]);
+    let effect = if cut {
+        DROPEFFECT_MOVE
+    } else {
+        DROPEFFECT_COPY | DROPEFFECT_LINK
+    };
+    let format = effect_format()?;
+    let clipboard = Open::new()?;
+    clipboard.empty()?;
+    let done = clipboard
+        .put(CF_HDROP.into(), &bytes)
+        .and_then(|()| clipboard.put(format, &effect.to_ne_bytes()));
+    if done.is_err() {
+        // Files that were cut must not look copied.
+        let _ = clipboard.empty();
+    }
+    done
+}
+
+pub fn put_text(text: &str) -> io::Result<()> {
+    let bytes: Vec<u8> = (text.encode_utf16().chain([0]))
+        .flat_map(u16::to_ne_bytes)
+        .collect();
+    let clipboard = Open::new()?;
+    clipboard.empty()?;
+    clipboard.put(CF_UNICODETEXT.into(), &bytes)
+}
+
+/// The files on the clipboard, and whether they were cut. None if it holds no files.
+pub fn files() -> io::Result<Option<(Vec<PathBuf>, bool)>> {
+    let format = effect_format()?;
+    let _clipboard = Open::new()?;
+    // SAFETY: the clipboard stays open until the end, so its memory stays valid. It is only read:
+    // `DragQueryFileW` takes the list as it is, and is asked for each length first.
+    unsafe {
+        let list = GetClipboardData(CF_HDROP.into());
+        if list.is_null() {
+            return Ok(None);
+        }
+        let count = DragQueryFileW(list, u32::MAX, null_mut(), 0);
+        let mut paths = Vec::new();
+        for index in 0..count {
+            let length = DragQueryFileW(list, index, null_mut(), 0);
+            let mut wide = vec![0; length as usize + 1];
+            let got = DragQueryFileW(list, index, wide.as_mut_ptr(), wide.len() as u32);
+            if got == 0 || got != length {
+                return Err(io::Error::other("The list of copied files can't be read"));
+            }
+            wide.truncate(got as usize);
+            paths.push(PathBuf::from(OsString::from_wide(&wide)));
+        }
+        let effect = GetClipboardData(format);
+        let mut cut = false;
+        if !effect.is_null() && GlobalSize(effect) >= size_of::<u32>() {
+            let bytes = GlobalLock(effect);
+            if !bytes.is_null() {
+                let effect_bits = bytes.cast::<u32>().read_unaligned();
+                cut = effect_bits & DROPEFFECT_MOVE != 0 && effect_bits & DROPEFFECT_COPY == 0;
+                GlobalUnlock(effect);
+            }
+        }
+        Ok((!paths.is_empty()).then_some((paths, cut)))
+    }
+}
+
+/// The text on the clipboard. None if it holds none.
+pub fn text() -> io::Result<Option<String>> {
+    let _clipboard = Open::new()?;
+    // SAFETY: the clipboard stays open until the end, so its memory stays valid; it is locked
+    // while it is read, and never read past its size.
+    unsafe {
+        let memory = GetClipboardData(CF_UNICODETEXT.into());
+        if memory.is_null() {
+            return Ok(None);
+        }
+        let units = GlobalLock(memory);
+        if units.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let units = std::slice::from_raw_parts(units.cast::<u16>(), GlobalSize(memory) / 2);
+        let end = units.iter().position(|&unit| unit == 0);
+        let text = String::from_utf16_lossy(&units[..end.unwrap_or(units.len())]);
+        GlobalUnlock(memory);
+        Ok(Some(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test: the clipboard is the whole session's.
+    #[test]
+    fn files_and_text_go_there_and_back() {
+        let paths = [
+            PathBuf::from(r"C:\one.txt"),
+            PathBuf::from("C:\\d\u{e9}j\u{e0} vu \u{1f600}"),
+        ];
+        for cut in [true, false] {
+            put_files(&paths, cut).unwrap();
+            assert_eq!(files().unwrap(), Some((paths.to_vec(), cut)));
+        }
+        assert!(put_files(&[PathBuf::from("relative")], false).is_err());
+        assert!(files().unwrap().is_some(), "a refusal changes nothing");
+        put_text("a line").unwrap();
+        assert_eq!(files().unwrap(), None);
+        assert_eq!(text().unwrap().as_deref(), Some("a line"));
+        put_files(&paths, false).unwrap();
+        assert_eq!(text().unwrap(), None);
+    }
+}

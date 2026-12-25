@@ -1,5 +1,6 @@
 //! Windows transfer primitives and the confirmed-overwrite journal.
 
+pub mod archive;
 pub mod attributes;
 pub mod copy;
 pub mod delete;
@@ -8,9 +9,13 @@ pub mod failures;
 pub mod links;
 pub mod move_job;
 pub mod overwrite;
+pub mod permissions;
 pub mod rename;
+pub mod shell;
 pub mod templates;
+pub mod transfer;
 pub mod trash;
+pub mod undo;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 use std::{

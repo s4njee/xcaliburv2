@@ -159,6 +159,7 @@ impl TestReport {
             member: match warning {
                 Warning::ArchiveContainsItself { path }
                 | Warning::OtherFilesystem { path }
+                | Warning::AttributeNotStored { path, .. }
                 | Warning::SelinuxRead { path, .. }
                 | Warning::SelinuxWrite { path, .. } => Some(path.clone()),
                 _ => None,

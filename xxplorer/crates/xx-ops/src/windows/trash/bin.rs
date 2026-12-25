@@ -23,17 +23,22 @@ impl BinItem {
                     && self.original_folder.as_deref().is_some_and(local_drive))
     }
 
+    /// Where Windows keeps it, if it says.
+    pub fn stored(&self) -> Option<&std::path::Path> {
+        self.recycled.as_ref().map(Recycled::path)
+    }
+
     pub fn can_empty(&self) -> bool {
         self.recycled.is_some()
     }
 
-    pub fn matches_undo(&self, entry: &TrashEntry) -> bool {
+    pub fn matches_undo(&self, entry: &Receipt) -> bool {
         self.recycled.as_ref() == Some(&entry.recycled)
     }
 
     /// Prepare before mutating anything. The recorded app origin, when available,
     /// takes priority over the physical handoff directory seen by the Shell.
-    pub fn prepare_restore(&self) -> io::Result<TrashEntry> {
+    pub fn prepare_restore(&self) -> io::Result<Receipt> {
         if !self.can_restore() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -56,12 +61,24 @@ impl BinItem {
                 }
             }
         };
-        Ok(TrashEntry {
+        Ok(Receipt {
             original,
             recycled,
             restored_stage: None,
             restored: false,
         })
+    }
+}
+
+/// Items go to the bin from a hidden folder made beside them, which Windows then takes for the
+/// place they came from.
+fn without_stage(folder: PathBuf) -> PathBuf {
+    let stage = (folder.file_name().and_then(OsStr::to_str))
+        .and_then(|name| name.strip_prefix(".xxpart-trash-put-"))
+        .is_some_and(|nonce| nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+    match folder.parent() {
+        Some(parent) if stage => parent.to_owned(),
+        _ => folder,
     }
 }
 
@@ -132,13 +149,13 @@ impl EmptyOutcome {
         self.removed.len()
     }
 
-    pub fn removed_undo(&self, entry: &TrashEntry) -> bool {
+    pub fn removed_undo(&self, entry: &Receipt) -> bool {
         self.removed.contains(&entry.recycled)
     }
 }
 
 impl Trash {
-    pub fn list_bin(&self, session_undo: &[TrashEntry]) -> io::Result<Vec<BinItem>> {
+    pub fn list_bin(&self, session_undo: &[Receipt]) -> io::Result<Vec<BinItem>> {
         Ok(read_bin()?
             .into_iter()
             .map(|row| {
@@ -149,7 +166,7 @@ impl Trash {
                 let original_folder = origin
                     .as_ref()
                     .map(|entry| entry.display_folder.clone())
-                    .or(row.original_folder);
+                    .or(row.original_folder.map(without_stage));
                 let name = origin
                     .as_ref()
                     .map(|entry| entry.name.clone())

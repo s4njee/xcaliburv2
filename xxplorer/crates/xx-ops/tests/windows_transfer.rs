@@ -1,0 +1,564 @@
+//! Copy and move jobs on Windows: conflicts, a stop at every step, and undo. Those between two
+//! drives need `XXPLORER_TEST_MOVE_VOLUME`, a folder on a second NTFS drive.
+#![cfg(windows)]
+
+use std::ffi::OsStr;
+use std::fs::{self, File, FileTimes};
+use std::io;
+use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use xx_ops::{Job, JobOutcome, JobProgress, Transfer, Trash, pending_jobs};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+struct Fixture {
+    _dirs: Vec<tempfile::TempDir>,
+    from: PathBuf,
+    to: PathBuf,
+    jobs: PathBuf,
+}
+
+impl Fixture {
+    fn new(second: Option<PathBuf>) -> Result<Self> {
+        let first = tempfile::tempdir()?;
+        let other = match second {
+            Some(second) => tempfile::tempdir_in(second)?,
+            None => tempfile::tempdir()?,
+        };
+        let fixture = Self {
+            from: first.path().join("from"),
+            to: other.path().join("to"),
+            jobs: first.path().join("jobs"),
+            _dirs: vec![first, other],
+        };
+        fs::create_dir(&fixture.from)?;
+        fs::create_dir(&fixture.to)?;
+        let album = fixture.album();
+        fs::create_dir_all(album.join("Été 雪").join("empty"))?;
+        fs::write(album.join("a.txt"), b"first")?;
+        fs::write(ads(&album.join("a.txt")), ZONE)?;
+        fs::write(album.join("Été 雪").join("b.bin"), vec![7; 300_000])?;
+        fs::write(album.join("none"), b"")?;
+        let mut hidden = fs::OpenOptions::new();
+        hidden.write(true).create_new(true).attributes(2);
+        hidden.open(album.join("hidden.ini"))?;
+        fs::write(album.join("locked.txt"), b"read only")?;
+        let mut mode = fs::metadata(album.join("locked.txt"))?.permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(album.join("locked.txt"), mode)?;
+        let dates = FileTimes::new().set_modified(old()).set_created(old());
+        File::options()
+            .write(true)
+            .open(album.join("a.txt"))?
+            .set_times(dates)?;
+        Ok(fixture)
+    }
+
+    fn album(&self) -> PathBuf {
+        self.from.join("Album")
+    }
+
+    fn job(&self, operation: Transfer) -> Result<Job> {
+        let sources = [self.album()];
+        Ok(Job::create(
+            &self.jobs,
+            &sources,
+            &self.to,
+            operation,
+            |_| Ok(()),
+        )?)
+    }
+
+    /// Nothing of ours is left in either folder.
+    fn tidy(&self) -> Result {
+        for dir in [&self.from, &self.to] {
+            for entry in fs::read_dir(dir)? {
+                let name = entry?.file_name();
+                assert!(!name.to_string_lossy().starts_with(".xxpart"), "{name:?}");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn old() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+}
+
+fn ads(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    name.into()
+}
+
+fn whole(album: &Path) -> Result {
+    let text = album.join("a.txt");
+    assert_eq!(fs::read(&text)?, b"first");
+    assert_eq!(fs::read(ads(&text))?, ZONE);
+    let meta = fs::metadata(&text)?;
+    assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
+    let inner = album.join("Été 雪");
+    assert_eq!(fs::read(inner.join("b.bin"))?, vec![7; 300_000]);
+    assert_eq!(fs::read_dir(inner.join("empty"))?.count(), 0);
+    assert_eq!(fs::read(album.join("none"))?, b"");
+    assert_ne!(
+        fs::metadata(album.join("hidden.ini"))?.file_attributes() & 2,
+        0
+    );
+    assert!(
+        fs::metadata(album.join("locked.txt"))?
+            .permissions()
+            .readonly()
+    );
+    assert_eq!(fs::read_dir(album)?.count(), 5);
+    assert_eq!(fs::metadata(album)?.file_attributes() & 0x2002, 0);
+    Ok(())
+}
+
+fn run(job: &mut Job) -> Result<JobOutcome> {
+    Ok(job.run(|_| Ok(()))?)
+}
+
+fn done(job: &mut Job) -> Result {
+    let outcome = run(job)?;
+    if let Some(error) = outcome.errors.first() {
+        return Err(format!("{:#}", error.error).into());
+    }
+    assert!(outcome.metadata_dropped.is_empty());
+    Ok(())
+}
+
+/// Stop the job at every report it makes, one run each, and go on from the journal as after a
+/// crash. `then` finishes the job and looks at the result.
+fn stop_everywhere(
+    second: Option<PathBuf>,
+    operation: Transfer,
+    prepare: impl Fn(&Fixture, &mut Job) -> Result,
+    then: impl Fn(&Fixture, Job, bool) -> Result,
+) -> Result {
+    for at in 0.. {
+        let fixture = Fixture::new(second.clone())?;
+        let mut job = fixture.job(operation)?;
+        prepare(&fixture, &mut job)?;
+        let mut left = at;
+        let mut last = String::new();
+        let stopped = job.run(|progress| {
+            if left == 0 {
+                last = format!("{progress:?}");
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            left -= 1;
+            Ok(())
+        });
+        let path = job.path().to_owned();
+        drop(job);
+        let ended = stopped.is_ok();
+        let job = Job::open(&path)?;
+        then(&fixture, job, ended).map_err(|error| format!("stopped at {at}, {last}: {error}"))?;
+        if ended {
+            assert!(at > 8, "only {at} steps");
+            return Ok(());
+        }
+    }
+    unreachable!()
+}
+
+fn second_drive() -> Option<PathBuf> {
+    Some(
+        std::env::var_os("XXPLORER_TEST_MOVE_VOLUME")
+            .expect("a folder on a second NTFS drive")
+            .into(),
+    )
+}
+
+#[test]
+fn a_folder_is_copied_whole_and_undo_recycles_the_copy() -> Result {
+    let fixture = Fixture::new(None)?;
+    let mut job = fixture.job(Transfer::Copy)?;
+    let mut entered = 0;
+    let mut bytes = 0;
+    let outcome = job.run(|progress| {
+        match progress {
+            JobProgress::Entering { .. } => entered += 1,
+            JobProgress::Copying { bytes: now, .. } => bytes = now,
+            _ => {}
+        }
+        Ok(())
+    })?;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!((entered, outcome.completed), (8, 1));
+    assert!(bytes >= 300_014);
+    whole(&fixture.album())?;
+    whole(&fixture.to.join("Album"))?;
+    fixture.tidy()?;
+    assert!(pending_jobs(&fixture.jobs).is_empty());
+    let path = job.path().to_owned();
+    drop(job);
+    assert_eq!(Job::open(&path)?.undo(&Trash)?, 1);
+    assert!(!fixture.to.join("Album").try_exists()?);
+    whole(&fixture.album())?;
+    Ok(())
+}
+
+#[test]
+fn a_move_on_one_drive_goes_and_comes_back() -> Result {
+    let fixture = Fixture::new(None)?;
+    let mut job = fixture.job(Transfer::Move)?;
+    done(&mut job)?;
+    whole(&fixture.to.join("Album"))?;
+    assert!(!fixture.album().try_exists()?);
+    assert_eq!(job.undo(&Trash)?, 1);
+    assert_eq!(job.undo(&Trash)?, 0);
+    whole(&fixture.album())?;
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn undo_leaves_what_changed_since() -> Result {
+    let fixture = Fixture::new(None)?;
+    let mut job = fixture.job(Transfer::Copy)?;
+    done(&mut job)?;
+    fs::write(fixture.to.join("Album").join("new.txt"), b"mine")?;
+    assert!(job.undo(&Trash).is_err());
+    assert_eq!(fs::read(fixture.to.join("Album").join("new.txt"))?, b"mine");
+    Ok(())
+}
+
+#[test]
+fn a_taken_name_is_a_question_with_three_answers() -> Result {
+    let fixture = Fixture::new(None)?;
+    // Another spelling of the same name.
+    let taken = fixture.to.join("NOTE.txt");
+    let note = fixture.from.join("note.TXT");
+    fs::write(&note, b"new")?;
+    let start = || -> Result<Job> {
+        fs::write(&taken, b"older one")?;
+        let sources = [note.clone()];
+        let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Copy, |_| {
+            Ok(())
+        })?;
+        let outcome = run(&mut job)?;
+        let error = &outcome.errors[0];
+        assert!(error.conflict && error.unlock.is_none());
+        assert_eq!(
+            (&error.source, &error.destination),
+            (&note, &fixture.to.join("note.TXT"))
+        );
+        let details = error.conflict_details.unwrap();
+        assert_eq!(
+            (details.source.size, details.destination.size),
+            (Some(3), Some(9))
+        );
+        assert_eq!(fs::read(&taken)?, b"older one");
+        assert_eq!(pending_jobs(&fixture.jobs).len(), 0, "this one is held");
+        Ok(job)
+    };
+
+    let mut job = start()?;
+    assert_eq!(job.keep_both(0)?, OsStr::new("note (2).TXT"));
+    done(&mut job)?;
+    assert_eq!(fs::read(fixture.to.join("note (2).TXT"))?, b"new");
+    assert_eq!(fs::read(&taken)?, b"older one");
+
+    let mut job = start()?;
+    job.skip(0)?;
+    assert_eq!(run(&mut job)?.skipped, 1);
+    assert_eq!(fs::read(&taken)?, b"older one");
+
+    let mut job = start()?;
+    let permit = |job: &mut Job| -> Result<_> {
+        let outcome = run(job)?;
+        Ok(outcome.errors[0]
+            .conflict_details
+            .unwrap()
+            .overwrite
+            .unwrap())
+    };
+    let agreed = permit(&mut job)?;
+    fs::write(&taken, b"changed while the question was open")?;
+    assert!(job.overwrite(agreed).is_err());
+    let agreed = permit(&mut job)?;
+    job.overwrite(agreed)?;
+    done(&mut job)?;
+    assert_eq!(fs::read(&taken)?, b"new");
+    let names: Vec<_> = fs::read_dir(&fixture.to)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<_>>()?;
+    assert!(names.contains(&"note.TXT".into()), "{names:?}");
+    assert_eq!(job.undo(&Trash)?, 0, "what it replaced is gone");
+    fixture.tidy()
+}
+
+#[test]
+fn a_folder_merges_into_the_one_that_is_there() -> Result {
+    let fixture = Fixture::new(None)?;
+    let there = fixture.to.join("Album");
+    fs::create_dir(&there)?;
+    fs::write(there.join("kept.txt"), b"kept")?;
+    let mut job = fixture.job(Transfer::Move)?;
+    let outcome = run(&mut job)?;
+    assert!(outcome.errors[0].conflict);
+    assert!(
+        outcome.errors[0]
+            .conflict_details
+            .unwrap()
+            .overwrite
+            .is_none()
+    );
+    let merge = job.merge(0)?;
+    run(&mut job)?;
+    assert_eq!(merge.sources.len(), 5);
+    let mut inner = Job::create(
+        &fixture.jobs,
+        &merge.sources,
+        &merge.destination,
+        merge.operation,
+        |_| Ok(()),
+    )?;
+    done(&mut inner)?;
+    fs::remove_dir(merge.emptied_source.unwrap())?;
+    assert_eq!(fs::read(there.join("kept.txt"))?, b"kept");
+    fs::remove_file(there.join("kept.txt"))?;
+    whole(&there)
+}
+
+#[test]
+fn what_cannot_be_done_is_refused_before_anything_is_written() -> Result {
+    let fixture = Fixture::new(None)?;
+    let create = |source: &Path, target: &Path, operation| {
+        Job::create(
+            &fixture.jobs,
+            &[source.to_owned()],
+            target,
+            operation,
+            |_| Ok(()),
+        )
+        .err()
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_default()
+    };
+    let album = fixture.album();
+    for operation in [Transfer::Copy, Transfer::Move] {
+        let error = create(&album, &album.join("Été 雪"), operation);
+        assert!(error.contains("into itself"), "{error}");
+        let error = create(&album, &album, operation);
+        assert!(error.contains("into itself"), "{error}");
+    }
+    let error = create(&album, &fixture.from, Transfer::Move);
+    assert!(error.contains("different destination"), "{error}");
+    let link = album.join("junction");
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&link, &fixture.to])
+        .output()?;
+    assert!(made.status.success(), "{made:?}");
+    let error = create(&album, &fixture.to, Transfer::Copy);
+    assert!(error.contains("junction is a link"), "{error}");
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+    assert!(!fixture.jobs.try_exists()?);
+    // On one drive a move takes links along as they are.
+    done(&mut fixture.job(Transfer::Move)?)?;
+    assert!(
+        fs::symlink_metadata(fixture.to.join("Album").join("junction"))?
+            .file_type()
+            .is_symlink()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_in_use_fails_alone_and_can_be_tried_again() -> Result {
+    let fixture = Fixture::new(None)?;
+    let busy = fixture.from.join("busy.txt");
+    let free = fixture.from.join("free.txt");
+    fs::write(&busy, b"busy")?;
+    fs::write(&free, b"free")?;
+    let held = File::options().read(true).share_mode(0).open(&busy);
+    let sources = [busy.clone(), free];
+    let create = || {
+        Job::create(&fixture.jobs, &sources, &fixture.to, Transfer::Copy, |_| {
+            Ok(())
+        })
+    };
+    let mut job = match create() {
+        Ok(job) => job,
+        Err(error) => return Err(format!("{error:#}").into()),
+    };
+    let outcome = run(&mut job)?;
+    assert_eq!((outcome.completed, outcome.errors.len()), (1, 1));
+    assert!(!outcome.errors[0].conflict);
+    assert_eq!(fs::read(fixture.to.join("free.txt"))?, b"free");
+    drop(held);
+    done(&mut job)?;
+    assert_eq!(fs::read(fixture.to.join("busy.txt"))?, b"busy");
+    fixture.tidy()
+}
+
+#[test]
+fn a_copy_stopped_anywhere_goes_on() -> Result {
+    stop_everywhere(
+        None,
+        Transfer::Copy,
+        |_, _| Ok(()),
+        |fixture, mut job, _| {
+            done(&mut job)?;
+            whole(&fixture.album())?;
+            whole(&fixture.to.join("Album"))?;
+            fixture.tidy()
+        },
+    )
+}
+
+#[test]
+fn a_copy_stopped_anywhere_can_be_given_up() -> Result {
+    stop_everywhere(
+        None,
+        Transfer::Copy,
+        |_, _| Ok(()),
+        |fixture, mut job, _| {
+            job.discard()?;
+            whole(&fixture.album())?;
+            let copy = fixture.to.join("Album");
+            if copy.try_exists()? {
+                whole(&copy)?;
+            }
+            assert!(pending_jobs(&fixture.jobs).is_empty());
+            fixture.tidy()
+        },
+    )
+}
+
+/// `Album` is a file here, which replaces another.
+fn replacing(fixture: &Fixture, job: &mut Job) -> Result {
+    let outcome = run(job)?;
+    let agreed = outcome.errors[0].conflict_details.unwrap().overwrite;
+    job.overwrite(agreed.unwrap())?;
+    assert_eq!(fs::read(fixture.to.join("one"))?, b"old");
+    Ok(())
+}
+
+#[test]
+fn a_replacement_stopped_anywhere_loses_neither() -> Result {
+    for operation in [Transfer::Copy, Transfer::Move] {
+        for give_up in [false, true] {
+            for at in 0..40 {
+                let fixture = Fixture::new(None)?;
+                let one = fixture.from.join("one");
+                let there = fixture.to.join("one");
+                fs::write(&one, b"new")?;
+                fs::write(&there, b"old")?;
+                let sources = [one.clone()];
+                let mut job =
+                    Job::create(&fixture.jobs, &sources, &fixture.to, operation, |_| Ok(()))?;
+                replacing(&fixture, &mut job)?;
+                let mut left = at;
+                let ended = job
+                    .run(|_| {
+                        left -= 1;
+                        if left < 0 {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        Ok(())
+                    })
+                    .is_ok();
+                let path = job.path().to_owned();
+                drop(job);
+                let mut job = Job::open(&path)?;
+                if give_up {
+                    job.discard()?;
+                    let now = fs::read(&there)?;
+                    assert!(now == b"old" || now == b"new", "stopped at {at}");
+                    if now == b"old" {
+                        assert_eq!(fs::read(&one)?, b"new", "stopped at {at}");
+                    }
+                } else {
+                    done(&mut job)?;
+                    assert_eq!(fs::read(&there)?, b"new", "stopped at {at}");
+                }
+                fixture.tidy()?;
+                if ended {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_move_between_drives_stopped_anywhere_goes_on() -> Result {
+    stop_everywhere(
+        second_drive(),
+        Transfer::Move,
+        |_, _| Ok(()),
+        |fixture, mut job, _| {
+            done(&mut job)?;
+            whole(&fixture.to.join("Album"))?;
+            assert!(!fixture.album().try_exists()?);
+            fixture.tidy()
+        },
+    )
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_move_between_drives_given_up_keeps_a_whole_original_or_copy() -> Result {
+    stop_everywhere(
+        second_drive(),
+        Transfer::Move,
+        |_, _| Ok(()),
+        |fixture, mut job, ended| {
+            let gave_up = job.discard();
+            let moved = !fixture.album().try_exists()?;
+            if gave_up.is_err() || ended || moved {
+                // It had begun to remove the original, so it has to be finished, or it was done.
+                done(&mut job)?;
+                whole(&fixture.to.join("Album"))?;
+                assert!(!fixture.album().try_exists()?);
+            } else {
+                whole(&fixture.album())?;
+            }
+            fixture.tidy()
+        },
+    )
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn an_original_changed_while_it_moves_is_kept() -> Result {
+    let fixture = Fixture::new(second_drive())?;
+    let mut job = fixture.job(Transfer::Move)?;
+    let late = fixture.album().join("Été 雪").join("late.txt");
+    let outcome = job.run(|progress| {
+        if matches!(progress, JobProgress::Ready { .. }) {
+            fs::write(&late, b"written during the move")?;
+        }
+        Ok(())
+    })?;
+    let error = format!("{:#}", outcome.errors[0].error);
+    assert!(error.contains("Both are kept"), "{error}");
+    assert_eq!(fs::read(&late)?, b"written during the move");
+    whole(&fixture.album())?;
+    whole(&fixture.to.join("Album"))?;
+    job.skip(0)?;
+    fixture.tidy()
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_move_between_drives_comes_back() -> Result {
+    let fixture = Fixture::new(second_drive())?;
+    let mut job = fixture.job(Transfer::Move)?;
+    done(&mut job)?;
+    assert_eq!(job.undo(&Trash)?, 1);
+    whole(&fixture.album())?;
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+    fixture.tidy()
+}

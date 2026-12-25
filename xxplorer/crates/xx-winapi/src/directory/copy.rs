@@ -246,6 +246,32 @@ impl Directory {
         })
     }
 
+    /// Give the copied folder `name` in `self` the dates and attributes of `source`, once its
+    /// contents are in place. Its own named streams are not copied, and are reported.
+    pub fn finish_directory_copy(
+        &self,
+        name: &OsStr,
+        source: &Directory,
+    ) -> io::Result<Vec<MetadataDifference>> {
+        let basic = source.0.basic_info()?;
+        let mut differences: Vec<_> = stream_info(&source.0)?
+            .iter()
+            .map(|stream| MetadataDifference::NamedStream(stream.name()))
+            .collect();
+        let target = MetadataHandle(self.relative(
+            name,
+            DIRECTORY_ACCESS | FILE_WRITE_ATTRIBUTES,
+            SHARE,
+            FILE_DIRECTORY_FILE,
+            FILE_OPEN,
+            0,
+        )?);
+        refuse_reparse(target.attributes()?)?;
+        put_basic(&target, basic)?;
+        compare_metadata(basic.into(), target.basic_info()?.into(), &mut differences);
+        Ok(differences)
+    }
+
     /// Publish a finished copy without replacement and repair timestamps through the checked
     /// handle. In particular NTFS can tunnel a deleted name's creation time onto the new file.
     pub fn publish_regular_copy(

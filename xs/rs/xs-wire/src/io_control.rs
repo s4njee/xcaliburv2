@@ -54,6 +54,79 @@ pub fn parse_rate(value: &str) -> Result<u64, String> {
     Ok((kib as u64) * 1024)
 }
 
+/// The longest `--bwlimit` that follows the time of day.
+pub const SCHEDULE_MAX: usize = 1024;
+const DAY: i64 = 86_400;
+
+/// `--bwlimit=08-18:5M,22:30-06:0,1M`: rates for parts of the day, the first that fits, and one
+/// for the rest of it, without which there is no limit then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schedule {
+    text: String,
+    /// From one minute of the day to before another, which may be past midnight.
+    parts: Vec<(u32, u32, u64)>,
+    rest: u64,
+}
+
+impl Schedule {
+    /// Whether `value` names times: a plain rate has no colon.
+    pub fn is(value: &str) -> bool {
+        value.contains(':')
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let invalid = || format!("--bwlimit takes a rate, or times and rates such as 08-18:5M,0: {value}");
+        if value.len() > SCHEDULE_MAX {
+            return Err(invalid());
+        }
+        let (mut parts, mut rest) = (Vec::new(), None);
+        for part in value.split(',') {
+            // Only the last may go without times.
+            if rest.is_some() {
+                return Err(invalid());
+            }
+            match part.rsplit_once(':') {
+                None => rest = Some(parse_rate(part)?),
+                Some((times, rate)) => {
+                    let (from, to) = times.split_once('-').ok_or_else(invalid)?;
+                    let (from, to) = (minute(from).ok_or_else(invalid)?, minute(to).ok_or_else(invalid)?);
+                    if from == to {
+                        return Err(invalid());
+                    }
+                    parts.push((from, to, parse_rate(rate)?));
+                }
+            }
+        }
+        Ok(Self { text: value.into(), parts, rest: rest.unwrap_or(0) })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The rate at a second of the day.
+    pub fn rate_at(&self, second: u32) -> u64 {
+        let now = second / 60;
+        let fits = |from: u32, to: u32| if from < to { (from..to).contains(&now) } else { now >= from || now < to };
+        self.parts.iter().find(|&&(from, to, _)| fits(from, to)).map_or(self.rest, |&(.., rate)| rate)
+    }
+}
+
+/// `8`, `08`, `08:30` or `24` as a minute of the day.
+fn minute(text: &str) -> Option<u32> {
+    let (hour, minute) = text.split_once(':').unwrap_or((text, "0"));
+    let number =
+        |text: &str| (matches!(text.len(), 1 | 2) && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?;
+    let (hour, minute): (u32, u32) = (number(hour)?, number(minute)?);
+    (minute < 60 && hour * 60 + minute <= 24 * 60).then_some(hour * 60 + minute)
+}
+
+/// Seconds since 1970, by the clock that also runs while the computer sleeps.
+fn unix_now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs() as i64)
+}
+
 /// Parse a regular-file size limit using the same binary and decimal suffixes as xs.
 pub fn parse_size(value: &str, option: &str) -> Result<i64, String> {
     let invalid = || format!("--{option} value is invalid: {value}");
@@ -236,6 +309,8 @@ impl RateLimiter {
 #[derive(Debug)]
 pub struct IoControl {
     limiter: Arc<RateLimiter>,
+    /// What the rate follows, and what to add to this computer's clock for the client's time of day.
+    schedule: Mutex<Option<(Schedule, i64)>>,
     timeout_ns: AtomicU64,
     timeout_seconds: AtomicU64,
     heartbeat_ns: AtomicU64,
@@ -272,6 +347,7 @@ impl IoControl {
         let now = now_ns();
         Self {
             limiter,
+            schedule: Mutex::new(None),
             timeout_ns: AtomicU64::new(0),
             timeout_seconds: AtomicU64::new(0),
             heartbeat_ns: AtomicU64::new(10_000_000_000),
@@ -306,6 +382,24 @@ impl IoControl {
         let beat = if seconds == 0 { 10_000_000_000 } else { (idle / 3).clamp(100_000_000, 10_000_000_000) };
         self.heartbeat_ns.store(beat, Ordering::Relaxed);
         self.keepalive.store(heartbeat, Ordering::Relaxed);
+    }
+
+    /// Have the rate follow `schedule`, where it is `second` of the day now. The watchdog keeps
+    /// it up to date.
+    pub fn follow(&self, schedule: Schedule, second: u32) {
+        let now = unix_now();
+        *self.schedule.lock().unwrap_or_else(|poison| poison.into_inner()) = Some((schedule, i64::from(second) - now));
+        self.follow_at(now);
+    }
+
+    fn follow_at(&self, now: i64) {
+        let schedule = self.schedule.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some((schedule, offset)) = schedule.as_ref() {
+            let rate = schedule.rate_at((now + offset).rem_euclid(DAY) as u32);
+            if rate != self.limiter.rate() {
+                self.limiter.configure(rate);
+            }
+        }
     }
 
     pub fn limiter(&self) -> &RateLimiter {
@@ -385,7 +479,13 @@ impl Watchdog {
     pub fn spawn(control: Arc<IoControl>) -> Self {
         let shared = control.clone();
         let handle = std::thread::spawn(move || {
+            let mut looks = 0u32;
             while !shared.done.load(Ordering::Relaxed) {
+                // About once a second.
+                looks = looks.wrapping_add(1);
+                if looks.is_multiple_of(20) {
+                    shared.follow_at(unix_now());
+                }
                 if shared.expired() && !shared.timed_out.swap(true, Ordering::Relaxed) {
                     let seconds = shared.timeout_seconds.load(Ordering::Relaxed);
                     eprintln!("xs: I/O timeout after {seconds} second{}", if seconds == 1 { "" } else { "s" });
@@ -482,6 +582,63 @@ mod tests {
         for invalid in ["-1", "nan", "inf", "1e999", "0.1", "1junk", "1K/s", "1e30", ""] {
             assert!(parse_rate(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_schedule_gives_the_rate_for_the_time_of_day() {
+        let hm = |hour: u32, minute: u32| (hour * 60 + minute) * 60;
+        let schedule = Schedule::parse("08-18:5M,22:30-6:0,1M").unwrap();
+        for (at, rate) in [
+            (hm(7, 59) + 59, 1 << 20),
+            (hm(8, 0), 5 << 20),
+            (hm(17, 59) + 59, 5 << 20),
+            (hm(18, 0), 1 << 20),
+            (hm(22, 30), 0),
+            (hm(0, 0), 0),
+            (hm(5, 59), 0),
+            (hm(6, 0), 1 << 20),
+        ] {
+            assert_eq!(schedule.rate_at(at), rate, "{at}");
+        }
+        assert_eq!(Schedule::parse("0-24:100").unwrap().rate_at(DAY as u32 - 1), 100 << 10);
+        assert_eq!(Schedule::parse("8:30-9:1M").unwrap().rate_at(hm(9, 0)), 0);
+        for invalid in [
+            "8:1M",
+            "8-8:1M",
+            "8-25:1M",
+            "8-24:01:1M",
+            "8-9:60:1M",
+            "8-9:",
+            "8-9:x",
+            "1M,8-9:2M",
+            "8-9:1M,",
+            "8-9:1M,1,2",
+            "-9:1",
+            "+8-9:1",
+            ":",
+            "a-b:1",
+        ] {
+            assert!(Schedule::parse(invalid).is_err(), "{invalid}");
+        }
+        assert!(!Schedule::is("5M"));
+    }
+
+    #[test]
+    fn the_rate_follows_a_schedule_in_the_clients_time() {
+        let control = IoControl::new();
+        // The client says 07:59:50, whatever this computer's clock says.
+        let before = unix_now();
+        control.follow(Schedule::parse("8-9:1M").unwrap(), 8 * 3600 - 10);
+        let after = unix_now();
+        assert_eq!(control.rate_limit(), 0);
+        control.follow_at(before + 9);
+        assert_eq!(control.rate_limit(), 0);
+        control.follow_at(after + 10);
+        assert_eq!(control.rate_limit(), 1 << 20);
+        // A data lane has the same budget.
+        assert_eq!(control.data_lane().rate_limit(), 1 << 20);
+        control.follow_at(after + 3700);
+        assert_eq!(control.rate_limit(), 0);
     }
 
     #[test]

@@ -17,23 +17,6 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
-/// What compressing does with Mac-only metadata (MAC-Z2). Linux always uses [`Self::Leave`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MacMetadata {
-    /// Write the files as they are and nothing else: no attributes, but `.DS_Store` and any
-    /// `._` file on disk go in like other files.
-    #[default]
-    Leave,
-    /// Keep each item's attributes, Finder info and resource fork in `__MACOSX`, as Finder's
-    /// Compress does. Only for zip.
-    Keep,
-    /// For other systems: leave out `.DS_Store` and AppleDouble `._` files, and write no
-    /// attributes.
-    Clean,
-}
-
 /// The folder Finder's zips keep AppleDouble files in.
 pub(crate) const FOLDER: &str = "__MACOSX";
 pub(crate) const FINDER_INFO: &[u8] = b"com.apple.FinderInfo";

@@ -61,7 +61,7 @@ impl PermanentOffer {
 
 #[derive(Debug)]
 pub enum DeleteRoute {
-    Recycled(Box<TrashEntry>),
+    Recycled(Box<Receipt>),
     Ask(PermanentOffer),
 }
 
@@ -81,13 +81,13 @@ impl Dir {
         }
 
         let source = self.prepare_trash(name)?;
-        self.route_recycle(source, |prepared| Trash.put(prepared))
+        self.route_recycle(source, |prepared| Trash.recycle(prepared))
     }
 
     fn route_recycle(
         &self,
         source: PreparedTrash,
-        put: impl FnOnce(PreparedTrash) -> Result<TrashEntry, TrashFailure>,
+        put: impl FnOnce(PreparedTrash) -> Result<Receipt, TrashFailure>,
     ) -> io::Result<DeleteRoute> {
         match put(source.clone()) {
             Ok(entry) => Ok(DeleteRoute::Recycled(Box::new(entry))),

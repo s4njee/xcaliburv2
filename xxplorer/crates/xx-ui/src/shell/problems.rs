@@ -560,6 +560,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[gpui::test]
     fn a_dropped_share_offers_reconnect(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -589,6 +590,7 @@ mod tests {
 
     /// A folder of the user's own with no read bit: the bar says why and offers Why?, whose
     /// dialog has the chmod fix.
+    #[cfg(unix)]
     #[gpui::test]
     fn a_refused_folder_is_explained(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::PermissionsExt;

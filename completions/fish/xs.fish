@@ -63,6 +63,7 @@ complete -c xs -l delete-missing-args -d 'as --ignore-missing-args, and delete i
 complete -c xs -l no-implied-dirs -d 'with -R, leave the folders on the way to a source as they are at the destination'
 complete -c xs -l notify -d 'say on the desktop when the run has ended, or run COMMAND'
 complete -c xs -l allow-sleep -d 'let this computer sleep during a long copy'
+complete -c xs -l nice -d 'give way to other programs, at the processors and the disks of both ends'
 complete -c xs -l remote-sudo -d 'run the other end as root, where sudo needs no password for it'
 complete -c xs -l fake-super -d 'keep owners, set-id bits and devices in an attribute of each file'
 complete -c xs -l eject -d 'unmount the destination\'s removable disk after a copy without errors'

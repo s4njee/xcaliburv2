@@ -50,13 +50,13 @@ impl RecentServers {
     }
 
     /// Newest first.
-    pub fn addresses(&self) -> &[String] {
-        &self.addresses
+    pub fn addresses(&self) -> Vec<&str> {
+        self.addresses.iter().map(String::as_str).collect()
     }
 
     /// Put `address` first (moving it up if it was already there) and drop the oldest beyond
     /// [`LIMIT`]. Returns false, changing nothing, for an empty address or one with a password.
-    pub fn record(&mut self, address: &str) -> bool {
+    pub fn record_address(&mut self, address: &str) -> bool {
         let address = address.trim();
         if address.is_empty() || has_password(address) {
             return false;
@@ -88,6 +88,17 @@ impl RecentServers {
         temp.persist(&self.file).map_err(|e| e.error)?;
         Ok(())
     }
+}
+
+/// `$XDG_STATE_HOME/xxplorer/servers`.
+pub fn default_file() -> std::path::PathBuf {
+    crate::paths::state_home()
+        .join("xxplorer")
+        .join(if cfg!(windows) {
+            "servers.windows-v1.toml"
+        } else {
+            "servers"
+        })
 }
 
 /// Whether an address names a password (`scheme://user:secret@host`). Such an address is never
@@ -350,13 +361,13 @@ mod tests {
         let mut recent = RecentServers::load(file.clone());
         assert!(recent.addresses().is_empty());
         for i in 0..12 {
-            assert!(recent.record(&format!("smb://nas/share{i}")));
+            assert!(recent.record_address(&format!("smb://nas/share{i}")));
         }
         assert_eq!(recent.addresses().len(), LIMIT);
         assert_eq!(recent.addresses()[0], "smb://nas/share11");
         assert_eq!(recent.addresses()[9], "smb://nas/share2");
         // Mounting one again moves it up rather than adding it twice.
-        recent.record("smb://nas/share5");
+        recent.record_address("smb://nas/share5");
         assert_eq!(recent.addresses()[0], "smb://nas/share5");
         assert_eq!(recent.addresses().len(), LIMIT);
         recent.save().unwrap();
@@ -371,10 +382,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("servers");
         let mut recent = RecentServers::load(file.clone());
-        assert!(!recent.record("smb://user:secret@nas/media"));
-        assert!(!recent.record("  "));
-        assert!(recent.record("smb://WORKGROUP%3Buser@nas/media"));
-        assert!(recent.record("sftp://user@[::1]:2222/home"));
+        assert!(!recent.record_address("smb://user:secret@nas/media"));
+        assert!(!recent.record_address("  "));
+        assert!(recent.record_address("smb://WORKGROUP%3Buser@nas/media"));
+        assert!(recent.record_address("sftp://user@[::1]:2222/home"));
         recent.save().unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(

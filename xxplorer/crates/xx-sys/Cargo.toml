@@ -12,6 +12,16 @@ test-socket = []
 
 [dependencies]
 async-channel.workspace = true
+jiff.workspace = true
+zbus = { workspace = true, features = ["default"] }
+tracing.workspace = true
+anyhow.workspace = true
+futures-lite.workspace = true
+# The Disk Imager's targets and engine (MAC-D6, IMG-I2).
+xx-image.workspace = true
+# Disk images and diskutil (MAC-D2, D5, D7).
+plist = "1.10"
+tempfile.workspace = true
 percent-encoding.workspace = true
 serde_json.workspace = true
 url.workspace = true
@@ -22,19 +32,10 @@ serde = { workspace = true, features = ["derive"] }
 xx-winapi.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-jiff.workspace = true
-zbus = { workspace = true, features = ["default"] }
-tracing.workspace = true
-anyhow.workspace = true
-futures-lite.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 # xs folders, and copies onto and off SFTP folders; the names in hosts.toml.
 xs-browse = { path = "../../../xs/rs/xs-browse" }
 x-hosts.workspace = true
-# The Disk Imager's targets and engine (MAC-D6, IMG-I2).
-xx-image.workspace = true
-# Disk images and diskutil (MAC-D2, D5, D7).
-plist = "1.10"
 # SFTP sessions: FUSE mounts on Linux, loopback NFS on the Mac.
 russh = { workspace = true, features = ["ring", "rsa"] }
 russh-sftp = { workspace = true, features = ["raw-string"] }
@@ -45,7 +46,6 @@ tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sy
 gio.workspace = true
 # The mount helper (N16): who pkexec says called it.
 libc.workspace = true
-tempfile.workspace = true
 fuser.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
@@ -63,7 +63,6 @@ block2.workspace = true
 raw-window-handle = "0.6"
 # Passwords of encrypted volumes, in the login Keychain (MAC-D4).
 security-framework = "3.7"
-tempfile.workspace = true
 libc.workspace = true
 objc2.workspace = true
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAppearance", "NSButton", "NSButtonCell", "NSCell", "NSBitmapImageRep", "NSEvent", "NSDocumentController", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSApplication", "NSControl", "NSDockTile", "NSImageView", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSPasteboard", "NSPasteboardItem", "NSProgressIndicator", "NSResponder", "NSRunningApplication", "NSSharingService", "NSView", "NSWindow", "NSWorkspace"] }
@@ -83,7 +82,6 @@ nessie-nfsserve = "=0.4.4"
 async-trait = "0.1"
 # ... against OpenSSH's sftp-server, run as a child process.
 tokio = { workspace = true, features = ["process"] }
-tempfile.workspace = true
 # The fake udisks2 in tests/udisks_fake.rs talks over a socket pair.
 zbus = { workspace = true, features = ["default", "p2p"] }
 # The loopback SFTP test copies onto the mount through the real job engine.

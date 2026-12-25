@@ -97,7 +97,7 @@ const RSYNC: &[(&str, &str)] = &[
     ("--size-only", "take files of the same size as unchanged, whatever their times"),
     ("--max-size=SIZE", "leave out larger files"),
     ("--min-size=SIZE", "leave out smaller files"),
-    ("--bwlimit=RATE", "use at most this many KiB each second, or 10M and the like"),
+    ("--bwlimit=RATE", "use at most this many KiB each second, or 10M and the like; 08-18:5M,0 is a limit by day only"),
     ("--partial", "keep a partly copied file, for the next run to go on from"),
     ("--stats", "say at the end how much was looked at and sent"),
     ("--chmod=CHANGES", "change permissions on the way, such as D755,F644"),

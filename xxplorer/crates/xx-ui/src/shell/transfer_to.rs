@@ -210,7 +210,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if folder == xx_desktop::places::trash_files_dir() {
-            self.status_notice("Use Move to Trash for the Trash".into(), cx);
+            self.status_notice(crate::words::bin("Use Move to Trash for the Trash"), cx);
             return;
         }
         if let Some(reason) = crate::volumes::read_only_reason(&folder, cx) {

@@ -28,6 +28,7 @@ pub(crate) struct Budget {
 
 impl Budget {
     fn exceeded(limit: &str, message: String) -> Error {
+        debug_assert!(crate::messages::limit(limit).is_some(), "{limit}");
         Error::new(
             ErrorKind::LimitExceeded {
                 limit: limit.into(),

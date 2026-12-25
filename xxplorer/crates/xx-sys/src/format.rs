@@ -1222,8 +1222,14 @@ pub fn allowed_loop_folder() -> Option<PathBuf> {
 
 /// The user running the app.
 pub fn current_user() -> User {
-    let uid = rustix::process::getuid().as_raw();
-    let gid = rustix::process::getgid().as_raw();
+    #[cfg(unix)]
+    let (uid, gid) = (
+        rustix::process::getuid().as_raw(),
+        rustix::process::getgid().as_raw(),
+    );
+    // Windows has no such numbers, and nothing is formatted there yet.
+    #[cfg(windows)]
+    let (uid, gid) = (0, 0);
     let name = std::env::var("USER")
         .ok()
         .filter(|n| !n.is_empty() && !n.contains('/'))
@@ -1978,6 +1984,8 @@ mod tests {
         );
     }
 
+    // Its paths are not Windows'.
+    #[cfg(unix)]
     #[test]
     fn zfs_is_one_pkexec_with_the_name_and_device_as_arguments() {
         let s = machine();

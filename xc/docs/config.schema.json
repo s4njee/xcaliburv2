@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "xc config, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "file", "settings", "machine", "zstd"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "state"],
+      "properties": {"path": {"type": ["string", "null"]}, "state": {"enum": ["read", "missing", "ignored"]}}
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value", "default", "source", "env", "flag", "about"],
+        "properties": {
+          "name": {"type": "string"},
+          "value": {"type": ["string", "null"]},
+          "default": {"type": "string"},
+          "source": {"type": "string"},
+          "env": {"type": "string"},
+          "flag": {"type": "string"},
+          "about": {"type": "string"}
+        }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["processors", "cgroup_memory", "physical_memory"],
+      "properties": {
+        "processors": {"type": "integer", "minimum": 0},
+        "cgroup_memory": {"type": ["integer", "null"], "minimum": 0},
+        "physical_memory": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "zstd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "threads", "frame_size", "budget"],
+      "properties": {
+        "level": {"type": "integer", "minimum": 0},
+        "threads": {"type": "integer", "minimum": 0},
+        "frame_size": {"type": "integer", "minimum": 0},
+        "budget": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

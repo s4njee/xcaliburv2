@@ -63,12 +63,18 @@ impl ShareInfo {
 /// A share's size and what's free on it, in bytes, as the server reports them. Asks the
 /// server, so call it off the UI thread.
 pub fn space(path: &Path) -> Option<(u64, u64)> {
-    let stat = rustix::fs::statvfs(path).ok()?;
-    let block = stat.f_frsize.max(1);
-    Some((stat.f_blocks * block, stat.f_bavail * block))
+    #[cfg(windows)]
+    return (xx_winapi::volumes::free_space(path).ok()).map(|(free, total)| (total, free));
+    #[cfg(unix)]
+    {
+        let stat = rustix::fs::statvfs(path).ok()?;
+        let block = stat.f_frsize.max(1);
+        Some((stat.f_blocks * block, stat.f_bavail * block))
+    }
 }
 
 /// The user an address names (`smb://bob@nas/media` is bob).
+#[cfg_attr(windows, allow(dead_code))]
 fn user_of(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
     let user = percent_encoding::percent_decode_str(url.username()).decode_utf8_lossy();
@@ -298,6 +304,20 @@ pub fn folder_address(path: &Path, root: &Path, info: &ShareInfo) -> Option<Stri
         out.push_str(&part.as_os_str().to_string_lossy());
     }
     Some(out)
+}
+
+/// Windows' own paths to shares say what they are; nothing is looked up for them yet.
+#[cfg(windows)]
+pub fn containing(
+    _: &Path,
+    _: &dyn Fn(&Path) -> Option<String>,
+) -> Option<(std::path::PathBuf, ShareInfo)> {
+    None
+}
+
+#[cfg(windows)]
+pub fn lookup(_: &Path, _: &dyn Fn(&Path) -> Option<String>) -> Option<ShareInfo> {
+    None
 }
 
 /// [`of`] with this machine's mount table.

@@ -91,7 +91,7 @@ pub fn erase_items(
     removed
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
     use std::path::Path;

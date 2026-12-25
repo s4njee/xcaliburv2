@@ -118,6 +118,8 @@ fn salvage(archive: &Path, out: &Path) -> JobResult {
         },
         selection: Vec::new(),
         re_root: false,
+        flatten: false,
+        special_permissions: Default::default(),
         matching: Default::default(),
     }))
 }

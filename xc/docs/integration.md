@@ -7,7 +7,14 @@ for each type is its rustdoc (`cargo doc -p xc-core --open`). Each module
 there has a runnable example. Which items you may depend on is set out in the
 [API stability policy](api-stability.md).
 
+The [reference client](../crates/xc-cli/examples/reference_client/) follows this guide. It is a file
+manager without the windows: it reads what the user does as JSON lines and prints what to show. Each
+section below names the part of `client.rs` that does what it says. `tests/reference_client.rs`
+drives it through every task, in process and through the worker.
+
 ## The shape of a job
+
+Code: region `job`, region `request` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
 
 1. Build a `job::Request`: one plain struct per operation, which serializes
    to JSON ([jobs](jobs.md#requests)).
@@ -22,6 +29,16 @@ there has a runnable example. Which items you may depend on is set out in the
    cancel button that calls `handle.cancel()`.
 5. `handle.wait()` returns a `JobResult` with the status, the outcome or
    error, the counts, and the entries that failed or were skipped.
+
+## Opening an archive
+
+Code: region `open` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+- `ArchiveIndex::open_with` reads the list of members once. It can take a while for a compressed tar,
+  so call it off the UI thread, or start it with `Engine::open`, which reports progress and can be cancelled.
+- `index.tree()` gives folders with sorting, filtering and pages ([browsing](browsing.md)).
+- `capabilities::of_archive(path)` says which menu items to enable, and `capabilities::all()` which
+  formats to offer in a "save as" or "new archive" dialog, with their levels.
 
 ## Threads
 
@@ -49,6 +66,8 @@ there has a runnable example. Which items you may depend on is set out in the
 
 ## Events, in order
 
+Code: region `job` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
 Every job's stream follows the same rules. They are checked as properties in
 `crates/xc-core/tests/progress_events.rs` and described fully in
 [events](events.md):
@@ -71,9 +90,18 @@ does the same arithmetic as the CLI's progress bars.
 
 ## Questions
 
-A job asks only when its request says `conflicts: OnConflict::Ask`, and only
-when it was started with `Engine::start` or `Worker::start`. Otherwise the
-policy in the request decides, and nothing is asked.
+Code: region `questions` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+A job that was started with `Engine::start` or `Worker::start` can ask. It asks for a password when it
+needs one. It asks about the rest only when the request says so, and otherwise follows the policy in
+the request:
+
+| Setting | Asks |
+|---|---|
+| `conflicts: OnConflict::Ask` | What to do with an existing file. |
+| `limits.ask: true` | Whether to go past a limit. |
+| `special_permissions: SpecialPermissions::Ask` | Whether a file keeps its setuid or setgid bit. |
+| `overwrite: OverwritePolicy::Ask` | Whether to replace an existing archive. |
 
 - A question arrives as `Event::Question`. Show it, and when the user picks,
   call `answer(question.id, answer)`. The job waits for you and reports no
@@ -90,15 +118,19 @@ policy in the request decides, and nothing is asked.
   `start_with(request, Options { timeout: Some(..) })`. When the time runs
   out, the job takes the safe default: it skips the entry and keeps the
   existing file.
+- `Answer` has no JSON form for a password, so that none is stored by accident.
 
 The full table of questions and answers is in [jobs](jobs.md#questions).
 
 ## From errors to messages
 
+Code: region `errors`, region `result`, region `messages` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
 A failed job's `JobResult.error` is an `ErrorReport`: a `kind` to match on,
 an English `message` with its context, an optional English `suggestion`, and
 the `archive` and `member` it concerns. `kind.code()` is a stable string
-for logs and translation tables. The full list is in [errors](errors.md).
+for logs. The full list is in [errors](errors.md). [Messages](messages.md)
+lists the IDs for translating errors, warnings, questions and phases.
 
 | Kind | What the user sees |
 |---|---|
@@ -119,6 +151,35 @@ A `partial` result is not a failure. Some entries are in `failed`, each with
 its own report. Show the count, and offer "retry failed" with
 `result.retry(&request)`.
 
+## Temporary files
+
+Code: region `temporary` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+- `index.extract_to_temp(id, engine.temp_area())` makes a copy for "open with". The application owns
+  it through the `TempMember`: dropping that removes the copy. Keep it as long as the other program
+  can still read the file, which can be until your window closes.
+- The engine owns everything else it writes on the way, such as a new archive before it takes its
+  name. It removes those itself, also after a cancelled job.
+- When a process is killed, its copies are removed by the next one that uses the same area. What a
+  killed extraction left in a destination is undone by the next extraction to it.
+- An archive opened inside another one may need a temporary copy too.
+  `OpenOptions::nesting` limits how much space those take.
+
+## What to put in preferences
+
+Code: region `preferences` in [the client](../crates/xc-cli/examples/reference_client/client.rs).
+
+| Setting | In the API | Default |
+|---|---|---|
+| Ask before a very large extraction | `Limits::ratio`, `members`, `depth`, `free_space`; `ask` to ask instead of failing | 1,000 times the archive's size, a million members, 256 levels, and the free space; no asking |
+| Largest file, and largest extraction | `Limits::member_bytes`, `total_bytes` | None |
+| How long a question waits | `questions::Options::timeout` | Until it is answered |
+| Run jobs in a separate process | `Worker`, and `worker::Limits` for its memory and processor time | In process, no limits |
+| When a silent worker counts as stuck | `Worker::idle_timeout`, longer than the quietest part of a job, such as `rar` at work | Never |
+| Folder for temporary copies | `TempArea::new` | `$XDG_RUNTIME_DIR/xc`, or `xc-<uid>` in the system's temporary folder |
+
+Decoding has a fixed memory limit that no setting raises (`decoder memory`).
+
 ## Cancellation guarantees
 
 - `cancel()` ends a job within 250 ms, including while a question waits.
@@ -127,6 +188,9 @@ its own report. Show the count, and offer "retry failed" with
 - Cancellation is checked between bounded units of work: buffer copies,
   archive entries, codec blocks, directory entries and helper polls.
   Cancelling one job never affects another.
+- `pause()` makes a job wait at the same points until `resume()`, or until it is cancelled. Nothing is
+  removed or published while it waits, and an idle timeout of a worker doesn't count. Programs that the
+  job started, such as `rar`, run on.
 - An archive or stream written to a named file is published atomically,
   through a temporary file in the same directory. A cancelled or failed
   create, convert or compress leaves no output, and any file that was
@@ -139,3 +203,39 @@ its own report. Show the count, and offer "retry failed" with
   taken back.
 - A job you stop caring about should still be cancelled. Dropping its
   handle does not stop it, unless the job then asks a question.
+
+## The streaming layer
+
+Code: [`examples/mini_backup.rs`](../crates/xc-core/examples/mini_backup.rs), a backup program in small.
+
+Jobs read or write a whole archive. A program that decides about each member uses `xc_core::stream` and
+`xc_core::restore` instead ([ADR 0008](adr/0008-streaming-layer.md)). The example writes a folder in
+parts with an index, reads from the middle of a file, checks the parts, and restores around damage.
+
+- **Threads.** Everything runs on the thread that calls it, and blocks. Only compression has threads of
+  its own: `FrameSettings::threads` and `memory` limit those of one stream, and `resources::scope`
+  limits all that a thread starts. The writers and readers are `Send`, so that another thread can have
+  them, and one stream is for one thread at a time. Parts are independent: several threads can each
+  write or read one.
+- **Cancellation and pause.** Run the work inside `cancel::scope` with a `CancelToken` that another
+  thread keeps. A cancelled call returns `ErrorKind::Cancelled`. A `PartWriter` that is dropped then
+  leaves the finished parts, and nothing of the current one. A paused call waits until the token is
+  resumed. A scope belongs to a thread, so each thread that works needs its own with the same token.
+- **Warnings**, such as an attribute that can't be read, go to the handler of `diagnostics::scope`.
+  Without one they are lost.
+- **Taps.** What passes through is given to a `Tap`, so that a digest needs no second reading.
+  `stream::tap` has BLAKE3 and SHA-256, a pair of taps is a tap, and `()` is none. A tap gets the
+  contents as the file has them, with holes as zeros. It has no way to stop the work: remember an error
+  and return it from `finish`.
+- **Part sinks.** `PartWriter` asks for a `PartSink` for each part, which is a `Write` with a `commit`.
+  `FilePart` writes a temporary file, and `commit` syncs it and gives it its name, without replacing
+  one. A sink of your own, for a server or for encryption, has to keep that promise: what was not
+  committed must not look like a part, and dropping the sink has to clean up. `commit` runs on the thread
+  that writes, so the next part waits for it.
+- **What to store.** Keep the `PartRecord` of each member and the `FrameTable` of each part. They
+  serialize. With them `SeekableDecoder::with_table` and `MemberReader::at` read one file and decode only
+  the frames that hold it, also when the list at the end of the part is damaged.
+- **Hard links.** A name of a file that is already in the part is stored as a link to it. In another
+  part the file is stored again, because each part can be read alone.
+- **Building without libarchive.** `default-features = false` has everything that this section names, and
+  tar with gzip, bzip2, xz and zstd.

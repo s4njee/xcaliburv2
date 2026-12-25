@@ -262,7 +262,7 @@ pub fn preview_image_region(
         Some(pixels) => (pixels.header, pixels.output, pixels.region),
         None => {
             if tools.native_images() {
-                std::os::unix::fs::symlink(&source, stage.path().join("input"))?;
+                crate::platform::symlink(&source, stage.path().join("input"))?;
             }
             let header = crate::image_geometry::header_in_stage(
                 tools,

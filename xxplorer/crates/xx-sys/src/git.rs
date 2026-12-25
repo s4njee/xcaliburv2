@@ -4,8 +4,7 @@
 //! a work tree: outside one no process runs.
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt as _;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -64,7 +63,7 @@ fn git() -> Option<&'static Path> {
                 .output()
                 .ok()
                 .filter(|out| out.status.success())
-                .map(|out| PathBuf::from(OsStr::from_bytes(out.stdout.trim_ascii_end())));
+                .map(|out| PathBuf::from(crate::os_string(out.stdout.trim_ascii_end().to_vec())));
             ["/opt/homebrew/bin/git", "/usr/local/bin/git"]
                 .into_iter()
                 .map(PathBuf::from)
@@ -119,7 +118,7 @@ impl Repo {
         )?;
         let mut lines = out.split(|&b| b == b'\n');
         (lines.next()? == b"true").then_some(())?;
-        let git_dir = PathBuf::from(OsStr::from_bytes(lines.next()?));
+        let git_dir = PathBuf::from(crate::os_string(lines.next()?.to_vec()));
         let prefix = lines.next().unwrap_or_default().to_vec();
         Some(Self { git_dir, prefix })
     }
@@ -188,7 +187,7 @@ pub fn parse(porcelain: &[u8], prefix: &[u8]) -> Folder {
         };
         let item = folder
             .items
-            .entry(OsStr::from_bytes(name).to_owned())
+            .entry(crate::os_string(name.to_vec()))
             .or_insert(status);
         *item = (*item).max(status);
     }
@@ -207,9 +206,11 @@ fn status_of(code: &[u8]) -> Option<GitStatus> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
     fn items(folder: &Folder) -> Vec<(&str, GitStatus)> {
         let mut items: Vec<_> = (folder.items.iter())

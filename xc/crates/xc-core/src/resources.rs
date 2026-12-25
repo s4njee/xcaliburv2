@@ -11,12 +11,14 @@
 //!
 //! ```
 //! use xc_core::resources::{self, Resources};
-//! resources::set(Resources { threads: Some(2), memory_limit: Some(256 << 20) });
+//! let limits = Resources { threads: Some(2), memory_limit: Some(256 << 20), ..Resources::default() };
+//! resources::set(limits);
 //! let plan = resources::zstd_plan(19);
 //! assert!(plan.threads <= 2);
 //! assert!(plan.memory <= 256 << 20);
 //! ```
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -28,11 +30,26 @@ pub struct Resources {
     pub threads: Option<usize>,
     /// Bytes the compressor may use across all its threads.
     pub memory_limit: Option<u64>,
+    /// How a `.tar.zst` is divided.
+    pub frames: Frames,
+}
+
+/// How a `.tar.zst` is divided into parts that a reader can decode by themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Frames {
+    /// Into frames of a size that suits the level.
+    #[default]
+    ByLevel,
+    /// Into frames of this many bytes, up to 1 GiB. A memory limit can make them smaller.
+    Size(usize),
+    /// Not at all: one stream, compressed on one thread.
+    Whole,
 }
 
 static CURRENT: Mutex<Resources> = Mutex::new(Resources {
     threads: None,
     memory_limit: None,
+    frames: Frames::ByLevel,
 });
 
 /// Set the limits for jobs started from now on, in this process.
@@ -40,8 +57,37 @@ pub fn set(resources: Resources) {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = resources;
 }
 
-/// The limits [`set`] last set.
+thread_local! {
+    static SCOPED: Cell<Option<Resources>> = const { Cell::new(None) };
+}
+
+/// Run `f` with limits of its own: those of `resources` that are set, and for the others what
+/// [`set`] says. They hold for what `f` starts on this thread. Scopes nest.
+pub fn scope<T>(resources: Resources, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Resources>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.set(self.0);
+        }
+    }
+    let outside = get();
+    let inside = Resources {
+        threads: resources.threads.filter(|&n| n > 0).or(outside.threads),
+        memory_limit: resources.memory_limit.or(outside.memory_limit),
+        frames: match resources.frames {
+            Frames::ByLevel => outside.frames,
+            frames => frames,
+        },
+    };
+    let _restore = Restore(SCOPED.replace(Some(inside)));
+    f()
+}
+
+/// The limits of the [`scope`] around this call, else those that [`set`] last set.
 pub fn get() -> Resources {
+    if let Some(scoped) = SCOPED.get() {
+        return scoped;
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -165,6 +211,22 @@ fn memory_budget(limits: Resources, machine: &Machine) -> u64 {
         .unwrap_or_else(|| default_budget(machine))
 }
 
+/// The memory that compression may use.
+#[cfg(feature = "experimental-bzip3")]
+pub(crate) fn budget() -> u64 {
+    memory_budget(get(), detect())
+}
+
+/// The memory that reading something may need: the limit if one is set, and all there is if not.
+/// Whoever made it chose, so this isn't as strict as the budget.
+#[cfg(feature = "experimental-bzip3")]
+pub(crate) fn most_memory() -> u64 {
+    get()
+        .memory_limit
+        .or_else(|| detect().memory())
+        .unwrap_or(u64::MAX)
+}
+
 /// Whether `bytes` are within the memory budget.
 pub(crate) fn fits(bytes: u64) -> bool {
     bytes <= memory_budget(get(), detect())
@@ -225,6 +287,7 @@ fn manifest_plan(level: u32, limits: Resources, machine: &Machine) -> (Plan, usi
         Resources {
             threads: Some(compression),
             memory_limit: Some(unshared.budget.saturating_sub(MANIFEST_RESERVE)),
+            ..limits
         },
         machine,
     );
@@ -242,7 +305,10 @@ pub fn plan(level: u32, limits: Resources, machine: &Machine) -> Plan {
     let budget = limits
         .memory_limit
         .unwrap_or_else(|| default_budget(machine));
-    let mut frame_size = crate::codec::seekable::frame_size_for(level);
+    let mut frame_size = match limits.frames {
+        Frames::Size(size) => size.clamp(1, crate::codec::seekable::MAX_FRAME_SIZE),
+        Frames::ByLevel | Frames::Whole => crate::codec::seekable::frame_size_for(level),
+    };
     // Shrink frames, halving, until one thread fits the budget.
     while frame_size > MIN_FRAME && memory_for(level, frame_size, 1) > budget {
         frame_size /= 2;
@@ -400,6 +466,7 @@ mod tests {
         let limits = |threads| Resources {
             threads: Some(threads),
             memory_limit: Some(256 << 20),
+            ..Resources::default()
         };
         let (encoder, hashing) = manifest_plan(3, limits(4), &machine);
         assert_eq!((encoder.threads, hashing), (2, 2));
@@ -445,6 +512,7 @@ mod tests {
             Resources {
                 threads: None,
                 memory_limit: Some(64 << 20),
+                ..Resources::default()
             },
             &machine(8, None),
         );
@@ -457,11 +525,13 @@ mod tests {
         let limits = Resources {
             threads: Some(2),
             memory_limit: None,
+            ..Resources::default()
         };
         assert_eq!(plan(3, limits, &machine(16, None)).threads, 2);
         let zero = Resources {
             threads: Some(0),
             memory_limit: None,
+            ..Resources::default()
         };
         assert_eq!(plan(3, zero, &machine(16, None)).threads, 16);
     }
@@ -515,5 +585,26 @@ mod tests {
         .unwrap();
         fs::write(&proc, "12:memory:/docker/x\n3:cpu,cpuacct:/docker/x\n").unwrap();
         assert_eq!(cgroup_memory(&proc, root.path()), Some(256 << 20));
+    }
+
+    #[test]
+    fn frames_have_the_size_that_was_asked_for() {
+        let machine = Machine {
+            processors: 4,
+            cgroup_memory: None,
+            physical_memory: Some(16 << 30),
+        };
+        let with = |size, memory_limit| {
+            let limits = Resources {
+                memory_limit,
+                frames: Frames::Size(size),
+                ..Resources::default()
+            };
+            plan(19, limits, &machine).frame_size
+        };
+        assert_eq!(with(4 << 20, None), 4 << 20);
+        assert_eq!(with(256 << 20, None), 256 << 20);
+        assert_eq!(with(256 << 20, Some(256 << 20)), 64 << 20);
+        assert_eq!(with(usize::MAX, Some(8 << 30)), 1 << 30);
     }
 }

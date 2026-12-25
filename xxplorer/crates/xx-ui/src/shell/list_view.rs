@@ -68,7 +68,7 @@ fn cell_text(e: &Entry, c: Column, dates: &Dates) -> String {
                 }
                 match folder.strip_prefix(xx_desktop::xdg::home()) {
                     Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-                    Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+                    Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.to_string_lossy()),
                     Err(_) => folder.to_string_lossy().into_owned(),
                 }
             })

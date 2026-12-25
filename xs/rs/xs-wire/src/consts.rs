@@ -324,6 +324,10 @@ pub mod extended {
     pub const NO_IMPLIED_DIRS: u64 = 1 << 24;
     /// `--iconv`: names travel in UTF-8, and the far end's charset follows the word.
     pub const ICONV: u64 = 1 << 25;
+    /// `--nice`: the server lowers its own priority.
+    pub const BACKGROUND: u64 = 1 << 26;
+    /// A `--bwlimit` that follows the time of day; the client's time and the rates follow the word.
+    pub const RATE_SCHEDULE: u64 = 1 << 27;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

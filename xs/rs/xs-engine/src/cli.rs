@@ -9,6 +9,8 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
+use xs_wire::io_control::Schedule;
+
 use crate::protocol::Options;
 use crate::rsync_options::{self, Topic};
 use crate::trash::run::{Kind, Request};
@@ -986,8 +988,12 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
-            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo") {
-                *(if name == "allow-sleep" { &mut cli.allow_sleep } else { &mut cli.remote_sudo }) = true;
+            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo" | "nice" | "no-nice") {
+                match name {
+                    "allow-sleep" => cli.allow_sleep = true,
+                    "remote-sudo" => cli.remote_sudo = true,
+                    _ => cli.options.nice = name == "nice",
+                }
                 continue;
             }
             if !as_rsync() && name == "snapshot-dest" {
@@ -1080,7 +1086,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             if inline.is_none() && NEGATIONS.contains(&name) {
                 match name {
                     "no-iconv" => (cli.iconv, cli.no_iconv) = (None, true),
-                    "no-bwlimit" => cli.options.bwlimit = 0,
+                    "no-bwlimit" => (cli.options.bwlimit, cli.options.rates) = (0, None),
                     "no-timeout" => cli.options.timeout = 0,
                     "no-contimeout" => {
                         cli.daemon_only = None;
@@ -1219,7 +1225,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 };
                 let value = text(&value);
                 match name {
-                    "bwlimit" => cli.options.bwlimit = xs_wire::io_control::parse_rate(&value)?,
+                    "bwlimit" => {
+                        let rates = !as_rsync() && Schedule::is(&value);
+                        cli.options.rates = rates.then(|| Schedule::parse(&value)).transpose()?;
+                        cli.options.bwlimit = match &cli.options.rates {
+                            Some(rates) => rates.rate_at(crate::second_of_day()),
+                            None => xs_wire::io_control::parse_rate(&value)?,
+                        };
+                    }
                     "timeout" => cli.options.timeout = rsync_options::integer(name, OsStr::new(&value))?.max(0) as u32,
                     "memory" => {
                         let bytes = xs_wire::io_control::parse_size(&value, name)?;

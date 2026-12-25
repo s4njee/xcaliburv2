@@ -25,6 +25,8 @@ pub struct Plan {
     pub names: bool,
     /// Installed programs may be started, and are as limited as this process.
     pub programs: bool,
+    /// Files in `write` may get setuid and setgid bits.
+    pub set_id: bool,
 }
 
 /// Folders made for an extraction. They are removed again when dropped, if they are empty.
@@ -79,6 +81,7 @@ impl Plan {
             network: false,
             names: false,
             programs: needs_program(archive),
+            set_id: false,
         };
         if destination.as_os_str().is_empty() {
             plan.write[0] = PathBuf::from(".");
@@ -88,7 +91,9 @@ impl Plan {
 
     /// An archive, or the file that one inside it is in, and what may belong to it.
     pub fn beside(archive: &Path) -> Vec<PathBuf> {
-        let Some(file) = archive.ancestors().find(|path| path.is_file()) else {
+        // It can also be a named pipe.
+        let is_archive = |path: &&Path| path.metadata().is_ok_and(|metadata| !metadata.is_dir());
+        let Some(file) = archive.ancestors().find(is_archive) else {
             return Vec::new();
         };
         let mut files = vec![file.to_owned()];
@@ -121,7 +126,9 @@ pub fn needs_program(archive: &Path) -> bool {
         b"GRZipII\0",
     ];
     if !archive.is_file() {
-        return archive == Path::new("-");
+        // A pipe can't be read twice.
+        return archive == Path::new("-")
+            || archive.metadata().is_ok_and(|metadata| !metadata.is_dir());
     }
     let mut start = Vec::new();
     // What is wrong with it is reported when it is read.
@@ -228,6 +235,10 @@ mod system {
                 profile,
                 "(allow file-read-data file-read-xattr file-write* (subpath {path}))"
             );
+            // The rule above does not cover it.
+            if plan.set_id {
+                let _ = writeln!(profile, "(allow file-write-setugid (subpath {path}))");
+            }
         }
         for path in &plan.remove {
             let _ = writeln!(

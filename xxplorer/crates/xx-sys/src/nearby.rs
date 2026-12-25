@@ -298,6 +298,12 @@ pub mod wsd;
 #[cfg(target_os = "linux")]
 pub use avahi::watch;
 
+/// Not looked for on Windows yet.
+#[cfg(windows)]
+pub fn watch(_: impl Fn(Vec<Computer>) + Send + 'static) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::collections::HashMap;

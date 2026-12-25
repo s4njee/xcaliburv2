@@ -927,11 +927,9 @@ fn wide_and_narrow_terminals_show_two_live_rows_and_keep_stdout_valid() {
     let dir = tempfile::tempdir().unwrap();
     let inputs = ["one-漢字-and-a-long-filename", "two-another-long-filename"];
     const SIZE: u64 = 3 * 1024 * 1024;
+    // Written out: a tar leaves out holes.
     for name in inputs {
-        File::create(dir.path().join(name))
-            .unwrap()
-            .set_len(SIZE)
-            .unwrap();
+        fs::write(dir.path().join(name), vec![0; SIZE as usize]).unwrap();
     }
     for width in [36, 104] {
         let (archive, rendered) = capture(dir.path(), width, "auto", true);
@@ -1010,10 +1008,7 @@ fn interrupted_create_preserves_its_archive_and_returns_130() {
     let root = dir.path();
     fs::write(root.join("first"), b"first entry").unwrap();
     fs::write(root.join("backup.tar"), b"committed archive").unwrap();
-    File::create(root.join("large"))
-        .unwrap()
-        .set_len(512 << 20)
-        .unwrap();
+    fs::write(root.join("large"), vec![0; 512 << 20]).unwrap();
     let (mut master, slave) = pty(100);
     let mut process = Command::new(XC);
     let mut child = process

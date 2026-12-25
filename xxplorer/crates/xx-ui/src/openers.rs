@@ -97,7 +97,55 @@ mod system {
     }
 }
 
-pub use system::{all, default, for_file};
+/// Windows chooses the app, or shows its own window of them ([`choose`]).
+#[cfg(windows)]
+mod system {
+    use super::*;
+
+    pub fn for_file(_: &Path, _: &str, _: &App) -> Vec<Opener> {
+        Vec::new()
+    }
+
+    pub fn default(_: &Path, _: &str, _: &App) -> Option<Opener> {
+        None
+    }
+
+    pub fn picture(_: &Opener, _: &App) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[cfg(unix)]
+pub use system::all;
+pub use system::{default, for_file};
+
+/// Open `dir` in a terminal. Not for the UI thread.
+pub fn open_terminal(
+    dir: &Path,
+    app: xx_core::terminal::TerminalApp,
+    token: Option<String>,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return xx_desktop::launch::open_terminal(dir, app, token);
+    #[cfg(windows)]
+    {
+        drop(token);
+        xx_sys::windows_terminal::open(dir, app)
+    }
+}
+
+/// Windows' own "How do you want to open this file?".
+#[cfg(windows)]
+pub fn choose(file: PathBuf, cx: &mut App, failed: impl FnOnce(String, &mut App) + 'static) {
+    use gpui::AppContext;
+    let task = cx.background_spawn(async move { xx_desktop::executables::choose_app(&file) });
+    cx.spawn(async move |cx| {
+        if let Err(error) = task.await {
+            cx.update(|cx| failed(error.to_string(), cx));
+        }
+    })
+    .detach();
+}
 
 /// The icon of Claude's or ChatGPT's app, for "Open Claude Here" and "Open ChatGPT Here".
 pub fn assistant_picture(
@@ -111,6 +159,8 @@ pub fn assistant_picture(
             .id
             .clone()
     };
+    #[cfg(windows)]
+    let id = String::new();
     #[cfg(target_os = "macos")]
     let id = xx_desktop::assistants::mac_bundle(assistant)?
         .to_string_lossy()
@@ -165,6 +215,22 @@ pub fn open(
             };
             if let Err(error) = xx_desktop::launch::launch(&entry, &files, &opts) {
                 tracing::warn!("launching {}: {error}", entry.id);
+            }
+        })
+        .detach();
+    }
+    #[cfg(windows)]
+    {
+        use gpui::AppContext;
+        // Each with the app Windows has for it.
+        let _ = (id, cwd);
+        let task = cx.background_spawn(async move {
+            (files.iter()).try_for_each(|file| xx_desktop::executables::run(file, false, None))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = task.await {
+                tracing::warn!("opening a file: {error}");
+                cx.update(|cx| failed(error.to_string(), cx));
             }
         })
         .detach();

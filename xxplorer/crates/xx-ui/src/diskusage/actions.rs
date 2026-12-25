@@ -158,7 +158,7 @@ impl DiskUsageView {
                 let terminal = crate::settings::terminal(cx);
                 let task = cx.background_spawn(async move {
                     let token = xx_sys::activation::request_token("terminal");
-                    xx_desktop::launch::open_terminal(&dir, terminal, token)
+                    crate::openers::open_terminal(&dir, terminal, token)
                 });
                 cx.spawn(async move |this, cx| {
                     if let Err(error) = task.await {
@@ -216,6 +216,7 @@ impl DiskUsageView {
         let mut ids = Vec::new();
         for p in paths {
             // The Mac's own folders (MAC-D8): refused before anything is asked.
+            #[cfg(unix)]
             if cfg!(target_os = "macos") {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
                 let bsd_flags = bsd_flags(p);
@@ -651,6 +652,27 @@ impl DiskUsageView {
         show_freed: bool,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(unix)]
+        self.rescan_part(dir, done, show_freed, cx);
+        // A folder put into a scan made earlier would count its hard links a second time.
+        #[cfg(windows)]
+        {
+            let _ = (dir, show_freed);
+            self.rescan(cx);
+            if let Some(done) = done {
+                self.notice(done, cx);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn rescan_part(
+        &mut self,
+        dir: PathBuf,
+        done: Option<String>,
+        show_freed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -810,8 +832,8 @@ pub(super) fn glob_escape(p: &Path) -> String {
     out
 }
 
-/// Free bytes on the filesystem holding `path`.
 /// A path's BSD flags (`st_flags`), without following a symlink; 0 off macOS.
+#[cfg(unix)]
 fn bsd_flags(path: &Path) -> u32 {
     #[cfg(target_os = "macos")]
     {
@@ -825,6 +847,7 @@ fn bsd_flags(path: &Path) -> u32 {
     }
 }
 
+/// Free bytes on the filesystem holding `path`.
 pub(super) fn free_space(path: &Path) -> Option<u64> {
     xx_core::fs::free_space(path).ok().map(|(free, _)| free)
 }

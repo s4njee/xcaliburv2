@@ -1,4 +1,6 @@
-use xc_core::manifest::{Algorithm, DEFAULT_ALGORITHMS, ExportFormat, MemberOptions};
+use xc_core::manifest::{
+    Algorithm, DEFAULT_ALGORITHMS, DigestKey, ExportFormat, MemberOptions, SEALED_ALGORITHMS,
+};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ManifestExport {
@@ -52,6 +54,11 @@ pub(crate) struct HashOptions {
     /// Record BLAKE3 range proofs for members larger than 64 MiB.
     #[arg(long)]
     pub(crate) outboard: bool,
+    /// For an archive inside age, record the hashes of its files as other tools compute them. By
+    /// default they take the key of the archive, so that the manifest inside doesn't tell someone
+    /// without the files which known files they are.
+    #[arg(long)]
+    pub(crate) plain_hashes: bool,
 }
 
 impl HashOptions {
@@ -62,11 +69,28 @@ impl HashOptions {
         MemberOptions {
             algorithms: selection.unwrap_or(DEFAULT_ALGORITHMS),
             outboard: self.outboard,
+            key: None,
+        }
+    }
+
+    /// What the manifest inside an age archive records, when the one beside it has `outside`.
+    pub(crate) fn inside_options<'a>(
+        &self,
+        outside: MemberOptions<'a>,
+        key: &'a DigestKey,
+    ) -> MemberOptions<'a> {
+        if self.plain_hashes {
+            return outside;
+        }
+        MemberOptions {
+            algorithms: SEALED_ALGORITHMS,
+            outboard: false,
+            key: Some(key),
         }
     }
 
     pub(crate) fn is_explicit(&self) -> bool {
-        self.outboard || !self.algorithms.is_empty()
+        self.outboard || self.plain_hashes || !self.algorithms.is_empty()
     }
 
     pub(crate) fn selection(&self) -> Option<Vec<Algorithm>> {

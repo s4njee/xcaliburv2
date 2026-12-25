@@ -2,7 +2,7 @@
 //! measured, but only live metadata can offer confirmation through xx-ops.
 
 use crate::{Kind, NodeId, ROOT, SizeMode, Tree, flags};
-use std::{io, path::Path, time::SystemTime};
+use std::{collections::HashMap, io, path::Path, time::SystemTime};
 use xx_ops::windows::{Dir, delete::PreparedDiskUsageDelete, trash::PreparedTrash};
 use xx_winapi::file_identity::{FileId, Stamp};
 
@@ -77,6 +77,52 @@ pub fn prepare_delete(tree: &Tree, id: NodeId) -> io::Result<PreparedDiskUsageDe
         ));
     }
     Ok(prepared)
+}
+
+/// Whether `id` can be deleted and still is what the scan saw.
+pub fn check(tree: &Tree, id: NodeId) -> io::Result<()> {
+    prepare_delete(tree, id).map(drop)
+}
+
+/// Whether folder `id`'s own contents are no longer what the scan saw. What is inside its
+/// subfolders isn't looked at. A new entry for which `skipped` is true is one the scan leaves
+/// out on purpose.
+pub fn contents_changed(
+    tree: &Tree,
+    id: NodeId,
+    skipped: impl Fn(&std::ffi::OsStr) -> bool,
+) -> bool {
+    use crate::fs::{Fs, RealFs};
+    let listed = RealFs
+        .open_dir(&tree.path(id))
+        .and_then(|mut dir| RealFs.read_entries(&mut dir, &false.into()));
+    let entries = match listed {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+    };
+    let mut known: HashMap<&[u8], NodeId> = tree.children(id).map(|c| (tree.name(c), c)).collect();
+    for (name, stat) in &entries {
+        let Some(child) = known.remove(name.as_slice()) else {
+            if skipped(&crate::native_name::decode(name)) {
+                continue;
+            }
+            return true;
+        };
+        // What the scan couldn't read, or didn't enter, has nothing to compare.
+        if tree.flags(child) & (flags::SKIPPED | flags::READ_ERROR) != 0 {
+            continue;
+        }
+        let Ok(stat) = stat else {
+            continue;
+        };
+        if stat.kind != tree.kind(child)
+            || (stat.kind == Kind::File
+                && stat.apparent != tree.own_size(child, SizeMode::Apparent))
+        {
+            return true;
+        }
+    }
+    !known.is_empty()
 }
 
 /// Check the full selection before offering any of it to the Recycle Bin.

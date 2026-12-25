@@ -3,7 +3,6 @@
 //! doubt stays: an item whose date can't be read, whose size can't be measured, or that changed
 //! since it was listed.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::DateTime;
@@ -171,7 +170,7 @@ fn size_of(path: &Path, control: &JobControl) -> Option<u64> {
     while let Some(path) = waiting.pop() {
         control.check().ok()?;
         let metadata = path.symlink_metadata().ok()?;
-        total = total.saturating_add(metadata.blocks().saturating_mul(512));
+        total = total.saturating_add(on_disk(&metadata));
         if metadata.is_dir() {
             for entry in std::fs::read_dir(&path).ok()? {
                 waiting.push(entry.ok()?.path());
@@ -181,12 +180,30 @@ fn size_of(path: &Path, control: &JobControl) -> Option<u64> {
     Some(total)
 }
 
+#[cfg(unix)]
+fn on_disk(metadata: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.blocks().saturating_mul(512)
+}
+
+#[cfg(windows)]
+fn on_disk(metadata: &std::fs::Metadata) -> u64 {
+    metadata.len()
+}
+
+/// Windows limits its Recycle Bin itself.
+#[cfg(windows)]
+fn disk_size(_folder: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
 fn disk_size(folder: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(folder).ok()?;
     Some(disk.f_blocks.saturating_mul(disk.f_frsize))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
 

@@ -8,7 +8,7 @@ xc\-decompress \- Decompress files, detecting each codec from the input bytes
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxc decompress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
+\fBxc decompress\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-c\fR|\fB\-\-stdout\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-k\fR|\fB\-\-keep\fR] [\fB\-\-strict\fR] [\fB\-\-rm\fR] [\fB\-\-warnings\-file\fR] [\fB\-\-color\fR] [\fB\-\-overwrite\fR] [\fB\-\-no\-config\fR] [\fB\-\-progress\fR] [\fB\-\-error\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIINPUT\fR] [\fIINPUT\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -81,6 +81,19 @@ plain: Print periodic, screen\-reader\-friendly sentences without redraws
 never: Do not show progress
 .IP \(bu 2
 json: Write the suite\*(Aqs NDJSON events to stderr instead (docs/events.md)
+.RE
+.TP
+\fB\-\-error\-format\fR \fI<FORMAT>\fR
+Write the error that ends a command as text or as a line of JSON
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+text
+.IP \(bu 2
+json
 .RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR

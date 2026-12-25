@@ -13,6 +13,7 @@ pub(crate) fn check(value: u64, maximum: u64, limit: &str) -> Result<()> {
 }
 
 pub(crate) fn exceeded(limit: &str, maximum: u64) -> Error {
+    debug_assert!(crate::messages::limit(limit).is_some(), "{limit}");
     Error::new(
         ErrorKind::LimitExceeded {
             limit: limit.into(),

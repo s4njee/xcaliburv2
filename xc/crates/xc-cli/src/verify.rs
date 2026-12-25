@@ -16,6 +16,7 @@ pub(crate) fn run(
     members: bool,
     json: bool,
     key: Option<&Path>,
+    (open, password): (&crate::age_args::Open, &crate::passwd::Input),
     mode: Mode,
 ) -> Result<()> {
     if path == Path::new("-") {
@@ -52,17 +53,36 @@ pub(crate) fn run(
         key,
     )?;
     let signer = authenticated.signer.as_ref();
-    let (source, report) =
-        match manifest::verify(&mut file, authenticated.file, members, display.progress())? {
-            Some(report) => ("manifest", report),
-            None if members => {
-                return Err(Error::invalid_request("--members needs an archive manifest").into());
-            }
-            None => (
-                "sha256",
-                check_sha256(&checksum_path, &mut file, display.progress())?,
-            ),
-        };
+    // Whoever gives a key wants to know about what is inside.
+    let sealed = crate::age_args::header(path)?.is_some();
+    let members = members
+        || sealed
+            && (open.given()
+                || password.given()
+                || authenticated.file.is_none() && !checksum_path.try_exists()?);
+    let no_key = if members && sealed {
+        open.install(password, path, true)
+    } else {
+        Ok(None)
+    };
+    // A header that was changed may open with no key, and that is what to tell.
+    let look = members && no_key.is_ok();
+    let checked = manifest::verify(&mut file, authenticated.file, look, display.progress())?;
+    if let Err(error) = no_key
+        && checked.as_ref().is_none_or(Verification::matches)
+    {
+        return Err(error);
+    }
+    let (source, report) = match checked {
+        Some(report) => ("manifest", report),
+        None if members => {
+            return Err(Error::invalid_request("--members needs an archive manifest").into());
+        }
+        None => (
+            "sha256",
+            check_sha256(&checksum_path, &mut file, display.progress())?,
+        ),
+    };
     if json {
         #[derive(serde::Serialize)]
         struct Output<'a> {
