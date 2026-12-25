@@ -58,6 +58,8 @@ jobs:
         run: |
           cargo clippy --locked -p xx-winapi -p xx-sys --lib --tests -- -D warnings
           cargo test --locked -p xx-winapi --lib --no-fail-fast -- --nocapture --include-ignored eject processes owner wake
+          cargo test --locked -p xx-ops --test windows_attributes --no-fail-fast
+          cargo test --locked -p xx-ui --lib -- properties shell::devices owners
       - name: Eject
         # Two volumes on one disk image, which the test ejects.
         if: success() || failure()
