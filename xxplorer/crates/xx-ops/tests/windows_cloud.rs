@@ -55,7 +55,8 @@ fn finish(mut job: Job) -> Result {
 
 fn transfer(f: &Fixture, name: &str, to: &Path, how: Transfer) -> Result {
     let sources = [f.root.join(name)];
-    finish(Job::create(&f.jobs, &sources, to, how, |_| Ok(()))?)
+    let job = Job::create(&f.jobs, &sources, to, how, |_| Ok(())).map_err(|e| format!("{e:#}"))?;
+    finish(job)
 }
 
 fn copies(f: &Fixture) -> Result {
@@ -64,8 +65,10 @@ fn copies(f: &Fixture) -> Result {
     assert_eq!(f.cloud.downloads(), 1);
     // What isn't here is refused before anything is written. xxplorer downloads it first.
     for (name, inside) in [("away.txt", "away.txt"), ("Album", "Album/song.txt")] {
-        let error = transfer(f, name, &f.out, Transfer::Copy).unwrap_err();
-        assert!(error.to_string().contains("online only"), "{error}");
+        let error = transfer(f, name, &f.out, Transfer::Copy)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("online only"), "{error}");
         assert!(!f.out.join(name).exists());
         fs::read(f.root.join(inside))?;
         transfer(f, name, &f.out, Transfer::Copy)?;
@@ -130,19 +133,46 @@ fn makes_folders(f: &Fixture) -> Result {
 fn recycles(f: &Fixture) -> Result {
     let history = UndoHistory::new(&f.jobs);
     let bin = Trash::system(Path::new(""));
-    let paths = ["here.txt", "away.txt", "Album"].map(|name| f.root.join(name));
-    let control = JobControl::default();
-    let removed = trash_items(&history, &bin, &paths, &control, &mut |_| {});
-    if let Some(error) = removed.errors.first() {
-        return Err(format!("{error:#?}").into());
+    let mut failed = Vec::new();
+    f.cloud.file("Album/second.txt", b"second")?;
+    let here = f.cloud.folder("Here")?;
+    fs::write(here.join("own.txt"), b"own")?;
+    f.cloud.folder("Empty")?;
+    for name in ["here.txt", "away.txt", "Empty", "Here", "Album"] {
+        let path = f.root.join(name);
+        let before = f.cloud.downloads();
+        let control = JobControl::default();
+        let paths = [path.clone()];
+        let removed = trash_items(&history, &bin, &paths, &control, &mut |_| {});
+        let took = f.cloud.downloads() - before;
+        println!("{name}: {removed:?}, {took} downloads");
+        if let Some(error) = removed.errors.first() {
+            failed.push(format!("{name}: {error:?}"));
+            // What the Shell does with it where it is.
+            let mut root = OsString::from(r"\\?\");
+            root.push(
+                fs::canonicalize(&f.root)?
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\"),
+            );
+            let dir = xx_winapi::directory::Directory::open_verbatim(Path::new(&root))?;
+            let direct = dir
+                .inspect_rename(name.as_ref())
+                .and_then(|seen| dir.recycle_staged(name.as_ref(), seen));
+            println!("{name} directly: {direct:?}, {} left", path.exists());
+            continue;
+        }
+        assert!(!path.exists());
+        let undone = history.undo(&bin);
+        println!("{name} back: {undone:?}");
+        assert_eq!(undone?, Some(1));
+        assert!(path.exists());
     }
-    assert_eq!(removed.items, 3);
-    assert!(paths.iter().all(|path| !path.exists()));
-    println!("downloads for the Recycle Bin: {}", f.cloud.downloads() - 1);
-    assert_eq!(history.undo(&bin)?, Some(3));
-    assert_eq!(fs::read(&paths[0])?, b"here");
-    assert_eq!(fs::read(&paths[1])?, b"away");
-    assert_eq!(fs::read(paths[2].join("song.txt"))?, b"song");
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!(fs::read(f.root.join("here.txt"))?, b"here");
+    assert_eq!(fs::read(f.root.join("away.txt"))?, b"away");
+    assert_eq!(fs::read(f.root.join("Here/own.txt"))?, b"own");
+    assert_eq!(fs::read(f.root.join("Album/song.txt"))?, b"song");
     Ok(())
 }
 
