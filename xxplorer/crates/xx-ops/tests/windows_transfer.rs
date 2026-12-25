@@ -468,7 +468,7 @@ fn a_file_in_use_fails_alone_and_can_be_tried_again() -> Result {
     fixture.tidy()
 }
 
-/// Another program prints to a file and works in a folder. Both are named, and are one kind of
+/// Another program has a file open and works in a folder. Both are named, and are one kind of
 /// failure for "Skip all like this".
 #[test]
 fn a_program_in_the_way_is_named() -> Result {
@@ -483,7 +483,9 @@ fn a_program_in_the_way_is_named() -> Result {
             .args(["/d", "/q", "/k"])
             .current_dir(folder)
             .stdin(std::process::Stdio::piped())
-            .stdout(file)
+            .stdout(std::process::Stdio::null())
+            // It prints nothing there.
+            .stderr(file)
             .spawn()
     };
     let output = File::options()
