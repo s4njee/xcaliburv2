@@ -15115,6 +15115,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "x-config",
  "x-time",
  "xb-proto",
 ]

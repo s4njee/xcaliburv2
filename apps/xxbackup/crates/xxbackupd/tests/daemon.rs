@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
-    About, Call, Change, Changes, Client, Destination, Ended, Error, FailureKind, Folder, Hidden,
-    Immutable, Job, Keep, Line, Name, Plan, Plans, Preview, Push, Repository, RestorePreview,
-    Retention, RetentionPreview, Role, Schedule, Size, Snapshot, SourcesPreview, State, Status,
-    Versions, read_line,
+    About, Call, Change, Changes, Channel, ChannelKind, Channels, Client, Destination, Ended,
+    Error, FailureKind, Folder, Hidden, Immutable, Job, Keep, Line, Name, On, Plan, Plans, Preview,
+    Push, Repository, RestorePreview, Retention, RetentionPreview, Role, Schedule, Service,
+    Settings, Size, Snapshot, SourcesPreview, State, Status, Versions, read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -1150,4 +1150,66 @@ fn a_repository_with_locked_objects_is_made_in_s3() {
         days: 1,
     };
     made_and_managed(&url, Some(lock), dir.path());
+}
+
+#[test]
+fn settings_and_channels_are_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir(&config).unwrap();
+    let file = config.join("daemon.toml");
+    fs::write(&file, "# for two disks\nconcurrent-jobs = 2 # not more\n").unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    let service: Service = client.call(Call::Settings).unwrap();
+    assert_eq!(service.settings, Settings::default());
+    assert_eq!((service.restart, service.format), (false, 1));
+
+    let settings = Settings {
+        concurrent_jobs: 3,
+        ..Settings::default()
+    };
+    let service: Service = client.call(Call::PutSettings(settings.clone())).unwrap();
+    assert!(!service.restart);
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "# for two disks\nconcurrent-jobs = 3 # not more\n");
+    // This one only counts from the next start.
+    let metrics = Some("127.0.0.1:9187".into());
+    let settings = Settings {
+        metrics,
+        ..settings
+    };
+    let service: Service = client.call(Call::PutSettings(settings.clone())).unwrap();
+    assert!(service.restart);
+    let wrong = Settings {
+        metrics: Some("everywhere".into()),
+        ..settings
+    };
+    let error = client.call::<Value>(Call::PutSettings(wrong)).unwrap_err();
+    assert!(error.to_string().contains("127.0.0.1:9187"), "{error}");
+
+    let phone = Channel {
+        name: "phone".into(),
+        kind: ChannelKind::Ntfy,
+        url: Some(Hidden::new("https://ntfy.example/secret".into())),
+        on: vec![On::Failure],
+        ..Channel::default()
+    };
+    let put = |channel: &Channel| Call::PutChannel(Box::new(channel.clone()));
+    client.call::<Value>(put(&phone)).unwrap();
+    let channels: Channels = client.call(Call::Channels).unwrap();
+    assert_eq!(channels.all, std::slice::from_ref(&phone));
+    let path = config.join("notify.toml");
+    let mode = path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let wrong = Channel {
+        url: Some(Hidden::new("ftp://secret".into())),
+        ..phone.clone()
+    };
+    let error = client.call::<Value>(put(&wrong)).unwrap_err();
+    assert!(!error.to_string().contains("secret"), "{error}");
+    let name = phone.name;
+    client.call::<Value>(Call::RemoveChannel { name }).unwrap();
+    let channels: Channels = client.call(Call::Channels).unwrap();
+    assert!(channels.all.is_empty());
 }

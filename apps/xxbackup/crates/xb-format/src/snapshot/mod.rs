@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use std::io;
 use std::str::FromStr;
 
-const FORMAT: u8 = 1;
+pub const FORMAT: u8 = 1;
 
 /// A fresh 128-bit identifier for a key, lease or prune record.
 pub fn random_id() -> io::Result<String> {

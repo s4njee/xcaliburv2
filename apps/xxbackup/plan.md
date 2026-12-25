@@ -2319,6 +2319,14 @@ check, prune, unlock, replicate.
 Daemon, notifications, bandwidth, appearance (UI scale), about (versions of xc, xs, format).
 **Done when:** every setting persists and applies without restart where possible.
 
+**Status 2026-12-25: done.** The page changes `daemon.toml` and `notify.toml` through the daemon, which
+keeps the comments in them. All settings count at once, but for the address for metrics, and the page says
+so. Channels can be added, changed, tested and removed, and the list shows no more of an address than its
+host. Limits are per repository and count from the next job. The size of text is kept in
+`~/.config/xcalibur/xxbackup/desktop.json`, or comes from `XCAL_XXBACKUP_SCALE`. A daemon test and a
+window test cover saving. Checked on the Mac (arm64) with pictures at 80, 100 and 130%. Open: About says
+that xc and xs are of the same build and not their versions, because they have no numbers of their own yet.
+
 **GUI-9 — Onboarding (3-2-1 in five minutes)** · M4 · M · GUI-3, GUI-7
 First run: pick what to protect (suggested: home, /etc, databases detected), pick a local disk and
 an offsite target, turn on encryption, print the recovery kit (cannot continue without confirming
@@ -2618,3 +2626,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |
 | 2026-12-25 | GUI-6: a restore from the app names files with `only` and not with patterns, and confirms the counts of a fresh dry run. Archives are a job of the daemon, which writes a new file and never replaces one. |
 | 2026-12-25 | GUI-7: passwords of new repositories and keys, and the recovery kit, cross the socket of the daemon, which only its user, root and those whom polkit lets manage it can use. `Hidden` erases them and shows nothing of them in debug output. The daemon keeps the password of a repository that it makes in `passwords/NAME` beside its settings, with mode 0600. |
+| 2026-12-25 | GUI-8: settings cross the socket as `Settings` and `Channel` of xb-proto, which the daemon also reads its files with, and need the right to manage, because the address of a channel can be a secret. Bandwidth stays a limit of each repository. |

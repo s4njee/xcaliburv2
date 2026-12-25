@@ -7,12 +7,14 @@ mod form;
 mod gallery;
 mod jobs;
 pub mod link;
+mod look;
 mod mount;
 mod overview;
 mod plans;
 mod protect;
 mod restore;
 mod say;
+mod settings;
 #[cfg(feature = "shots")]
 mod shots;
 mod snapshots;
@@ -31,6 +33,7 @@ pub const APP_ID: &str = "dev.xxbackup.Xxbackup";
 pub fn init(cx: &mut gpui::App) -> gpui::Result<()> {
     blackbird::fonts::load(cx)?;
     window::bind_keys(cx);
+    look::load();
     blackbird::theme::apply(theme::dark(), cx);
     Ok(())
 }

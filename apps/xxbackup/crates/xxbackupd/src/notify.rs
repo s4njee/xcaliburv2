@@ -7,18 +7,17 @@
 use crate::log::{Level, log};
 use jiff::civil::Time;
 use jiff::{Timestamp, ToSpan, Zoned};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 use xb_core::engine::host_name;
 use xb_plan::schedule::clock;
-use xb_proto::{Job, State, valid_name};
+use xb_proto::{Channel, ChannelKind as Kind, Channels, Job, On, State, valid_name};
 
 /// Between two tries. The network may not be there yet after a sleep.
 const PAUSES: [Duration; 3] = [
@@ -27,103 +26,40 @@ const PAUSES: [Duration; 3] = [
     Duration::from_secs(180),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum On {
-    Start,
-    Success,
-    /// The backup is there, and some files are not in it.
-    Warning,
-    Failure,
-    /// The last good backup is older than the plan allows.
-    Overdue,
+fn is_bad(event: On) -> bool {
+    matches!(event, On::Failure | On::Overdue)
 }
 
-impl On {
-    fn is_bad(self) -> bool {
-        matches!(self, Self::Failure | Self::Overdue)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Kind {
-    Desktop,
-    Email,
-    /// The event as JSON.
-    Webhook,
-    Slack,
-    Teams,
-    Discord,
-    Ntfy,
-    /// An address that wants to hear of each start and end, as Healthchecks.io.
-    Ping,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct Channel {
-    pub name: String,
-    kind: Kind,
-    /// The names of plans. All unless given.
-    #[serde(default)]
-    plans: Vec<String>,
-    #[serde(default = "usual")]
-    on: Vec<On>,
-    /// A time of day: one message about the day before in the place of many.
-    #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-    /// A file with the address, which can be a systemd credential.
-    #[serde(default)]
-    url_file: Option<PathBuf>,
-    /// For ntfy.
-    #[serde(default)]
-    token_file: Option<PathBuf>,
-    #[serde(default)]
-    from: Option<String>,
-    #[serde(default)]
-    to: Vec<String>,
-    #[serde(default)]
-    user: Option<String>,
-    #[serde(default)]
-    password_file: Option<PathBuf>,
-    /// Only for a mail server on this computer.
-    #[serde(default)]
-    unencrypted: bool,
-}
-
-fn usual() -> Vec<On> {
-    vec![On::Warning, On::Failure, On::Overdue]
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Channels {
-    #[serde(default, rename = "channel")]
-    pub all: Vec<Channel>,
-}
-
-impl Channels {
-    pub fn check(&self, system: bool) -> Result<(), String> {
-        for (index, channel) in self.all.iter().enumerate() {
-            let name = &channel.name;
-            if !valid_name(name) {
-                return Err(format!(
-                    "`{}` cannot be the name of a channel",
-                    name.escape_debug()
-                ));
-            }
-            if self.all[..index].iter().any(|other| other.name == *name) {
-                return Err(format!("the channel `{name}` is there twice"));
-            }
-            channel
-                .check(system)
-                .map_err(|error| format!("channel {name}: {error}"))?;
+/// What is wrong with the channels, if something is.
+pub fn check(channels: &Channels, system: bool) -> Result<(), String> {
+    for (index, channel) in channels.all.iter().enumerate() {
+        let name = &channel.name;
+        if !valid_name(name) {
+            return Err(format!(
+                "`{}` cannot be the name of a channel",
+                name.escape_debug()
+            ));
         }
-        Ok(())
+        let mut before = channels.all[..index].iter();
+        if before.any(|other| other.name == *name) {
+            return Err(format!("the channel `{name}` is there twice"));
+        }
+        channel
+            .check(system)
+            .map_err(|error| format!("channel {name}: {error}"))?;
     }
+    Ok(())
+}
+
+/// What the daemon does with a channel.
+trait Messenger {
+    fn check(&self, system: bool) -> Result<(), String>;
+    fn check_url(&self, url: &str) -> Result<(), String>;
+    fn time(&self) -> Result<Option<Time>, String>;
+    fn concerns(&self, plan: &str) -> bool;
+    fn wants(&self, notice: &Notice) -> bool;
+    fn send(&self, notice: &Notice) -> Result<(), String>;
+    fn email(&self, url: &str, notice: &Notice) -> Result<(), String>;
 }
 
 /// What people are told.
@@ -215,10 +151,10 @@ impl Notice {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
+fn read(path: &str) -> Result<String, String> {
     fs::read_to_string(path)
         .map(|text| text.trim().to_owned())
-        .map_err(|error| format!("{}: {error}", path.display()))
+        .map_err(|error| format!("{path}: {error}"))
 }
 
 fn is_address(text: &str) -> bool {
@@ -228,12 +164,12 @@ fn is_address(text: &str) -> bool {
             .any(|c| c.is_control() || " <>,;\"".contains(c))
 }
 
-impl Channel {
+impl Messenger for Channel {
     fn check(&self, system: bool) -> Result<(), String> {
-        self.digest()?;
+        self.time()?;
         let files = [&self.url_file, &self.token_file, &self.password_file];
-        if let Some(file) = files.into_iter().flatten().find(|it| !it.is_absolute()) {
-            return Err(format!("`{}` is not a path from the root", file.display()));
+        if let Some(file) = files.into_iter().flatten().find(|it| !it.starts_with('/')) {
+            return Err(format!("`{file}` is not a path from the root"));
         }
         if self.kind == Kind::Desktop {
             if system {
@@ -245,7 +181,7 @@ impl Channel {
             return Err("give either `url` or `url-file`".into());
         }
         if let Some(url) = &self.url {
-            self.check_url(url)?;
+            self.check_url(url.expose())?;
         }
         if self.kind == Kind::Email {
             let from = self.from.as_ref().ok_or("an email needs `from`")?;
@@ -279,7 +215,7 @@ impl Channel {
         Ok(())
     }
 
-    fn digest(&self) -> Result<Option<Time>, String> {
+    fn time(&self) -> Result<Option<Time>, String> {
         self.digest.as_deref().map(clock).transpose()
     }
 
@@ -304,7 +240,7 @@ impl Channel {
             return desktop(notice);
         }
         let url = match (&self.url, &self.url_file) {
-            (Some(url), _) => url.clone(),
+            (Some(url), _) => url.expose().to_owned(),
             (None, Some(file)) => read(file)?,
             (None, None) => return Err("there is no address".into()),
         };
@@ -344,7 +280,7 @@ impl Channel {
                     .rsplit_once('/')
                     .filter(|(server, topic)| !server.ends_with('/') && !topic.is_empty())
                     .ok_or("the address has no topic")?;
-                let priority = if notice.event.is_bad() { 4 } else { 3 };
+                let priority = if is_bad(notice.event) { 4 } else { 3 };
                 (
                     server.to_owned(),
                     json!({"topic": topic, "title": notice.title, "message": notice.text,
@@ -390,7 +326,7 @@ fn slack(text: &str) -> String {
 }
 
 fn teams(notice: &Notice) -> Value {
-    let color = if notice.event.is_bad() {
+    let color = if is_bad(notice.event) {
         "Attention"
     } else {
         "Default"
@@ -489,7 +425,7 @@ pub fn curl(
 }
 
 fn desktop(notice: &Notice) -> Result<(), String> {
-    let urgency = if notice.event.is_bad() {
+    let urgency = if is_bad(notice.event) {
         "critical"
     } else {
         "normal"
@@ -637,7 +573,7 @@ impl Notifier {
     /// of the look before this one. `jobs` are those since a time.
     pub fn digests(&self, last: &Zoned, now: &Zoned, jobs: impl Fn(Timestamp) -> Vec<Job>) {
         for channel in self.channels() {
-            let Ok(Some(time)) = channel.digest() else {
+            let Ok(Some(time)) = channel.time() else {
                 continue;
             };
             let Ok(due) = now

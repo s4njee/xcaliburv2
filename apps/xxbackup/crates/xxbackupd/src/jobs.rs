@@ -216,7 +216,7 @@ struct Shared {
     notifier: Notifier,
     metrics: Arc<Metrics>,
     /// Where traces go.
-    traces: Option<String>,
+    traces: Mutex<Option<String>>,
 }
 
 impl Jobs {
@@ -254,8 +254,17 @@ impl Jobs {
             store,
             notifier,
             metrics,
-            traces,
+            traces: Mutex::new(traces),
         })))
+    }
+
+    /// Settings that were changed. More jobs can start at once, and none that
+    /// runs has to end.
+    pub fn set(&self, most: usize, traces: Option<String>) {
+        *self.0.traces.lock().unwrap() = traces;
+        let mut inner = self.lock();
+        inner.most = most;
+        self.advance(&mut inner);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -640,7 +649,8 @@ impl Jobs {
             },
             message,
         );
-        if let Some(url) = &self.0.traces {
+        let traces = self.0.traces.lock().unwrap().clone();
+        if let Some(url) = &traces {
             traces::send(&self.0.notifier, url, &job, &phases);
         }
         let mut inner = self.lock();

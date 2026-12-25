@@ -171,17 +171,24 @@ fn run(options: Options) -> io::Result<ExitCode> {
         metrics,
         wake,
         browser: browse::Browser::default(),
+        started: settings.clone(),
         system,
         since: jiff::Timestamp::now().to_string(),
     });
-    if let Some(address) = settings.metrics {
+    let address = settings.metrics.as_deref();
+    if let Some(address) = address.and_then(|address| address.parse().ok()) {
         metrics::listen(address, Arc::clone(&server));
     }
     let looked_at = Arc::clone(&server);
     thread::spawn(move || {
+        let mut cleaned = Instant::now();
         loop {
             thread::sleep(Duration::from_secs(60));
             looked_at.browser.close_idle();
+            if cleaned.elapsed() > Duration::from_secs(24 * 3600) {
+                cleaned = Instant::now();
+                looked_at.clean();
+            }
         }
     });
     thread::spawn(move || server::listen(&listener, &server));

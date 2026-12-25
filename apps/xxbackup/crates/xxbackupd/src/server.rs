@@ -23,7 +23,8 @@ use std::time::Duration;
 use xb_plan::Ready;
 use xb_proto::{
     Call, Failure, FailureKind, Job, Line, Message, Plan, PlanStatus, Plans, Preview, Reply,
-    Repository, RetentionPreview, Status, VERSION, Welcome, read_line, write_line,
+    Repository, RetentionPreview, Service, Settings, Status, VERSION, Welcome, read_line,
+    write_line,
 };
 
 /// For each user, so that nobody can keep the others out.
@@ -42,6 +43,8 @@ pub struct Server {
     pub metrics: Arc<Metrics>,
     pub wake: Sender<()>,
     pub browser: Browser,
+    /// The settings that it started with.
+    pub started: Settings,
     pub system: bool,
     pub since: String,
 }
@@ -231,6 +234,11 @@ impl Connection<'_> {
             | Call::Jobs
             | Call::Subscribe => Right::Read,
             Call::PutRepository(_)
+            | Call::Settings
+            | Call::PutSettings(_)
+            | Call::Channels
+            | Call::PutChannel(_)
+            | Call::RemoveChannel { .. }
             | Call::RemoveRepository { .. }
             | Call::ProbeRepository(_)
             | Call::CreateRepository { .. }
@@ -277,6 +285,26 @@ impl Connection<'_> {
                 })
             }
             Call::Plans => self.server.plans(),
+            Call::Settings => value(&self.server.service()?),
+            Call::PutSettings(settings) => {
+                config.put_settings(&settings)?;
+                jobs.set(settings.concurrent_jobs, settings.traces);
+                crate::log::set(settings.log);
+                log(Level::Info, "saved the settings");
+                value(&self.server.service()?)
+            }
+            Call::Channels => value(&config.channels(self.server.system)?),
+            Call::PutChannel(channel) => {
+                let name = channel.name.clone();
+                config.put_channel(*channel, self.server.system)?;
+                log(Level::Info, format!("saved the channel {name}"));
+                Ok(Value::Null)
+            }
+            Call::RemoveChannel { name } => {
+                config.remove_channel(&name, self.server.system)?;
+                log(Level::Info, format!("removed the channel {name}"));
+                Ok(Value::Null)
+            }
             Call::ProbeRepository(repository) => value(&manage::probe(&repository)?),
             Call::CreateRepository {
                 repository,
@@ -430,6 +458,28 @@ impl Connection<'_> {
 }
 
 impl Server {
+    fn service(&self) -> Result<Service> {
+        let settings = self.config.settings()?;
+        Ok(Service {
+            // The others were applied when they were saved.
+            restart: settings.metrics != self.started.metrics,
+            settings,
+            folder: self.config.folder().display().to_string(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            format: xb_format::snapshot::FORMAT.into(),
+        })
+    }
+
+    /// Forget old jobs, which also happens at each start.
+    pub fn clean(&self) {
+        let days = self.config.settings().map(|settings| settings.history_days);
+        if let Ok(days) = days
+            && let Err(error) = self.store.clean(days, &x_time::now())
+        {
+            log(Level::Error, format!("cannot clean the history: {error}"));
+        }
+    }
+
     fn plans(&self) -> Result<Value> {
         let (plans, broken) = self.config.plans()?;
         let outlooks = self.outlooks.lock().unwrap().clone();

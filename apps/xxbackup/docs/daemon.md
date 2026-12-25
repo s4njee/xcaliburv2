@@ -121,7 +121,8 @@ concurrent-jobs = 2    # that write at the same time, in different repositories
 history-days = 365     # how long `xxbackup daemon history` goes back
 ```
 
-The daemon reads `daemon.toml` when it starts.
+The daemon reads `daemon.toml` when it starts. What the Settings page of the app changes counts at once,
+except `metrics`.
 
 ## Metrics, logs and traces
 

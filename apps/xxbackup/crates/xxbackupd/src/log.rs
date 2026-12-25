@@ -1,10 +1,10 @@
 //! Lines on standard error, or entries of systemd's journal with fields to
 //! search for, such as `journalctl XXBACKUP_PLAN=home` (DMN-6).
 
-use serde::Deserialize;
 use std::os::unix::net::UnixDatagram;
 use std::sync::OnceLock;
-use xb_proto::Job;
+use std::sync::atomic::{AtomicBool, Ordering};
+use xb_proto::{Job, LogFormat};
 
 const JOURNAL: &str = "/run/systemd/journal/socket";
 
@@ -25,20 +25,11 @@ impl Level {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Format {
-    #[default]
-    Text,
-    /// An object on each line.
-    Json,
-}
+/// An object on each line, and not text.
+static JSON: AtomicBool = AtomicBool::new(false);
 
-static FORMAT: OnceLock<Format> = OnceLock::new();
-
-/// Only the first call counts.
-pub fn set(format: Format) {
-    let _ = FORMAT.set(format);
+pub fn set(format: LogFormat) {
+    JSON.store(format == LogFormat::Json, Ordering::Relaxed);
 }
 
 pub fn log(level: Level, message: impl std::fmt::Display) {
@@ -65,7 +56,7 @@ fn write(level: Level, message: &str, fields: &[(&str, &str)]) {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if FORMAT.get() == Some(&Format::Json) {
+    if JSON.load(Ordering::Relaxed) {
         eprintln!("{}", json(level, &text, fields));
         return;
     }

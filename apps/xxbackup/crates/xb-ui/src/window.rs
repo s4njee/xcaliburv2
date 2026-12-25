@@ -12,6 +12,7 @@ use crate::{
     protect,
     restore::{self, Restorer},
     say,
+    settings::SettingsPage,
     snapshots::{Browser, Wanted},
     storage::{Storage, Task},
     storage_dialog::{self, StorageDialog},
@@ -100,6 +101,7 @@ pub(crate) struct MainWindow {
     /// Of repositories, once somebody has looked at them.
     pub(crate) storage: Option<(Entity<Storage>, Subscription)>,
     pub(crate) storage_dialog: Option<(Entity<StorageDialog>, [Subscription; 2])>,
+    pub(crate) settings: Option<Entity<SettingsPage>>,
     /// Of the dialog that is open.
     pub(crate) dialog: FocusHandle,
     /// A dialog opened or closed, and the keyboard has to follow.
@@ -135,6 +137,7 @@ impl MainWindow {
             restorer: None,
             storage: None,
             storage_dialog: None,
+            settings: None,
             dialog: cx.focus_handle(),
             refocus: false,
             _subscriptions,
@@ -150,6 +153,15 @@ impl MainWindow {
                 this.restore(wanted, cx);
             });
             self.browser = Some((browser, wanted));
+        }
+        if section == "Settings" {
+            match &self.settings {
+                Some(settings) => settings.update(cx, |it, cx| it.load(cx)),
+                None => {
+                    let model = self.model.clone();
+                    self.settings = Some(cx.new(|cx| SettingsPage::new(model, cx)));
+                }
+            }
         }
         if section == "Repositories" && self.storage.is_none() {
             let model = self.model.clone();
@@ -750,7 +762,10 @@ impl MainWindow {
                 Some((storage, _)) => storage.clone().into_any_element(),
                 None => div().into_any_element(),
             },
-            "Settings" => later(Icon::Settings, "Until then edit daemon.toml."),
+            "Settings" => match &self.settings {
+                Some(settings) => settings.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             _ => later(Icon::Hosts, "It belongs to the console for many computers."),
         }
     }
@@ -1084,6 +1099,113 @@ mod tests {
         until(cx, |cx| {
             cx.debug_bounds("file-0").is_some() && cx.debug_bounds("file-1").is_none()
         });
+    }
+
+    #[gpui::test]
+    fn settings_are_saved(cx: &mut TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use xb_proto::{Call, Channel, On, Service, Settings};
+
+        cx.executor().allow_parking();
+        cx.update(|app| crate::init(app).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let calls = made.clone();
+        let service = |settings| {
+            json!(Service {
+                settings,
+                ..Service::default()
+            })
+        };
+        let channels = Mutex::new(Vec::<Channel>::new());
+        crate::link::tests::service(&socket, move |call| match &call {
+            Call::Repositories => json!([{"name": "nas", "url": "/nas"}]),
+            Call::Settings => service(Settings::default()),
+            Call::Channels => json!({"channel": *channels.lock().unwrap()}),
+            Call::Plans => json!({"plans": [], "broken": []}),
+            Call::Sizes => json!({}),
+            Call::PutSettings(settings) => {
+                let answer = service(settings.clone());
+                calls.lock().unwrap().push(call);
+                answer
+            }
+            Call::PutChannel(channel) => {
+                channels.lock().unwrap().push(*channel.clone());
+                calls.lock().unwrap().push(call);
+                json!(null)
+            }
+            Call::PutRepository(_) | Call::RemoveChannel { .. } => {
+                calls.lock().unwrap().push(call);
+                json!(null)
+            }
+            _ => json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let (view, cx) = cx.add_window_view(|w, cx| shell(event, w, cx));
+        cx.simulate_resize(size(px(1440.), px(1400.)));
+        let model = view.read_with(cx, |view, _| view.model.clone());
+        model.update(cx, |model, cx| model.refresh(cx));
+        until(cx, |cx| {
+            model.read_with(cx, |it, _| !it.repositories.is_empty())
+        });
+        click(cx, "Settings");
+        until(cx, |cx| cx.debug_bounds("save-settings").is_some());
+        let page = view.read_with(cx, |it, _| it.settings.clone().unwrap());
+        let fill = |cx: &mut VisualTestContext, key: &str, text: &str| {
+            page.update(cx, |page, cx| page.fill(key, text, cx));
+            cx.run_until_parked();
+        };
+        let next = |cx: &mut VisualTestContext| {
+            until(cx, |_| !made.lock().unwrap().is_empty());
+            cx.run_until_parked();
+            made.lock().unwrap().remove(0)
+        };
+
+        // Nothing changed, so there is nothing to save. A wrong number stays here.
+        click(cx, "save-settings");
+        fill(cx, "days", "many");
+        click(cx, "save-settings");
+        until(cx, |cx| cx.debug_bounds("settings-said").is_some());
+        assert!(made.lock().unwrap().is_empty());
+        fill(cx, "days", "30");
+        click(cx, "Jobs-4");
+        click(cx, "save-settings");
+        let Call::PutSettings(settings) = next(cx) else {
+            panic!("no settings");
+        };
+        assert_eq!((settings.history_days, settings.concurrent_jobs), (30, 4));
+
+        // A limit that is being typed stays while a channel is made.
+        fill(cx, "up nas", "2.5");
+        click(cx, "add-channel");
+        click(cx, "Channel-ntfy");
+        fill(cx, "channel name", "phone");
+        fill(cx, "channel url", "https://ntfy.example/secret");
+        click(cx, "event-Succeeded");
+        click(cx, "save-channel");
+        let Call::PutChannel(channel) = next(cx) else {
+            panic!("no channel");
+        };
+        assert_eq!(channel.name, "phone");
+        assert!(channel.on.contains(&On::Success) && channel.on.contains(&On::Failure));
+        until(cx, |cx| cx.debug_bounds("remove-phone").is_some());
+        click(cx, "save-limit-nas");
+        let Call::PutRepository(repository) = next(cx) else {
+            panic!("no repository");
+        };
+        assert_eq!(repository.limit_upload, Some(2_500_000));
+        assert_eq!(repository.limit_download, None);
+
+        // Removing asks again.
+        click(cx, "remove-phone");
+        assert!(made.lock().unwrap().is_empty());
+        click(cx, "remove-phone");
+        assert!(matches!(next(cx), Call::RemoveChannel { name } if name == "phone"));
     }
 
     #[gpui::test]

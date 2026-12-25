@@ -1,11 +1,8 @@
 //! The settings on disk. They are read again each time, so an editor or a
 //! configuration management tool can change them too.
 
-use crate::log::Format;
-use crate::notify::Channels;
 use crate::store::write;
 use nix::fcntl::{Flock, FlockArg};
-use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
@@ -16,7 +13,9 @@ use xb_core::engine::Access;
 use xb_core::password::Source;
 use xb_plan::Ready;
 use xb_plan::file::{self, Located};
-use xb_proto::{Failure, FailureKind, Hidden, Plan, Repository, valid_name};
+use xb_proto::{
+    Channel, Channels, Failure, FailureKind, Hidden, Plan, Repository, Settings, valid_name,
+};
 use zeroize::Zeroizing;
 
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -30,33 +29,6 @@ pub fn failure(kind: FailureKind, message: impl std::fmt::Display) -> Failure {
 
 fn invalid(message: impl std::fmt::Display) -> Failure {
     failure(FailureKind::Invalid, message)
-}
-
-/// `daemon.toml`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
-pub struct Settings {
-    /// Jobs that write at the same time, in different repositories.
-    pub concurrent_jobs: usize,
-    pub history_days: u32,
-    /// How lines on standard error look. The journal has its own way.
-    pub log: Format,
-    /// Where Prometheus can ask, such as `127.0.0.1:9187`.
-    pub metrics: Option<SocketAddr>,
-    /// Where to send traces, such as `http://127.0.0.1:4318/v1/traces`.
-    pub traces: Option<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            concurrent_jobs: 2,
-            history_days: 365,
-            log: Format::Text,
-            metrics: None,
-            traces: None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,41 +66,80 @@ impl Config {
         Self { root }
     }
 
-    pub fn settings(&self) -> Result<Settings> {
-        let path = self.root.join("daemon.toml");
-        let settings: Settings = match fs::read_to_string(&path) {
-            Ok(text) => parse(&path, &text)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Settings::default(),
-            Err(error) => return Err(other(&path, error)),
+    pub fn folder(&self) -> &Path {
+        &self.root
+    }
+
+    /// A file with settings of the daemon, and its text if it is there.
+    fn general<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        name: &str,
+    ) -> Result<(PathBuf, Option<String>, T)> {
+        let path = self.root.join(name);
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let read = parse(&path, &text)?;
+                Ok((path, Some(text), read))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((path, None, T::default())),
+            Err(error) => Err(other(&path, error)),
+        }
+    }
+
+    /// What did not change keeps its place and its comments.
+    fn put_general<T>(&self, name: &str, new: &T) -> Result<()>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Default,
+    {
+        let (path, text, old) = self.general::<T>(name)?;
+        let text = match text {
+            Some(text) => crate::edit::update(&text, &old, new).map_err(invalid)?,
+            None => toml::to_string(new).map_err(invalid)?,
         };
-        if settings.concurrent_jobs == 0 {
-            return Err(invalid(format!(
-                "{}: concurrent-jobs has to be 1 or more",
-                path.display()
-            )));
-        }
-        let traces = settings.traces.as_deref();
-        if traces.is_some_and(|url| !url.starts_with("http://") && !url.starts_with("https://")) {
-            return Err(invalid(format!(
-                "{}: traces has to be an address with http:// or https://",
-                path.display()
-            )));
-        }
+        write(&path, text.as_bytes()).map_err(|error| other(&path, error))
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        let (path, _, settings) = self.general("daemon.toml")?;
+        check_settings(&settings)
+            .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
         Ok(settings)
+    }
+
+    pub fn put_settings(&self, settings: &Settings) -> Result<()> {
+        check_settings(settings).map_err(invalid)?;
+        self.put_general("daemon.toml", settings)
     }
 
     /// Who hears how backups went.
     pub fn channels(&self, system: bool) -> Result<Channels> {
-        let path = self.root.join("notify.toml");
-        let channels: Channels = match fs::read_to_string(&path) {
-            Ok(text) => parse(&path, &text)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Channels::default(),
-            Err(error) => return Err(other(&path, error)),
-        };
-        channels
-            .check(system)
+        let (path, _, channels) = self.general("notify.toml")?;
+        crate::notify::check(&channels, system)
             .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
         Ok(channels)
+    }
+
+    pub fn put_channel(&self, channel: Channel, system: bool) -> Result<()> {
+        let mut channels = self.channels(system)?;
+        match channels.all.iter_mut().find(|it| it.name == channel.name) {
+            Some(old) => *old = channel,
+            None => channels.all.push(channel),
+        }
+        crate::notify::check(&channels, system).map_err(invalid)?;
+        self.put_general("notify.toml", &channels)
+    }
+
+    pub fn remove_channel(&self, name: &str, system: bool) -> Result<()> {
+        let mut channels = self.channels(system)?;
+        let before = channels.all.len();
+        channels.all.retain(|it| it.name != name);
+        if channels.all.len() == before {
+            return Err(failure(
+                FailureKind::NotFound,
+                format!("there is no channel named `{name}`"),
+            ));
+        }
+        self.put_general("notify.toml", &channels)
     }
 
     fn file(&self, kind: Kind, name: &str) -> Result<PathBuf> {
@@ -330,6 +341,22 @@ fn missing(kind: Kind, name: &str, path: &Path, error: io::Error) -> Failure {
 
 fn other(path: &Path, error: io::Error) -> Failure {
     failure(FailureKind::Other, format!("{}: {error}", path.display()))
+}
+
+fn check_settings(settings: &Settings) -> std::result::Result<(), String> {
+    if settings.concurrent_jobs == 0 {
+        return Err("concurrent-jobs has to be 1 or more".into());
+    }
+    if let Some(address) = &settings.metrics {
+        address.parse::<SocketAddr>().map_err(|_| {
+            format!("metrics has to be an address such as 127.0.0.1:9187, not `{address}`")
+        })?;
+    }
+    let traces = settings.traces.as_deref();
+    if traces.is_some_and(|url| !url.starts_with("http://") && !url.starts_with("https://")) {
+        return Err("traces has to be an address with http:// or https://".into());
+    }
+    Ok(())
 }
 
 /// The daemon has no current directory that would mean something to a user.
@@ -570,6 +597,6 @@ repository = "nas"
         let settings: Settings = toml::from_str(examples[2]).unwrap();
         assert!(settings.metrics.is_some() && settings.traces.is_some());
         let channels: Channels = toml::from_str(examples[3]).unwrap();
-        channels.check(false).unwrap();
+        crate::notify::check(&channels, false).unwrap();
     }
 }

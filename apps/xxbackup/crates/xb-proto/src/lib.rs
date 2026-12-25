@@ -11,12 +11,14 @@ mod client;
 mod line;
 mod manage;
 mod plan;
+mod settings;
 
 pub use browse::*;
 pub use client::{Client, Error, Result, socket};
 pub use line::{MAX_LINE, read_line, write_line};
 pub use manage::*;
 pub use plan::*;
+pub use settings::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +49,17 @@ pub enum Call {
     PutRepository(Repository),
     /// Forget where the repository is. Nothing in it changes.
     RemoveRepository {
+        name: String,
+    },
+    /// Answered with [`Service`].
+    Settings,
+    /// What did not change keeps its place in the file. The same answer.
+    PutSettings(Settings),
+    /// Who hears how backups went. Answered with [`Channels`].
+    Channels,
+    /// Replaces the channel of this name, or adds it.
+    PutChannel(Box<Channel>),
+    RemoveChannel {
         name: String,
     },
     /// Whether there is a repository at this address, and so whether the daemon

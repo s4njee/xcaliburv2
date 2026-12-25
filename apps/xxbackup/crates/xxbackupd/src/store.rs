@@ -162,7 +162,8 @@ impl Store {
         jobs
     }
 
-    fn clean(&self, days: u32, now: &Zoned) -> io::Result<()> {
+    /// Forget jobs that ended more than `days` ago.
+    pub fn clean(&self, days: u32, now: &Zoned) -> io::Result<()> {
         let _held = self.history.lock().unwrap();
         let Ok(start) = now.checked_sub(i64::from(days).days()) else {
             return Ok(());

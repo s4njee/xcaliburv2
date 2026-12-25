@@ -49,6 +49,20 @@ async fn act(line: &str, window: WindowHandle<MainWindow>, cx: &mut AsyncApp) ->
                 this.go(section, cx);
             }
         })?,
+        "size" => window.update(cx, |_, _, cx| {
+            if let Ok(size) = rest.parse() {
+                let _ = crate::look::choose(size, cx);
+            }
+        })?,
+        "channel" => window.update(cx, |this, _, cx| {
+            if let Some(settings) = &this.settings {
+                let channel = xb_proto::Channel {
+                    kind: xb_proto::ChannelKind::Email,
+                    ..Default::default()
+                };
+                settings.update(cx, |it, cx| it.change(channel, true, cx));
+            }
+        })?,
         "job" => window.update(cx, |this, _, cx| {
             let model = this.model.read(cx);
             let newest = model.jobs.keys().next_back().copied();
