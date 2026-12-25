@@ -21,7 +21,7 @@ use std::io::{self, Read, Seek};
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use xb_format::PartReader;
@@ -40,6 +40,10 @@ const RUN: u64 = 32 << 20;
 const MAX_ITEMS: usize = 4096;
 /// Open parts that a worker keeps for chunked files.
 const OPEN_PARTS: usize = 8;
+/// and each thread that helps it.
+const HELPER_PARTS: usize = 2;
+/// Chunks of a file that are read at the same time.
+const AHEAD: usize = 8;
 
 /// What to do with files that are there already.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,20 +512,69 @@ impl<S: Store> Content<'_, S> {
     }
 }
 
+/// Threads that have nothing to do, which can read ahead for a large file.
+#[derive(Default)]
+struct Idle(AtomicUsize);
+
+impl Idle {
+    fn add(&self, count: usize) {
+        self.0.fetch_add(count, Ordering::Relaxed);
+    }
+
+    /// Up to `most` of them, which come back with `add`.
+    fn take(&self, most: usize) -> usize {
+        let taken = self
+            .0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |idle| {
+                Some(idle - idle.min(most))
+            });
+        taken.unwrap_or_default().min(most)
+    }
+}
+
+/// The parts that a thread has open, the last one used at the end.
+type OpenParts = VecDeque<(usize, Part)>;
+
 /// The content of a chunked file, checked chunk by chunk and as a whole.
 struct Chunks<'a, S> {
     content: &'a Content<'a, S>,
-    open: &'a mut VecDeque<(usize, Part)>,
-    left: std::slice::Iter<'a, String>,
+    idle: &'a Idle,
+    /// For each chunk that is read at the same time.
+    open: &'a mut [OpenParts; AHEAD],
+    left: &'a [String],
+    ready: VecDeque<Vec<u8>>,
     data: io::Cursor<Vec<u8>>,
     hasher: blake3::Hasher,
     expected: &'a str,
     checked: bool,
 }
 
-impl<S: Store> Chunks<'_, S> {
+impl<'a, S: Store + Sync> Chunks<'a, S> {
+    fn new(
+        content: &'a Content<'a, S>,
+        idle: &'a Idle,
+        open: &'a mut [OpenParts; AHEAD],
+        chunks: &'a [String],
+        expected: &'a str,
+    ) -> Self {
+        Self {
+            content,
+            idle,
+            open,
+            left: chunks,
+            ready: VecDeque::new(),
+            data: io::Cursor::default(),
+            hasher: blake3::Hasher::new(),
+            expected,
+            checked: false,
+        }
+    }
+
     fn next(&mut self) -> io::Result<bool> {
-        let Some(id) = self.left.next() else {
+        if self.ready.is_empty() {
+            self.fetch()?;
+        }
+        let Some(data) = self.ready.pop_front() else {
             if !self.checked && self.hasher.finalize().to_hex().as_str() != self.expected {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -531,34 +584,68 @@ impl<S: Store> Chunks<'_, S> {
             self.checked = true;
             return Ok(false);
         };
-        let missing = || io::Error::new(io::ErrorKind::InvalidData, "a chunk is missing");
-        let id = chunk_id(id).map_err(io::Error::other)?;
-        let chunks = &self.content.chunks;
-        let first = chunks.partition_point(|at| at.id < id);
-        let at = chunks
-            .get(first)
-            .filter(|at| at.id == id)
-            .ok_or_else(missing)?;
-        let (part, offset, length) = (at.part as usize, at.offset, at.length);
-        let mut reader = match self.open.iter().position(|(open, _)| *open == part) {
-            Some(at) => self.open.remove(at).expect("it was found").1,
-            None => self.content.open(part)?,
-        };
-        let data = self.data.get_mut();
-        data.clear();
-        let result = reader.read_at(offset, length, &mut *data);
-        self.data.set_position(0);
-        self.open.push_back((part, reader));
-        if self.open.len() > OPEN_PARTS {
-            self.open.pop_front();
-        }
-        result?;
-        self.hasher.update(self.data.get_ref());
+        self.hasher.update(&data);
+        self.data = io::Cursor::new(data);
         Ok(true)
+    }
+
+    /// Read the next chunks, as many at once as there are threads.
+    fn fetch(&mut self) -> io::Result<()> {
+        let Some(most) = self.left.len().min(AHEAD).checked_sub(1) else {
+            return Ok(());
+        };
+        let helpers = self.idle.take(most);
+        let (ids, left) = self.left.split_at(1 + helpers);
+        self.left = left;
+        let content = self.content;
+        let (own, others) = self.open.split_first_mut().expect("there are some");
+        let results = thread::scope(|scope| {
+            let others: Vec<_> = ids[1..]
+                .iter()
+                .zip(others)
+                .map(|(id, open)| scope.spawn(move || content.chunk(id, open, HELPER_PARTS)))
+                .collect();
+            let mut results = vec![content.chunk(&ids[0], own, OPEN_PARTS)];
+            results.extend(
+                others
+                    .into_iter()
+                    .map(|other| other.join().expect("reading does not panic")),
+            );
+            results
+        });
+        self.idle.add(helpers);
+        self.ready = results.into_iter().collect::<io::Result<_>>()?;
+        Ok(())
     }
 }
 
-impl<S: Store> Read for Chunks<'_, S> {
+impl<S: Store> Content<'_, S> {
+    fn chunk(&self, id: &str, open: &mut OpenParts, keep: usize) -> io::Result<Vec<u8>> {
+        let missing = || io::Error::new(io::ErrorKind::InvalidData, "a chunk is missing");
+        let id = chunk_id(id).map_err(io::Error::other)?;
+        let first = self.chunks.partition_point(|at| at.id < id);
+        let at = self
+            .chunks
+            .get(first)
+            .filter(|at| at.id == id)
+            .ok_or_else(missing)?;
+        let part = at.part as usize;
+        let mut reader = match open.iter().position(|(open, _)| *open == part) {
+            Some(at) => open.remove(at).expect("it was found").1,
+            None => self.open(part)?,
+        };
+        let mut data = Vec::new();
+        let result = reader.read_at(at.offset, at.length, &mut data);
+        open.push_back((part, reader));
+        if open.len() > keep {
+            open.pop_front();
+        }
+        result?;
+        Ok(data)
+    }
+}
+
+impl<S: Store + Sync> Read for Chunks<'_, S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if buffer.is_empty() {
             return Ok(0);
@@ -569,7 +656,7 @@ impl<S: Store> Read for Chunks<'_, S> {
             // reader stops asking when it has them all.
             if n > 0 {
                 let end = self.data.position() == self.data.get_ref().len() as u64;
-                if end && self.left.len() == 0 {
+                if end && self.left.is_empty() && self.ready.is_empty() {
                     self.next()?;
                 }
                 return Ok(n);
@@ -690,11 +777,12 @@ pub(crate) struct Fetch<'a, S> {
     content: Content<'a, S>,
     numbers: HashMap<&'a str, usize>,
     whole: VecDeque<Indexed>,
-    chunked: VecDeque<(usize, Part)>,
+    chunked: [OpenParts; AHEAD],
+    idle: Idle,
     data: Vec<u8>,
 }
 
-impl<'a, S: Store> Fetch<'a, S> {
+impl<'a, S: Store + Sync> Fetch<'a, S> {
     pub fn new(
         repo: &'a Repository<S>,
         snapshot: &'a Snapshot,
@@ -709,7 +797,8 @@ impl<'a, S: Store> Fetch<'a, S> {
             },
             numbers: parts.iter().map(|part| &*part.id).zip(0..).collect(),
             whole: VecDeque::new(),
-            chunked: VecDeque::new(),
+            chunked: Default::default(),
+            idle: Idle(AtomicUsize::new(AHEAD - 1)),
             data: Vec::new(),
         })
     }
@@ -754,15 +843,13 @@ impl<'a, S: Store> Fetch<'a, S> {
                 }
                 result
             }
-            Location::Chunks { chunks } => use_it(&mut Chunks {
-                content: &self.content,
-                open: &mut self.chunked,
-                left: chunks.iter(),
-                data: io::Cursor::default(),
-                hasher: blake3::Hasher::new(),
-                expected: &entry.b3,
-                checked: false,
-            }),
+            Location::Chunks { chunks } => use_it(&mut Chunks::new(
+                &self.content,
+                &self.idle,
+                &mut self.chunked,
+                chunks,
+                &entry.b3,
+            )),
         }
     }
 }
@@ -775,6 +862,7 @@ enum Word {
 
 struct Shared<'a, S> {
     queue: Queue<'a>,
+    idle: Idle,
     stop: AtomicBool,
     content: Content<'a, S>,
     target: &'a Path,
@@ -791,12 +879,12 @@ pub(crate) fn scoped<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
     (result, notes.take())
 }
 
-fn work<S: Store>(
+fn work<S: Store + Sync>(
     shared: &Shared<'_, S>,
     words: &mpsc::SyncSender<Word>,
 ) -> Result<Vec<Limitation>> {
     let mut restorer = Restorer::new(shared.target, shared.policy)?;
-    let mut open = VecDeque::new();
+    let mut open = Default::default();
     let mut data = Vec::new();
     // The part of the last task, which the next one often needs too.
     let mut last: Option<(usize, Part)> = None;
@@ -856,15 +944,13 @@ fn work<S: Store>(
                         return Err(Error::corrupt(error.clone()));
                     }
                     (Location::Chunks { chunks }, _) => {
-                        let mut chunks = Chunks {
-                            content: &shared.content,
-                            open: &mut open,
-                            left: chunks.iter(),
-                            data: io::Cursor::default(),
-                            hasher: blake3::Hasher::new(),
-                            expected: &item.entry.b3,
-                            checked: false,
-                        };
+                        let mut chunks = Chunks::new(
+                            &shared.content,
+                            &shared.idle,
+                            &mut open,
+                            chunks,
+                            &item.entry.b3,
+                        );
                         restorer.restore(&meta, &item.path.0, &mut chunks)?;
                     }
                     (Location::Whole { .. }, None) => {
@@ -1120,6 +1206,7 @@ fn restore_from<S: Store + Sync>(
         let rows = files.rows.finish()?;
         let shared = Shared {
             queue: Queue(Mutex::new(rows.iter()?.peekable())),
+            idle: Idle::default(),
             stop: AtomicBool::new(false),
             content: Content {
                 repo,
@@ -1136,10 +1223,16 @@ fn restore_from<S: Store + Sync>(
         limits = thread::scope(|scope| {
             // Bounded, because each word holds an entry.
             let (sender, words) = mpsc::sync_channel(1024);
-            let workers: Vec<_> = (0..files.count.min(threads as u64))
+            let count = files.count.min(threads as u64);
+            shared.idle.add(threads - count as usize);
+            let workers: Vec<_> = (0..count)
                 .map(|_| {
                     let (shared, sender) = (&shared, sender.clone());
-                    scope.spawn(move || work(shared, &sender))
+                    scope.spawn(move || {
+                        let limits = work(shared, &sender);
+                        shared.idle.add(1);
+                        limits
+                    })
                 })
                 .collect();
             drop(sender);

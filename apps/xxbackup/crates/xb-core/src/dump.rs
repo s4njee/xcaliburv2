@@ -98,7 +98,7 @@ fn copy(data: &mut dyn io::Read, out: &mut dyn Write, reporter: &dyn Reporter) -
     }
 }
 
-fn tar<S: Store, W: Write>(
+fn tar<S: Store + Sync, W: Write>(
     repo: &Repository<S>,
     snapshot: &Snapshot,
     items: &restore::Items,

@@ -5,7 +5,7 @@ use crate::restore::{self, Fetch, Selected};
 
 /// `spec` says what the new snapshot is called. Of its sources only the
 /// names are used. An error leaves no snapshot.
-pub fn export<S: Store, D: Store + Sync>(
+pub fn export<S: Store + Sync, D: Store + Sync>(
     from: &Repository<S>,
     snapshot: &Snapshot,
     to: &Repository<D>,
@@ -19,7 +19,7 @@ pub fn export<S: Store, D: Store + Sync>(
 }
 
 impl<S: Store> Run<'_, S> {
-    fn copy<F: Store>(
+    fn copy<F: Store + Sync>(
         &mut self,
         from: &Repository<F>,
         snapshot: &Snapshot,
