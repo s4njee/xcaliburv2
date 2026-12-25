@@ -22,7 +22,9 @@ What "today" says was read from the pages and the code on 2026-12-24. Work on th
 | [DOC8](#doc8-pictures) | Pictures | P2 | M |
 | [DOC9](#doc9-checks-that-keep-the-pages-true) | Checks that keep the pages true | P1 | M |
 
-## What exists today
+## What existed before
+
+The state on 2026-12-24, when this backlog was written.
 
 | Page | For | Verdict |
 |---|---|---|
@@ -94,14 +96,14 @@ tools/xdis2/
 
 **P0 · S.** These pages already tell visitors something untrue.
 
-**DOC1.1 Limits that no longer exist.** P0 · S
+**DOC1.1 Limits that no longer exist.** P0 · S · **done** 2026-12-24
 - README's "What it cannot do" and QUICKSTART's comparison both say that resizing and denoising are missing. Both exist:
   `video.height` and `video.denoise`.
 - README says that there is no target file size. `--max-size` limits each file, together with `--vmaf`; an exact size
   is still not possible.
 - AC: each line of both lists is checked against the code. The list stands in one page, and the other links to it.
 
-**DOC1.2 Pieces, not whole sources.** P0 · S
+**DOC1.2 Pieces, not whole sources.** P0 · S · **done** 2026-12-24
 - Machines without `library` get only the part of a source that they encode, since G27. README's step 2, QUICKSTART's
   steps and its "about four full source files" of disk space, and ARCHITECTURE's "Every machine needs the whole source"
   and "Moving bytes" describe the old way.
@@ -109,13 +111,13 @@ tools/xdis2/
 - AC: all three say what is sent by default, when whole sources still go (QTGMC, `staging = "whole"`, files that cannot
   be cut), and how much disk space each way needs. How a cut stays exact is explained.
 
-**DOC1.3 Help texts that leave things out.** P0 · S
+**DOC1.3 Help texts that leave things out.** P0 · S · **done** 2026-12-24
 - `xdis2 fleet set --help` does not list `cpu=50%`, which works. `xdis2 queue set --help` names no key at all; it takes
   `priority`, `weight`, `open`, `prepare_ahead` and `hosts`.
 - AC: both list every key that the program accepts, and a test compares them. The man pages are generated again
   (`scripts/gen-docs.sh`).
 
-**DOC1.4 Old pointers and private names.** P0 · S
+**DOC1.4 Old pointers and private names.** P0 · S · **done** 2026-12-24
 - README calls backlog.md "first of all changing the fleet while it runs", which is built.
 - docs/events.md and docs/migrate-python-runner.md use the names of the owner's machines and of a real title.
 - AC: the pointers are right, and the examples follow rule 4.
@@ -124,20 +126,20 @@ tools/xdis2/
 
 **P1 · M.** First, so that later stories have a place to write to.
 
-**DOC2.1 A map.** P1 · S
+**DOC2.1 A map.** P1 · S · **done** 2026-12-24, and it grows with each page
 - AC: `docs/README.md` lists every page under *Start*, *Guides*, *Reference*, *Help* and *How it works*, with one line
   each on what the reader gets there.
 - AC: every page links back to the map, and names the next useful page at its end.
 - AC: old addresses still lead somewhere. A page that moves leaves a short one with the new link.
 
-**DOC2.2 A README that decides.** P1 · M
+**DOC2.2 A README that decides.** P1 · M · **done** 2026-12-24
 - AC: the first screen says what xdis2 does, for whom, on which systems, and how finished it is.
 - AC: it keeps the comparison, the six steps, the picture and the table of failures. The long command table goes to the
   guides, and at most eight commands stay.
 - AC: the status is short and dated, and names what a visitor cannot do yet (see DOC3.1).
 - AC: a reader who should use HandBrake or Av1an instead learns it before the installation.
 
-**DOC2.3 A link from the suite.** P2 · S
+**DOC2.3 A link from the suite.** P2 · S · **done** 2026-12-24
 - The top README of the repository names xdis2 only in its folder tree.
 - AC: it has a line on xdis2 with links to the README and the map.
 
@@ -146,6 +148,7 @@ tools/xdis2/
 **P1 · M.** From nothing to a finished episode.
 
 **DOC3.1 Install.** P1 · M
+- `docs/install.md` is written (2026-12-24) and says which step fails. It changes with G18.1.
 - AC: requirements for the coordinator and for a worker, apart: system, processor, memory for each slot, disk, ssh. WSL2
   has its own part, with keeping it running (`keepalive`).
 - AC: building `xdis2` and `xq`, and `xdis2 service install`.
@@ -154,68 +157,70 @@ tools/xdis2/
   G18.1 or G18.3 is done, this page changes with it.
 
 **DOC3.2 The first encode.** P1 · M
+- QUICKSTART is that page now, in 153 lines (2026-12-24). A new user has not tried it.
 - QUICKSTART has grown to more than 500 lines.
 - AC: it goes from the installed programs to one finished episode on one machine, then on two, then a season. Everything
   else moves to a guide. It takes at most 200 lines.
 - AC: each step shows what the reader should see, and what to do if it is something else.
 - AC: somebody who has not used xdis2 follows it without help. This is the open part of G18.2 too, and needs that person.
 
-**DOC3.3 Update and remove.** P1 · S
+**DOC3.3 Update and remove.** P1 · S · **done** 2026-12-24
 - AC: a new build on the coordinator and on the workers (`fleet upgrade`, `--rollback`), and what happens to encodes that
   run.
 - AC: removing a machine, and removing xdis2 altogether: each file, folder and service that it made, and which of them
   hold the record of finished work.
 
-**DOC3.4 Coming from HandBrake.** P2 · S
+**DOC3.4 Coming from HandBrake.** P2 · S · **done** 2026-12-24
 - AC: QUICKSTART's table of terms, with a HandBrake preset turned into a profile, and what works differently or not at all.
 
 ## DOC4: Guides
 
 **P1 · L.** Every feature that is built, by what the reader wants. Most of the text exists in QUICKSTART and moves.
 
-**DOC4.1 Machines.** P1 · M
+**DOC4.1 Machines.** P1 · M · **done** 2026-12-24
 - AC: `setup`, `fleet add`, `remove`, `upgrade` and `reload`, with what each one copies, changes and deletes.
 - AC: writing `hosts.toml` by hand, a machine that is often off (`optional`), a shared folder (`library`), pieces or whole
   sources, copies between workers (`peer`), and `bandwidth`.
 
-**DOC4.2 Use a machine while it encodes.** P1 · M
+**DOC4.2 Use a machine while it encodes.** P1 · M · **done** 2026-12-24
 - AC: a table that leads from the wish to one of `slots`, `cores`, `cpu`, `yield`, `pause` and `drain`, and says what
   each does to encodes that run.
 - AC: how many slots, and `fleet tune`. The clock, stepping back for other programs, heat and power.
 - AC: who wins: `hosts.toml`, the schedule, the rule for other programs, a change by hand, and `--for` and `--until`.
 
-**DOC4.3 Titles and names.** P1 · M
+**DOC4.3 Titles and names.** P1 · M · **done** 2026-12-24
 - AC: a folder, a file or a recipe, and when a recipe is worth it. Choosing tracks.
 - AC: name templates, with a table of sources and results, and `names` for discs, including what it sends to TVmaze.
 - AC: how to read the output of `plan`, line by line.
 
 **DOC4.4 Quality, size and picture.** P1 · M
+- `docs/guides/quality.md` is written (2026-12-24). Its outputs are invented and say so; the real numbers and pictures are open.
 - AC: `crf` and `preset` for beginners, then `compare`, `plan --estimate`, `--vmaf` and `--max-size`, each with a real
   output and what to conclude from it.
 - AC: deinterlacing, black bars, smaller pictures, denoising, film grain, 8 and 10 bits, and a script of your own.
 - AC: HDR10, HLG and Dolby Vision: what is kept, dropped and refused.
 - *Needs* the runtime and a film that may be shown, for real numbers and pictures.
 
-**DOC4.5 Subtitles.** P1 · M
+**DOC4.5 Subtitles.** P1 · M · **done** 2026-12-24
 - AC: copy, read as text, or leave out; `prefer_text` and the two styles; installing a language or the reader.
 - AC: the whole round: `job doubts`, `job correct`, `redo subtitles`.
 
-**DOC4.6 Queues and watch folders.** P1 · M
+**DOC4.6 Queues and watch folders.** P1 · M · **done** 2026-12-24
 - No page explains `queue new`, `queue set`, `queue rm`, `job rename` or `job pause`.
 - AC: what xq does and what xdis2 does, in one short part. Priority, weight, `open` and `prepare_ahead`, with an example
   of two queues that share the machines.
 - AC: order, pausing, stopping and trying again, start times (`--at`, `--after`), `watch` and its service.
 
-**DOC4.7 The monitor.** P1 · M
+**DOC4.7 The monitor.** P1 · M · **done** 2026-12-24
 - docs/events.md describes it between the event stream and the notifications.
 - AC: a picture with the parts named, what each number means, every key, `--on`, `--kiosk` and `--replay`.
 - AC: sensors and notifications, each with a complete example. A reader who only wants a message when a season is done
   finds it at once.
 
-**DOC4.8 Finished files.** P2 · S
+**DOC4.8 Finished files.** P2 · S · **done** 2026-12-24
 - AC: `verify`, `add --replace` with `--keep-old`, `redo`, and `report` with `--price`, `--html` and `--speed`.
 
-**DOC4.9 The coordinator.** P1 · M
+**DOC4.9 The coordinator.** P1 · M · **done** 2026-12-24
 - AC: the service, what happens when it is killed or restarted, and where the ledger is.
 - AC: `ledger backup`, `list` and `restore`, step by step for a lost disk, and `coordinator move` and `keep`.
 - AC: it says plainly which steps cannot be undone.
@@ -224,33 +229,34 @@ tools/xdis2/
 
 **P1 · L.** Complete, short and dry. A reader comes here with a name and wants its meaning.
 
-**DOC5.1 Commands.** P1 · M
+**DOC5.1 Commands.** P1 · M · **done** 2026-12-24
 - AC: one page with every command and option, generated from the program as the man pages are, by `scripts/gen-docs.sh`,
   with a test that fails when it is old.
-- AC: each command links to its guide.
+- AC: each command links to its guide. The list is `GUIDES` in `crates/xdis-cli/src/pages.rs`.
 
-**DOC5.2 `xdis2.toml`.** P1 · M
+**DOC5.2 `xdis2.toml`.** P1 · M · **done** 2026-12-24
 - `chunk_seconds`, `mono_kbps` and `[tools] ocr_python` are in no page, and most defaults are not either.
 - AC: every key of `[fleet]`, `[queue]`, `[profile]`, `[tools]`, `[[sensor]]` and `[[watch]]` with its type, default,
   limits and one line of meaning. For keys of a profile: whether a change makes finished chunks useless.
 - AC: how the default, the profile, the recipe and the command line are put on top of each other.
 
-**DOC5.3 `hosts.toml`.** P1 · M
+**DOC5.3 `hosts.toml`.** P1 · M · **done** 2026-12-24
 - `cpus` and `keepalive` are explained in no page for users.
 - AC: every key of `[[host]]` that xdis2 uses, `[host.xdis]`, `[[host.xdis.schedule]]` and `[host.xdis.busy]`, as in
   DOC5.2, and whether a change counts at once, for new chunks, or after a new connection.
 - AC: a complete example for a desktop, a server and a WSL2 machine.
 
-**DOC5.4 Recipes and names.** P1 · S
+**DOC5.4 Recipes and names.** P1 · S · **done** 2026-12-24
 - AC: every key of a recipe, and every field of a name template with its format (`{season:02}`) and where its value
   comes from.
 
 **DOC5.5 Events.** P2 · M
+- Moved to `docs/reference/events.md` and split (2026-12-24). A real record for each kind and the example scripts are open.
 - AC: docs/events.md without the monitor, sensors and notifications. One real, shortened record for each kind.
 - AC: what a script may rely on: which fields stay, and how to go on after an interruption. Two short example scripts
   that a test runs.
 
-**DOC5.6 Files, variables and exit codes.** P1 · S
+**DOC5.6 Files, variables and exit codes.** P1 · S · **done** 2026-12-24
 - No xdis2 page has the exit codes.
 - AC: every path that xdis2 reads or writes, on the coordinator and on a worker, and whether it may be deleted.
 - AC: the environment variables for users, and the exit codes that xdis2 uses with an example of each.
@@ -259,7 +265,7 @@ tools/xdis2/
 
 **P1 · M.**
 
-**DOC6.1 Troubleshooting.** P1 · M
+**DOC6.1 Troubleshooting.** P1 · M · **done** 2026-12-24
 - AC: it starts with three commands that find most causes: `fleet`, `doctor` and `job show`.
 - AC: by symptom (a machine does nothing, free slots stay empty, it is slow, the disk fills up, a file is refused, a job
   failed, it does not connect), and by message. The messages come from the code, and each entry has the cause and the
@@ -267,12 +273,12 @@ tools/xdis2/
 - AC: every line that `doctor` can print as `failed`, and every reason for which `plan` refuses a file.
 - AC: what to attach to a bug report, and what to take out of it first.
 
-**DOC6.2 Questions.** P2 · S
+**DOC6.2 Questions.** P2 · S · **done** 2026-12-24
 - AC: short answers with links, among them: why not HandBrake or Av1an, whether the joins can be seen, why no graphics
   card, why the same type of processor, whether one machine is enough, macOS and Windows, and what happens when I turn a
   machine off.
 
-**DOC6.3 Security and privacy.** P1 · S
+**DOC6.3 Security and privacy.** P1 · S · **done** 2026-12-24
 - AC: what it needs (ssh with a key, no root, no open port), what it runs and writes on a worker, and who may reach the
   coordinator's socket.
 - AC: what goes to the internet, and when: the name of the show to TVmaze with `names`, and any other download or
@@ -284,36 +290,37 @@ tools/xdis2/
 
 **P2 · M.**
 
-**DOC7.1 ARCHITECTURE.** P2 · M
+**DOC7.1 ARCHITECTURE.** P2 · M · **done** 2026-12-24
 - *After* DOC1.2.
 - AC: parts on pieces, on live settings and rules, on moving the coordinator and on copies of the ledger, each with what
   it costs.
 - AC: every claim that a test proves names the test, and measurements name their date and machines.
 
-**DOC7.2 A glossary.** P2 · S
+**DOC7.2 A glossary.** P2 · S · **done** 2026-12-24
 - plan.md has one, for its own use.
 - AC: one sentence for each term, with the page that explains it. Commands, monitor and pages use the same words.
 
-**DOC7.3 Contributing.** P2 · M
+**DOC7.3 Contributing.** P2 · M · **done** 2026-12-24
 - AC: building, `scripts/check.sh`, the tests and their stand-ins for ssh and FFmpeg, and what runs only on Linux.
 - AC: the nine crates by "where do I change …", and one change followed through all of them, such as a new setting.
 - AC: the rules that a change must keep (never half a file, never an old result, finished chunks stay valid), and how
   backlogs, plan.md and these pages divide the work.
 
-**DOC7.4 The old runner's page.** P3 · S
-- AC: docs/migrate-python-runner.md leaves the map and goes to `docs/legacy`, or is deleted if the owner no longer
-  needs it.
+**DOC7.4 The old runner's page.** P3 · S · **done** 2026-12-24
+- The owner keeps it, marked as old. It says so at its top, and no map or README links to it.
 
 ## DOC8: Pictures
 
 **P2 · M.** Each one shows something that the text cannot, and has a description for people who don't see it.
 
 **DOC8.1 Pictures from the program.** P2 · M
-- Only `assets/monitor.svg` exists.
+- Done: `assets/monitor.svg` is drawn by a test from an invented recording, and the test fails when the screen has changed
+  (`XCAL_BLESS=1 cargo test -p xdis-monitor picture` draws it again). The others are open.
 - AC: the monitor wide and narrow, a machine's settings in it, `plan`, `doctor`, `fleet` and the page of `report --html`.
 - AC: a script makes them again from recorded or invented data, so that a changed screen needs one command. No real names.
 
 **DOC8.2 Diagrams.** P2 · S
+- The order of settings and the states of a chunk are in ARCHITECTURE (2026-12-24). What is on which machine is open.
 - AC: in Mermaid: a chunk from plan to checked, what is on which machine, and which setting wins (DOC4.2).
 
 **DOC8.3 A short recording.** P3 · S
@@ -324,18 +331,19 @@ tools/xdis2/
 
 **P1 · M.** DOC1 exists because nothing noticed that the program had moved on.
 
-**DOC9.1 Links.** P1 · S
-- AC: a test finds broken relative links and anchors in all pages of `tools/xdis2`. On 2026-12-24 there are none.
+**DOC9.1 Links.** P1 · S · **done** 2026-12-24
+- AC: a test finds broken relative links and anchors in all pages of `tools/xdis2`.
+- Done: `crates/xdis-cli/src/pages.rs`, as DOC9.2.
 
-**DOC9.2 Examples.** P1 · M
+**DOC9.2 Examples.** P1 · M · **done** 2026-12-24
 - AC: the program's own parser reads every `toml` block, and checks every `xdis2 …` command line in the pages. Nothing is
   run. A block that is only a part says so in a hidden comment.
 
-**DOC9.3 Nothing left out.** P1 · M
+**DOC9.3 Nothing left out.** P1 · M · **done** 2026-12-24
 - AC: a test fails when a key of the settings files, a recipe field, a kind of event or an exit code is missing from its
   reference page.
 
-**DOC9.4 In CI.** P1 · S
+**DOC9.4 In CI.** P1 · S · **done** 2026-12-24
 - AC: DOC9.1 to DOC9.3 run with xdis2's other tests, on Linux and macOS, without the network.
 
 ---
@@ -364,10 +372,9 @@ numbers of DOC4.4 for the runtime and a film; DOC8.3 for two machines.
 
 ## Decisions for the owner
 
-1. **The name.** G18.4 renames `xdis2` to `xdis`. Writing these pages first means changing the name in all of them
-   later; a search and replace can do most of it. *Proposal:* do not wait.
-2. **The runtime.** Until G18.1 is done, nobody else can follow the installation. *Proposal:* write the pages now, with
-   the limit at the top of README and install.md.
-3. **A film for examples.** Something free to show, such as a Blender open film, for DOC4.4 and the pictures. *Proposal:*
-   yes. The download needs the owner's OK.
-4. **The old runner's page.** Keep it as legacy, or delete it (DOC7.4)?
+All were decided on 2026-12-24, as proposed.
+
+1. **The name.** The pages are written before G18.4 renames `xdis2` to `xdis`.
+2. **The runtime.** The pages are written before G18.1, with the limit at the top of README and install.md.
+3. **A film for examples.** A free Blender film may be downloaded for DOC4.4 and the pictures.
+4. **The old runner's page.** It stays, marked as old.
