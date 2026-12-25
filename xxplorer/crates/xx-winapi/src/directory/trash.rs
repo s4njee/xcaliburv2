@@ -244,7 +244,7 @@ impl Directory {
     /// Recycle an exact item in a stage exclusively claimed by the application.
     pub fn recycle_staged(&self, name: &OsStr, expected: RenameStamp) -> io::Result<Recycled> {
         self.check_recycle_support(name)?;
-        self.leave_cloud(name, expected)?;
+        let expected = self.leave_cloud(name, expected)?;
         let guarded = ShellFolder::from_directory(self)?;
         let receipt = shell_recycle::recycle(&guarded.path, name, || {
             self.require_trash_stamp(name, expected)
@@ -260,13 +260,14 @@ impl Directory {
     /// Make a cloud provider's folder an ordinary one. The Shell refuses to recycle one that
     /// isn't empty ("The directory is not empty"); Explorer copies such a folder instead. Only
     /// the folder itself matters, not what is inside.
-    fn leave_cloud(&self, name: &OsStr, expected: RenameStamp) -> io::Result<()> {
+    fn leave_cloud(&self, name: &OsStr, expected: RenameStamp) -> io::Result<RenameStamp> {
         if !expected.stamp.directory {
-            return Ok(());
+            return Ok(expected);
         }
+        self.require_trash_stamp(name, expected)?;
         let folder = self.open_rename(name, FILE_ADD_FILE | FILE_WRITE_ATTRIBUTES, None)?;
         if !folder.is_cloud_item()? {
-            return Ok(());
+            return Ok(expected);
         }
         // SAFETY: the live handle of the checked folder, used without overlapped I/O.
         crate::errors::check(unsafe {
@@ -275,7 +276,12 @@ impl Directory {
                 CF_REVERT_FLAG_NONE,
                 ptr::null_mut(),
             )
-        })
+        })?;
+        drop(folder);
+        // Windows sets the folder's change time. Nothing else may be different.
+        let ordinary = self.inspect_batch_rename(name)?;
+        preserved(expected, ordinary, false)?;
+        Ok(ordinary)
     }
 
     /// Pull the exact Shell result into an empty app-owned stage. Final publication
