@@ -83,6 +83,12 @@ impl Sorter {
         Ok(())
     }
 
+    /// The rows so far, sorted. More can follow later.
+    pub fn rows(&mut self) -> io::Result<Rows<'_>> {
+        self.spill()?;
+        Rows::new(self.file.as_ref(), &self.runs)
+    }
+
     pub fn finish(mut self) -> io::Result<Sorted> {
         self.spill()?;
         Ok(Sorted {
@@ -100,23 +106,7 @@ pub struct Sorted {
 
 impl Sorted {
     pub fn iter(&self) -> io::Result<Rows<'_>> {
-        let mut rows = Rows {
-            runs: Vec::new(),
-            next: BinaryHeap::new(),
-        };
-        if let Some(file) = &self.file {
-            for (i, range) in self.runs.iter().enumerate() {
-                rows.runs.push(BufReader::with_capacity(
-                    BUFFER,
-                    Section {
-                        file,
-                        range: range.clone(),
-                    },
-                ));
-                rows.advance(i)?;
-            }
-        }
-        Ok(rows)
+        Rows::new(self.file.as_ref(), &self.runs)
     }
 }
 
@@ -146,7 +136,27 @@ pub struct Rows<'a> {
     next: BinaryHeap<Reverse<Head>>,
 }
 
-impl Rows<'_> {
+impl<'a> Rows<'a> {
+    fn new(file: Option<&'a File>, runs: &[Range<u64>]) -> io::Result<Self> {
+        let mut rows = Rows {
+            runs: Vec::new(),
+            next: BinaryHeap::new(),
+        };
+        if let Some(file) = file {
+            for (i, range) in runs.iter().enumerate() {
+                rows.runs.push(BufReader::with_capacity(
+                    BUFFER,
+                    Section {
+                        file,
+                        range: range.clone(),
+                    },
+                ));
+                rows.advance(i)?;
+            }
+        }
+        Ok(rows)
+    }
+
     fn advance(&mut self, run: usize) -> io::Result<()> {
         let input = &mut self.runs[run];
         if input.buffer().is_empty() && input.get_ref().range.is_empty() {
@@ -186,7 +196,14 @@ mod tests {
         ) {
             let mut sorter = Sorter::with_limit(limit);
             let mut expected = Vec::new();
+            let half = keys.len() / 2;
             for (i, key) in keys.into_iter().enumerate() {
+                if i == half {
+                    let rows: Vec<_> = sorter.rows().unwrap().map(Result::unwrap).collect();
+                    let mut so_far = expected.clone();
+                    so_far.sort_by(|a: &KeyValue, b| a.0.cmp(&b.0));
+                    prop_assert_eq!(rows, so_far);
+                }
                 let value = i.to_string().into_bytes();
                 sorter.push(&key, &value).unwrap();
                 expected.push((key, value));

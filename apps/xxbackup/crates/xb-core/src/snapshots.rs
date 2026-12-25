@@ -2,6 +2,8 @@
 //! next one (BAK-12).
 
 use crate::job::{Error, ErrorKind, JobPath, Result};
+use crate::ledger::Ledger;
+use crate::parallel;
 use crate::repository::{Caches, Repository};
 use crate::sqlite;
 use rusqlite::params;
@@ -11,7 +13,7 @@ use std::io;
 use std::path::Path;
 use xb_format::snapshot::{Snapshot, SnapshotId, Store};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// How much of the random part of an ID people see.
 const SHORT: usize = 8;
 
@@ -267,14 +269,24 @@ pub fn parse_time(text: &str) -> Result<jiff::Timestamp> {
         .map_err(|_| Error::invalid_request(format!("{text:?} is not a date or time")))
 }
 
-/// Every committed snapshot, oldest first. Summaries come from a local
-/// catalog, so only snapshots that it does not know are read.
+/// Every committed snapshot that was not forgotten, oldest first. Summaries
+/// come from a local catalog, so only what it does not know is read.
 pub fn list(repo: &Repository, caches: Option<&Caches>) -> Result<Vec<Summary>> {
     let mut snapshots = match caches.map(|caches| catalog(repo, &caches.catalog())) {
         Some(Ok(snapshots)) => snapshots,
         // A catalog that does not work is no reason to fail.
         Some(Err(error)) if matches!(error.kind(), ErrorKind::Corrupt { .. }) => return Err(error),
-        _ => repo.snapshots()?.iter().map(Summary::from).collect(),
+        _ => {
+            let mut forgotten = HashSet::new();
+            for name in Ledger::names(repo)? {
+                forgotten.extend(Ledger::read(repo, &name)?.snapshots(repo));
+            }
+            let snapshots = repo.snapshots()?;
+            let left = snapshots
+                .iter()
+                .filter(|snapshot| !forgotten.contains(&snapshot.snapshot_id));
+            left.map(Summary::from).collect()
+        }
     };
     snapshots.sort_by_cached_key(|snapshot| (snapshot.instant(), snapshot.id.clone()));
     Ok(snapshots)
@@ -288,13 +300,20 @@ fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {
             db.execute_batch(&format!(
                 "DROP TABLE IF EXISTS snapshots;
                  CREATE TABLE snapshots (id TEXT PRIMARY KEY, summary TEXT NOT NULL) WITHOUT ROWID;
+                 DROP TABLE IF EXISTS ledgers;
+                 CREATE TABLE ledgers (name TEXT PRIMARY KEY, forgotten TEXT NOT NULL) WITHOUT ROWID;
                  PRAGMA user_version = {SCHEMA_VERSION}"
             ))?;
         }
         Ok(db)
     })?;
-    let present: HashSet<String> = repo.store().snapshot_names()?.into_iter().collect();
+    // In this order: `prune` deletes a ledger after the snapshots it names.
+    let mut present: HashSet<String> = repo.store().snapshot_names()?.into_iter().collect();
+    let ledgers = Ledger::names(repo)?;
     let transaction = db.transaction().map_err(failed)?;
+    for id in forgotten(repo, &transaction, &ledgers)? {
+        present.remove(&id);
+    }
     let mut snapshots = Vec::with_capacity(present.len());
     let mut gone = Vec::new();
     {
@@ -320,15 +339,18 @@ fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {
             .map_err(failed)?;
     }
     let known: HashSet<String> = snapshots.iter().map(|known| known.id.clone()).collect();
-    for name in present.difference(&known) {
-        // Not a snapshot, or one that is not committed.
-        let Ok(id) = name.parse::<SnapshotId>() else {
-            continue;
-        };
-        let Some(snapshot) = repo.snapshot(&id).map_err(damaged(name))? else {
-            continue;
-        };
-        let summary = Summary::from(&snapshot);
+    // What is not an ID is not a snapshot.
+    let new: Vec<SnapshotId> = present
+        .difference(&known)
+        .filter_map(|name| name.parse().ok())
+        .collect();
+    let read = parallel::map(&new, |id| {
+        let snapshot = repo.snapshot(id).map_err(damaged(id.as_str()))?;
+        Ok::<_, Error>(snapshot.as_ref().map(Summary::from))
+    });
+    for summary in read {
+        // Without a commit it is not finished.
+        let Some(summary) = summary? else { continue };
         transaction
             .execute(
                 "INSERT OR REPLACE INTO snapshots VALUES (?1, ?2)",
@@ -339,6 +361,48 @@ fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {
     }
     transaction.commit().map_err(failed)?;
     Ok(snapshots)
+}
+
+/// The snapshots that the ledgers name. Those are remembered as well.
+fn forgotten(
+    repo: &Repository,
+    db: &rusqlite::Transaction<'_>,
+    ledgers: &[String],
+) -> Result<HashSet<String>> {
+    let failed = |error| Error::from(sqlite::failed(error));
+    let mut known: BTreeMap<String, String> = db
+        .prepare("SELECT name, forgotten FROM ledgers")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(failed)?;
+    let mut all = HashSet::new();
+    for name in ledgers {
+        let ids: Vec<String> = match known.remove(name) {
+            Some(ids) => serde_json::from_str(&ids)?,
+            None => {
+                let ids: Vec<_> = Ledger::read(repo, name)?
+                    .snapshots(repo)
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect();
+                db.execute(
+                    "INSERT INTO ledgers VALUES (?1, ?2)",
+                    params![name, serde_json::to_string(&ids)?],
+                )
+                .map_err(failed)?;
+                ids
+            }
+        };
+        all.extend(ids);
+    }
+    for name in known.keys() {
+        db.execute("DELETE FROM ledgers WHERE name = ?1", [name])
+            .map_err(failed)?;
+    }
+    Ok(all)
 }
 
 fn damaged(name: &str) -> impl FnOnce(io::Error) -> Error + '_ {

@@ -4490,15 +4490,17 @@ impl SettingsPane {
                 )
                 .description("In the Size column and under icons, worked out in the background."),
             )
-            .row(
-                Row::new(
-                    "Permissions",
-                    div()
-                        .debug_selector(|| "settings-permissions".into())
-                        .child(self.general.permissions.clone()),
+            .when(cfg!(not(windows)), |form| {
+                form.row(
+                    Row::new(
+                        "Permissions",
+                        div()
+                            .debug_selector(|| "settings-permissions".into())
+                            .child(self.general.permissions.clone()),
+                    )
+                    .description("In the list, the preview pane and Properties."),
                 )
-                .description("In the list, the preview pane and Properties."),
-            )
+            })
             .when(cfg!(not(target_os = "macos")), |form| {
                 form.row(
                     Row::new(

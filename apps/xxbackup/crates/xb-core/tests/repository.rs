@@ -17,24 +17,24 @@ fn a_password_opens_what_it_encrypted_and_nothing_else_does() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new/repo");
     let password = Secret::new(PASSWORD);
-    let made = create(&path, Compression::Auto, Some(&password)).unwrap();
+    let made = create(&path, Compression::Auto, Some(&password), None).unwrap();
     assert_eq!(made.config().encryption, Encryption::Age);
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    let opened = open(&path, &mut |_| Ok(Some(Secret::new(PASSWORD)))).unwrap();
+    let opened = open(&path, None, &mut |_| Ok(Some(Secret::new(PASSWORD)))).unwrap();
     assert_eq!(opened.config(), made.config());
 
     let asked = Cell::new(0);
-    let error = open(&path, &mut |attempt| {
+    let error = open(&path, None, &mut |attempt| {
         asked.set(attempt);
         Ok(Some(Secret::new("wrong")))
     })
     .err()
     .unwrap();
     assert_eq!((error.kind(), asked.get()), (&ErrorKind::WrongPassword, 3));
-    let error = open(&path, &mut |_| Ok(None)).err().unwrap();
+    let error = open(&path, None, &mut |_| Ok(None)).err().unwrap();
     assert_eq!(error.kind(), &ErrorKind::PasswordRequired);
 
     // The password and the key are in no object.
@@ -63,17 +63,17 @@ fn a_password_opens_what_it_encrypted_and_nothing_else_does() {
 fn an_open_repository_never_asks_and_others_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("repo");
-    create(&path, Compression::Off, None).unwrap();
-    open(&path, &mut |_| panic!("nothing to ask")).unwrap();
-    let again = create(&path, Compression::Off, None).err().unwrap();
+    create(&path, Compression::Off, None, None).unwrap();
+    open(&path, None, &mut |_| panic!("nothing to ask")).unwrap();
+    let again = create(&path, Compression::Off, None, None).err().unwrap();
     assert!(again.to_string().contains("already"), "{again}");
     let used = dir.path().join("used");
     fs::create_dir(&used).unwrap();
     fs::write(used.join("letter"), "mine").unwrap();
-    assert!(create(&used, Compression::Off, None).is_err());
+    assert!(create(&used, Compression::Off, None, None).is_err());
     assert_eq!(fs::read_dir(&used).unwrap().count(), 1);
     for path in [used, dir.path().join("missing")] {
-        let error = open(&path, &mut |_| Ok(None)).err().unwrap();
+        let error = open(&path, None, &mut |_| Ok(None)).err().unwrap();
         assert!(error.to_string().contains("no repository"), "{error}");
     }
 }

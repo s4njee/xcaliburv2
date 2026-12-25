@@ -30,26 +30,14 @@ fn events(out: &Output) -> Vec<Event> {
 fn help_lists_the_commands_and_each_stub_fails_closed() {
     let help = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
     for name in [
-        "key",
-        "ls",
-        "find",
-        "diff",
-        "dump",
         "mount",
-        "stats",
-        "forget",
-        "prune",
         "repair",
         "copy",
         "replicate",
         "rewrite",
-        "serve",
-        "import-tar",
-        "export",
         "drill",
         "daemon",
         "plan",
-        "role",
     ] {
         let line = help
             .lines()
@@ -60,7 +48,26 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("not yet"));
     }
-    for name in ["init", "backup", "snapshots", "restore", "check", "unlock"] {
+    for name in [
+        "init",
+        "backup",
+        "export",
+        "import-tar",
+        "snapshots",
+        "ls",
+        "find",
+        "diff",
+        "dump",
+        "restore",
+        "check",
+        "forget",
+        "prune",
+        "key",
+        "role",
+        "serve",
+        "stats",
+        "unlock",
+    ] {
         let line = help
             .lines()
             .find(|line| line.split_whitespace().next() == Some(name))
