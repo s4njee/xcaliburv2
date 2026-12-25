@@ -1,0 +1,66 @@
+# xxbackup and its desktop app. The newest main. For releases, see xxbackup.
+# How to try and publish it: ../README.md
+
+pkgbase=xxbackup-git
+pkgname=(xxbackup-git xxbackup-desktop-git)
+pkgver=0.0.1.r0.g0000000
+pkgrel=1
+pkgdesc='Backups with snapshots, stored as tar files'
+arch=(x86_64 aarch64)
+url='https://github.com/s4njee/xcaliburv2'
+license=('MIT OR Apache-2.0')
+makedepends=(cargo clang cmake git fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 pkgconf wayland)
+# The C libraries built by the crates don't link with makepkg's LTO.
+options=(!lto)
+source=("$pkgbase::git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd "$pkgbase"
+  printf '%s.r%s.g%s' \
+    "$(sed -n 's/^version = "\(.*\)"/\1/p' apps/xxbackup/crates/xxbackup/Cargo.toml | head -n1)" \
+    "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgbase"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgbase"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release -p xxbackup -p xxbackupd -p xxbackup-desktop -p xxbackup-tray
+}
+
+check() {
+  "$srcdir/target/release/xxbackup" --version
+  "$srcdir/target/release/xxbackupd" --version
+  "$srcdir/target/release/xxbackup-desktop" --help
+}
+
+package_xxbackup-git() {
+  depends=(gcc-libs glibc)
+  optdepends=('curl: messages by mail and chat'
+              'fuse3: mount snapshots'
+              'openssh: repositories on a server'
+              'polkit: let others than root use the service of the computer'
+              'rclone: repositories on what rclone knows')
+  provides=("xxbackup=$pkgver")
+  conflicts=(xxbackup)
+  cd "$pkgbase"
+  apps/xxbackup/scripts/install-system.sh core "$srcdir/target/release" "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-APACHE LICENSE-MIT
+}
+
+package_xxbackup-desktop-git() {
+  pkgdesc='Desktop app for xxbackup, with a tray icon'
+  # wayland and vulkan-icd-loader are opened while running, so nothing links to them.
+  depends=(xxbackup fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libxcb libxkbcommon
+           libxkbcommon-x11 vulkan-driver vulkan-icd-loader wayland)
+  provides=("xxbackup-desktop=$pkgver")
+  conflicts=(xxbackup-desktop)
+  cd "$pkgbase"
+  apps/xxbackup/scripts/install-system.sh desktop "$srcdir/target/release" "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-APACHE LICENSE-MIT
+}

@@ -59,10 +59,10 @@ helps against that.
 
 | Protection | Story | Test |
 |---|---|---|
-| Restore never follows a link out of the target and refuses paths that lead elsewhere. | RES-1 | `symlinks_in_the_target_lead_nowhere` and `manifests_cannot_write_outside_the_target` in [restore](../crates/xb-core/tests/restore.rs) |
+| Restore never follows a link out of the target and refuses paths that lead elsewhere. A link in the snapshot comes back as it was, also one that leads out, and nothing is written through it. | RES-1 | `symlinks_in_the_target_lead_nowhere` and `manifests_cannot_write_outside_the_target` in [restore](../crates/xb-core/tests/restore.rs) |
 | Sizes in a repository are limits, not promises. Work factors above 2^22 are refused. | FMT-3, FMT-4 | none that tries the limits yet (QA-2). `rejects_a_seek_table_that_does_not_cover_its_frames` covers damaged tables |
 | Terminal control characters in names are shown, not sent. | RES-2 | `files_are_listed_found_and_compared` in [local](../crates/xxbackup/tests/local.rs) |
-| Every parser is fuzzed. | QA-2 | planned |
+| Every parser of repository data, of the server protocol and of imported archives is fuzzed. The nightly runs in CI are still to come. | QA-2 | [fuzz](../fuzz/README.md) |
 
 ### The backup service
 
@@ -124,7 +124,12 @@ system, never on the network.
   (deduplication), or how well data next to theirs compresses. Use separate repositories for
   people who do not trust each other. `--compression off` removes the second effect.
 - **Removed keys.** Someone who could open the repository may have kept its identity. Removing a key
-  or changing the password does not take that back. Rotation is planned (SEC-7).
+  or changing the password does not take that back. `key rotate` gives the repository a new
+  identity, and the old one opens nothing that is stored afterwards. What is there already stays
+  open to it until `key rewrite` and the prunes after it, and in every copy that somebody made
+  before. The new identity is wrapped for the password, so change that at the same time.
+- **An old recovery kit after a rotation.** Until the first backup with the new key nothing tells
+  its owner that the kit is out of date, and what they store then is encrypted to the old key.
 - **The recovery kit** is the key. Treat the paper as you would the data.
 - **Quantum computers.** The objects use X25519. Someone who keeps a copy until such a computer
   exists could read it then. A post-quantum key of a person protects only the wrapped identity.

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 age = { workspace = true, features = ["legacy"] }
+age-core.workspace = true
 base64.workspace = true
 bech32.workspace = true
 blake3 = { workspace = true, features = ["rayon", "zeroize"] }

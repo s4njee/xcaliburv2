@@ -1,0 +1,135 @@
+name: xxbackup packages
+
+# Builds the .deb, .rpm, tar and Arch packages, installs them on fresh systems and makes a backup with
+# each. A second machine builds them again and must get the same bytes. The files stay with the run for
+# two weeks. Nothing is published.
+on:
+  pull_request:
+    paths:
+      - 'apps/xxbackup/assets/**'
+      - 'apps/xxbackup/packaging/**'
+      - 'apps/xxbackup/scripts/install-system.sh'
+      - 'apps/xxbackup/scripts/package-linux.sh'
+      - 'apps/xxbackup/scripts/test-packages.sh'
+      - '.github/workflows/xxbackup-packages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xxbackup-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+
+jobs:
+  linux:
+    name: Debian and Fedora (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools rpm pkg-config libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+          rustup toolchain install
+          rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      - name: Build
+        run: apps/xxbackup/scripts/package-linux.sh "$RUNNER_TEMP/packages"
+      - name: Install them on fresh systems
+        run: apps/xxbackup/scripts/test-packages.sh "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxbackup-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Another machine and another folder must give the same bytes (SEC-9).
+  rebuild:
+    name: Rebuild and compare
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: somewhere/else
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools rpm pkg-config libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+          cd somewhere/else
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" \
+            somewhere/else/apps/xxbackup/scripts/package-linux.sh "$RUNNER_TEMP/packages"
+      - uses: actions/download-artifact@v8
+        with:
+          name: xxbackup-linux-x86_64
+          path: ${{ runner.temp }}/first
+      - name: Compare
+        run: |
+          cd "$RUNNER_TEMP/packages"
+          sha256sum -- * | tee "$RUNNER_TEMP/sums"
+          cd "$RUNNER_TEMP/first"
+          sha256sum -- * | diff "$RUNNER_TEMP/sums" -
+
+  arch:
+    name: Arch
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    steps:
+      - name: Tools
+        run: |
+          pacman -Syu --noconfirm --needed git namcap
+          useradd --create-home builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and install
+        run: |
+          # makepkg doesn't run as root, and takes the source from here instead of main.
+          git clone --quiet --bare "$GITHUB_WORKSPACE" /home/builder/source.git
+          cp -r apps/xxbackup/packaging/arch/xxbackup-git /home/builder/package
+          cd /home/builder/package
+          # shellcheck disable=SC2016
+          sed -i 's|git+$url.git|git+file:///home/builder/source.git|' PKGBUILD
+          grep -q 'git+file:' PKGBUILD
+          chown -R builder:builder /home/builder
+          sudo -u builder env CARGO_PROFILE_RELEASE_DEBUG=0 makepkg --syncdeps --install --noconfirm
+          namcap PKGBUILD ./*.pkg.tar.zst
+      - name: Make a backup
+        run: |
+          for program in xxbackup xxbackupd xxbackup-desktop xxbackup-tray; do
+            if ldd "/usr/bin/$program" | grep 'not found'; then exit 1; fi
+          done
+          (umask 077; echo 'correct horse' > /root/password)
+          export XXB_REPO=/root/repo XXB_PASSWORD_FILE=/root/password
+          xxbackup init -q
+          xxbackup backup -q /etc
+          xxbackup check --read-data -q
+          xxbackup restore latest --target /root/restored -q
+          diff -r --no-dereference /etc /root/restored/etc
