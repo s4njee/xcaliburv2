@@ -2699,6 +2699,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dab7ac864710bdea6594becbea5b5050333cf34fefb0dc319567eb347950d4"
 
 [[package]]
+name = "x-block"
+version = "0.1.0"
+
+[[package]]
 name = "x-config"
 version = "0.1.0"
 
@@ -2712,6 +2716,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "x-block",
  "x-config",
 ]
 
