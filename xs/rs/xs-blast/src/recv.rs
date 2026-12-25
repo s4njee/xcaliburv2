@@ -12,9 +12,9 @@ use crate::wire::*;
 use crate::Key;
 
 const FEEDBACK_EVERY: Duration = Duration::from_millis(5);
-/// How long the sender must have been silent, at the end, before the receiver leaves. It repeats
-/// itself every 2 ms until it has the last report.
-const LINGER: Duration = Duration::from_millis(50);
+/// How long the receiver goes on reporting that it has everything after the sender was last heard. The
+/// sender repeats itself every 2 ms until it has such a report.
+const LINGER: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
 pub struct ReceiveOptions {
@@ -307,6 +307,9 @@ impl Stream {
 
     fn report(&self) -> Vec<u8> {
         let mut f = head(T_FEEDBACK, self.id);
+        if self.done() {
+            f[3] = COMPLETE;
+        }
         f.extend_from_slice(&self.next.to_le_bytes());
         f.extend_from_slice(&self.expected.to_le_bytes());
         f.extend_from_slice(&self.stats.datagrams.to_le_bytes());
@@ -350,8 +353,13 @@ fn collect(
     let mut buffer = vec![0u8; 65536];
     let mut stream: Option<Stream> = None;
     let mut reported: Option<Instant> = None;
+    // Since when the reports say that everything is here.
+    let mut complete: Option<Instant> = None;
     loop {
-        if let Ok((n, from)) = sock.recv_from(&mut buffer) {
+        let heard = sock.recv_from(&mut buffer);
+        // Only then does silence count: on a busy computer datagrams may have been waiting here.
+        let quiet = heard.is_err();
+        if let Ok((n, from)) = heard {
             let datagram = &buffer[..n];
             match (parse_head(datagram), &mut stream) {
                 (Some((T_OPEN, id, _)), None) if opening.open(datagram).is_some() => {
@@ -389,15 +397,18 @@ fn collect(
             return Ok(None);
         }
         let done = s.done();
-        if done && s.heard.elapsed() > LINGER {
+        if quiet && s.heard.elapsed() > LINGER && complete.is_some_and(|t| t.elapsed() > LINGER) {
             return Ok(Some(s.stats.clone()));
         }
-        if !done && s.heard.elapsed() > options.timeout {
+        if quiet && !done && s.heard.elapsed() > options.timeout {
             return Err(Error::new(ErrorKind::TimedOut, "the sender stopped before the end of the stream"));
         }
         if reported.is_none_or(|t| t.elapsed() >= FEEDBACK_EVERY) {
             reported = Some(Instant::now());
             let _ = sock.send_to(&s.report(), s.from);
+            if done {
+                complete.get_or_insert_with(Instant::now);
+            }
         }
     }
 }

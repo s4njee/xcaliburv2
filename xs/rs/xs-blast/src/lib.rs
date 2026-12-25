@@ -33,7 +33,8 @@
 //!   reports the end of the stream only when the sender called [`Sender::finish`] and every byte
 //!   arrived. A sender that is dropped or dies gives the reader an error, never a short stream.
 //! - [`Sender::finish`] succeeds once the receiver holds every byte. The program at the other end
-//!   may not have read or stored them yet.
+//!   may not have read or stored them yet. If the connection breaks at the very end it can fail
+//!   although everything arrived.
 //! - A key may be used for several streams, one after another. A recorded stream sent again is refused.
 //! - Neither end waits for ever on a peer that has gone: see the `timeout` options.
 //!

@@ -81,6 +81,30 @@ fn a_stream_arrives_whole_and_a_key_serves_several() {
 }
 
 #[test]
+fn the_sender_stays_until_the_receiver_knows_the_end() {
+    let key = Key::random().unwrap();
+    let r = Receiver::bind(here(), &key, short()).unwrap();
+    // The first 20 datagrams that tell of the end are lost. They are the only ones that do.
+    let mut lost = 0;
+    let to = relay(r.local_addr(), move |d, _, _| {
+        let end = d[2] == T_STATE && d[24..32] != u64::MAX.to_le_bytes();
+        if end && lost < 20 {
+            lost += 1;
+            return vec![];
+        }
+        vec![d.to_vec()]
+    });
+    let got = reading(r);
+    let mut s = Sender::connect(to, &key, SendOptions::default()).unwrap();
+    s.write_all(b"all of it").unwrap();
+    s.flush().unwrap();
+    // Delivered before the end is known.
+    std::thread::sleep(Duration::from_millis(100));
+    s.finish().unwrap();
+    assert_eq!(got.join().unwrap().unwrap().0, b"all of it");
+}
+
+#[test]
 fn a_fixed_rate_is_kept() {
     let key = Key::random().unwrap();
     let r = Receiver::bind(here(), &key, ReceiveOptions::default()).unwrap();

@@ -16,6 +16,8 @@ pub const T_FEEDBACK: u8 = 2;
 pub const T_OPEN: u8 = 3;
 pub const T_ACCEPT: u8 = 4;
 pub const T_STATE: u8 = 5;
+/// The flag of a FEEDBACK whose receiver holds everything and knows that it does.
+pub const COMPLETE: u8 = 1;
 /// magic 2, type 1, flags 1, stream 8.
 pub const HEAD: usize = 12;
 /// The head, then packet 8, time 4, chunk 8, length 4, symbol 4.

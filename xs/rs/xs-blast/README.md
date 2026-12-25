@@ -54,7 +54,8 @@ stream), several senders, fairness against other traffic beyond backing off on l
 
 Both ends must be of the same version: the format changed on 2026-12-25 and may change again.
 
-Every datagram starts with `XB`, a type and a flags byte, then the stream's random id (u64). Numbers are
+Every datagram starts with `XB`, a type and a flags byte, then the stream's random id (u64). The one flag
+is 1 in a FEEDBACK: the receiver has everything and knows the stream has ended, so the sender may leave. Numbers are
 little-endian. All but DATA end in an HMAC-SHA256 tag (32 bytes) over the rest of the datagram.
 
 | Type | From | Carries |
@@ -73,4 +74,4 @@ does not match it ends the stream with an error.
 
 STATE goes out every 50 ms, every 10 ms until the first report and every 2 ms once all has been sent. It
 lets the receiver ask for chunks of which nothing arrived, and shows that a quiet sender is still
-there. A receiver that has everything answers until the sender has been silent for 50 ms.
+there. A receiver that has everything answers until the sender has been silent for 100 ms.

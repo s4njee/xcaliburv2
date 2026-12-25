@@ -369,7 +369,8 @@ fn listen(sock: &UdpSocket, link: &Link, max_rate: f64, timeout: Duration) {
         let congested = s.loss > 0.02 || queueing > Duration::from_millis(10) + s.min_rtt.unwrap_or_default() / 4;
         s.rate = if congested { s.rate * 0.9 } else { s.rate * 1.05 };
         s.rate = s.rate.max(125_000.0).min(max_rate);
-        if s.total.is_some_and(|t| s.delivered >= t) {
+        // Not when everything written is delivered: the receiver must have heard that this was all.
+        if buffer[3] & COMPLETE != 0 {
             s.stopped = true;
         }
         link.changed.notify_all();
