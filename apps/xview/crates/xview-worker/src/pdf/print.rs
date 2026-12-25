@@ -81,10 +81,11 @@ pub(super) fn image(
     pdfium: &Pdfium,
     path: &Path,
     edit: ImageEdit,
+    view: u32,
     plan: &PrintPlan,
 ) -> Result<(Reply, Vec<u8>)> {
     plan.pages(1)?;
-    let preview = crate::load(path, edit)?;
+    let preview = crate::load(path, edit, view)?;
     let input = if preview.image.width().max(preview.image.height()) > 3300 {
         image::DynamicImage::ImageRgba8(preview.image)
             .resize(3300, 3300, image::imageops::FilterType::Triangle)

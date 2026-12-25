@@ -95,6 +95,8 @@ pub enum Request {
     PrintImage {
         plan: PrintPlan,
         edit: ImageEdit,
+        /// The page or frame of the picture.
+        view: u32,
     },
     Annotate(Vec<Annotation>),
     Organize {

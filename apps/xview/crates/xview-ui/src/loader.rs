@@ -22,6 +22,8 @@ pub enum Update {
 pub struct Job {
     pub path: PathBuf,
     pub edit: ImageEdit,
+    /// The page or frame to decode.
+    pub view: u32,
     pub cancelled: Arc<AtomicBool>,
     pub result: async_channel::Sender<Update>,
 }
@@ -41,6 +43,9 @@ pub fn start(exe: PathBuf) -> io::Result<mpsc::Sender<Job>> {
     Ok(sender)
 }
 
+/// Enough for a large RAW photo on a slow computer. The worker has its own limit on CPU time.
+const TIME_LIMIT: Duration = Duration::from_secs(30);
+
 fn decode(exe: &PathBuf, job: &Job) -> io::Result<RgbaImage> {
     let mut errors = tempfile::tempfile()?;
     let mut child = Command::new(exe)
@@ -49,6 +54,7 @@ fn decode(exe: &PathBuf, job: &Job) -> io::Result<RgbaImage> {
         .arg(job.edit.rotation.to_string())
         .arg(&job.path)
         .args(job.edit.crop.map(|part| part.to_string()))
+        .arg(job.view.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(errors.try_clone()?)
@@ -63,7 +69,7 @@ fn decode(exe: &PathBuf, job: &Job) -> io::Result<RgbaImage> {
             .map_err(io::Error::other)?;
         Overview::read_detail(output, dimensions)
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + TIME_LIMIT;
     let status = loop {
         let stop = if job.cancelled.load(Ordering::Relaxed) {
             Some("Cancelled")

@@ -61,6 +61,8 @@ impl CropDrag {
 impl Viewer {
     pub(super) fn toggle_crop(&mut self, cx: &mut Context<Self>) {
         if self.picture.as_ref().is_some_and(|p| p.detail.is_some()) {
+            // Crop what is on the screen, not a moving picture.
+            self.pause(cx);
             self.crop = CropDrag {
                 active: !self.crop.active,
                 points: None,
@@ -71,7 +73,7 @@ impl Viewer {
 
     pub(super) fn rotate_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picture.is_some() {
-            let mut edit = self.entries[self.active].image_edit.current;
+            let mut edit = self.entries[self.active].edits().current;
             edit.rotation = (edit.rotation + 1) % 4;
             self.apply_edit(edit, window, cx);
         }
@@ -84,7 +86,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if let Some(entry) = self.entries.get_mut(self.active)
-            && entry.image_edit.step(undo)
+            && entry.edits().step(undo)
         {
             self.refresh_edit(window, cx);
         }
@@ -124,7 +126,7 @@ impl Viewer {
             if (first[0] - last[0]).abs() * width >= 2. && (first[1] - last[1]).abs() * height >= 2.
             {
                 let edit = self.entries[self.active]
-                    .image_edit
+                    .edits()
                     .current
                     .crop_to(first, last);
                 self.apply_edit(edit, window, cx);
@@ -153,7 +155,7 @@ impl Viewer {
     }
 
     fn apply_edit(&mut self, edit: ImageEdit, window: &mut Window, cx: &mut Context<Self>) {
-        self.entries[self.active].image_edit.apply(edit);
+        self.entries[self.active].edits().apply(edit);
         self.refresh_edit(window, cx);
     }
 

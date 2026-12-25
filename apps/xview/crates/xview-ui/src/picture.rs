@@ -9,7 +9,7 @@ use gpui::{
     px, size,
 };
 use image::{Frame, RgbaImage};
-use xview_core::{Overview, Viewport};
+use xview_core::{Overview, PREVIEW_EDGE, Viewport};
 
 const TILE: u32 = 512;
 const MAX_VISIBLE_TILES: usize = 110;
@@ -19,6 +19,8 @@ pub struct Picture {
     pub detail: Option<Arc<RgbaImage>>,
     overview: Arc<RenderImage>,
     tiles: HashMap<(u32, u32), Arc<RenderImage>>,
+    /// The overview has every pixel, as it does while an animation plays.
+    is_exact: bool,
 }
 
 impl Picture {
@@ -29,12 +31,36 @@ impl Picture {
             detail: None,
             overview,
             tiles: HashMap::new(),
+            is_exact: false,
         }
     }
 
     pub fn dimensions(&self) -> [f32; 2] {
         let (width, height) = self.info.dimensions;
         [width as f32, height as f32]
+    }
+
+    /// Show another frame of the same size.
+    pub fn replace(&mut self, image: Arc<RgbaImage>, window: &mut Window) {
+        let (width, height) = image.dimensions();
+        self.is_exact = width.max(height) <= PREVIEW_EDGE;
+        let bitmap = if self.is_exact {
+            image.as_ref().clone()
+        } else {
+            let scale = PREVIEW_EDGE as f32 / width.max(height) as f32;
+            image::imageops::thumbnail(
+                image.as_ref(),
+                ((width as f32 * scale) as u32).max(1),
+                ((height as f32 * scale) as u32).max(1),
+            )
+        };
+        let previous = std::mem::replace(&mut self.overview, render_image(bitmap));
+        let _ = window.drop_image(previous);
+        for (_, tile) in self.tiles.drain() {
+            let _ = window.drop_image(tile);
+        }
+        self.info.dimensions = (width, height);
+        self.detail = Some(image);
     }
 
     pub fn release(self, window: &mut Window) {
@@ -86,7 +112,8 @@ impl Picture {
         let native = scale * window.scale_factor();
         // Fit uses the overview when the full image is larger than the display.
         // At 100% we use the source pixels. Limit atlas growth on very large displays.
-        if let Some(bitmap) = &self.detail
+        if !self.is_exact
+            && let Some(bitmap) = &self.detail
             && native >= 0.5
             && (end_x.saturating_sub(first_x) * end_y.saturating_sub(first_y)) as usize
                 <= MAX_VISIBLE_TILES

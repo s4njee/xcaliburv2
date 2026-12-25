@@ -89,6 +89,10 @@ pub fn convert(source: &Path, suffix: &str) -> Result<File, Box<dyn Error>> {
             "--ro-bind-try",
             "/etc/fonts",
             "/etc/fonts",
+            // Debian and Ubuntu keep Writer's own defaults here, and it can't start without them.
+            "--ro-bind-try",
+            "/etc/libreoffice",
+            "/etc/libreoffice",
             "--ro-bind",
         ])
         .arg(office)
