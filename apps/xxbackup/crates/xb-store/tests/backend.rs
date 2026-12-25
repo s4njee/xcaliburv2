@@ -392,6 +392,32 @@ fn killed_writer_keeps_acknowledged_object() {
     );
 }
 
+/// A backup that waits for a prune writes lock records, and each is a temporary file at first.
+#[test]
+fn cleaning_does_not_mind_writers() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(root.path()).unwrap();
+    let start = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for writer in 0..3 {
+            let store = &store;
+            scope.spawn(move || {
+                let mut number = 0;
+                while start.elapsed() < std::time::Duration::from_secs(2) {
+                    let key = format!("locks/{writer}-{number}.json");
+                    store.put_once(&key, &mut &b"{}"[..]).unwrap();
+                    store.delete(&key).unwrap();
+                    number += 1;
+                }
+            });
+        }
+        while start.elapsed() < std::time::Duration::from_secs(2) {
+            assert_eq!(store.clean(std::time::UNIX_EPOCH).unwrap(), 0);
+            store.list_stats("locks/").unwrap();
+        }
+    });
+}
+
 #[test]
 fn cleaning_takes_only_what_is_no_object() {
     let root = tempfile::tempdir().unwrap();

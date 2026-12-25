@@ -769,6 +769,16 @@ fn prometheus_and_the_dashboard_get_what_they_ask_for() {
     let log = dir.path().join("log");
     let mut command = command(dir.path());
     command.stderr(fs::File::create(&log).unwrap());
+    // Where nobody is signed in, the computer cannot be kept awake.
+    let tools = dir.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for name in ["systemd-inhibit", "caffeinate"] {
+        let tool = tools.join(name);
+        fs::write(&tool, "#!/bin/sh\necho 'Failed to inhibit' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    command.env("PATH", format!("{}:{path}", tools.display()));
     let daemon = Daemon::with(dir.path(), &mut command);
     let mut client = daemon.client();
     repository(dir.path(), &mut client, None);
@@ -809,7 +819,13 @@ fn prometheus_and_the_dashboard_get_what_they_ask_for() {
     assert!(asked > 10);
 
     // Each line about a job says which.
-    let log = fs::read_to_string(log).unwrap();
+    let said = || fs::read_to_string(&log).unwrap();
+    let started = Instant::now();
+    while !said().contains("may sleep during jobs: Failed to inhibit") {
+        assert!(started.elapsed() < PATIENCE, "{}", said());
+        thread::sleep(Duration::from_millis(10));
+    }
+    let log = said();
     let lines: Vec<Value> = log
         .lines()
         .map(|line| serde_json::from_str(line).expect(line))
