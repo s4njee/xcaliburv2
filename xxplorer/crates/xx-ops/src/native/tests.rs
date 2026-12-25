@@ -1481,7 +1481,6 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             let (f, _volume, trash) = on_volume(format);
             let file = f.src.join("file.txt");
             // Take the name, so that macOS picks one the journal didn't expect.
-            // On exFAT its dates still change until it is on the disk.
             fs::write(&file, "other").unwrap();
             let put = trash.put(&file);
             put.unwrap_or_else(|e| panic!("{format} {contents:?}: {e:#}"));

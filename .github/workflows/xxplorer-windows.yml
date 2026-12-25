@@ -1,27 +1,70 @@
-name: exFAT dates (temporary)
+name: xxplorer (Windows)
+
+# The Windows port of xxplorer (WIN-B02): the crates that work on Windows, and
+# the app itself on a real desktop. Add each crate to PACKAGES when its tests pass there. ci.yml checks
+# Linux and the Mac.
+
 on:
   push:
-    branches: [claude/xxplorer-windows-8-test]
+    branches: [main, claude/xxplorer-windows-8-test]
+    paths:
+      - 'xxplorer/crates/**'
+      - 'xs/rs/xs-download/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/xxplorer-windows.yml'
+  pull_request:
+    paths:
+      - 'xxplorer/crates/**'
+      - 'xs/rs/xs-download/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/xxplorer-windows.yml'
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 concurrency:
   group: xxplorer-windows-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  PACKAGES: >-
+    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys -p xx-du
+    -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
+    -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
+
 jobs:
-  probe:
-    runs-on: macos-15
-    timeout-minutes: 40
+  test:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - name: Fresh volumes
-        run: LANES=3 EACH=20 LOAD=2 bash probe/fresh.sh | sort | uniq -c | sort -rn | head -40
-      - run: xxplorer/scripts/fetch-libarchive.sh
-      - name: The test itself
-        env:
-          XX_BUNDLED_LIBARCHIVE: "1"
-          CARGO_INCREMENTAL: "0"
+      # Fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows
+      - name: Eject
+        # Two volumes on one disk image, which the test ejects.
+        if: success() || failure()
+        shell: pwsh
         run: |
-          cargo test --locked -p xx-ops --lib --no-run 2>&1 | tee build.log
-          T=$(sed -nE 's/.*Executable.*\((.*)\)/\1/p' build.log | tail -1)
-          cd xxplorer/crates/xx-ops; T="$GITHUB_WORKSPACE/$T"
-          for lane in 1 2 3 4; do (for i in $(seq 9); do "$T" an_interrupted_move_to_the_system_trash an_interrupted_move_on_exfat 2>&1 | grep -a "THEN\|BEFORE\|test result"; done) & done; wait
+          $image = Join-Path $env:RUNNER_TEMP 'eject.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary size=100', 'format fs=ntfs label=XXONE quick', 'assign letter=U',
+            'create partition primary', 'format fs=exfat label=XXTWO quick',
+            'assign letter=V') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+          $env:XXPLORER_TEST_EJECT_IMAGE = $image
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture
