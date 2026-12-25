@@ -31,7 +31,7 @@ mean having the others.
 | `xsh` | Logs in and runs commands on paired machines. Experimental | ssh | `xsh --help` |
 | `xv` | Opens a window on another machine's desktop. For a person | VNC | `xv --help` |
 | `xtop` | Shows processor, memory, disk and processes on a terminal screen. For a person | btop | [xtop](#xtop-a-screen-for-a-person-that-shows-what-a-machine-is-doing) |
-| `xnet` | Prints network traffic per interface. Linux only | nethogs | `man xnet` |
+| `xnet` | Shows network traffic per process. `xnet test HOST` measures a link by filling it, and `xnet path HOST` finds where packets get lost (Linux only) | nethogs, iperf3, mtr | `man xnet` |
 | `xcalibur` | One optional program that holds many of the tools: `xcalibur xq list` is `xq list` | busybox | |
 
 Two more are unfinished. Use them only when someone asks for them by name:
@@ -205,6 +205,7 @@ queueing it.
 | `xdis clean` | Deletes a run's unfinished work | `xdis status` |
 | `xon HOSTS -- COMMAND`, `xq --on HOST` | Runs a command on other machines | `xon --dry-run` |
 | `xsh HOST COMMAND` | Runs a command on another machine | No preview |
+| `xnet test HOST` | Runs a program on another machine for a moment, and fills the link between you. `--limit` holds it back | No preview |
 | `xs` to `HOST:PATH` | Writes to another machine | `xs -ani` |
 | `xsend` | Gives a file to someone else | No preview |
 
@@ -259,7 +260,7 @@ so that you can find them.
 | `xsum` | **1** something differs, *or* it couldn't check, **2** wrong command |
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
-| `xnet` | **2** wrong command, **69** not available on this system |
+| `xnet` | **1** some pairs of machines failed, or `path` didn't reach the host, **2** wrong command, **68** unknown host, **69** not available on this system, or the other machine not reached, **78** broken `hosts.toml` |
 | `xxbackup` | **1** failed, wrong password or a command not built yet, **3** some files failed |
 | `xsh` | The command's own code, 128+N for signal N, 255 when `xsh` itself failed |
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied |
