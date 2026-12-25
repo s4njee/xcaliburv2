@@ -11,6 +11,10 @@ use windows_sys::Win32::NetworkManagement::WNet::{
     CONNECT_TEMPORARY, CONNECT_UPDATE_PROFILE, NETRESOURCEW, RESOURCETYPE_DISK,
     WNetAddConnection2W, WNetCancelConnection2W,
 };
+use windows_sys::Win32::Security::Credentials::{
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_DOMAIN_PASSWORD, CREDENTIALW, CredDeleteW, CredFree,
+    CredReadW, CredWriteW,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_MASK, STYPE_SPECIAL,
 };
@@ -56,6 +60,60 @@ pub fn connect(share: &OsStr, user: Option<&str>, password: Option<&str>) -> io:
         NO_ERROR => Ok(()),
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
+}
+
+/// Keep `user`'s password for `server` (a bare name) in Credential Manager, on this computer only.
+/// Windows signs in with it from then on, for Explorer too, and the user can delete it there.
+pub fn remember(server: &str, user: &str, password: &str) -> io::Result<()> {
+    let (mut target, mut user) = (Wide::new(server.as_ref())?, Wide::new(user.as_ref())?);
+    let mut password = Wide::new(password.as_ref())?;
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_DOMAIN_PASSWORD,
+        TargetName: target.0.as_mut_ptr(),
+        // Without its NUL.
+        CredentialBlobSize: ((password.0.len() - 1) * 2) as u32,
+        CredentialBlob: password.0.as_mut_ptr().cast(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        UserName: user.0.as_mut_ptr(),
+        ..Default::default()
+    };
+    // SAFETY: the strings end in NUL, the password is as long as it says, and all of them live
+    // until the call returns.
+    done(unsafe { CredWriteW(&credential, 0) })
+}
+
+/// Whose password Credential Manager has for `server`. Windows doesn't tell the password.
+pub fn remembered(server: &str) -> Option<String> {
+    let target = Wide::new(server.as_ref()).ok()?;
+    let mut found = null_mut();
+    // SAFETY: a NUL-terminated name. What is found has a NUL-terminated name or none, and is freed
+    // once that is copied.
+    unsafe {
+        if CredReadW(target.0.as_ptr(), CRED_TYPE_DOMAIN_PASSWORD, 0, &mut found) == 0 {
+            return None;
+        }
+        let user = (*found).UserName;
+        let name = (!user.is_null()).then(|| {
+            let length = (0..).take_while(|&at| *user.add(at) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(user, length))
+        });
+        CredFree(found.cast());
+        name
+    }
+}
+
+/// Delete what [`remember`] kept.
+pub fn forget(server: &str) -> io::Result<()> {
+    let target = Wide::new(server.as_ref())?;
+    // SAFETY: a NUL-terminated name.
+    done(unsafe { CredDeleteW(target.0.as_ptr(), CRED_TYPE_DOMAIN_PASSWORD, 0) })
+}
+
+fn done(result: i32) -> io::Result<()> {
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Give back the drive letter of a mapped share, now and at the next sign-in, as Explorer's
@@ -118,6 +176,18 @@ pub fn list(server: &OsStr) -> io::Result<Vec<(OsString, bool)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_is_kept_for_its_server_until_it_is_forgotten() {
+        let server = format!("xxplorer-test-{}.invalid", std::process::id());
+        assert_eq!(remembered(&server), None);
+        remember(&server, "ann", "one").unwrap();
+        remember(&server, r"HOME\bea", "two").unwrap();
+        assert_eq!(remembered(&server).as_deref(), Some(r"HOME\bea"));
+        forget(&server).unwrap();
+        assert_eq!(remembered(&server), None);
+        assert!(forget(&server).is_err());
+    }
 
     #[test]
     fn this_computers_shares_are_listed_and_a_missing_one_refused() {
