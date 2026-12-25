@@ -1,5 +1,6 @@
 //! T-CLOUD-01 (WIN-P06): files that a cloud provider keeps, as OneDrive does with many people's
-//! Documents. Renaming, moving and deleting them downloads nothing.
+//! Documents. Renaming, moving and deleting them downloads nothing. What goes to the Recycle Bin must be
+//! here.
 #![cfg(windows)]
 
 use std::ffi::OsString;
@@ -139,6 +140,23 @@ fn recycles(f: &Fixture) -> Result {
     let here = f.cloud.folder("Here")?;
     fs::write(here.join("own.txt"), b"own")?;
     f.cloud.folder("Empty")?;
+    // The bin would hold only their names. xxplorer downloads them first.
+    let paths = ["away.txt", "Album"].map(|name| f.root.join(name));
+    let removed = trash_items(&history, &bin, &paths, &JobControl::default(), &mut |_| {});
+    assert_eq!((removed.items, removed.errors.len()), (0, 2));
+    for (path, error) in paths.iter().zip(&removed.errors) {
+        assert!(format!("{error:#}").contains("online only"), "{error:#}");
+        assert!(path.exists());
+    }
+    assert_eq!(f.cloud.downloads(), 1);
+    for name in [
+        "away.txt",
+        "Album/song.txt",
+        "Album/second.txt",
+        "Album/Live/third.txt",
+    ] {
+        fs::read(f.root.join(name))?;
+    }
     for name in ["here.txt", "away.txt", "Empty", "Here", "Album"] {
         let path = f.root.join(name);
         let paths = [path.clone()];
@@ -150,7 +168,6 @@ fn recycles(f: &Fixture) -> Result {
         assert_eq!(history.undo(&bin)?, Some(1), "{name}");
         assert!(path.exists());
     }
-    assert_eq!(f.cloud.downloads(), 1);
     for (name, contents) in [
         ("here.txt", "here"),
         ("away.txt", "away"),
