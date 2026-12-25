@@ -64,7 +64,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | List instead of copy | `--list-only`, or one path with no destination | Available | rsync's `ls -l` style, locally or from a server; opens no file |
 | Wildcards in remote sources | `host:'dir/*.log'` | Available | Several sources on one host too |
 | Remote to remote | `xs -a hostA:src/ hostB:dst/` | Available | The data passes through this computer, unless `--direct` can connect the two hosts |
-| Archives as source or destination | `src/ host:backup.tar.zst` | Planned (F21) | |
+| A folder into one archive, and back | `xs pack SRC... [HOST:]ARCHIVE`, `xs unpack [HOST:]ARCHIVE FOLDER` | Available | Tar with five compressions, ZIP and 7z, made by `xc` as it is sent, with xs's filters. The other host needs only a shell. `--encrypt-to=KEY` encrypts it here first. A lost connection leaves neither a cut archive nor half a folder |
 | Block devices and disk images | `xs --write-devices IMAGE /dev/DISK`, `xs /dev/DISK BACKUP.img.zst` | Partial (F23) | Linux. The written disk is read back unless `--no-verify`. An update from the previous image is planned |
 | Object storage (S3-compatible) | `s3://BUCKET/PATH` | Partial (F12) | Push, pull and list, with `-R` and `--files-from` too. From one bucket to another, or between a bucket and an ssh host, the data passes through this computer, and both buckets are reached with the same keys. `--watch` keeps a bucket up to date with a folder: each run lists the whole prefix, one request for 1,000 objects, and writes the index anew, so choose a longer `--watch-delay` for a large one |
 | Downloads over HTTP(S) | `xs URL... [DEST]` | Available | Several connections for each file, resumed, checked with `--checksum=sha256:HEX` |

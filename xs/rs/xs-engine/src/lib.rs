@@ -13,6 +13,7 @@ macro_rules! eprintln {
 mod acls;
 mod after;
 pub mod api;
+mod archive;
 mod awake;
 mod background;
 mod backup;
@@ -3075,6 +3076,8 @@ pub fn main() {
         Some("diff") => Some(diff::run),
         Some("get") => Some(many::run),
         Some("place") => Some(places::run),
+        Some("pack") => Some(archive::run_pack),
+        Some("unpack") => Some(archive::run_unpack),
         _ => None,
     };
     if let Some(run) = run {
@@ -3319,6 +3322,8 @@ usage: xs [options] SRC... DEST
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
        xs get [options] HOST:PATH... FOLDER (xs get --help)
+       xs pack [options] SRC... [HOST:]ARCHIVE (xs pack --help)
+       xs unpack [options] [HOST:]ARCHIVE FOLDER (xs unpack --help)
        xs place add NAME PLACE | list | remove NAME
        xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
@@ -3673,7 +3678,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs pack [options] SRC... [HOST:]ARCHIVE\n       xs unpack [options] [HOST:]ARCHIVE FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );
