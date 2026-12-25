@@ -225,6 +225,20 @@ them.
 *As an administrator, I want exact I/O for each process on each drive.*
 - AC: with the right capability, uses the kernel's block tracepoints. Without it, nothing changes.
 - AC: first a short trial that measures its cost under load, and whether ZFS can be covered at all.
+- Trial, 2026-12-24, in a container on Linux 7.0 (ARM64), with a small BPF program on
+  `block:block_bio_queue` that adds up bytes for each process and drive:
+  - Exact: it counted every byte that up to 8 threads read from a RAM disk.
+  - Cheap: about 75 ns for each request, and 150 ns with 8 threads at 9 million requests a second. A drive
+    that does 100,000 a second would cost less than 1% of a core.
+  - But ordinary writes are not the program's. The kernel writes them out later, and they are counted for
+    `kworker`. Only direct I/O and reads that miss the cache are the program's; of a write with `fsync`
+    a part is.
+  - ZFS was not tried: this kernel has none. ZFS hands its writes to threads of its own, so the same is to
+    be expected there.
+  - It takes root, or the capabilities for BPF and for performance events.
+- Recommended: do not build it. It would be exact where xtop is right already, and would name `kworker`
+  where people want to know the program. The services' numbers (XTOP-D2) do include late writes.
+  The decision is the owner's.
 
 ---
 
