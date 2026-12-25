@@ -1776,6 +1776,25 @@ key.
 **Done when:** after rotation and rewrite, the old identity decrypts nothing new and the doomsday
 suite passes with the new key.
 
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- `key rotate` gives the repository a new identity and removes all other ways in, after
+  `--remove-others` if there are more than are given anew. The old identity stays in `keys/`,
+  wrapped for the new one, so old backups stay readable for whoever has the new key
+  ([keys](crates/xb-core/src/keys.rs)). A second new object, the new identity wrapped for itself,
+  tells the key of a recovery kit from the key of a person.
+- `key rewrite`, or `key rotate --rewrite`, writes parts and snapshots again for the new key, member
+  for member ([rekey](crates/xb-core/src/rekey.rs)). Standalone snapshots stay standalone. Signed ones
+  need `--sign`. An interrupted run goes on with the parts of the snapshots that it had finished.
+- Content IDs depend on the key. So between rotation and rewrite, changed files are stored without
+  looking at what the old key had stored, and after it the next backup reads every file once.
+- Prune and repair read parts of both keys and write only for the new one.
+- `scripts/doomsday.sh` has the mode `rotated`, whose repository was written with another key. It passed on
+  Debian, with the page of the new recovery kit.
+- **Open:** an unfinished backup keeps its parts for the old key until it is complete. Old key wrappers
+  stay in replicas until somebody removes them there. An old recovery kit is accepted until the
+  first backup after a rotation. The IDs of all chunks are in memory during a rewrite, 64 bytes for each.
+
 **SEC-8 — KMS and Vault** · M5 · M · SEC-2
 age plugin recipients wrapping the identity with AWS KMS, GCP KMS, Azure Key Vault, HashiCorp
 Vault Transit; documented break-glass procedure.
@@ -2480,6 +2499,7 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
+| 2026-12-25 | SEC-7: a rotation deletes the wrappers of the old identity, as `key remove` does, and wraps the old identity for the new one. No objects of a new kind, so format v1 stays, with a note in its specification. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
 | 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |
 | 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |

@@ -124,7 +124,12 @@ system, never on the network.
   (deduplication), or how well data next to theirs compresses. Use separate repositories for
   people who do not trust each other. `--compression off` removes the second effect.
 - **Removed keys.** Someone who could open the repository may have kept its identity. Removing a key
-  or changing the password does not take that back. Rotation is planned (SEC-7).
+  or changing the password does not take that back. `key rotate` gives the repository a new
+  identity, and the old one opens nothing that is stored afterwards. What is there already stays
+  open to it until `key rewrite` and the prunes after it, and in every copy that somebody made
+  before. The new identity is wrapped for the password, so change that at the same time.
+- **An old recovery kit after a rotation.** Until the first backup with the new key nothing tells
+  its owner that the kit is out of date, and what they store then is encrypted to the old key.
 - **The recovery kit** is the key. Treat the paper as you would the data.
 - **Quantum computers.** The objects use X25519. Someone who keeps a copy until such a computer
   exists could read it then. A post-quantum key of a person protects only the wrapped identity.

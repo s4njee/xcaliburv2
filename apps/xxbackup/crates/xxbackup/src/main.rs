@@ -26,7 +26,7 @@ use xb_core::job::{
     Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
     Request, Result, Secret, Status,
 };
-use xb_core::keys::{self, Prompts};
+use xb_core::keys::{self, Prompts, Way};
 use xb_core::prune::PruneOptions;
 use xb_core::repair::RepairOptions;
 use xb_core::repository::Repository;
@@ -595,17 +595,7 @@ fn key(args: &cli::Key, options: &Options) -> Result<ExitCode> {
             let mut access = access(options, false);
             // The old password is needed itself, to find what it opens.
             access.identity = None;
-            let mut old = None;
-            let source = access.password.take();
-            let repo = access.open(&path, &mut |attempt| {
-                let password = match &source {
-                    Some(_) if attempt > 1 => None,
-                    Some(source) => Some(source.read()?),
-                    None => ask(&path, attempt),
-                };
-                old = password.as_ref().map(|old| Secret::new(old.expose()));
-                Ok(password)
-            })?;
+            let (repo, old) = open_with_password(&mut access, &path)?;
             let _lease = access.lock_exclusive(&repo)?;
             let old = old.ok_or_else(|| {
                 Error::invalid_request("the repository is not encrypted and has no password")
@@ -613,12 +603,74 @@ fn key(args: &cli::Key, options: &Options) -> Result<ExitCode> {
             let id = keys::change_password(&repo, &old, &new(new_password_file)?)?;
             said(format!("Changed the password. The new key is {id}"));
         }
+        KeyCommand::Rotate {
+            rewrite,
+            recipient,
+            new_password_file,
+            remove_others,
+            sign,
+        } => {
+            let path = repo(options)?;
+            let mut access = access(options, false);
+            let (repo, old) = open_with_password(&mut access, &path)?;
+            let lease = access.lock_exclusive(&repo)?;
+            let password = match new_password_file {
+                Some(file) => Some(password::Source::File(file.clone()).read()?),
+                None if !recipient.is_empty() => None,
+                // With an age key, nothing says what its public key is.
+                None => Some(old.map_or_else(new_password, Ok)?),
+            };
+            let mut ways: Vec<Way> = password.map(Way::Password).into_iter().collect();
+            ways.extend(recipient.iter().cloned().map(Way::Recipient));
+            let (repo, ids) = keys::rotate(&repo, &ways, *remove_others, access.prompts.as_ref())?;
+            said(format!(
+                "The repository has a new key, which these open: {}\nRecovery kits from before do \
+                 not open what comes now, so print a new one: xxbackup key export",
+                ids.join(", ")
+            ));
+            if *rewrite {
+                // The job locks it itself.
+                drop(lease);
+                let sign = sign.clone().map(Into::into);
+                let job = engine::start_rekey(path.into(), repo, access, sign)?;
+                return follow(job, options);
+            }
+            said(
+                "Whoever has the old key can still read what is stored already, until: xxbackup \
+                 key rewrite"
+                    .into(),
+            );
+        }
+        KeyCommand::Rewrite { dry_run, sign } => {
+            let request = Request::Rekey {
+                repo: repo(options)?.into(),
+                dry_run: *dry_run,
+                sign: sign.clone().map(Into::into),
+            };
+            return follow(engine::start(request, access(options, false))?, options);
+        }
         KeyCommand::Export { file } => {
             let (_, repo) = open(options)?;
             export(&repo, &self::repo(options)?, file, options)?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Also gives the password, if that opened the repository.
+fn open_with_password(access: &mut Access, path: &Path) -> Result<(Repository, Option<Secret>)> {
+    let mut used = None;
+    let source = access.password.take();
+    let repo = access.open(path, &mut |attempt| {
+        let password = match &source {
+            Some(_) if attempt > 1 => None,
+            Some(source) => Some(source.read()?),
+            None => ask(path, attempt),
+        };
+        used = password.as_ref().map(|it| Secret::new(it.expose()));
+        Ok(password)
+    })?;
+    Ok((repo, used))
 }
 
 /// Write the recovery kit. Its text says what to do with it.

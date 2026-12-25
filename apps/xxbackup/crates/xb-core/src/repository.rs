@@ -3,7 +3,7 @@
 use crate::dedup::disk::DiskIndex;
 use crate::files_cache::{FilesCache, Mode};
 use crate::job::{Error, ErrorKind, Result, Secret};
-use crate::keys::Identities;
+use crate::keys::{Identities, Ring};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
@@ -193,13 +193,13 @@ pub(crate) fn open_with_keys(
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
     }
-    let identity = identities.open(&*store)?.ok_or_else(|| {
+    let ring = identities.open(&*store)?.ok_or_else(|| {
         Error::new(
             ErrorKind::WrongPassword,
             "no key in the identity file opens the repository",
         )
     })?;
-    Ok(Repository::open_with_identity(store, identity)?)
+    ring.open(store)
 }
 
 fn limited(path: &Path, limit_upload: Option<u64>) -> Result<(Arc<dyn Backend>, Config)> {
@@ -242,10 +242,11 @@ pub fn open(
             break;
         };
         let password = passphrase(&password)?;
-        for (_, bytes) in &wrapped {
-            if let Some(identity) = RepositoryIdentity::unwrap(bytes, &password)? {
-                return Ok(Repository::open_with_identity(store, identity)?);
-            }
+        let ring = Ring::find(&wrapped, |bytes| {
+            Ok(RepositoryIdentity::unwrap(bytes, &password)?)
+        })?;
+        if let Some(ring) = ring {
+            return ring.open(store);
         }
         if attempt == ATTEMPTS {
             return Err(Error::new(

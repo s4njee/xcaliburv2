@@ -494,6 +494,39 @@ pub enum KeyCommand {
         #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
         new_password_file: Option<PathBuf>,
     },
+    /// Replace the key that encrypts the data, for all that is stored from now on.
+    ///
+    /// Do this when somebody has the key who should not have it any more. Whoever knows the
+    /// password can read the new key too, so give a new password as well.
+    Rotate {
+        /// Also encrypt all that is stored already for the new key, as `key rewrite` does
+        #[arg(long)]
+        rewrite: bool,
+        /// Let the owner of this public key in, instead of the password
+        #[arg(long, value_name = "AGE1...")]
+        recipient: Vec<String>,
+        /// Take the new password from the one line of FILE, instead of the one there is
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        new_password_file: Option<PathBuf>,
+        /// Remove all other keys. Their owners cannot open the repository any more
+        #[arg(long)]
+        remove_others: bool,
+        /// With --rewrite, sign the snapshots again that the key in FILE has signed
+        #[arg(long, value_name = "FILE", requires = "rewrite", value_hint = ValueHint::FilePath)]
+        sign: Option<PathBuf>,
+    },
+    /// Encrypt what is stored already for the new key, after `key rotate`
+    ///
+    /// All data that an earlier key opens is written again. What it opens itself goes when prune
+    /// deletes the old parts.
+    Rewrite {
+        /// Only say how much it is
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Sign the snapshots again that the key in FILE has signed
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        sign: Option<PathBuf>,
+    },
     /// Write a recovery kit: a page to print, with the key and what to do with it (HTML)
     Export {
         /// The new file

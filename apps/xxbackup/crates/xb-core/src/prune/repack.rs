@@ -116,12 +116,13 @@ impl<'a> Packer<'a> {
         Ok(&mut self.writers[at])
     }
 
-    /// Copy a member, which checks its content.
+    /// Copy a member, which checks its content. The record is that of the
+    /// copy: a chunk has another name if an earlier key encrypted the part.
     pub(crate) fn copy<R: Read + Seek>(
         &mut self,
         from: &mut xb_format::PartReader<R>,
         record: &Record,
-    ) -> io::Result<Place> {
+    ) -> io::Result<(Place, Record)> {
         let mut data = spooled_tempfile(16 << 20);
         let meta = from.read_at(record.header_offset, u64::MAX, &mut data)?;
         data.seek(SeekFrom::Start(0))?;
@@ -132,8 +133,15 @@ impl<'a> Packer<'a> {
                  unlimited",
             ));
         }
-        let writer = self.writer(&record.member)?;
-        let new = if record.member.starts_with(".xxb/c") {
+        let is_chunk = record.member.starts_with(".xxb/c");
+        let mut member = record.member.clone();
+        if is_chunk && self.repo.earlier().next().is_some() {
+            let id = self.repo.id_hasher().update_reader(&mut data)?.finalize();
+            data.seek(SeekFrom::Start(0))?;
+            member = Path::new(".xxb/c").join(id.to_string());
+        }
+        let writer = self.writer(&member)?;
+        let new = if is_chunk {
             writer.parts.append_chunk(data)?
         } else {
             // The writer adds this prefix again.
@@ -142,14 +150,14 @@ impl<'a> Packer<'a> {
                 .parts
                 .append(name.unwrap_or(&record.member), meta, data)?
         };
-        if (&new.member, &new.b3, &new.id) != (&record.member, &record.b3, &record.id) {
+        if (&new.member, &new.b3, new.length) != (&member, &record.b3, record.length) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a member is not what the index says",
             ));
         }
         let sealed = *writer.sealed.borrow();
-        Ok((writer.number, sealed))
+        Ok(((writer.number, sealed), new))
     }
 
     /// Write a member that has no content, and return its name too.
@@ -214,6 +222,8 @@ impl Pruner<'_> {
         let mut packer = Packer::new(self.repo);
         let mut moved: HashMap<[u8; 16], Place> = HashMap::new();
         let mut places: HashMap<&str, BTreeSet<Place>> = HashMap::new();
+        // Chunks of parts that an earlier key encrypted get new IDs.
+        let mut chunks: HashMap<&str, Vec<(String, String)>> = HashMap::new();
         let mut done = 0;
         for id in &chosen {
             let part = &parts[id];
@@ -224,13 +234,16 @@ impl Pruner<'_> {
                     continue;
                 }
                 self.reporter.cancelled()?;
-                let place = packer.copy(&mut reader, record).map_err(|error| {
+                let (place, new) = packer.copy(&mut reader, record).map_err(|error| {
                     let message = format!("the part {id} cannot be packed again: {error}");
                     io::Error::new(error.kind(), message)
                 })?;
                 into.insert(place);
                 if !record.member.starts_with(".xxb/c") {
                     moved.insert(member_key(id, &record.member), place);
+                } else if new.id != record.id {
+                    let chunks = chunks.entry(id).or_default();
+                    chunks.push((record.id.clone(), new.id));
                 }
             }
             done += part.info.size;
@@ -275,15 +288,30 @@ impl Pruner<'_> {
                     }
                 }
             }
+            let chunks: HashMap<&str, &str> = snapshot
+                .parts
+                .iter()
+                .filter_map(|part| chunks.get(part.id.as_str()))
+                .flatten()
+                .map(|(old, new)| (old.as_str(), new.as_str()))
+                .collect();
             let mut entries = EntryList::new();
             self.repo.read_manifest(snapshot, |mut entry| {
-                if let Location::Whole { part, member } = &mut entry.loc
-                    && places.contains_key(part.as_str())
-                {
-                    let place = moved.get(&member_key(part, &member.0)).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "a member was not copied")
-                    })?;
-                    part.clone_from(&published[place].id);
+                match &mut entry.loc {
+                    Location::Whole { part, member } if places.contains_key(part.as_str()) => {
+                        let place = moved.get(&member_key(part, &member.0)).ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "a member was not copied")
+                        })?;
+                        part.clone_from(&published[place].id);
+                    }
+                    Location::Whole { .. } => {}
+                    Location::Chunks { chunks: ids } => {
+                        for id in ids {
+                            if let Some(new) = chunks.get(id.as_str()) {
+                                *id = (*new).to_owned();
+                            }
+                        }
+                    }
                 }
                 entries.push(&entry)
             })?;

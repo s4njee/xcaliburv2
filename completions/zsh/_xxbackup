@@ -885,6 +885,50 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(rotate)
+_arguments "${_arguments_options[@]}" : \
+'*--recipient=[Let the owner of this public key in, instead of the password]:AGE1...:_default' \
+'--new-password-file=[Take the new password from the one line of FILE, instead of the one there is]:FILE:_files' \
+'--sign=[With --rewrite, sign the snapshots again that the key in FILE has signed]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--rewrite[Also encrypt all that is stored already for the new key, as \`key rewrite\` does]' \
+'--remove-others[Remove all other keys. Their owners cannot open the repository any more]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(rewrite)
+_arguments "${_arguments_options[@]}" : \
+'--sign=[Sign the snapshots again that the key in FILE has signed]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'-n[Only say how much it is]' \
+'--dry-run[Only say how much it is]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (export)
 _arguments "${_arguments_options[@]}" : \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
@@ -1535,6 +1579,8 @@ _xxbackup__subcmd__key_commands() {
 'add:Add a password, or people who can open the repository with their own age key' \
 'remove:Remove a key. Who used it before may have kept what it opens' \
 'passwd:Replace the password' \
+'rotate:Replace the key that encrypts the data, for all that is stored from now on' \
+'rewrite:Encrypt what is stored already for the new key, after \`key rotate\`' \
 'export:Write a recovery kit\: a page to print, with the key and what to do with it (HTML)' \
 'signing:Create the key with which this computer signs snapshots, and show its public key' \
     )
@@ -1564,6 +1610,16 @@ _xxbackup__subcmd__key__subcmd__passwd_commands() {
 _xxbackup__subcmd__key__subcmd__remove_commands() {
     local commands; commands=()
     _describe -t commands 'xxbackup key remove commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__rewrite_commands] )) ||
+_xxbackup__subcmd__key__subcmd__rewrite_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key rewrite commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__key__subcmd__rotate_commands] )) ||
+_xxbackup__subcmd__key__subcmd__rotate_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup key rotate commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__key__subcmd__signing_commands] )) ||
 _xxbackup__subcmd__key__subcmd__signing_commands() {

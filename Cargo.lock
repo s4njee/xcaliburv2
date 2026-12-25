@@ -14826,6 +14826,7 @@ name = "xb-format"
 version = "0.0.1"
 dependencies = [
  "age",
+ "age-core",
  "base64 0.22.1",
  "bech32",
  "blake3",

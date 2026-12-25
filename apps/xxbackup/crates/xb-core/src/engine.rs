@@ -17,6 +17,7 @@ use crate::ledger;
 use crate::lock::{Lease, Mode};
 use crate::password;
 use crate::prune::{self, PruneOptions};
+use crate::rekey;
 use crate::repair;
 use crate::replicate;
 use crate::repository::{self, Caches, Repository};
@@ -235,6 +236,7 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             | Request::RepairIndex { .. }
             | Request::RepairSnapshots { .. }
             | Request::Rewrite { .. }
+            | Request::Rekey { .. }
             | Request::Replicate { .. }
             | Request::ImportTar { .. }
     ) {
@@ -379,6 +381,14 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             )
             .map(drop)
         }
+        Request::Rekey {
+            repo,
+            dry_run,
+            sign,
+        } => {
+            let mut repo = access.open_for(&repo, ctx)?;
+            run_rekey(&access, &mut repo, dry_run, sign.as_ref(), ctx)
+        }
         Request::ImportTar { repo, tar, options } => {
             run_import(&access, &repo, &tar.0, &options, ctx)
         }
@@ -423,6 +433,40 @@ pub fn start_prune(
     job::start(request, move |_, ctx| {
         run_prune(&access, &repo, false, options, ctx)
     })
+}
+
+/// [`Request::Rekey`] for a repository that is open already.
+pub fn start_rekey(
+    path: JobPath,
+    mut repo: Repository,
+    access: Access,
+    sign: Option<JobPath>,
+) -> Result<JobHandle> {
+    let request = Request::Rekey {
+        repo: path,
+        dry_run: false,
+        sign: sign.clone(),
+    };
+    job::start(request, move |_, ctx| {
+        run_rekey(&access, &mut repo, false, sign.as_ref(), ctx)
+    })
+}
+
+fn run_rekey(
+    access: &Access,
+    repo: &mut Repository,
+    dry_run: bool,
+    sign: Option<&JobPath>,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let signer = sign.map(|file| signing::read(&file.0)).transpose()?;
+    let mode = if dry_run {
+        Mode::Shared
+    } else {
+        Mode::Exclusive
+    };
+    let lease = access.lock(repo, mode, ctx)?;
+    rekey::rekey(repo, signer, dry_run, ctx, &lease).map(drop)
 }
 
 fn run_prune(

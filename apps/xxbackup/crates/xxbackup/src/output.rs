@@ -10,7 +10,7 @@ use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
 use xb_core::stats::{Stats, Totals};
-use xb_core::{drill, repair, replicate, rewrite};
+use xb_core::{drill, rekey, repair, replicate, rewrite};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -270,6 +270,41 @@ pub fn keys(keys: &[Key], as_json: bool) -> io::Result<()> {
     let mut text = String::new();
     table(&rows, &mut text);
     io::stdout().lock().write_all(text.as_bytes())
+}
+
+fn rekeyed(report: &rekey::Report) -> String {
+    let rekey::Report {
+        dry_run,
+        snapshots,
+        parts,
+        bytes,
+        skipped,
+    } = report;
+    let mut text = match snapshots {
+        0 if *skipped == 0 => return "The current key encrypts all snapshots\n".into(),
+        0 => String::new(),
+        _ => format!(
+            "{} {}: {}, {}\n",
+            if *dry_run {
+                "Would encrypt again"
+            } else {
+                "Encrypted again"
+            },
+            count(*snapshots, "snapshot"),
+            count(*parts, "part"),
+            size(*bytes)
+        ),
+    };
+    if *snapshots > 0 && !dry_run {
+        text.push_str("What the earlier key opens goes with the next runs of: xxbackup prune\n");
+    }
+    if *skipped > 0 {
+        text.push_str(&format!(
+            "An earlier key still opens {}\n",
+            count(*skipped, "snapshot")
+        ));
+    }
+    text
 }
 
 fn times(ratio: Option<f64>) -> String {
@@ -683,6 +718,11 @@ impl<'a> Events<'a> {
                 self.clear();
                 self.reported = true;
                 io::stdout().write_all(rewritten(report).as_bytes())?;
+            }
+            Event::Rekeyed(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(rekeyed(report).as_bytes())?;
             }
             Event::Repaired(report) => {
                 self.clear();

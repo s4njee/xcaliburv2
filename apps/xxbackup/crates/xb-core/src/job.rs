@@ -18,6 +18,7 @@ pub use xc_core::questions::{
 use crate::drill::{self, DrillOptions};
 use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
+use crate::rekey;
 use crate::repair::{self, RepairOptions};
 use crate::replicate;
 use crate::restore::RestoreOptions;
@@ -123,6 +124,15 @@ pub enum Request {
         dry_run: bool,
         options: Box<RewriteOptions>,
     },
+    /// Encrypt what an earlier key of the repository opens for the current one.
+    Rekey {
+        repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        /// The key for snapshots that are signed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign: Option<JobPath>,
+    },
     /// Copy a snapshot into another repository as a standalone one.
     Export {
         repo: JobPath,
@@ -222,6 +232,7 @@ impl Request {
             | Self::RepairIndex { repo, .. }
             | Self::RepairSnapshots { repo, .. }
             | Self::Rewrite { repo, .. }
+            | Self::Rekey { repo, .. }
             | Self::Export { repo, .. }
             | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
@@ -309,6 +320,7 @@ pub enum Event {
     },
     Repaired(repair::Report),
     Rewritten(rewrite::Report),
+    Rekeyed(rekey::Report),
     Drilled(drill::Report),
     Replicated(replicate::Report),
     /// What a dry run of a backup found.

@@ -5,6 +5,7 @@
 use crate::job::{Error, ErrorKind, Result, Secret};
 use crate::repository::{KEYS, Repository, passphrase, wrapped_keys};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -57,37 +58,184 @@ impl Identities {
         Ok(Self { own, all })
     }
 
-    /// The identity of the repository, if one of these opens it.
-    pub(crate) fn open(self, store: &dyn Backend) -> Result<Option<RepositoryIdentity>> {
+    /// The identities of the repository, if one of these opens it.
+    pub(crate) fn open(self, store: &dyn Backend) -> Result<Option<Ring>> {
         let keys = wrapped_keys(store)?;
-        let unsealer = Unsealer::new(self.all);
-        for (_, bytes) in &keys {
-            if is_password(bytes)? {
-                continue;
-            }
-            match unsealer.stream(&bytes[..]) {
-                Ok(input) => return Ok(Some(RepositoryIdentity::read(input)?)),
-                Err(error) if *error.kind() == ErrorKind::WrongPassword => {}
-                Err(error) => return Err(error),
-            }
-        }
+        // Any line can be the key of a person, or that of a repository, which
+        // since a rotation is there for itself too.
+        let mut own: Option<Ring> = None;
+        let mut unknown = Vec::new();
         for identity in self.own {
-            if fits(store, &identity)? {
-                return Ok(Some(identity));
+            let ring = Ring::new(identity, &keys);
+            if ring.proven {
+                if own
+                    .as_ref()
+                    .is_none_or(|best| ring.earlier.len() > best.earlier.len())
+                {
+                    own = Some(ring);
+                }
+            } else if ring.links.is_empty() {
+                unknown.push(ring.current);
             }
         }
-        Ok(None)
+        if let Some(ring) = own {
+            return Ok(fits(store, &ring)?.then_some(ring));
+        }
+        let unsealer = Unsealer::new(self.all);
+        let ring = Ring::find(&keys, |bytes| {
+            if is_password(bytes)? {
+                return Ok(None);
+            }
+            match unsealer.stream(bytes) {
+                Ok(input) => Ok(Some(RepositoryIdentity::read(input)?)),
+                Err(error) if *error.kind() == ErrorKind::WrongPassword => Ok(None),
+                Err(error) => Err(error),
+            }
+        })?;
+        if ring.is_some() || unknown.is_empty() {
+            return Ok(ring);
+        }
+        // From a kit, where the newest comes first.
+        let mut unknown = unknown.into_iter();
+        let ring = unknown.next().map(|current| {
+            let mut ring = Ring::new(current, &[]);
+            unknown.for_each(|identity| ring.add(identity));
+            ring
+        });
+        match ring {
+            Some(ring) if fits(store, &ring)? => Ok(Some(ring)),
+            _ => Ok(None),
+        }
     }
 }
 
-/// Whether this identity opens what the repository has. Without this check a
-/// backup with a wrong one would make snapshots that nobody can read together.
-fn fits(store: &dyn Backend, identity: &RepositoryIdentity) -> Result<bool> {
-    for directory in ["snapshots/", "parts/"] {
-        let objects = store.list(directory)?;
-        if let Some(key) = objects.iter().find(|key| key.ends_with(".age")) {
-            return Ok(identity.opens(store.get(key)?));
+/// The identity for new objects, and those that were replaced since (SEC-7).
+/// Each of these is in `keys/` too, wrapped for the one that took its place.
+pub(crate) struct Ring {
+    current: RepositoryIdentity,
+    /// The newest first.
+    earlier: Vec<RepositoryIdentity>,
+    /// The objects in `keys/` that these have opened.
+    links: HashSet<String>,
+    /// The current one is in `keys/` for itself.
+    proven: bool,
+}
+
+type Wrapped = [(String, Vec<u8>)];
+
+impl Ring {
+    pub(crate) fn new(current: RepositoryIdentity, keys: &Wrapped) -> Self {
+        let mut ring = Self {
+            current,
+            earlier: Vec::new(),
+            links: HashSet::new(),
+            proven: false,
+        };
+        loop {
+            let found = keys.iter().find_map(|(id, bytes)| {
+                // Damaged ones and passwords are for others to look at.
+                let person = is_password(bytes).is_ok_and(|password| !password);
+                if ring.links.contains(id) || !person {
+                    return None;
+                }
+                let earlier = ring
+                    .all()
+                    .find_map(|identity| identity.unwrap_earlier(bytes))?;
+                Some((id.clone(), earlier))
+            });
+            let Some((id, identity)) = found else {
+                return ring;
+            };
+            ring.links.insert(id);
+            ring.proven |= identity.is(&ring.current);
+            ring.add(identity);
         }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &RepositoryIdentity> {
+        std::iter::once(&self.current).chain(&self.earlier)
+    }
+
+    fn add(&mut self, identity: RepositoryIdentity) {
+        if !self.all().any(|known| known.is(&identity)) {
+            self.earlier.push(identity);
+        }
+    }
+
+    /// What `open` finds in the keys. After a rotation that was interrupted a
+    /// password can open two, and the newer one opens the other.
+    pub(crate) fn find(
+        keys: &Wrapped,
+        mut open: impl FnMut(&[u8]) -> Result<Option<RepositoryIdentity>>,
+    ) -> Result<Option<Self>> {
+        let mut best: Option<Self> = None;
+        for (id, bytes) in keys {
+            if best.as_ref().is_some_and(|best| best.links.contains(id)) {
+                continue;
+            }
+            if let Some(identity) = open(bytes)? {
+                let ring = Self::new(identity, keys);
+                if best
+                    .as_ref()
+                    .is_none_or(|best| ring.earlier.len() > best.earlier.len())
+                {
+                    best = Some(ring);
+                }
+            }
+            // To try a password takes a second, so only where it can matter.
+            let rest = |ring: &Self| {
+                keys.iter().any(|(id, bytes)| {
+                    !ring.links.contains(id) && is_password(bytes).is_ok_and(|it| !it)
+                })
+            };
+            if best.as_ref().is_some_and(|best| !rest(best)) {
+                break;
+            }
+        }
+        Ok(best)
+    }
+
+    pub(crate) fn open(self, store: Arc<dyn Backend>) -> Result<Repository> {
+        let repo = Repository::open_with_identity(store, self.current)?;
+        Ok(repo.with_earlier(self.earlier)?)
+    }
+}
+
+/// Whether these identities open the newest that the repository has. Without
+/// this check a backup with a wrong one would make snapshots that nobody can
+/// read together.
+fn fits(store: &dyn Backend, ring: &Ring) -> Result<bool> {
+    let opens = |key: &str| -> Result<bool> {
+        for identity in ring.all() {
+            if identity.opens(store.get(key)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut commits = store.list("snapshots/")?;
+    commits.retain(|key| key.ends_with("/snapshot.json.age"));
+    // An ID starts with the time.
+    commits.sort_unstable();
+    if let Some(newest) = commits.last() {
+        if opens(newest)? {
+            return Ok(true);
+        }
+        if opens(&commits[0])? {
+            return Err(Error::new(
+                ErrorKind::WrongPassword,
+                "this key was replaced and does not open the newest snapshots. Use the password \
+                 or a newer recovery kit",
+            ));
+        }
+        return Ok(false);
+    }
+    let parts = store.list("parts/")?;
+    if let Some(key) = parts.iter().find(|key| key.ends_with(".age")) {
+        return opens(key);
+    }
+    if !ring.links.is_empty() {
+        return Ok(true);
     }
     Err(Error::invalid_request(
         "the repository is empty, so nothing shows whether this is its key. Use the password",
@@ -103,18 +251,39 @@ pub struct Key {
     pub id: String,
     /// Who can open it: "a passphrase" or "1 X25519 key".
     pub kind: String,
+    /// A rotation made it for the repository itself. It is no way in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
 }
 
 pub fn list(repo: &Repository) -> Result<Vec<Key>> {
-    wrapped_keys(&**repo.store())?
-        .into_iter()
+    let keys = wrapped_keys(&**repo.store())?;
+    let links = links(repo, &keys);
+    keys.into_iter()
         .map(|(id, bytes)| {
             let header = Header::read(&bytes[..])?;
-            Ok(Key {
-                id,
-                kind: header.map_or_else(|| "damaged".into(), |header| header.describe()),
-            })
+            let internal = links.contains(&id);
+            let kind = match header {
+                _ if internal => "the key of the repository, since a rotation".into(),
+                Some(header) => header.describe(),
+                None => "damaged".into(),
+            };
+            Ok(Key { id, kind, internal })
         })
+        .collect()
+}
+
+/// The objects that rotations made for the identities themselves.
+fn links(repo: &Repository, keys: &Wrapped) -> HashSet<String> {
+    let opens = |bytes: &[u8]| {
+        repo.identity()
+            .into_iter()
+            .chain(repo.earlier())
+            .any(|identity| identity.unwrap_earlier(bytes).is_some())
+    };
+    keys.iter()
+        .filter(|(_, bytes)| is_password(bytes).is_ok_and(|it| !it) && opens(bytes))
+        .map(|(id, _)| id.clone())
         .collect()
 }
 
@@ -151,7 +320,7 @@ pub fn add_recipient(
 /// repository to itself. Whoever opened it before may have kept its identity.
 pub fn remove(repo: &Repository, name: &str) -> Result<String> {
     let mut keys = list(repo)?;
-    let count = keys.len();
+    let count = keys.iter().filter(|key| !key.internal).count();
     keys.retain(|key| !name.is_empty() && key.id.starts_with(name));
     match &keys[..] {
         [] => Err(Error::no_such_member(format!("there is no key {name:?}"))),
@@ -159,6 +328,9 @@ pub fn remove(repo: &Repository, name: &str) -> Result<String> {
             "{} keys start with {name}",
             keys.len()
         ))),
+        [key] if key.internal => Err(Error::invalid_request(
+            "a rotation made this key, and older snapshots may need it",
+        )),
         [_] if count == 1 => Err(Error::invalid_request(
             "this is the only key, so nobody could open the repository without it",
         )),
@@ -200,6 +372,93 @@ pub fn change_password(repo: &Repository, old: &Secret, new: &Secret) -> Result<
     Ok(id)
 }
 
+/// Who can open the repository after a rotation.
+pub enum Way {
+    Password(Secret),
+    /// The owner of this age recipient.
+    Recipient(String),
+}
+
+/// Give the repository a new identity for all new objects. Only these `ways`
+/// lead to it, so all other keys are removed, for which `remove_others` has to
+/// allow it if there are more. The old identity stays readable for whoever has
+/// the new one. The caller has the repository to itself and goes on with the
+/// repository that this returns.
+pub fn rotate(
+    repo: &Repository,
+    ways: &[Way],
+    remove_others: bool,
+    prompts: Option<&Prompts>,
+) -> Result<(Repository, Vec<String>)> {
+    let old = identity(repo)?;
+    let store = repo.store();
+    let before = wrapped_keys(&**store)?;
+    let links = links(repo, &before);
+    let ways_in = before.iter().filter(|(id, _)| !links.contains(id));
+    let removed: Vec<&String> = ways_in.map(|(id, _)| id).collect();
+    if ways.is_empty() {
+        return Err(Error::invalid_request(
+            "nobody could open the repository with its new key",
+        ));
+    }
+    if removed.len() > ways.len() && !remove_others {
+        return Err(Error::invalid_request(format!(
+            "the repository has {} keys, and only {} would open it afterwards. Name others with \
+             --recipient, or let --remove-others remove them and add them again later",
+            removed.len(),
+            ways.len()
+        )));
+    }
+
+    let new = RepositoryIdentity::generate();
+    // The way back to older data comes first. All of it is made before any of
+    // it is stored, as a recipient can be wrong.
+    // The second shows that a recovery kit has the key of this repository.
+    let mut objects = vec![old.wrap_for_identity(&new)?, new.wrap_for_identity(&new)?];
+    {
+        let _scope = prompts.map(|prompts| PluginScope::new(Arc::clone(&prompts.0)));
+        for way in ways {
+            objects.push(match way {
+                Way::Password(password) => new.wrap(&passphrase(password)?)?,
+                Way::Recipient(recipient) => new.wrap_for(parse_recipient(recipient)?)?,
+            });
+        }
+    }
+    let mut ids = Vec::new();
+    let mut stored = || -> Result<()> {
+        for object in &objects {
+            ids.push(store_key(repo, object)?);
+        }
+        // The old keys go only if the new ones are there.
+        let after = wrapped_keys(&**store)?;
+        let there = |id: &String, object: &Vec<u8>| {
+            after
+                .iter()
+                .any(|(known, bytes)| known == id && bytes == object)
+        };
+        if !ids
+            .iter()
+            .zip(&objects)
+            .all(|(id, object)| there(id, object))
+        {
+            return Err(Error::corrupt("the new keys were not stored"));
+        }
+        Ok(())
+    };
+    if let Err(error) = stored() {
+        for id in ids {
+            let _ = store.delete(&format!("{KEYS}{id}.age"));
+        }
+        return Err(error);
+    }
+    for id in removed {
+        store.delete(&format!("{KEYS}{id}.age"))?;
+    }
+    let ring = Ring::new(new, &wrapped_keys(&**store)?);
+    ids.drain(..2);
+    Ok((ring.open(Arc::clone(store))?, ids))
+}
+
 /// Write the recovery kit, a page to print, to a new file.
 pub fn export(repo: &Repository, location: &Path, file: &Path) -> Result<()> {
     let failed = |error: io::Error| Error::io(error, "create", file);
@@ -209,7 +468,9 @@ pub fn export(repo: &Repository, location: &Path, file: &Path) -> Result<()> {
         None => std::path::absolute(location).unwrap_or_else(|_| location.to_owned()),
     };
     let location = place.to_string_lossy();
+    let earlier: Vec<_> = repo.earlier().collect();
     let page = identity(repo)?.recovery_kit(
+        &earlier,
         &repo.config().repo_id,
         &location,
         &crate::repository::timestamp(),
