@@ -52,6 +52,9 @@ private = { ignore = true }
 
 [bans]
 multiple-versions = "allow"
+# One copy of the Windows API's types, so that what GPUI hands out fits our own calls (WIN-B03).
+# No `targets` in [graph]: every system's crates are checked, Windows' too.
+deny = [{ crate = "windows", deny-multiple-versions = true }]
 wildcards = "deny"
 allow-wildcard-paths = true
 
