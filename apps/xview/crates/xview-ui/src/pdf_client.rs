@@ -68,7 +68,10 @@ impl PdfClient {
                 let seconds = if (is_word && matches!(request, Request::Open { .. }))
                     || matches!(
                         request,
-                        Request::Print(_) | Request::PrintImage { .. } | Request::Annotate(_)
+                        Request::Print(_)
+                            | Request::PrintImage { .. }
+                            | Request::Annotate(_)
+                            | Request::Organize { .. }
                     ) {
                     30
                 } else {

@@ -283,3 +283,125 @@ fn word_previews_keep_source_and_text() {
         assert!(std::fs::read(path).unwrap() == before);
     }
 }
+
+fn page_text(worker: &mut Worker, page: u32) -> String {
+    let Reply::Text { glyphs, .. } = worker.request(Request::Text { page }).0 else {
+        panic!("page {page} has no text answer")
+    };
+    glyphs.iter().map(|glyph| glyph.character).collect()
+}
+
+#[test]
+#[ignore = "requires the pinned native PDFium runtime"]
+fn organized_copy_reopens_in_the_new_order_and_the_right_way_up() {
+    use xview_core::{
+        organize::{ImportedPdf, OrganizedPage, file_revision},
+        pdf::{Annotation, AnnotationKind},
+    };
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/field.pdf");
+    let before = std::fs::read(&fixture).unwrap();
+    // The added file, a copy of the same document that can change during the test.
+    let added = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+    std::fs::write(added.path(), &before).unwrap();
+    let import = || ImportedPdf {
+        path: added.path().as_os_str().as_encoded_bytes().to_vec(),
+        item: file_revision(&added.path().metadata().unwrap()),
+    };
+    let page = |source, page, quarter_turns| OrganizedPage {
+        source,
+        page,
+        quarter_turns,
+    };
+    let order = vec![
+        page(1, 1, 0),
+        page(0, 2, 1),
+        page(0, 0, 0),
+        page(0, 1, 3),
+        page(1, 0, 2),
+    ];
+    let note = Annotation {
+        page: 0,
+        kind: AnnotationKind::Note {
+            at: [0.5, 0.5],
+            text: "Moves with its page".into(),
+        },
+    };
+    let request = |import| Request::Organize {
+        imports: vec![import],
+        order: order.clone(),
+        edits: vec![note.clone()],
+    };
+
+    let mut source = Worker::start("field.pdf");
+    assert!(matches!(source.open(None), Reply::Pages(_)));
+    let (reply, bytes) = source.request(request(import()));
+    assert!(matches!(reply, Reply::File { .. }), "{reply:?}");
+    let copy = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
+    std::fs::write(copy.path(), bytes).unwrap();
+
+    let mut copy = Worker::from_path(copy.path());
+    let Reply::Pages(pages) = copy.open(None) else {
+        panic!("the copy failed to open")
+    };
+    // field.pdf shows 360 x 240, 240 x 360 and 320 x 192.
+    let sizes: Vec<_> = pages
+        .iter()
+        .map(|p| (p.width as u32, p.height as u32))
+        .collect();
+    assert_eq!(
+        sizes,
+        [(240, 360), (192, 320), (360, 240), (360, 240), (360, 240)]
+    );
+    assert_eq!(page_text(&mut copy, 0), "Compass");
+    assert_eq!(page_text(&mut copy, 1), "");
+    assert!(page_text(&mut copy, 2).starts_with("North marsh"));
+    assert_eq!(page_text(&mut copy, 3), "Compass");
+    assert!(page_text(&mut copy, 4).starts_with("North marsh"));
+
+    // “Compass” reads downward in the original, and to the right once turned back.
+    let letters = |copy: &mut Worker, page| {
+        let Reply::Text { glyphs, notes } = copy.request(Request::Text { page }).0 else {
+            panic!("page {page} has no text answer")
+        };
+        let at = |n: usize| glyphs[n].bounds.unwrap();
+        ([at(0)[0], at(0)[1]], [at(6)[0], at(6)[1]], notes)
+    };
+    let (first, last, _) = letters(&mut copy, 0);
+    assert!(last[1] > first[1] + 0.1 && (last[0] - first[0]).abs() < 0.05);
+    let (first, last, _) = letters(&mut copy, 3);
+    assert!(last[0] > first[0] + 0.1 && (last[1] - first[1]).abs() < 0.05);
+    // The heading of the page that was turned upside down is at the bottom.
+    assert!(letters(&mut copy, 2).0[1] < 0.4 && letters(&mut copy, 4).0[1] > 0.6);
+    // Only the marked file's own page has the note.
+    assert_eq!(letters(&mut copy, 2).2[0].text, "Moves with its page");
+    assert!(letters(&mut copy, 4).2.is_empty());
+
+    let stale = import();
+    std::fs::write(added.path(), [&before[..], b"\n"].concat()).unwrap();
+    assert!(matches!(source.request(request(stale)).0, Reply::Error(e) if e.contains("changed")));
+    assert_eq!(std::fs::read(fixture).unwrap(), before);
+}
+
+#[test]
+#[ignore = "requires the pinned native PDFium runtime"]
+fn protected_files_are_not_combined() {
+    use xview_core::organize::{ImportedPdf, OrganizedPage, file_revision};
+
+    let locked = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/locked.pdf");
+    let mut source = Worker::start("field.pdf");
+    assert!(matches!(source.open(None), Reply::Pages(_)));
+    let request = Request::Organize {
+        imports: vec![ImportedPdf {
+            path: locked.as_os_str().as_encoded_bytes().to_vec(),
+            item: file_revision(&locked.metadata().unwrap()),
+        }],
+        order: vec![OrganizedPage {
+            source: 1,
+            page: 0,
+            quarter_turns: 0,
+        }],
+        edits: Vec::new(),
+    };
+    assert!(matches!(source.request(request).0, Reply::Error(_)));
+}

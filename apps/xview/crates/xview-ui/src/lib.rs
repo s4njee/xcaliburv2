@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc,
@@ -14,7 +15,7 @@ use gpui::{
     Pixels, Point, Render, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
-use xview_core::{Overview, Viewport};
+use xview_core::{Overview, Viewport, Views};
 
 #[cfg(target_os = "linux")]
 mod desktop;
@@ -25,6 +26,7 @@ mod pdf_client;
 #[cfg(target_os = "linux")]
 mod pdf_view;
 mod picture;
+mod playback;
 #[cfg(target_os = "linux")]
 mod printing;
 #[cfg(target_os = "linux")]
@@ -44,7 +46,7 @@ const CONTEXT: &str = "Xview";
 const IMAGE_KEYS: &str = "ImageViewer";
 
 pub fn open_window(executable: PathBuf, paths: Vec<PathBuf>, cx: &mut App) -> gpui::Result<()> {
-    let loader = loader::start(executable)?;
+    let loader = loader::start(executable.clone())?;
     blackbird::fonts::load(cx)?;
     #[cfg(target_os = "linux")]
     pdf_view::bind(cx);
@@ -68,6 +70,10 @@ pub fn open_window(executable: PathBuf, paths: Vec<PathBuf>, cx: &mut App) -> gp
         KeyBinding::new("ctrl-z", image_edit::Undo, Some(IMAGE_KEYS)),
         KeyBinding::new("ctrl-shift-z", image_edit::Redo, Some(IMAGE_KEYS)),
         KeyBinding::new("ctrl-shift-s", image_edit::SaveImage, Some(IMAGE_KEYS)),
+        KeyBinding::new(",", playback::PreviousView, Some(IMAGE_KEYS)),
+        KeyBinding::new(".", playback::NextView, Some(IMAGE_KEYS)),
+        KeyBinding::new("pageup", playback::PreviousView, Some(IMAGE_KEYS)),
+        KeyBinding::new("pagedown", playback::NextView, Some(IMAGE_KEYS)),
         KeyBinding::new("f11", Fullscreen, Some(CONTEXT)),
         KeyBinding::new("escape", Escape, Some(CONTEXT)),
         KeyBinding::new("left", PanLeft, Some(IMAGE_KEYS)),
@@ -97,11 +103,13 @@ pub fn open_window(executable: PathBuf, paths: Vec<PathBuf>, cx: &mut App) -> gp
             focus.focus(window, cx);
             let mut viewer = Viewer {
                 focus,
+                executable,
                 loader,
                 entries: Vec::new(),
                 active: 0,
                 request: None,
                 picture: None,
+                playback: None,
                 crop: Default::default(),
                 #[cfg(target_os = "linux")]
                 pdf: None,
@@ -112,6 +120,8 @@ pub fn open_window(executable: PathBuf, paths: Vec<PathBuf>, cx: &mut App) -> gp
                 show_sidebar: true,
             };
             viewer.open(paths, window, cx);
+            #[cfg(target_os = "linux")]
+            viewer.ask_before_closing(window, cx);
             viewer
         })
     })?;
@@ -138,7 +148,12 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 struct Entry {
     path: PathBuf,
     view: Viewport,
-    image_edit: image_edit::ImageHistory,
+    /// Each page of a picture has its own edits. An animation's edits are kept under page 0.
+    image_edits: HashMap<u32, image_edit::ImageHistory>,
+    views: Views,
+    /// The page or the frame that is shown.
+    view_index: u32,
+    paused: bool,
     #[cfg(target_os = "linux")]
     document_position: xview_core::pdf::ReadingPosition,
     #[cfg(target_os = "linux")]
@@ -146,6 +161,14 @@ struct Entry {
 }
 
 impl Entry {
+    fn edits(&mut self) -> &mut image_edit::ImageHistory {
+        let page = match self.views {
+            Views::Pages(_) => self.view_index,
+            Views::Single | Views::Animation => 0,
+        };
+        self.image_edits.entry(page).or_default()
+    }
+
     fn name(&self) -> String {
         self.path
             .file_name()
@@ -165,11 +188,13 @@ enum Status {
 
 struct Viewer {
     focus: FocusHandle,
+    executable: PathBuf,
     loader: mpsc::Sender<loader::Job>,
     entries: Vec<Entry>,
     active: usize,
     request: Option<Arc<AtomicBool>>,
     picture: Option<picture::Picture>,
+    playback: Option<playback::Playback>,
     crop: image_edit::CropDrag,
     #[cfg(target_os = "linux")]
     pdf: Option<Entity<pdf_view::PdfReader>>,
@@ -186,18 +211,97 @@ impl Drop for Viewer {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Viewer {
+    /// Whether an open PDF has notes or a page order that no copy holds.
+    fn is_unsaved(&self, index: usize, cx: &App) -> bool {
+        if index == self.active
+            && let Some(pdf) = &self.pdf
+        {
+            return pdf.read(cx).has_unsaved_edits();
+        }
+        self.entries
+            .get(index)
+            .is_some_and(|entry| entry.document_edits.is_unsaved())
+    }
+
+    fn is_any_unsaved(&self, cx: &App) -> bool {
+        (0..self.entries.len()).any(|index| self.is_unsaved(index, cx))
+    }
+
+    fn ask_before_closing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewer = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            viewer
+                .update(cx, |viewer, cx| {
+                    if !viewer.is_any_unsaved(cx) {
+                        return true;
+                    }
+                    Self::discard_then(window, cx, |_, window, _| window.remove_window());
+                    false
+                })
+                .unwrap_or(true)
+        });
+    }
+
+    /// Ask whether to drop the edits, and go on only if so.
+    fn discard_then(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Discard your changes to the PDF?",
+            Some("The original stays as it is. To keep the changes, cancel and save a copy."),
+            &["Cancel", "Discard"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let discard = answer.await.ok() == Some(1);
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if discard {
+                    then(viewer, window, cx);
+                } else {
+                    viewer.restore_focus(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 impl Viewer {
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.is_any_unsaved(cx) {
+            Self::discard_then(window, cx, |viewer, window, cx| {
+                viewer.replace_entries(paths, window, cx);
+            });
+            return;
+        }
+        self.replace_entries(paths, window, cx);
+    }
+
+    fn replace_entries(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.release_content(false, window, cx);
         self.entries = paths
             .into_iter()
             .map(|path| Entry {
                 path,
                 view: Viewport::default(),
-                image_edit: Default::default(),
+                image_edits: HashMap::new(),
+                views: Views::Single,
+                view_index: 0,
+                paused: false,
                 #[cfg(target_os = "linux")]
                 document_position: Default::default(),
                 #[cfg(target_os = "linux")]
@@ -251,6 +355,7 @@ impl Viewer {
 
     fn release_content(&mut self, remember: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel();
+        self.playback = None;
         if let Some(picture) = self.picture.take() {
             picture.release(window);
         }
@@ -303,7 +408,8 @@ impl Viewer {
             .loader
             .send(loader::Job {
                 path: entry.path.clone(),
-                edit: entry.image_edit.current,
+                edit: entry.edits().current,
+                view: entry.view_index,
                 cancelled: cancelled.clone(),
                 result,
             })
@@ -320,6 +426,7 @@ impl Viewer {
                     let _ = this.update_in(cx, |this, window, cx| {
                         match update {
                             loader::Update::Overview(overview) => {
+                                this.entries[this.active].views = overview.views;
                                 this.picture = Some(picture::Picture::new(overview));
                             }
                             loader::Update::Finished(Ok(image)) => {
@@ -328,6 +435,7 @@ impl Viewer {
                                 }
                                 this.request = None;
                                 this.status = Status::Ready;
+                                this.start_playback(window, cx);
                             }
                             loader::Update::Finished(Err(error)) => {
                                 this.release_content(false, window, cx);
@@ -355,6 +463,15 @@ impl Viewer {
         if self.entries.is_empty() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.is_unsaved(self.active, cx) {
+            Self::discard_then(window, cx, Self::remove_active);
+            return;
+        }
+        self.remove_active(window, cx);
+    }
+
+    fn remove_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_content(false, window, cx);
         self.entries.remove(self.active);
         self.select(
@@ -376,7 +493,7 @@ impl Viewer {
         let viewport = window.viewport_size();
         [
             (f32::from(viewport.width) - self.sidebar_width()).max(1.),
-            (f32::from(viewport.height) - TOOLBAR).max(1.),
+            (f32::from(viewport.height) - TOOLBAR - self.view_bar_height()).max(1.),
         ]
     }
 
@@ -392,7 +509,7 @@ impl Viewer {
         let center = anchor.map_or([0.; 2], |pos| {
             [
                 f32::from(pos.x) - self.sidebar_width() - canvas[0] / 2.,
-                f32::from(pos.y) - TOOLBAR - canvas[1] / 2.,
+                f32::from(pos.y - window.viewport_size().height) + canvas[1] / 2.,
             ]
         });
         let view = &mut self.entries[self.active].view;
@@ -710,9 +827,13 @@ impl Render for Viewer {
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.choose(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &Retry, window, cx| this.select(this.active, window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Retry, window, cx| {
+                // The file may have changed and have fewer pages now.
+                if let Some(entry) = this.entries.get_mut(this.active) {
+                    entry.view_index = 0;
+                }
+                this.select(this.active, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Next, window, cx| this.step(1, window, cx)))
             .on_action(cx.listener(|this, _: &Previous, window, cx| this.step(-1, window, cx)))
             .on_action(cx.listener(|this, _: &CloseFile, window, cx| this.remove(window, cx)))
@@ -726,6 +847,23 @@ impl Render for Viewer {
                     entry.view.offset = [0.; 2];
                     cx.notify();
                 }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                // A focused button gets Space first.
+                if event.keystroke.key == "space" && !event.is_held {
+                    this.toggle_play(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &playback::TogglePlay, window, cx| {
+                this.toggle_play(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &playback::NextView, window, cx| {
+                    this.step_view(1, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &playback::PreviousView, window, cx| {
+                this.step_view(-1, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Rotate, window, cx| this.rotate_image(window, cx)))
             .on_action(cx.listener(|this, _: &image_edit::Crop, _, cx| this.toggle_crop(cx)))
@@ -761,6 +899,7 @@ impl Render for Viewer {
                 }
             }))
             .child(self.toolbar(window.viewport_size().width.into(), palette))
+            .children(self.view_bar(palette))
             .child(
                 div()
                     .flex()
@@ -783,13 +922,8 @@ impl Render for Viewer {
 
 fn image_details(preview: &Overview) -> String {
     let (w, h) = preview.dimensions;
-    let frame = if preview.first_only {
-        " · First frame"
-    } else {
-        ""
-    };
     format!(
-        "{} · {w} × {h} · {:.1} KiB{frame}",
+        "{} · {w} × {h} · {:.1} KiB",
         preview.kind,
         preview.file_bytes as f64 / 1024.
     )
