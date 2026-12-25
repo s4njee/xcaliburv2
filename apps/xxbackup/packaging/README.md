@@ -24,6 +24,21 @@ Nothing here is published yet: there is no release with xxbackup, no package in 
 
 `scripts/test-packages.sh OUTPUT` installs them on fresh systems in containers, makes a backup and restores it.
 
+### Build them again and compare
+
+The same commit gives the same bytes, wherever its folder is and whenever it is built. So anybody can check that a package
+was made from this source:
+
+```sh
+git checkout COMMIT
+apps/xxbackup/scripts/package-linux.sh /tmp/mine
+sha256sum /tmp/mine/*
+```
+
+The tools must be the same: the Rust of `rust-toolchain.toml`, and the C compiler, musl, `rpmbuild` and `dpkg-deb` of the
+same distribution, which is Ubuntu 24.04 for the packages of the workflow. The workflow builds twice, on two machines, and
+fails if a byte differs. `scripts/test-reproducible.sh` does so on one computer. Packages for Arch are not compared.
+
 ## Arch
 
 `xxbackup-git` builds the newest main, `xxbackup` a release. Both make two packages.

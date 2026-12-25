@@ -1,7 +1,8 @@
 name: xxbackup packages
 
 # Builds the .deb, .rpm, tar and Arch packages, installs them on fresh systems and makes a backup with
-# each. The files stay with the run for two weeks. Nothing is published.
+# each. A second machine builds them again and must get the same bytes. The files stay with the run for
+# two weeks. Nothing is published.
 on:
   pull_request:
     paths:
@@ -58,6 +59,40 @@ jobs:
           path: ${{ runner.temp }}/packages/*
           if-no-files-found: error
           retention-days: 14
+
+  # Another machine and another folder must give the same bytes (SEC-9).
+  rebuild:
+    name: Rebuild and compare
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: somewhere/else
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools rpm pkg-config libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+          cd somewhere/else
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" \
+            somewhere/else/apps/xxbackup/scripts/package-linux.sh "$RUNNER_TEMP/packages"
+      - uses: actions/download-artifact@v8
+        with:
+          name: xxbackup-linux-x86_64
+          path: ${{ runner.temp }}/first
+      - name: Compare
+        run: |
+          cd "$RUNNER_TEMP/packages"
+          sha256sum -- * | tee "$RUNNER_TEMP/sums"
+          cd "$RUNNER_TEMP/first"
+          sha256sum -- * | diff "$RUNNER_TEMP/sums" -
 
   arch:
     name: Arch
