@@ -2044,6 +2044,15 @@ Use `xs-scan` for BAK-1; until it exists, `// interim until xs LIB-1` walker usi
 getdents64/statx in the same shape.
 **Done when:** scan of 1M files is within 10% of `xs -an` on the same tree.
 
+**Status report · 2026-12-25 · Implemented and measured on Linux arm64**
+
+- [scan](crates/xb-core/src/scan.rs) hands the tree to `xs_scan::Scan`, with the filters of the backup, and gives its entries
+  to the engine as before. The walker of xb-core is gone. Stamps are the same, so the files cache stays valid.
+- 1,010,101 entries, a million of them empty files, on the disk of a container with 6 processors: 1.1 s, with a warm cache.
+  `xs -an` to an empty folder took 2.6 to 2.9 s, and does more, such as sorting out what to send. To repeat it:
+  `how_long_a_scan_takes` in the [tests](crates/xb-core/tests/scan.rs).
+- **Open:** x86-64, a cold cache, and the budget for a whole backup without changes (§8.1) on the reference PC.
+
 **XS-2 — Server protocol on xs-wire** · M2 · M · xs LIB-2
 `xxbackup serve` frame types on xs-wire framing over ssh stdio: HELLO with protocol id and feature
 bits, PUT_ONCE (streamed, BLAKE3 verified), GET/GET_RANGE, LIST, DELETE (refused when append-only),
@@ -2734,3 +2743,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | RET-2: a prune no longer fails when a waiting backup renames the temporary file of its lock record while the prune looks for old ones. Only the job failed. That step runs after the deletions and takes nothing that is in use. |
 | 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. Nothing is written through a link. (At first xb-core made them itself. Since LIB-12 of xc has `links_out`, the `Restorer` does.) |
 | 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
+| 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
