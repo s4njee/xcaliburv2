@@ -565,6 +565,47 @@ fn symlinks_in_the_target_lead_nowhere() {
     }
 }
 
+/// Much of `/etc` is made of these, such as the services that are turned on.
+#[test]
+fn links_that_lead_out_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir_all(source.join("wants")).unwrap();
+    symlink("/usr/lib/a.service", source.join("wants/a.service")).unwrap();
+    symlink("../../../up", source.join("wants/up")).unwrap();
+    symlink("/dev/null", source.join("masked")).unwrap();
+    let repo = open(&dir.path().join("repo"), small_chunks());
+    let ran = run(&repo, &source, &mut MemoryIndex::default(), None);
+    for overwrite in [
+        Overwrite::Never,
+        Overwrite::IfChanged,
+        Overwrite::IfNewer,
+        Overwrite::Always,
+    ] {
+        let options = RestoreOptions {
+            overwrite,
+            ..RestoreOptions::default()
+        };
+        let target = tempfile::tempdir().unwrap();
+        let (counters, log) = bring(&repo, &ran.snapshot, target.path(), &options);
+        assert_eq!(counters.failed, 0, "{log:?}");
+        assert_eq!(state(target.path()), state(&source), "{overwrite:?}");
+        // Again, over a link that leads elsewhere.
+        fs::remove_file(target.path().join("masked")).unwrap();
+        symlink("/mine", target.path().join("masked")).unwrap();
+        bring(&repo, &ran.snapshot, target.path(), &options);
+        let masked = fs::read_link(target.path().join("masked")).unwrap();
+        let stays = match overwrite {
+            Overwrite::Never => true,
+            Overwrite::IfNewer => masked == Path::new("/mine"),
+            _ => false,
+        };
+        let wanted = if stays { "/mine" } else { "/dev/null" };
+        assert_eq!(masked, Path::new(wanted), "{overwrite:?}");
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 2);
+    }
+}
+
 mod hostile {
     use super::*;
     use proptest::prelude::*;

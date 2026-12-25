@@ -2698,3 +2698,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-11: a search reads the lists that the daemon has in memory, and an answer comes within two seconds even if it is not complete yet. The page then asks again. |
 | 2026-12-25 | GUI-12: a long list is one stop for the Tab key with its own row, because rows that are not drawn cannot have the keyboard. |
 | 2026-12-25 | QA-4: a test runs the commands of the runbooks from the page itself, so that they cannot become wrong unnoticed. |
+| 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. xb-core makes them itself until the `Restorer` of xc can, and nothing is written through a link. |

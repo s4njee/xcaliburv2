@@ -33,7 +33,7 @@ use xb_format::snapshot::{
 use xb_format::sort::{KeyValue, Rows, Sorted, Sorter};
 use xc_core::diagnostics;
 use xc_core::job::Limitation;
-use xc_core::restore::{Owner, Permissions, RestorePolicy, Restorer};
+use xc_core::restore::{Owner, Permissions, RestoreOutcome, RestorePolicy, Restorer};
 use xc_core::stream::meta::{Keep, MemberKind, MemberMeta, Timestamp};
 
 /// A worker takes files from one part until it has this much.
@@ -1285,6 +1285,7 @@ pub(crate) fn restore_from<S: Store + Sync>(
     progress.reporter.report(Event::Phase(Phase::Extracting))?;
     let policy = policy(options);
     let mut main = Restorer::new(target, policy)?;
+    let links = Dir::open_ambient_dir(target, ambient_authority())?;
     let mut simple = |row: Result<(u64, Item)>, progress: &mut Progress<'_>| -> Result<()> {
         progress.reporter.cancelled()?;
         let (i, item) = &row?;
@@ -1292,9 +1293,7 @@ pub(crate) fn restore_from<S: Store + Sync>(
         progress.started(i, item)?;
         let (result, notes) = scoped(|| match &item.link {
             Some(first) => main.link(&item.path.0, &first.0).map(drop),
-            None => main
-                .restore(&member(item)?, &item.path.0, &mut io::empty())
-                .map(drop),
+            None => single(&mut main, &links, item),
         });
         for note in notes {
             progress.warn(&item.path.0, note)?;
@@ -1408,6 +1407,72 @@ pub(crate) fn restore_from<S: Store + Sync>(
         verify(&dir, &items, &mut progress)?;
     }
     Ok(progress.counters)
+}
+
+/// Restore something that is no file with content.
+fn single(main: &mut Restorer<'_>, dir: &Dir, item: &Item) -> xc_core::Result<()> {
+    let mut meta = member(item)?;
+    let real = match &mut meta.kind {
+        MemberKind::Symlink(target)
+            if xc_core::entry::check_symlink(&item.path.0, target).is_err() =>
+        {
+            Some(std::mem::replace(target, "unfinished-restore".into()))
+        }
+        _ => None,
+    };
+    let done = main.restore(&meta, &item.path.0, &mut io::empty())?;
+    if let (Some(real), RestoreOutcome::Restored { path, .. }) = (real, done) {
+        lead_out(dir, &path, &real)?;
+    }
+    Ok(())
+}
+
+/// Give a symlink that was restored its real target, which is an absolute path or leads out of
+/// the folder. The link does no harm, because nothing is written through one, and without it a
+/// computer that is restored would lack much of `/etc`.
+// interim until xc's Restorer (LIB-12) has a policy for such links, which it refuses
+fn lead_out(dir: &Dir, path: &Path, target: &Path) -> io::Result<()> {
+    use rustix::fs::{AtFlags, Gid, Timespec, Timestamps, Uid, chownat, utimensat};
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    // Only names are left for the calls below, so that they cannot leave the folder.
+    let opened;
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            opened = dir.open_dir(parent)?;
+            &opened
+        }
+        _ => dir,
+    };
+    let there = folder.symlink_metadata(name)?;
+    let new = (0..u32::MAX)
+        .map(|n| format!(".xxbackup-link-{}-{n}", std::process::id()))
+        .find_map(|new| match folder.symlink_contents(target, &new) {
+            Ok(()) => Some(Ok(new)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+            Err(error) => Some(Err(error)),
+        })
+        .ok_or(io::ErrorKind::AlreadyExists)??;
+    let finish = || -> io::Result<()> {
+        let made = folder.symlink_metadata(&new)?;
+        let flag = AtFlags::SYMLINK_NOFOLLOW;
+        if (made.uid(), made.gid()) != (there.uid(), there.gid()) {
+            let (uid, gid) = (Uid::from_raw(there.uid()), Gid::from_raw(there.gid()));
+            chownat(folder, &*new, Some(uid), Some(gid), flag)?;
+        }
+        let time = |tv_sec, tv_nsec| Timespec {
+            tv_sec,
+            tv_nsec: tv_nsec as _,
+        };
+        let times = Timestamps {
+            last_access: time(there.atime(), there.atime_nsec()),
+            last_modification: time(there.mtime(), there.mtime_nsec()),
+        };
+        utimensat(folder, &*new, &times, flag)?;
+        folder.rename(&new, folder, name)
+    };
+    finish().inspect_err(|_| {
+        let _ = folder.remove_file(&new);
+    })
 }
 
 fn left_out(limits: &[Limitation]) -> Vec<(String, u64)> {
