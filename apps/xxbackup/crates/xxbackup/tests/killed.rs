@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Random(u64);
 
@@ -78,6 +78,9 @@ fn a_killed_program_leaves_a_whole_repository() {
             other => other as usize - 2,
         };
         if what == 0 {
+            // Two backups in one second would have the same time.
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            thread::sleep(Duration::from_secs(1) - Duration::from_nanos(now.subsec_nanos().into()));
             for _ in 0..3 {
                 let name = src.join(format!("f{}", random.below(9)));
                 let len = random.below(400_000) as usize;

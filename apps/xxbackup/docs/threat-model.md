@@ -62,7 +62,7 @@ helps against that.
 | Restore never follows a link out of the target and refuses paths that lead elsewhere. | RES-1 | `symlinks_in_the_target_lead_nowhere` and `manifests_cannot_write_outside_the_target` in [restore](../crates/xb-core/tests/restore.rs) |
 | Sizes in a repository are limits, not promises. Work factors above 2^22 are refused. | FMT-3, FMT-4 | none that tries the limits yet (QA-2). `rejects_a_seek_table_that_does_not_cover_its_frames` covers damaged tables |
 | Terminal control characters in names are shown, not sent. | RES-2 | `files_are_listed_found_and_compared` in [local](../crates/xxbackup/tests/local.rs) |
-| Every parser is fuzzed. | QA-2 | planned |
+| Every parser of repository data, of the server protocol and of imported archives is fuzzed. The nightly runs in CI are still to come. | QA-2 | [fuzz](../fuzz/README.md) |
 
 ### The backup service
 

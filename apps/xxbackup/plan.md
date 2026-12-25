@@ -2506,6 +2506,18 @@ User guide (docs site like Blackbird's), CLI reference, runbooks (restore a host
 ransomware response, rotate keys, migrate repository), and "restore without xxbackup" guide.
 **Done when:** runbooks are exercised in a tabletop drill.
 
+**Status report · 2026-12-25 · Implemented; no docs site, and no person has tried the runbooks**
+
+- [README](README.md), a [user guide](docs/guide.md) and [runbooks](docs/runbooks.md) for a computer that is gone, a
+  lost password, ransomware, a new key, new storage and a damaged repository. [RECOVERY.md](docs/RECOVERY.md) is the
+  guide for a restore without xxbackup. The reference of the commands is the generated man pages.
+- [`test-runbooks.py`](scripts/test-runbooks.py) stands in for the tabletop drill: it brings about each situation, runs
+  the commands of the page as they are printed, and compares the files. It passes on macOS.
+- Writing them found that `--help` described `copy`, `export`, `forget` and `serve` with the text of a group of
+  options, and that an old recovery kit could pass for a current one right after `key rewrite`. Both are fixed.
+- **Open:** the steps with systemd and with cloud services are not run by the test. The suite has no docs site, so
+  these are pages in the repository.
+
 **QA-5 — Packaging** · M4 · M · —
 Static musl CLI/daemon, AUR (`-git` and release), AppImage for the desktop, deb/rpm, container
 image for `serve` and the console, systemd units and polkit policy.
@@ -2683,3 +2695,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | GUI-9: the guide does not choose databases that it finds, and accepts a word of the user that the recovery kit is safe. Saving the file alone would prove less, since it is on the same computer. |
 | 2026-12-25 | RET-1: a snapshot that an interrupted prune has packed again counts once, and both versions stay or go together. A test that kills commands found that the second version pushed out another snapshot. |
 | 2026-12-25 | GUI-10: the tray is a program of its own, with `ksni`, since a tray that lives in the app would be gone with its window or keep all of GPUI in memory. |
+| 2026-12-25 | GUI-11: a search reads the lists that the daemon has in memory, and an answer comes within two seconds even if it is not complete yet. The page then asks again. |
+| 2026-12-25 | GUI-12: a long list is one stop for the Tab key with its own row, because rows that are not drawn cannot have the keyboard. |
+| 2026-12-25 | QA-4: a test runs the commands of the runbooks from the page itself, so that they cannot become wrong unnoticed. |

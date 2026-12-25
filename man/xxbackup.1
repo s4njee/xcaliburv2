@@ -95,7 +95,7 @@ xxbackup\-restore(1)
 Restore a snapshot or selected paths
 .TP
 xxbackup\-export(1)
-How to open the repository that gets a copy
+Copy a snapshot into another repository, for tar alone
 .TP
 xxbackup\-plan(1)
 Check, import, export or compare the daemon\*(Aqs backup plans
@@ -104,7 +104,7 @@ xxbackup\-rewrite(1)
 Take files out of snapshots, such as a password that was saved by accident
 .TP
 xxbackup\-copy(1)
-How to open the repository that gets a copy
+Copy snapshots into another repository, which keeps its own keys
 .TP
 xxbackup\-replicate(1)
 Keep a second copy of the whole repository up to date
@@ -119,7 +119,7 @@ xxbackup\-drill(1)
 Try a restore: bring files back to a temporary folder, compare them and delete them
 .TP
 xxbackup\-forget(1)
-A snapshot stays if any of these wants it
+Remove snapshots, by name or with rules for what to keep
 .TP
 xxbackup\-prune(1)
 Free the space of data that no snapshot needs
@@ -131,7 +131,7 @@ xxbackup\-key(1)
 Manage keys
 .TP
 xxbackup\-serve(1)
-Started by ssh for a client, so there is nobody to read or type here
+Serve repositories to a client over standard input and output, for ssh
 .TP
 xxbackup\-role(1)
 Print access policies that let a computer do only its part

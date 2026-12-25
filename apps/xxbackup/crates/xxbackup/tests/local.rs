@@ -1877,6 +1877,12 @@ fn what_is_stored_already_moves_to_the_new_key() {
     let standalone = place.json(&["snapshots", "--json", &after[2]]);
     assert_eq!(standalone[0]["standalone"], true, "{standalone}");
 
+    // The replaced snapshots are still there, but an old kit does not pass for a new one.
+    fs::write(place.path("old"), format!("{old}\n")).unwrap();
+    let error = place.run(&["--identity", "old", "snapshots"], 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("this key was replaced"), "{error}");
+
     // Nothing is stored twice, and nothing is left for the old key.
     place.run(&["prune", "--grace", "0s", "-q"], 0);
     place.run(&["prune", "--grace", "0s", "-q"], 0);

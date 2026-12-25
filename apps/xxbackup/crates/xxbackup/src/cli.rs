@@ -601,7 +601,7 @@ pub struct Export {
     pub select: Select,
 }
 
-/// How to open the repository that gets a copy.
+// How to open the repository that gets a copy.
 #[derive(Args)]
 pub struct Other {
     /// How a new repository is encrypted
@@ -899,7 +899,7 @@ pub struct Pruning {
     pub grace: Duration,
 }
 
-/// A snapshot stays if any of these wants it.
+// A snapshot stays if any of these wants it.
 #[derive(Args)]
 #[group(id = "keep", multiple = true)]
 pub struct Keep {
@@ -1018,7 +1018,7 @@ pub enum RoleName {
     Auditor,
 }
 
-/// Started by ssh for a client, so there is nobody to read or type here
+// Started by ssh for a client, so there is nobody to read or type here
 #[derive(Args)]
 pub struct Serve {
     /// Delete nothing, and let no snapshot be forgotten
@@ -1183,6 +1183,17 @@ mod docs_tests {
     fn man_pages_and_completions() {
         let cmd = super::command();
         cmd.clone().debug_assert();
+        // A doc comment on a group of options would take the place of what the command says of itself.
+        for (name, about) in [
+            ("export", "Copy a snapshot"),
+            ("copy", "Copy snapshots"),
+            ("forget", "Remove snapshots"),
+            ("serve", "Serve"),
+        ] {
+            let it = cmd.find_subcommand(name).unwrap();
+            let text = it.get_about().unwrap().to_string();
+            assert!(text.starts_with(about), "{name}: {text}");
+        }
         x_docs::check(cmd, include_str!("../../../man/xxbackup.roff"));
     }
 }

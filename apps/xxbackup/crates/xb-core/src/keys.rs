@@ -218,10 +218,18 @@ fn fits(store: &dyn Backend, ring: &Ring) -> Result<bool> {
     // An ID starts with the time.
     commits.sort_unstable();
     if let Some(newest) = commits.last() {
-        if opens(newest)? {
+        // A rewritten one has the same time as the one it replaces, which is
+        // still there for a while and opens with the old key.
+        let time = |key: &str| key.split('-').next().unwrap_or(key).to_owned();
+        let at = commits.partition_point(|key| time(key) < time(newest));
+        let mut opened = 0;
+        for key in &commits[at..] {
+            opened += usize::from(opens(key)?);
+        }
+        if opened == commits.len() - at {
             return Ok(true);
         }
-        if opens(&commits[0])? {
+        if opened > 0 || opens(&commits[0])? {
             return Err(Error::new(
                 ErrorKind::WrongPassword,
                 "this key was replaced and does not open the newest snapshots. Use the password \

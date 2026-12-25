@@ -1531,19 +1531,19 @@ _xxbackup_commands() {
 'mount:Show snapshots as folders, and every version of each file (Linux)' \
 'dump:Write a file or directory from a snapshot to standard output' \
 'restore:Restore a snapshot or selected paths' \
-'export:How to open the repository that gets a copy' \
+'export:Copy a snapshot into another repository, for tar alone' \
 'plan:Check, import, export or compare the daemon'\''s backup plans' \
 'rewrite:Take files out of snapshots, such as a password that was saved by accident' \
-'copy:How to open the repository that gets a copy' \
+'copy:Copy snapshots into another repository, which keeps its own keys' \
 'replicate:Keep a second copy of the whole repository up to date' \
 'import-tar:Make a snapshot of what is in a tar' \
 'check:Verify repository structure and stored data' \
 'drill:Try a restore\: bring files back to a temporary folder, compare them and delete them' \
-'forget:A snapshot stays if any of these wants it' \
+'forget:Remove snapshots, by name or with rules for what to keep' \
 'prune:Free the space of data that no snapshot needs' \
 'repair:Bring a damaged repository back to use' \
 'key:Manage keys' \
-'serve:Started by ssh for a client, so there is nobody to read or type here' \
+'serve:Serve repositories to a client over standard input and output, for ssh' \
 'role:Print access policies that let a computer do only its part' \
 'stats:Show what snapshots take, save and add' \
 'daemon:Run backups in the background with xxbackupd' \
