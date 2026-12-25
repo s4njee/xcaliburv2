@@ -34,10 +34,20 @@ pub struct Tool {
     pub program: PathBuf,
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+/// The program `name` on the path, or on Windows where its installer puts it (`folder` in
+/// Program Files), which isn't on the path.
+fn installed(name: &str, folder: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let own = ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter(|_| cfg!(windows))
+        .filter_map(|base| Some(PathBuf::from(std::env::var_os(base)?).join(folder)));
     std::env::split_paths(&path)
-        .map(|d| d.join(name))
+        // A relative one would find a program in whatever folder this runs in.
+        .filter(|d| !cfg!(windows) || d.is_absolute())
+        .chain(own)
+        .map(|d| d.join(&name))
         .find(|p| p.is_file())
 }
 
@@ -45,7 +55,7 @@ impl Tool {
     /// 7-Zip (`7z`, `7zz`, `7za`) if installed.
     pub fn seven_zip() -> Option<Tool> {
         ["7z", "7zz", "7za"].iter().find_map(|n| {
-            on_path(n).map(|program| Tool {
+            installed(n, "7-Zip").map(|program| Tool {
                 kind: ToolKind::SevenZip,
                 program,
             })
@@ -53,7 +63,7 @@ impl Tool {
     }
 
     pub fn unrar() -> Option<Tool> {
-        on_path("unrar").map(|program| Tool {
+        installed("unrar", "WinRAR").map(|program| Tool {
             kind: ToolKind::Unrar,
             program,
         })
@@ -141,7 +151,7 @@ impl Tool {
         if self.kind != ToolKind::SevenZip {
             return None;
         }
-        let out = Command::new(&self.program)
+        let out = quiet(&self.program)
             .args(["l", "-slt", "--"])
             .arg(archive)
             .env("LC_ALL", "C")
@@ -155,7 +165,7 @@ impl Tool {
 
     /// The command for extracting `archive` into `dest`. No password in it: that goes on stdin.
     pub fn command(&self, archive: &Path, dest: &Path, password: bool) -> Command {
-        let mut c = Command::new(&self.program);
+        let mut c = quiet(&self.program);
         match self.kind {
             ToolKind::SevenZip => {
                 let mut out = std::ffi::OsString::from("-o");
@@ -163,6 +173,8 @@ impl Tool {
                 // `-sns-`: no alternate streams, which would come out as files named
                 // `name:com.apple.provenance` (a Mac disk image has one per file, EXT-FMT).
                 c.args(["x", "-y", "-sns-", "-bb1", "-bso1", "-bse2", "-bsp1"])
+                    // Names in its output, and the password: elsewhere the locale says so.
+                    .args(cfg!(windows).then_some("-sccUTF-8"))
                     .arg(out)
                     .arg("--")
                     .arg(archive);
@@ -171,7 +183,7 @@ impl Tool {
                 // `-p-`: never ask when there's no password. With one, unrar reads it from stdin
                 // (checked by `unrar_takes_the_password_on_stdin` in xx-ops).
                 let mut d = dest.as_os_str().to_owned();
-                d.push("/");
+                d.push(std::path::MAIN_SEPARATOR_STR);
                 c.args(["x", "-y", "-o-"]);
                 if !password {
                     c.arg("-p-");
@@ -193,6 +205,19 @@ impl Tool {
         c.env("LC_ALL", "C.UTF-8");
         c
     }
+}
+
+/// A command that opens no console window of its own on Windows.
+fn quiet(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 /// The first `Type = …` of 7-Zip's technical listing: the file itself, before its members.
@@ -452,6 +477,45 @@ mod tests {
         );
         assert!(only_summary(&["Sub items Errors: 1".into()]));
         assert!(!only_summary(&["Data Error : a.txt".into()]));
+    }
+
+    /// 7-Zip takes the password from its input on every system. Needs 7-Zip.
+    #[test]
+    fn seven_zip_reads_the_password_from_its_input() {
+        let Some(tool) = Tool::seven_zip() else {
+            eprintln!("7-Zip isn't installed: skipped");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let name = "Gr\u{fc}\u{df}e \u{65e5}.txt";
+        std::fs::write(folder.path().join(name), "hello").unwrap();
+        let archive = folder.path().join("secret.7z");
+        // Only a test may put a password here.
+        let made = quiet(&tool.program)
+            .args(["a", "-psesame", "-mhe=on"])
+            .arg(&archive)
+            .arg(name)
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let run = |password: Option<&[u8]>| {
+            let out = tempfile::tempdir().unwrap();
+            let mut members = Vec::new();
+            let result = extract(&tool, &archive, out.path(), password, &|| false, |event| {
+                if let ToolEvent::Member(name) = event {
+                    members.push(name);
+                }
+            });
+            let text = std::fs::read_to_string(out.path().join(name)).ok();
+            result.map(|()| (members, text))
+        };
+        assert_eq!(
+            run(Some(b"sesame")),
+            Ok((vec![name.to_owned()], Some("hello".to_owned())))
+        );
+        assert_eq!(run(Some(b"wrong")), Err(Error::WrongPassword));
+        assert_eq!(run(None), Err(Error::PasswordRequired));
     }
 
     #[test]

@@ -7,8 +7,7 @@
 //! | RAR, old style | `x.rar`, `x.r00`, `x.r01`… |
 //! | Zip | `x.z01`, `x.z02`…, then `x.zip` last |
 
-use std::ffi::OsString;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// A split set: its volumes in reading order.
@@ -33,8 +32,11 @@ impl std::fmt::Display for Missing {
 
 impl std::error::Error for Missing {}
 
+/// `name` is a file name's encoded bytes, cut only beside an ASCII character and put together with
+/// ASCII, as every volume's name here is.
 fn with_name(path: &Path, name: Vec<u8>) -> PathBuf {
-    path.with_file_name(OsString::from_vec(name))
+    // SAFETY: a cut next to ASCII never splits a character, so these are valid encoded bytes.
+    path.with_file_name(unsafe { OsStr::from_encoded_bytes_unchecked(&name) })
 }
 
 /// Collect volumes from `first` while `next(n)` names files that exist (n = 0, 1, 2…), at most
@@ -49,7 +51,7 @@ fn run(mut name: impl FnMut(usize) -> Vec<u8>, path: &Path) -> Vec<PathBuf> {
 /// The set `path` belongs to, or `None` if it isn't part of a split archive. A set whose first
 /// volume or a middle one is missing is an error; volumes stop at the first gap after that.
 pub fn discover(path: &Path) -> Result<Option<Volumes>, Missing> {
-    let Some(name) = path.file_name().map(|n| n.as_bytes().to_vec()) else {
+    let Some(name) = path.file_name().map(|n| n.as_encoded_bytes().to_vec()) else {
         return Ok(None);
     };
     let lower = name.to_ascii_lowercase();
@@ -168,12 +170,17 @@ mod tests {
         touch(p, &["b.part01.rar", "b.part02.rar"]);
         touch(p, &["c.rar", "c.r00", "c.r01"]);
         touch(p, &["d.z01", "d.z02", "d.zip"]);
+        touch(p, &["Gr\u{fc}\u{df}e.zip.001", "Gr\u{fc}\u{df}e.zip.002"]);
         touch(p, &["single.zip", "single.rar", "one.7z"]);
         for (from, expect) in [
             ("a.7z.002", vec!["a.7z.001", "a.7z.002", "a.7z.003"]),
             ("b.part02.rar", vec!["b.part01.rar", "b.part02.rar"]),
             ("c.r01", vec!["c.rar", "c.r00", "c.r01"]),
             ("c.rar", vec!["c.rar", "c.r00", "c.r01"]),
+            (
+                "Gr\u{fc}\u{df}e.zip.002",
+                vec!["Gr\u{fc}\u{df}e.zip.001", "Gr\u{fc}\u{df}e.zip.002"],
+            ),
             ("d.zip", vec!["d.z01", "d.z02", "d.zip"]),
         ] {
             let v = discover(&p.join(from))
