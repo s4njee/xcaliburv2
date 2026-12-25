@@ -1,182 +1,175 @@
-use super::{Entry, EntryType, IndexedPart, Location, SnapshotId, VerificationAlias};
+use super::{Entry, EntryType, Location, SnapshotId, VerificationAlias};
+use crate::sort::Sorter;
 use crate::{invalid, validate_path};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{self, Seek, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use tempfile::{SpooledTempFile, spooled_tempfile};
 
 const SCRIPT: &str = include_str!("restore.sh");
 
-fn field(out: &mut Vec<u8>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+fn field(out: &mut impl Write, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     let bytes = bytes.as_ref();
     if bytes.contains(&0) {
         return Err(invalid("NUL in restore list field"));
     }
-    out.extend_from_slice(bytes);
-    out.push(0);
-    Ok(())
+    out.write_all(bytes)?;
+    out.write_all(&[0])
 }
 
-fn path(out: &mut Vec<u8>, name: &Path) -> io::Result<()> {
+pub(super) fn path(out: &mut impl Write, name: &Path) -> io::Result<()> {
     validate_path(name)?;
     field(out, name.as_os_str().as_bytes())
 }
 
-/// Generate the stock-tool kit for a prepared v1 snapshot.
-///
-/// Call from the kit callback on SnapshotWriter::commit to share the exact
-/// manifest order and file-verification aliases. The result is rewound.
-pub fn build_restore_kit(
-    snapshot: &SnapshotId,
-    entries: &[Entry],
-    indexes: &[IndexedPart<'_>],
-    aliases: &[VerificationAlias],
-) -> io::Result<SpooledTempFile> {
-    build_kit(snapshot, entries, indexes, aliases, "")
+type List = BufWriter<SpooledTempFile>;
+
+fn list() -> List {
+    BufWriter::with_capacity(64 << 10, spooled_tempfile(1 << 20))
 }
 
-pub(super) fn build_kit(
-    snapshot: &SnapshotId,
-    entries: &[Entry],
-    indexes: &[IndexedPart<'_>],
-    aliases: &[VerificationAlias],
-    part_suffix: &str,
-) -> io::Result<SpooledTempFile> {
-    let mut chunks = HashMap::new();
-    let mut selected = HashMap::<&str, HashSet<&Path>>::new();
-    let mut parts = Vec::new();
-    let extension = format!("tar{part_suffix}");
-    for index in indexes {
-        writeln!(parts, "{}", index.part.key(&extension)?)?;
-        for row in index.records {
-            if row.member.starts_with(".xxb/c") {
-                chunks
-                    .entry(row.id.as_str())
-                    .or_insert((index.part.id.as_str(), row.member.as_path()));
-            }
+/// The lists of a kit for stock tools (format.md §8), filled entry by entry
+/// in manifest order.
+pub(super) struct Lists {
+    copies: List,
+    chunked: List,
+    links: List,
+    fixups: Sorter,
+    line: Vec<u8>,
+}
+
+impl Lists {
+    pub fn new() -> Self {
+        Self {
+            copies: list(),
+            chunked: list(),
+            links: list(),
+            fixups: Sorter::new(),
+            line: Vec::new(),
         }
     }
-    let mut copies = Vec::new();
-    let mut chunked = Vec::new();
-    let mut links = Vec::new();
-    let mut fixups = Vec::new();
-    let mut verify = Vec::new();
-    for entry in entries {
+
+    pub fn add(&mut self, entry: &Entry) -> io::Result<()> {
         if entry.kind == EntryType::Hardlink {
             let primary = entry
                 .target
                 .as_ref()
                 .ok_or_else(|| invalid("hard link has no primary"))?;
-            path(&mut links, &primary.0)?;
-            path(&mut links, &entry.path.0)?;
-            continue;
+            path(&mut self.links, &primary.0)?;
+            return path(&mut self.links, &entry.path.0);
         }
         match &entry.loc {
             Location::Whole { part, member } => {
-                selected.entry(part.as_str()).or_default().insert(&member.0);
-                field(&mut copies, part)?;
-                path(&mut copies, &member.0)?;
-                path(&mut copies, &entry.path.0)?;
+                field(&mut self.copies, part)?;
+                path(&mut self.copies, &member.0)?;
+                path(&mut self.copies, &entry.path.0)?;
             }
-            Location::Chunks { chunks: ids } => {
-                path(&mut chunked, &entry.path.0)?;
-                for id in ids {
-                    let &(part, name) = chunks
-                        .get(id.as_str())
-                        .ok_or_else(|| invalid("kit cannot locate chunk"))?;
-                    selected.entry(part).or_default().insert(name);
-                    path(&mut chunked, name)?;
+            Location::Chunks { chunks } => {
+                path(&mut self.chunked, &entry.path.0)?;
+                for id in chunks {
+                    path(&mut self.chunked, &Path::new(".xxb/c").join(id))?;
                 }
-                field(&mut chunked, [])?;
+                field(&mut self.chunked, [])?;
             }
         }
+        self.fixup(entry)
     }
-    // Directory fixups must happen after every child has been installed.
-    let mut metadata: Vec<_> = entries
-        .iter()
-        .filter(|entry| entry.kind != EntryType::Hardlink)
-        .collect();
-    metadata.sort_by_key(|e| {
-        (
-            e.kind == EntryType::Dir,
-            std::cmp::Reverse(e.path.0.components().count()),
-        )
-    });
-    for entry in metadata {
-        path(&mut fixups, &entry.path.0)?;
-        field(&mut fixups, format!("{:04o}", entry.mode))?;
-        field(&mut fixups, entry.uid.to_string())?;
-        field(&mut fixups, entry.gid.to_string())?;
-        field(
-            &mut fixups,
-            entry.mtime_ns.div_euclid(1_000_000_000).to_string(),
-        )?;
+
+    /// Directory fixups must happen after every child has been installed.
+    fn fixup(&mut self, entry: &Entry) -> io::Result<()> {
+        let depth = u32::try_from(entry.path.0.components().count()).map_err(io::Error::other)?;
+        let mut key = [0; 5];
+        key[0] = (entry.kind == EntryType::Dir).into();
+        key[1..].copy_from_slice(&(!depth).to_be_bytes());
+        let out = &mut self.line;
+        out.clear();
+        path(out, &entry.path.0)?;
+        field(out, format!("{:04o}", entry.mode))?;
+        field(out, entry.uid.to_string())?;
+        field(out, entry.gid.to_string())?;
+        field(out, entry.mtime_ns.div_euclid(1_000_000_000).to_string())?;
         for text in [
             entry.acl.as_ref().and_then(|a| a.access.as_deref()),
             entry.acl.as_ref().and_then(|a| a.default.as_deref()),
         ] {
-            field(&mut fixups, text.unwrap_or(""))?;
+            field(out, text.unwrap_or(""))?;
         }
-        field(&mut fixups, entry.xattrs.len().to_string())?;
+        field(out, entry.xattrs.len().to_string())?;
         for attr in &entry.xattrs {
-            field(&mut fixups, attr.name.0.as_os_str().as_bytes())?;
-            field(&mut fixups, &attr.value)?;
+            field(out, attr.name.0.as_os_str().as_bytes())?;
+            field(out, &attr.value)?;
         }
+        self.fixups.push(&key, out)
     }
-    for alias in aliases {
-        path(&mut verify, &alias.path)?;
-        path(&mut verify, &alias.alias)?;
+}
+
+/// The kit itself. Members come in the order of their names.
+pub(super) struct Kit {
+    tar: tar::Builder<SpooledTempFile>,
+}
+
+impl Kit {
+    pub fn new(lists: Lists) -> io::Result<Self> {
+        let mut fixups = list();
+        for row in lists.fixups.finish()?.iter()? {
+            fixups.write_all(&row?.1)?;
+        }
+        let mut kit = Self {
+            tar: tar::Builder::new(spooled_tempfile(1 << 20)),
+        };
+        kit.list("chunked.lst0", lists.chunked)?;
+        kit.list("copies.lst0", lists.copies)?;
+        kit.list("fixups.lst0", fixups)?;
+        kit.list("links.lst0", lists.links)?;
+        Ok(kit)
     }
 
-    let mut files = BTreeMap::from([
-        (
-            "restore.sh".into(),
-            SCRIPT
-                .replace("@SNAPSHOT_ID@", snapshot.as_str())
-                .replace("@PART_SUFFIX@", part_suffix)
-                .replace(
-                    "@AGE_SUFFIX@",
-                    if part_suffix.ends_with(".age") {
-                        ".age"
-                    } else {
-                        ""
-                    },
-                )
-                .into_bytes(),
-        ),
-        ("parts.txt".into(), parts),
-        ("copies.lst0".into(), copies),
-        ("chunked.lst0".into(), chunked),
-        ("links.lst0".into(), links),
-        ("fixups.lst0".into(), fixups),
-        ("verify.lst0".into(), verify),
-    ]);
-    for index in indexes {
-        let mut names = Vec::new();
-        if let Some(mut pending) = selected.remove(index.part.id.as_str()) {
-            for row in index.records {
-                if pending.remove(row.member.as_path()) {
-                    path(&mut names, &row.member)?;
-                }
-            }
-            if !pending.is_empty() {
-                return Err(invalid("kit cannot locate whole member"));
-            }
-        }
-        files.insert(format!("members/{}.lst0", index.part.id), names);
+    fn list(&mut self, name: &str, list: List) -> io::Result<()> {
+        let mut data = list.into_inner().map_err(|error| error.into_error())?;
+        let size = data.stream_position()?;
+        data.rewind()?;
+        self.add(name, size, 0o644, data)
     }
-    if !selected.is_empty() {
-        return Err(invalid("kit references an absent part"));
-    }
-    let mut tar = tar::Builder::new(spooled_tempfile(1 << 20));
-    for (name, data) in files {
+
+    fn add(&mut self, name: &str, size: u64, mode: u32, data: impl Read) -> io::Result<()> {
         let mut header = tar::Header::new_ustar();
-        header.set_size(data.len() as u64);
-        header.set_mode(if name == "restore.sh" { 0o755 } else { 0o644 });
-        tar.append_data(&mut header, name, data.as_slice())?;
+        header.set_size(size);
+        header.set_mode(mode);
+        self.tar.append_data(&mut header, name, data)
     }
-    let mut ready = tar.into_inner()?;
-    ready.rewind()?;
-    Ok(ready)
+
+    /// The members to take from a part. Call this in the order of the IDs.
+    pub fn members(&mut self, part: &str, names: &[u8]) -> io::Result<()> {
+        let name = format!("members/{part}.lst0");
+        self.add(&name, names.len() as u64, 0o644, names)
+    }
+
+    pub fn finish(
+        mut self,
+        snapshot: &SnapshotId,
+        parts: &[u8],
+        aliases: &[VerificationAlias],
+        part_suffix: &str,
+    ) -> io::Result<SpooledTempFile> {
+        self.add("parts.txt", parts.len() as u64, 0o644, parts)?;
+        let age = if part_suffix.ends_with(".age") {
+            ".age"
+        } else {
+            ""
+        };
+        let script = SCRIPT
+            .replace("@SNAPSHOT_ID@", snapshot.as_str())
+            .replace("@PART_SUFFIX@", part_suffix)
+            .replace("@AGE_SUFFIX@", age);
+        self.add("restore.sh", script.len() as u64, 0o755, script.as_bytes())?;
+        let mut verify = list();
+        for alias in aliases {
+            path(&mut verify, &alias.path)?;
+            path(&mut verify, &alias.alias)?;
+        }
+        self.list("verify.lst0", verify)?;
+        let mut ready = self.tar.into_inner()?;
+        ready.rewind()?;
+        Ok(ready)
+    }
 }

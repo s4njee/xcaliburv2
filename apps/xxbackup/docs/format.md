@@ -500,8 +500,10 @@ Do not rely on the last command of a pipe to detect a decoder failure.
   values. Settings are immutable. Changed settings require a new repository.
 * Use exclusive creation with complete, durable object visibility (local
   temporary file, fsync, atomic no-replace publication and directory fsync,
-  or conditional object creation). Reuse existing parts only after verifying
-  their stored bytes and matching index. Never overwrite an existing sidecar.
+  or conditional object creation). Before a snapshot reuses an existing part,
+  compare the part's stored size and the BLAKE3 of its stored index with the
+  known record. Reading all its bytes is the job of a check, not of every
+  backup. Never overwrite an existing sidecar.
   For every snapshot publish parts, then indexes, then manifest, both lists
   and kit. Prepare the final commit bytes, publish any signature first and
   **create the commit last**. A crash before publication leaves no snapshot.

@@ -1051,17 +1051,185 @@ As an admin, I want unchanged files skipped without being read.
 **Done when:** no-change backup of 1M files meets §8.1; changing only ctime triggers a
 metadata-only update; a file modified mid-read produces a warning, not a corrupt entry.
 
+**Status report · 2026-12-24 · Partly implemented, verified locally on macOS**
+
+- [`scan`](crates/xb-core/src/scan.rs) defines the `Scanner` trait and an
+  `// interim until xs LIB-1` thread-pool walker on rustix `openat`, `getdents`
+  and `fstatat`. It never follows symlinks, keeps filename bytes exact, supports
+  one-file-system, reports unreadable entries without stopping, and stops early
+  when the sink breaks.
+- [`files_cache`](crates/xb-core/src/files_cache.rs) is a rebuildable SQLite cache
+  keyed by source and path bytes. It has the three `--files-cache` modes. A
+  ctime-only change returns `MetadataOnly`. Entries within 2 s of the backup start
+  are not cached. A corrupt or old-schema database is recreated.
+- `read_stable` reads a file, compares its stamp before and after, reads again
+  once on change, then flags `changed_during_read` so the caller warns and skips
+  the cache.
+- [Tests](crates/xb-core/tests/scan.rs) cover the scan, the modes, the ctime-only
+  case, cache persistence and recovery, and the mid-read case. `cargo test`,
+  `clippy -D warnings` and `fmt --check` passed for `xb-core` with 20 tests.
+- **Open:** the 1M-file no-change budget (§8.1) and the 10% match with `xs -an`
+  (XS-1) are unmeasured. `just check`, `just test` and `just build` did not run
+  (`just` is missing here). Tests ran on macOS only, so the non-UTF-8 name case
+  is skipped. Nothing calls these pieces until BAK-2. The Cargo.lock change from
+  the new `rusqlite` and `rustix` dependencies is uncommitted. Hosted CI is pending.
+
+**Status report · 2026-12-24 · The engine uses it; the 1M-file scan is unmeasured**
+
+- `backup`, the files cache and the CLI now use this scanner. The Linux tests run
+  in a container, as root and as an ordinary user, and cover non-UTF-8 names.
+- One read transaction covers the cache lookups of a whole backup. A lock and a
+  `stat` for each file had cost a third of a no-change backup.
+- **Open:** the comparison with `xs -an` waits for XS-1.
+
 **BAK-2 — Content pipeline and dedup** · M1 · L · FMT-2, BAK-1, BAK-3
 §6.2 pipeline: read, BLAKE3 + keyed id, FastCDC for large files, dedup lookup, part writers.
 **Done when:** a second backup of the same tree writes no data parts; moving a 1 GiB file to
 another path writes no data; inserting 1 byte at the start of a large file rewrites ≤ 2 chunks;
 throughput budget met.
 
+**Status report · 2026-12-24 · Implemented and verified locally on macOS; throughput unmeasured**
+
+- [`backup`](crates/xb-core/src/backup.rs) runs the §6.2 pipeline for one source
+  tree: scan, files-cache check, hashing on worker threads, dedup lookup, part
+  writing and commit with the restore kit. Workers read and hash up to 64 files
+  ahead. One thread owns the part writer and snapshot, so output is
+  deterministic. Files under 1 MiB travel with their hash and are not read twice.
+- Files at or above the config threshold are cut with FastCDC-2020 (`fastcdc`
+  5.0.0). Chunk IDs are keyed in encrypted repositories. Whole members,
+  directories and symlinks reuse an earlier member of the same type and content,
+  which the restore kit's fixups make safe across names and metadata.
+- [`dedup`](crates/xb-core/src/dedup.rs) defines `DedupIndex` and an in-memory
+  `MemoryIndex`, loaded from snapshots with `load_snapshot`. BAK-3 replaces it
+  with the on-disk index behind the same trait.
+- The files cache short-circuits unchanged files when the index still knows their
+  parts. Reused parts are listed in the new snapshot with `reuse_part`.
+- Changes outside `xb-core`: `Repository::id_hasher` (public, no byte change),
+  `Hash` on `EntryType`, and the `fastcdc` workspace pin.
+- [Tests](crates/xb-core/tests/backup.rs): exact read-back from the listed parts,
+  a second backup that writes no parts (also from a rebuilt index), a moved
+  6 MiB file that writes no data, a 1-byte insert that stores 1 to 2 of more than 20 chunks,
+  part rollover, an encrypted repository, the files cache across a restart, and
+  warnings for unreadable files. A stock `restore.sh` restores a deduplicated
+  second snapshot byte for byte.
+- **Open:** the throughput budget is unmeasured. A file that changes between its
+  hash and its chunk write is retried once, then left out with a warning, where
+  BAK-1 says to record it. Hard links, sparse files, xattrs, ACLs and special
+  files are BAK-7, so specials get a warning. Excludes are BAK-6. The manifest and
+  scan list stay in memory, which the 10M-file RSS budget will need to revisit.
+  There is no cancel or progress yet. The suite ran on macOS with `b3sum` from
+  `cargo install`. Two `xb-format` stock-tar tests and one `xb-store` restore
+  test fail here (BSD tar, APFS rejects non-UTF-8 names), so Linux CI must
+  confirm. `just` did not run.
+
+**Status report · 2026-12-24 · Performance work; the §8.1 budgets are not met or not proven**
+
+- Up to four threads encode, encrypt and publish parts
+  (`Repository::store_part`). The job thread fills the next part and lists the
+  finished ones in order, so the result does not depend on timing. BLAKE3 uses
+  several threads for large inputs. Chunks go from memory to the part with no
+  staging file. Lists are written through a buffer.
+- This replaces three open points above: a file that keeps changing is recorded,
+  specials and links are handled (BAK-7), and jobs report progress and can be
+  cancelled.
+- **Measured** on an M-series Mac that other work kept busy, so these are rough.
+  The corpus has 200k small files (1.5 GB) and 5.3 GB of large files.
+
+| Run | age + zstd | zstd only |
+|---|---|---|
+| Initial backup | 25 s, 1320 MB RSS | 23 s, 989 MB RSS |
+| No change | 4.0 s, 725 MB RSS | 6.1 s, 470 MB RSS |
+| `check --read-data` | 6.0 s | 4.1 s |
+| Restore | 17 s | 16 s |
+
+  The zstd-only runs used a smaller read-ahead budget (128 MiB, was 256 MiB).
+  The large files alone: 0.32 GB/s with age and zstd, 0.47 GB/s with neither. An
+  earlier build restored them at 1.5 GB/s and checked them at 3 GB/s with neither.
+- **Open:** throughput is below half of the 1.0 GiB/s budget here, and nothing was
+  measured on the reference machine. For memory see the next report.
+
+**Status report · 2026-12-24 · A backup no longer holds the file list in memory**
+
+- The scan, the entries and the lists for the kit go through sorted temporary files
+  ([`sort`](crates/xb-format/src/sort.rs)). `SnapshotWriter::commit` checks the
+  entries against one part index at a time. It leaves out parts that no entry
+  needs, where it used to refuse them.
+- Kits, manifests and checksum lists are the same bytes as before, compared on two
+  snapshots of this source tree. No repository bytes changed.
+- **Measured** (release, busy M-series Mac, no encryption), peak RSS:
+
+| Run, 320k small files | Now | Before |
+|---|---|---|
+| Initial backup | 531 MB | 1194 MB |
+| No change | 195 MB | 838 MB |
+| `check` | 207 MB | 498 MB |
+| `check --read-data` | 629 MB | 860 MB |
+| Restore | 688 MB | 602 MB |
+| Restore again with `--overwrite if-changed --verify --delete` | 47 MB | not measured |
+
+- `restore` and `check` work the same way. In a full restore each thread holds the
+  index of the part it reads, which is large for parts full of small files. More
+  threads now share such a part, so this restore needs more memory than before. It
+  should not grow with the tree, but no larger tree was measured.
+- What still grows with the tree is small: hashes of paths and of directories,
+  and the names of hard-linked files. The initial backup also holds the entries of
+  the parts in progress, at most about 50,000 and one part's worth.
+- The temporary files need free space in `TMPDIR`, a few KB for each file.
+- **Open:** 10M files are not measured, and three of the runs above are over 512 MiB
+  or close to it. A dry run remembers all content it would store, and the
+  first `sync` with a snapshot of another host its member names.
+
+**Status report · 2026-12-24 · New chunks are read and hashed on several threads**
+
+- The job thread read and hashed each new chunk again by itself. It now does this
+  32 MiB at a time on several threads.
+- **Measured** on the same Mac with the 5.6 GB of large files: 9.2 s without encryption
+  or compression (10.5 s before), and 12 to 17 s with age and zstd (13.6 s before). That is about
+  0.4 GiB/s encrypted. The job thread now waits for the threads that publish.
+  Eight of those were not faster than four.
+- **Open:** the 1.0 GiB/s budget needs a run on the reference machine (QA-1).
+
 **BAK-3 — Dedup index** · M1 · M · FMT-2
 On-disk index of id → (part, offset, length), loaded lazily, rebuilt from `.idx` objects;
 concurrent writers from different hosts merge safely (index is a cache; parts are truth).
 **Done when:** 5M-chunk index stays within the RSS budget; deleting the cache and rebuilding gives
 identical results.
+
+**Status report · 2026-12-24 · Implemented and verified locally on macOS**
+
+- [`DiskIndex`](crates/xb-core/src/dedup/disk.rs) implements `DedupIndex` on
+  SQLite with a 64 MiB page cache. Chunk IDs are 32 raw bytes and parts are
+  small integers, so memory does not grow with the index. Each row keeps the
+  part and the member's data offset and length. `DedupIndex` now returns
+  `io::Result` and has `commit`.
+- Lookups see a run's own inserts at once. Inserts stay in one transaction
+  until the backup commits its snapshot and calls `commit`. A run that fails
+  rolls back on drop, so the index never names a part no snapshot lists.
+- `sync` reconciles the index with the committed snapshots. It drops parts no
+  snapshot lists, then reads the part indexes and manifests of snapshots it
+  has not seen. A deleted or damaged cache file is recreated and refilled the
+  same way. Where two parts hold the same content, the smaller part ID wins, so
+  any ingest order gives the same rows.
+- Tests ([disk_index](crates/xb-core/tests/disk_index.rs)): backups dedup
+  through the index and across a reopen. A rebuilt index has the same row
+  fingerprint as the live one and a second `sync` reads nothing. Two hosts with
+  separate caches converge after `sync` and each finds the other's data. A
+  forgotten snapshot's parts leave the index. Damaged files are replaced.
+- **Measured** (release, M-series Mac, SSD): 5M chunks peak at 84 MiB RSS
+  against the 512 MiB budget. Inserts run at about 77k/s and lookups at about
+  64k/s with random IDs, under the one-lookup-per-chunk the pipeline needs.
+- **Open:** no in-memory filter in front of the table; lookups hit SQLite. Two
+  processes sharing one cache serialize on SQLite's write lock (30 s timeout)
+  until RET-8 adds repository locks. `sync` reads every part index of a new
+  snapshot, so the first sync of a large repository is slow. After a snapshot
+  is forgotten, members that only its manifest typed can stay until a rebuild,
+  which is harmless because they still exist in live parts. `just` did not run.
+
+**Status report · 2026-12-24 · Concurrent backups share the index**
+
+- A backup that finds the index locked for 2 s by another one keeps its own
+  additions in memory and leaves the file alone. A busy database is never taken
+  for a damaged one. A test runs four backups at once.
 
 **BAK-4 — Upload pipeline** · M2 · M · STO-1
 Spool sealed parts, upload with P concurrent workers, exponential backoff with jitter, bandwidth
@@ -1082,12 +1250,30 @@ repeated upload; prune removes stale checkpoints after the grace period.
 common junk (caches, trash, `node_modules` opt-in).
 **Done when:** a table-driven test covers every option against restic's documented behaviour.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- [`select`](crates/xb-core/src/select.rs) has every option of the story, with
+  gitignore syntax and `re:` patterns. [Tests](crates/xb-core/tests/select.rs)
+  are table-driven.
+- A pattern with a slash in the middle is not anchored, unlike in gitignore,
+  because the tree holds absolute paths. A leading slash anchors it.
+- `--exclude-preset` leaves out common junk by name. **Open:** plans that turn it on
+  by default (Epic DMN).
+
 **BAK-7 — Metadata fidelity** · M1 · M · FMT-2, xc BKP-5
 xattrs, POSIX ACLs, SELinux labels, file capabilities, sparse files, hardlinks (within and across
 parts), devices, fifos, sockets (skipped with a note), `--numeric-ids`, `--read-special` (block
 devices as file content), `O_NOATIME`.
 **Done when:** a fixture tree with every kind restores identically (compared with `getfattr`,
 `getfacl`, `stat`), including through stock tar for standalone snapshots.
+
+**Status report · 2026-12-24 · Implemented; stock-tar recovery is proven at the format level only**
+
+- [`attributes`](crates/xb-core/src/attributes.rs) reads xattrs, ACLs, SELinux
+  labels and capabilities. Hard links, holes, devices and fifos are kept, and
+  sockets are skipped with a note. [Tests](crates/xb-core/tests/fidelity.rs).
+- **Open:** macOS ACLs and file flags are not stored. The xb-format suites and
+  doomsday cover stock tar. An engine-made standalone snapshot waits for `export`.
 
 **BAK-8 — Stdin and command sources** · M2 · S · BAK-2
 `--stdin --stdin-filename NAME` and `--stdin-from-command -- CMD…` (fails the snapshot if the
@@ -1117,12 +1303,23 @@ nothing.
 `--host`, `--tag`, `--parent`, `--time`, description; group-by host/paths/tags for parent choice.
 **Done when:** parent selection matches restic's rules in a table test.
 
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- `--host`, `--tag`, `--parent`, `--time` and the description are stored.
+  `snapshots::parent` chooses by host, paths and tags, with a table test
+  ([snapshots](crates/xb-core/tests/snapshots.rs)).
+
 ### Epic RES — Restore and browse
 
 **RES-1 — Snapshots listing** · M1 · S · FMT-4
 `snapshots` with filters (host, tag, path, time range, latest N per group), `--json`, compact and
 grouped output.
 **Done when:** filters are table-tested; 10k snapshots list in < 1 s from the catalog.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- Filters are table-tested. 10,000 snapshots list in 36 ms from the catalog and in
+  1.1 s the first time (release build, Mac).
 
 **RES-2 — Catalog, `ls` and `find`** · M2 · M · RES-1
 Local SQLite catalog of manifests (lazy per snapshot, rebuildable); `ls SNAP [PATH]`,
@@ -1140,6 +1337,18 @@ ownership only as root, parallel range fetch, all writes through xc's confined e
 **Done when:** malicious manifests (`../../`, absolute paths, symlink-then-file tricks) cannot write
 outside the target (fuzzed); restore throughput budget met; interrupted restore can be resumed with
 `--overwrite if-changed`.
+
+**Status report · 2026-12-24 · Implemented; the throughput budget is not proven**
+
+- [`restore`](crates/xb-core/src/restore.rs) has the options of the story except
+  `--sparse`, because holes always come back. The default is `--overwrite never`.
+- Property tests feed it hostile manifests, and symlinks already in the target lead
+  nowhere ([restore](crates/xb-core/tests/restore.rs)). Damaged content is
+  never left in place.
+- `check` and `check --read-data` ([check](crates/xb-core/src/check.rs)) came with
+  this work.
+- **Open:** see the numbers under BAK-2. Many small files restore well below the
+  budget.
 
 **RES-5 — Dump** · M2 · S · RES-4
 `dump SNAP PATH` streams one file; for directories `--archive tar|tar.zst|zip|7z` via xc
@@ -1276,6 +1485,15 @@ processes.
 **Done when:** a test greps logs, `/proc/<pid>/cmdline` of children and crash dumps for a canary
 secret and finds nothing.
 
+**Status report · 2026-12-24 · Implemented for the CLI**
+
+- Passwords come from the terminal, `--password-file`, `--password-command`,
+  `XXB_PASSWORD_FILE` or systemd credentials. A test looks for a canary in output,
+  repository, caches and the arguments and environment of the password command.
+- The scrypt work factor is fixed at 18, as `age -p` uses. A fast computer would
+  otherwise pick a value that needs more memory than others have.
+- **Open:** the keyring comes with the desktop app. Crash dumps are not tested.
+
 **SEC-7 — Key rotation** · M4 · M · SEC-2
 New repository identity for new objects; `--rewrite` re-encrypts old parts (repack) under the new
 key.
@@ -1345,6 +1563,14 @@ Shared (backup) and exclusive (prune) lock objects with host, pid, time, refresh
 stale after 30 min; `unlock`, `unlock --remove-all`, `--retry-lock 10m`.
 **Done when:** concurrency tests show prune never runs with an active backup; stale locks are
 detected across hosts.
+
+**Status report · 2026-12-24 · Implemented and verified on macOS and Linux**
+
+- [`lock`](crates/xb-core/src/lock.rs) has shared and exclusive locks, renewal,
+  `--retry-lock`, `unlock` and `unlock --remove-all`.
+  [Tests](crates/xb-core/tests/locks.rs) cover both kinds and stale locks.
+- `unlock` also removes a lock of this host whose process is gone.
+- **Open:** prune (Epic RET) is the first command that will need the exclusive lock.
 
 ### Epic XS — xs integration
 
@@ -1570,6 +1796,11 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 Current: **M1** implementation.
 
+**M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
+xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
+measurement of memory with 10M files. All tests pass on macOS except two in `xb-store` that
+need file names APFS refuses. Doomsday passes on Debian and Alpine.
+
 **Review deferral · 2026-12-19.** The owner asked to defer reviews and continue
 implementation. M1 starts from the verified xxbackup M0 work. The M0 owner
 format review and shared CI findings remain open.
@@ -1682,3 +1913,13 @@ the dependencies identified in the story descriptions.
 | 2026-12-19 | Defer reviews at the owner's request and start M1 implementation. Track the M0 format review and shared CI findings as open. |
 | 2026-12-19 | STO-1 reuses the FMT-4 publication contract. Use no-replace rename on Linux with a hard-link fallback, and reserve the `.pending-` prefix for staging files. |
 | 2026-12-19 | FMT-3 implements the existing v1 encoding. Keep offsets in decoded tar bytes and compute part names, sizes and attachment hashes from stored bytes. Use verified detached indexes for range reads and exercise all four layer combinations in doomsday. |
+| 2026-12-24 | BAK-1 adds `xb-core::scan` and `xb-core::files_cache`. The `Scanner` trait fronts an `// interim until xs LIB-1` thread-pool walker on rustix `openat`, `getdents` and `fstatat`, which never follows symlinks. The files cache is rebuildable SQLite keyed by (source, path bytes), with the three borg modes. A ctime-only change returns `MetadataOnly`. Entries within 2 s of the backup start are not cached. `read_stable` re-reads a file that changed mid-read once, then flags it. No repository bytes changed. The 1M-file budgets in §8.1 are not yet measured. |
+| 2026-12-24 | BAK-2 builds before BAK-3: `xb-core::backup` talks to a `DedupIndex` trait with an in-memory implementation that BAK-3 replaced. Add the `fastcdc` 5.0.0 workspace pin (FastCDC-2020, the algorithm the config names). Add `Repository::id_hasher` so the engine computes the same content IDs the part writer records. Derive `Hash` for `EntryType`. No repository bytes changed. A file that changes between hashing and chunk writing is retried once, then omitted with a warning, because its entry could not match the stored chunks. |
+| 2026-12-24 | BAK-3 keeps the dedup index in SQLite (`DiskIndex`) behind `DedupIndex`. The trait returns `io::Result` and gains `commit`, called only after the snapshot commits. The index is a cache of part indexes and manifests: `sync` rebuilds and reconciles it, and ties between equal content go to the smaller part ID so a rebuild is order-independent. No repository bytes changed. |
+| 2026-12-24 | Reuse of an older part checks its size and the digest of its index, not its whole content. Reading all old data on each backup made cost grow with the repository. `check --read-data` does the full check. format.md §8 says so. |
+| 2026-12-24 | Snapshots hold sources under their absolute paths with the directories above them. Encryption is on by default: `init` makes an encrypted repository unless told otherwise. |
+| 2026-12-24 | Exclude patterns use gitignore syntax, but one with a slash inside is not anchored. Sockets are skipped with a note. macOS ACLs and file flags are not stored. |
+| 2026-12-24 | Restore overwrites nothing by default and always restores holes, so there is no `--sparse`. |
+| 2026-12-24 | `unlock` treats a lock of this host as stale when its process is gone. A second backup on the same caches falls back to memory instead of waiting. |
+| 2026-12-24 | Passphrase wrappers use scrypt work factor 18. Readers accept up to 22. No repository layout changed. |
+| 2026-12-24 | A commit takes its entries as an `EntryList` on disk and leaves out parts that no entry needs. The kit has one builder, inside the commit. |

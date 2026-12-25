@@ -4,30 +4,64 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-init \- Create a repository (not yet implemented)
+xxbackup\-init \- Create a repository
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup init\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup init\fR [\fB\-\-encryption\fR] [\fB\-\-compression\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Create a repository (not yet implemented)
+Create a repository
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
 .TP
+\fB\-\-encryption\fR \fI<HOW>\fR [default: age]
+How the repository is encrypted
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+age: Encrypt with age and open with a password
+.IP \(bu 2
+off: Anyone who can read the repository can read the backups
+.RE
+.TP
+\fB\-\-compression\fR \fI<HOW>\fR [default: auto]
+How parts are compressed
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+auto: Compress unless the content does not get smaller
+.IP \(bu 2
+zstd: Always compress
+.IP \(bu 2
+off
+.RE
+.TP
 \fB\-\-repo\fR \fI<REPO>\fR
-Local repository path or configured name
+Local repository path [environment: XXB_REPO]
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
-Read the password from FILE (reserved, currently unused)
+Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
 .TP
 \fB\-\-password\-command\fR \fI<COMMAND>\fR
-Read the password from COMMAND\*(Aqs stdout (reserved, currently unused)
+Read the password from COMMAND\*(Aqs stdout
+.TP
+\fB\-\-cache\-dir\fR \fI<DIR>\fR
+Keep caches in DIR [environment: XXB_CACHE_DIR]
+.TP
+\fB\-\-retry\-lock\fR \fI<TIME>\fR
+Wait up to TIME (90s, 5m, 2h) for others that use the repository
 .TP
 \fB\-\-json\fR
-Stream one JSON object per job event to stdout
+Print JSON to stdout: a line per job event, or one document for a list
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Suppress human\-readable progress and summaries
@@ -36,9 +70,6 @@ Suppress human\-readable progress and summaries
 Show job phases (\-vv also shows individual entries)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
-.TP
-[\fIOPERAND\fR]
-Reserved command arguments
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .SH "SEE ALSO"
 .BR xxbackup (1)
