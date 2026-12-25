@@ -9,6 +9,7 @@ pub mod cloud;
 pub mod console;
 pub mod directory;
 pub mod drag_out;
+pub mod eject;
 pub mod errors;
 pub mod file_identity;
 pub mod folder_watch;
