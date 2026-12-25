@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fresh volumes
         run: LANES=3 EACH=20 LOAD=2 bash probe/fresh.sh | sort | uniq -c | sort -rn | head -40
+      - run: xxplorer/scripts/fetch-libarchive.sh
       - name: The test itself
         env:
           XX_BUNDLED_LIBARCHIVE: "1"
