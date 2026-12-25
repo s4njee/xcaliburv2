@@ -2549,7 +2549,7 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M4**. M1 and M2 are in `main`. The stories of M3 are implemented except XS-3 and XS-4, which wait
+Current: **M4**, whose stories are implemented. M1 to M3 are in `main`, except XS-3 and XS-4, which wait
 for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
