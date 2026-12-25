@@ -81,7 +81,7 @@ VECTORS = [
     ["--exclude-from=/nonexistent"],
 ]
 
-# Where xs differs on purpose.
+# Where xs differs on purpose. Also a table in docs/differences.md (differences.py --write).
 KNOWN = {
     ("--server",): "both wait for a client, and end in their own way when there is none",
     ("-M--quiet",): "in a local copy rsync 3.2.8 makes a directory beside the destination for it",

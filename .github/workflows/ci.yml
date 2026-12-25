@@ -346,7 +346,9 @@ jobs:
         if: matrix.project == 'xs'
         # Every case in xs/tests/difftest.py, local and through a stand-in ssh, against Ubuntu's
         # rsync (3.2.8; the cases are scored against 3.5.2 too). A case that breaks fails the job.
-        run: python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
+        run: |
+          python3 xs/tests/differences.py
+          python3 xs/tests/difftest.py --xsync "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs" --rsync /usr/bin/rsync
       - name: Memory does not grow with the tree
         if: matrix.project == 'xs'
         run: python3 xs/tests/memory.py --xs "${CARGO_TARGET_DIR:-$PWD/target}/debug/xs"
