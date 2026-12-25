@@ -39,6 +39,13 @@ pub(crate) fn recycle(
     verify: impl FnOnce() -> io::Result<()> + Send,
 ) -> io::Result<Receipt> {
     on_sta(|| {
+        // TEMPORARY: which view of cloud folders the Shell needs.
+        if let Some(mode) = std::env::var("XX_PHCM").ok().and_then(|m| m.parse().ok()) {
+            use windows_sys::Wdk::Storage::FileSystem::RtlSetThreadPlaceholderCompatibilityMode;
+            // SAFETY: changes only this thread's own mode.
+            let was = unsafe { RtlSetThreadPlaceholderCompatibilityMode(mode) };
+            println!("placeholder mode {mode}, was {was}");
+        }
         let parent = shell_item(folder)?;
         let source = shell_item(&folder.join(name))?;
         let bin = recycle_bin()?;

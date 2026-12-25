@@ -190,6 +190,15 @@ fn recycles(f: &Fixture) -> Result {
                 .inspect_rename(name.as_ref())
                 .and_then(|seen| dir.recycle_staged(name.as_ref(), seen));
             println!("{name} directly: {direct:?}, {} left", path.exists());
+            for mode in ["1", "2"] {
+                // SAFETY: a test for one run, which nothing else reads from meanwhile.
+                unsafe { std::env::set_var("XX_PHCM", mode) };
+                let direct = dir
+                    .inspect_rename(name.as_ref())
+                    .and_then(|seen| dir.recycle_staged(name.as_ref(), seen));
+                println!("{name} in mode {mode}: {direct:?}, {} left", path.exists());
+                unsafe { std::env::remove_var("XX_PHCM") };
+            }
             println!("{name} by Explorer's call: {}", explorer(&path)?);
             continue;
         }
