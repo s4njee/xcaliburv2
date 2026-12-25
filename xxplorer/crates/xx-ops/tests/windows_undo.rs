@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use xx_ops::{Job, OperationKind, Transfer, Trash, UndoHistory};
 
@@ -180,6 +180,26 @@ fn a_new_item_never_replaces_one() -> Result {
         history.last_operation()?.unwrap().name,
         link.file_name().unwrap()
     );
+    Ok(())
+}
+
+#[test]
+fn a_file_from_a_windows_template_can_be_taken_back() -> Result {
+    let fixture = Fixture::new()?;
+    let history = fixture.history();
+    let catalog = xx_ops::windows::templates::discover_templates();
+    let text = (catalog.entries.iter())
+        .find(|entry| {
+            !entry.requires_explorer()
+                && Path::new(entry.suggested_name()).extension() == Some(OsStr::new("txt"))
+        })
+        .ok_or("no text file")?;
+    let make = |name: &str| history.make_from_template(&fixture.root, OsStr::new(name), text);
+    assert_eq!(make("notes.txt")?, fixture.root.join("notes.txt"));
+    assert_eq!(make("notes.txt")?, fixture.root.join("notes (2).txt"));
+    assert_eq!(fixture.undo()?, Some(1));
+    assert_eq!(fixture.names()?, ["notes.txt"]);
+    assert!(make("a:b").is_err());
     Ok(())
 }
 
