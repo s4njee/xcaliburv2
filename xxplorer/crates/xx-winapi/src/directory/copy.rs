@@ -8,9 +8,9 @@ use std::os::windows::ffi::OsStringExt;
 use windows_sys::Win32::{
     Foundation::{ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA},
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_OFFLINE,
-        FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM,
-        FILE_STREAM_INFO, FileStreamInfo, GetFileInformationByHandleEx,
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_STREAM_INFO, FileStreamInfo,
+        GetFileInformationByHandleEx,
     },
     System::{
         IO::DeviceIoControl,
@@ -19,6 +19,7 @@ use windows_sys::Win32::{
     },
 };
 
+use super::enumeration::OPAQUE_ATTRIBUTES;
 use super::*;
 
 const COPYABLE: u32 = FILE_ATTRIBUTE_ARCHIVE
@@ -132,7 +133,8 @@ impl Directory {
         if observed.attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
             return Err(CopyError::NeedsEncryptionSupport);
         }
-        if observed.attributes & FILE_ATTRIBUTE_OFFLINE != 0 {
+        // A download would change the file while it is copied, and couldn't be cancelled.
+        if observed.attributes & OPAQUE_ATTRIBUTES != 0 {
             return Err(unsupported("Refusing to hydrate an offline Windows source").into());
         }
         let mut source = MetadataHandle(source_dir.relative(

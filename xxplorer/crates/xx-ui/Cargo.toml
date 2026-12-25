@@ -47,6 +47,9 @@ tempfile.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]

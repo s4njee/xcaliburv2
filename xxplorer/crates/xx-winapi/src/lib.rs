@@ -5,6 +5,7 @@
 pub mod apartment;
 pub mod awake;
 pub mod clipboard;
+pub mod cloud;
 pub mod console;
 pub mod directory;
 pub mod drag_out;
@@ -25,6 +26,8 @@ pub mod shell_new;
 mod shell_recycle;
 pub mod shortcut;
 pub mod taskbar;
+#[cfg(feature = "test-cloud")]
+pub mod test_cloud;
 pub mod ui_preferences;
 pub mod volumes;
 pub mod window_chrome;

@@ -19,13 +19,14 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_BASIC_INFO, FILE_COMPRESSION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_BASIC_INFO, FILE_COMPRESSION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED,
     FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_STANDARD_INFO, FileBasicInfo, FileCompressionInfo, FileIdInfo, FileStandardInfo,
     GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
 };
+use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_CLOUD;
 
 /// FILE_ID_INFO, or an older 64-bit identifier that is not durable proof.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -172,6 +173,35 @@ pub fn path_of(file: &std::fs::File) -> io::Result<PathBuf> {
     MetadataHandle(file.try_clone()?).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
 }
 
+/// Whether the item at `path` is one a cloud provider keeps, such as everything in OneDrive's
+/// folder. Downloads nothing.
+pub fn is_cloud_item(path: &Path) -> io::Result<bool> {
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+        )
+        .open(path)
+        .and_then(|file| MetadataHandle(file).is_cloud_item())
+}
+
+/// `IO_REPARSE_TAG_CLOUD` and its fifteen variants, one for each kind of provider.
+fn is_cloud_tag(tag: u32) -> bool {
+    tag & !0xf000 == IO_REPARSE_TAG_CLOUD
+}
+
+/// `attributes` without the mark of a reparse point, if that only says that a cloud provider
+/// keeps the item. It leads nowhere: the item is an ordinary file or folder in its place. Whether
+/// its contents are here is in the `RECALL` attributes, which stay.
+pub(crate) fn without_cloud(attributes: u32, tag: u32) -> u32 {
+    if is_cloud_tag(tag) {
+        attributes & !FILE_ATTRIBUTE_REPARSE_POINT
+    } else {
+        attributes
+    }
+}
+
 impl MetadataHandle {
     pub(crate) fn allocation(&self) -> io::Result<i64> {
         // SAFETY: StandardInfo is the output layout for FileStandardInfo.
@@ -255,9 +285,19 @@ impl MetadataHandle {
         Ok(info.ReparseTag)
     }
 
+    /// With the attributes of an ordinary file or folder for what a cloud provider keeps.
     pub(crate) fn basic_info(&self) -> io::Result<FILE_BASIC_INFO> {
         // SAFETY: FILE_BASIC_INFO is the output type for FileBasicInfo.
-        unsafe { self.query(FileBasicInfo) }
+        let mut info: FILE_BASIC_INFO = unsafe { self.query(FileBasicInfo)? };
+        if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            info.FileAttributes = without_cloud(info.FileAttributes, self.reparse_tag()?);
+        }
+        Ok(info)
+    }
+
+    /// Whether a cloud provider keeps this, whether or not its contents are here.
+    pub(crate) fn is_cloud_item(&self) -> io::Result<bool> {
+        Ok(is_cloud_tag(self.reparse_tag()?))
     }
 
     pub(crate) fn require_single_file_link(&self) -> io::Result<()> {

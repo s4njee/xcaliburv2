@@ -76,6 +76,9 @@ objc2-core-services = { version = "0.3.2", default-features = false, features = 
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 objc2-disk-arbitration = { version = "0.3.2", default-features = false, features = ["std", "libc", "DADisk", "DASession"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
+
 [target.'cfg(unix)'.dev-dependencies]
 # The loopback NFS bridge's own tests run on Linux too.
 nessie-nfsserve = "=0.4.4"
