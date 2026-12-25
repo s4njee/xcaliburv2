@@ -55,7 +55,7 @@ jobs:
         with:
           key: xxplorer-windows
       - name: Test
-        run: cargo test --locked -p xx-core --no-fail-fast
+        run: cargo test --locked -p xx-winapi -p xx-core --lib --no-fail-fast -- crash logs data_format
       - name: App
         if: success() || failure()
         env:

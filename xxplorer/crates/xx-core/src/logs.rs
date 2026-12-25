@@ -3,6 +3,7 @@
 //! Warnings go to `xxplorer.log`, which starts over at [`MAX_LOG`] bytes with the last
 //! [`OLD_LOGS`] kept beside it. A panic writes `crash-<time>-<pid>-<n>.txt` with its message and
 //! backtrace. A signal (a crash in a system library, say) is left to the system's own reports.
+//! On Windows it leaves `crash-<start>-<pid>.dmp` too, for a debugger ([`dump_faults`]).
 //! Both name files the user worked with, so nobody else may read them. On Windows that is what
 //! the user's own folder already sees to.
 
@@ -148,6 +149,19 @@ pub fn report_panics(folder: PathBuf, about: String) {
     }));
 }
 
+/// From now on a fault outside Rust's own checks leaves a dump in `folder` (WIN-K04). It has the
+/// time the app started in its name.
+#[cfg(windows)]
+pub fn dump_faults(folder: &Path) -> io::Result<()> {
+    make_folder(folder)?;
+    drop_old_reports(folder);
+    xx_winapi::crash::dump_faults_to(&folder.join(format!(
+        "crash-{}-{}.dmp",
+        jiff::Zoned::now().strftime("%Y%m%d-%H%M%S"),
+        std::process::id()
+    )))
+}
+
 fn write_report(folder: &Path, about: &str, panic: &PanicHookInfo<'_>) -> io::Result<PathBuf> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     // The same fault over and over would push out the reports of others.
@@ -191,7 +205,9 @@ fn reports(folder: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("crash-") && name.ends_with(".txt"))
+                .is_some_and(|name| {
+                    name.starts_with("crash-") && (name.ends_with(".txt") || name.ends_with(".dmp"))
+                })
         })
         .collect()
 }
@@ -272,6 +288,7 @@ mod tests {
             )
             .unwrap();
         }
+        fs::write(root.path().join("crash-20261231-000000-1.dmp"), "").unwrap();
         fs::write(root.path().join("crash-notes.md"), "mine").unwrap();
         drop_old_reports(root.path());
         let left = names(root.path());
