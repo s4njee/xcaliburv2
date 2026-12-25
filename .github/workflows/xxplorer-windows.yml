@@ -56,4 +56,4 @@ jobs:
           key: xxplorer-windows
       - name: Test
         run: |
-          cargo test --locked -p xx-ops --lib --test windows_undo --test windows_shell --no-fail-fast -- --nocapture
+          cargo test --locked -p xx-winapi -p xx-sys --lib --no-fail-fast -- --nocapture openers
