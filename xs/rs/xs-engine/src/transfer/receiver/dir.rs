@@ -34,12 +34,12 @@ use crate::scan;
 use crate::xattr;
 
 use crate::transfer::event::{
-    atime_differs, crtime_differs, directory_event, link_code, metadata_code, metadata_differs, taken_event, transferred_code,
-    wanted_perms,
+    atime_differs, crtime_differs, directory_event, flags_differ, link_code, metadata_code, metadata_differs, taken_event,
+    transferred_code, wanted_perms,
 };
 use crate::transfer::file::{
-    chmod_link, destination_listing, keep_acls, keep_crtime, make_dir, note_added, refused, remove_or_keep, set_dir_working_mode,
-    set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
+    chmod_link, destination_listing, flags_later, keep_acls, keep_crtime, make_dir, note_added, refused, remove_or_keep,
+    set_dir_working_mode, set_dir_working_mode_with, write_error, DestDir, MetadataDiffers, Stat,
 };
 use crate::transfer::hardlink::{hardlink_member, HLinkMember, HardLinks};
 use crate::transfer::restart;
@@ -493,6 +493,10 @@ pub(super) fn apply_final(opts: &Options, final_dir: &FinalDir) {
         let _ = xattr::apply(&final_dir.attrs.xattrs, &final_dir.path, T_DIR, &opts.filters, opts);
     }
     keep_acls(&final_dir.path, &final_dir.path, T_DIR, &final_dir.attrs, opts);
+    if opts.fileflags {
+        let before = fs::symlink_metadata(&final_dir.path).ok().map(|now| Stat::from(&now));
+        flags_later(opts, &final_dir.path, T_DIR, &final_dir.attrs, 0, before.as_ref(), true);
+    }
 }
 
 /// Clear `target`, which holds `existing`, for a new entry of another type (`what`, as
@@ -720,6 +724,7 @@ fn skip_listing(
 /// the transfer preserves differs. An unchanged directory costs no syscalls.
 fn dir_attrs_differ(opts: &Options, before: &Stat, attrs: &Attrs) -> bool {
     crtime_differs(opts, T_DIR, before, attrs)
+        || flags_differ(opts, T_DIR, before, attrs)
         || (opts.preserve_mtime(T_DIR) && !same_mtime(opts, before, attrs))
         || (opts.perms && before.mode() & 0o7777 != attrs.mode & 0o7777)
         || (opts.sets_owner() && before.uid() != attrs.uid)
@@ -1154,6 +1159,7 @@ fn alternate(opts: &Options, digest: FileDigest, rel: &[u8], name: &[u8], entry:
                 && !(opts.times && crtime_differs(opts, entry.kind, &stat, &entry.attrs))
                 && uid.is_none_or(|id| id == stat.uid())
                 && gid.is_none_or(|id| id == stat.gid())
+                && !flags_differ(opts, entry.kind, &stat, &entry.attrs)
                 && !(stat.differs().acl || stat.differs().xattr);
             if same {
                 Match::Everything
@@ -1258,7 +1264,8 @@ fn report_alternate(
         };
         code[2..].fill(b' ');
     } else if let Some(changes) = metadata_code(&Options { output_attrs: true, ..opts.clone() }, entry.kind, &stat, entry) {
-        code[2..].copy_from_slice(&changes[2..]);
+        // Wider with --fileflags.
+        code.splice(2.., changes[2..].iter().copied());
     }
     let made = found.level != Match::Everything;
     if made && entry.kind != T_REG {
@@ -1842,6 +1849,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     }
                     found => found.is_some(),
                 };
+                flags_later(opts, &target, T_REG, &entry.attrs, entry.size, existing, same);
                 if same {
                     if opts.partial_dir.is_some() && !opts.dry_run {
                         crate::transfer::file::drop_partial(opts, &target);
@@ -2147,6 +2155,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
                     times_set(&target, ffi::set_times(&target, atime, mtime, false));
                 }
                 keep_crtime(&target, &target, entry.kind, &entry.attrs, opts);
+                flags_later(opts, &target, entry.kind, &entry.attrs, 0, existing.filter(|_| same), same);
                 if !same {
                     chown_changed(&target, opts, &entry.attrs, false, None);
                     // The umask took from what it was made with.

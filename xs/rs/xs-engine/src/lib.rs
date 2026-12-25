@@ -469,6 +469,7 @@ const SUPPORTED: u64 = feature::CORE
     | feature::EXECUTABILITY
     | feature::ATIMES
     | if ffi::HAS_CRTIMES { feature::CRTIMES } else { 0 }
+    | if ffi::HAS_FILE_FLAGS { feature::FILEFLAGS } else { 0 }
     | feature::OPEN_NOATIME
     | feature::SPARSE
     | feature::FSYNC
@@ -589,6 +590,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     if !options.crtimes {
         features &= !feature::CRTIMES;
+    }
+    if !options.fileflags {
+        features &= !feature::FILEFLAGS;
     }
     if !options.open_noatime {
         features &= !feature::OPEN_NOATIME;
@@ -742,6 +746,8 @@ fn missing_attribute_feature(options: &Options, features: u64, role: u8) -> Opti
         Some("--atimes")
     } else if options.crtimes && features & feature::CRTIMES == 0 {
         Some("--crtimes")
+    } else if options.fileflags && features & feature::FILEFLAGS == 0 {
+        Some("--fileflags")
     } else if options.open_noatime && features & feature::OPEN_NOATIME == 0 {
         Some("--open-noatime")
     } else if options.sparse && role == b'R' && features & feature::SPARSE == 0 {
@@ -1130,6 +1136,7 @@ fn server<R: Read, W: Write + Send + 'static>(
     hello.options.executability = features & feature::EXECUTABILITY != 0;
     hello.options.atimes = u8::from(features & feature::ATIMES != 0);
     hello.options.crtimes = features & feature::CRTIMES != 0;
+    hello.options.fileflags = features & feature::FILEFLAGS != 0;
     hello.options.open_noatime = features & feature::OPEN_NOATIME != 0;
     hello.options.fsync = features & feature::FSYNC != 0;
     hello.options.preallocate = features & feature::PREALLOCATE != 0;
@@ -2732,8 +2739,8 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             eprintln!("xs: --journal and --watch run on the source's host: run them there, as a push");
             return Ok(1);
         }
-        if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) {
-            eprintln!("xs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
+        if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes || cli.options.fileflags) {
+            eprintln!("xs: --dest-index does not work with -U (--atimes), -N (--crtimes) or --fileflags");
             return Ok(1);
         }
         if cli.options.direct && iroh {
@@ -2772,9 +2779,9 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
             progress::stderr_line(&warning);
         }
     }
-    if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes) && !list_only {
+    if cli.options.dest_index && (cli.options.atimes > 0 || cli.options.crtimes || cli.options.fileflags) && !list_only {
         // Access times change whenever a file is read: an index cannot keep them.
-        eprintln!("xs: --dest-index does not work with -U (--atimes) or -N (--crtimes)");
+        eprintln!("xs: --dest-index does not work with -U (--atimes), -N (--crtimes) or --fileflags");
         return Ok(1);
     }
     if cli.options.journal && !list_only {

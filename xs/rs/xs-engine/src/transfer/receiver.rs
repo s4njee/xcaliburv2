@@ -1335,6 +1335,7 @@ fn receive<R: Read, W: Write + Send + 'static>(
         apply_final(opts, &final_dir);
     }
     crate::transfer::file::finish_backup_dirs(opts);
+    crate::transfer::file::finish_flags(opts);
     let mut write_failed = false;
     if let Some(filesystem) = &r.filesystem {
         if let Err(error) = filesystem.check() {

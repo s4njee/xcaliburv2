@@ -136,7 +136,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Super and fake-super | `--super`, `--fake-super` | Available | rsync's own attribute, so either can restore the other's copy. Not with `-A` |
 | Creation times | `-N` | Available | Between two Macs. Not with `--dest-index` |
 | Permissions of symlinks | `-p` | Available | Where a system has them: a Mac |
-| macOS file flags | `--fileflags` | Planned (P2-6) | |
+| macOS file flags | `--fileflags` | Available | From Mac to Mac; not part of `-a`. The flags are set when all else is done. New contents do not go into a locked file at the destination: xs says so and ends with code 23. `%i` gets a twelfth column, `f` |
 
 ## 6. Safety and integrity
 

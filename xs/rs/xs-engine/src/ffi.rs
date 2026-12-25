@@ -1020,6 +1020,47 @@ pub fn chown_path(path: &Path, uid: Option<u32>, gid: Option<u32>, nofollow: boo
 /// Whether files here have a creation time that can be set.
 pub const HAS_CRTIMES: bool = cfg!(target_os = "macos");
 
+/// Whether files here have a Mac's flags (`chflags`).
+pub const HAS_FILE_FLAGS: bool = cfg!(target_os = "macos");
+
+/// The flags `--fileflags` keeps: a user's `nodump`, `uchg`, `uappnd`, `opaque` and `hidden`, and
+/// root's `arch`, `schg`, `sappnd` and `sunlnk`. The others tell how the system keeps a file here
+/// (compressed, not downloaded, protected), which is no property of a copy.
+pub const KEPT_FILE_FLAGS: u32 = 0x0017_800f;
+
+/// The flags of a file that `--fileflags` keeps; 0 where there are none.
+#[cfg(target_os = "macos")]
+pub fn file_flags(metadata: &std::fs::Metadata) -> u32 {
+    std::os::macos::fs::MetadataExt::st_flags(metadata) & KEPT_FILE_FLAGS
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn file_flags(_metadata: &std::fs::Metadata) -> u32 {
+    0
+}
+
+/// Give `path` itself these of the flags that are kept, and leave its others.
+#[cfg(target_os = "macos")]
+pub fn set_file_flags(path: &Path, flags: u32) -> io::Result<()> {
+    use std::os::macos::fs::MetadataExt;
+    let others = std::fs::symlink_metadata(path)?.st_flags() & !KEPT_FILE_FLAGS;
+    let name = c_path(path)?;
+    // SAFETY: a NUL-terminated path.
+    if unsafe { libc::lchflags(name.as_ptr(), others | flags & KEPT_FILE_FLAGS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Some file systems take flags they cannot keep, and say nothing.
+    if file_flags(&std::fs::symlink_metadata(path)?) != flags & KEPT_FILE_FLAGS {
+        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_file_flags(_path: &Path, _flags: u32) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+}
+
 /// When a file was made, to the second; 0 where that cannot be kept.
 #[cfg(target_os = "macos")]
 pub fn crtime(metadata: &std::fs::Metadata) -> i64 {
@@ -1171,6 +1212,8 @@ pub struct BulkEntry {
     pub ctime_nsec: i64,
     pub atime: i64,
     pub crtime: i64,
+    /// Those that `--fileflags` keeps.
+    pub flags: u32,
     /// Files only: directories do not report a link count.
     pub nlink: Option<u64>,
     pub complete: bool,
@@ -1207,6 +1250,7 @@ mod bulk {
     const ATTR_CMN_OWNERID: u32 = 0x0000_8000;
     const ATTR_CMN_GRPID: u32 = 0x0001_0000;
     const ATTR_CMN_ACCESSMASK: u32 = 0x0002_0000;
+    const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
     const ATTR_CMN_FILEID: u32 = 0x0200_0000;
     const ATTR_CMN_ERROR: u32 = 0x2000_0000;
     const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
@@ -1243,6 +1287,7 @@ mod bulk {
             | ATTR_CMN_OWNERID
             | ATTR_CMN_GRPID
             | ATTR_CMN_ACCESSMASK
+            | ATTR_CMN_FLAGS
             | ATTR_CMN_DEVID
             | ATTR_CMN_FILEID;
         let mut attrs = AttrList {
@@ -1311,6 +1356,7 @@ mod bulk {
                         ctime_nsec: 0,
                         atime: 0,
                         crtime: 0,
+                        flags: 0,
                         nlink: None,
                         complete: false,
                     };
@@ -1351,6 +1397,10 @@ mod bulk {
                     }
                     if common & ATTR_CMN_ACCESSMASK != 0 {
                         entry.mode = u32_at(&buffer, field) & 0o7777;
+                        field += 4;
+                    }
+                    if common & ATTR_CMN_FLAGS != 0 {
+                        entry.flags = u32_at(&buffer, field) & super::KEPT_FILE_FLAGS;
                         field += 4;
                     }
                     if common & ATTR_CMN_FILEID != 0 {
