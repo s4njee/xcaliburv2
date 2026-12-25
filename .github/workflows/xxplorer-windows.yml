@@ -97,6 +97,9 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored
+      - name: Network
+        if: success() || failure()
+        run: cargo test --locked -p xx-winapi --lib -- --ignored wake
       - name: Share
         # A network share of this machine, through the same tests as the sticks.
         if: success() || failure()

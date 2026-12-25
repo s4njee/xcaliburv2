@@ -32,4 +32,5 @@ pub mod taskbar;
 pub mod test_cloud;
 pub mod ui_preferences;
 pub mod volumes;
+pub mod wake;
 pub mod window_chrome;
