@@ -107,8 +107,8 @@ pub use preflight::{
 };
 #[doc(hidden)]
 pub use rewrite::{
-    Changes, check_editable, check_not_age, clean_name, clean_names, conversion_losses,
-    emit_member, encrypted, kept_comment,
+    Changes, check_editable, clean_name, clean_names, conversion_losses, emit_member, encrypted,
+    kept_comment,
 };
 pub use rewrite::{Loss, Renaming};
 #[doc(hidden)]
@@ -338,8 +338,11 @@ impl TestSelected {
 /// Change an archive's members: remove some, give some new names, and add files, in this order. The
 /// archive is written again beside the old one, which it replaces only when everything went well.
 ///
-/// Tar, ZIP and 7z can be changed. An encrypted archive is refused, and so is one with an embedded
-/// manifest or a manifest beside it, which `xc add`, `rm` and `mv` keep up to date.
+/// Tar, ZIP and 7z can be changed, also inside age: whoever could open the archive can open the new
+/// one, and a manifest inside is kept up to date. It takes the key
+/// ([`with_identities`](crate::envelope::with_identities)) or the passphrase
+/// ([`Engine::start_with_password`]). A ZIP or 7z with a password of its own is refused. So is an
+/// archive with a manifest in or beside it, which `xc add`, `rm` and `mv` keep up to date.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     /// The archive to change.
@@ -2555,7 +2558,8 @@ impl Engine {
         password: questions::Secret,
     ) -> Result<ExtractPlan> {
         let password = password.into_archive_password()?;
-        crate::archive_secret::with(Some(password), None, || self.plan(request))
+        let keys = crate::envelope::Inherited::new(Some(&password));
+        crate::archive_secret::with(Some(password), None, || keys.scope(|| self.plan(request)))
     }
 
     /// Plan "Extract here" using the request's destination as the containing
@@ -2618,6 +2622,7 @@ impl Engine {
         } else {
             self.appledouble_for(&request)?
         };
+        let keys = crate::envelope::Inherited::new(password.as_deref());
         let thread = thread::Builder::new()
             .name(format!("xc-job-{}", id.0))
             .spawn(move || {
@@ -2630,27 +2635,30 @@ impl Engine {
                 let outcome = diagnostics::scope(
                     move |warning: &diagnostics::Warning| warnings.warn(warning.clone()),
                     || {
-                        cancel::scope(&job_token, || {
-                            crate::archive_secret::with(password, None, || {
-                                let password_asker = ask_password.then(|| Arc::clone(&asker));
-                                crate::archive_secret::with_questions(password_asker, || {
-                                    crate::macos_metadata::scope(appledouble, || match plan {
-                                        Some(plan) => {
-                                            with_name_encoding(request.name_encoding(), || {
-                                                plan.execute(&progress, &asker, &mut ledger)
-                                            })
-                                        }
-                                        None => run_recording(
-                                            &request,
-                                            None,
-                                            &progress,
-                                            Some(&asker),
-                                            &mut ledger,
-                                        ),
+                        let run = || {
+                            cancel::scope(&job_token, || {
+                                crate::archive_secret::with(password, None, || {
+                                    let password_asker = ask_password.then(|| Arc::clone(&asker));
+                                    crate::archive_secret::with_questions(password_asker, || {
+                                        crate::macos_metadata::scope(appledouble, || match plan {
+                                            Some(plan) => {
+                                                with_name_encoding(request.name_encoding(), || {
+                                                    plan.execute(&progress, &asker, &mut ledger)
+                                                })
+                                            }
+                                            None => run_recording(
+                                                &request,
+                                                None,
+                                                &progress,
+                                                Some(&asker),
+                                                &mut ledger,
+                                            ),
+                                        })
                                     })
                                 })
                             })
-                        })
+                        };
+                        keys.scope(run)
                     },
                 );
                 JobResult::new(&request, outcome, ledger, &recorder, started.elapsed())

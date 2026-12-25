@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -582,11 +582,13 @@ impl Edit {
                 "editing needs a regular archive file",
             ));
         }
-        check_not_age(&file)?;
+        let kept = is_age(&file)?
+            .then(|| crate::envelope::keep(&path))
+            .transpose()?;
         let index = ArchiveIndex::open_file(&path, file.try_clone()?, &OpenOptions::new())?;
         let format = index.format();
         check_editable(&index)?;
-        refuse_manifest(&path, &file, format)?;
+        refuse_manifest(&path, kept.is_none().then_some(&file), format)?;
         ledger.losses = limitations(&index, format);
         if let Some(comment) = &self.comment {
             if format != Format::Zip {
@@ -613,23 +615,32 @@ impl Edit {
             None,
             |output| {
                 expected.borrow_mut().write(output, |expected, output| {
-                    crate::zip_comment::write(
-                        &mut progress.writer(output),
-                        comment.as_deref(),
-                        |output| {
-                            archive::encode_members(format, output, None, progress, |emit| {
-                                let emit: &mut MemberSink<'_> = &mut |entry, owner, data| {
-                                    entries += 1;
-                                    expected.member(&entry.path, &entry.kind, entry.size);
-                                    emit(entry, owner, data)
-                                };
-                                rewrite((&path, &file), &index, format, emit, |entry| {
-                                    changes.apply(entry)
-                                })?;
-                                changes.append(emit)
-                            })
-                        },
-                    )
+                    let mut encode = |output: &mut dyn Write| {
+                        let mut output = progress.writer(output);
+                        crate::zip_comment::write(&mut output, comment.as_deref(), |output| {
+                            archive::encode_members_with_index(
+                                format,
+                                output,
+                                None,
+                                progress,
+                                |emit| {
+                                    let emit: &mut MemberSink<'_> = &mut |entry, owner, data| {
+                                        entries += 1;
+                                        expected.member(&entry.path, &entry.kind, entry.size);
+                                        emit(entry, owner, data)
+                                    };
+                                    rewrite((&path, &file), &index, format, emit, |entry| {
+                                        changes.apply(entry)
+                                    })?;
+                                    changes.append(emit)
+                                },
+                            )
+                        })
+                    };
+                    match &kept {
+                        Some(kept) => kept.write(format, output, encode).map(drop),
+                        None => encode(output).map(drop),
+                    }
                 })
             },
             |file| expected.borrow_mut().check(&path, file, progress),
@@ -680,24 +691,24 @@ pub fn encrypted() -> Error {
     )
 }
 
-/// Refuse an archive inside age, before anything asks for its key.
-#[doc(hidden)]
-pub fn check_not_age(file: &File) -> Result<()> {
+fn is_age(file: &File) -> Result<bool> {
     use std::os::unix::fs::FileExt;
     let mut magic = [0; 64];
     let n = file.read_at(&mut magic, 0)?;
-    if crate::envelope::is_age(&magic[..n]) {
-        return Err(encrypted());
-    }
-    Ok(())
+    Ok(crate::envelope::is_age(&magic[..n]))
 }
 
-/// A manifest would describe the archive as it was.
-fn refuse_manifest(path: &Path, file: &File, format: Format) -> Result<()> {
+/// A manifest would describe the archive as it was. `file` is missing for an archive inside age,
+/// which gets a new one.
+fn refuse_manifest(path: &Path, file: Option<&File>, format: Format) -> Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".manifest");
-    let embedded = format == Format::Tar(Filter::Zstd)
-        && crate::manifest::embedded_tar_zstd(&mut file.try_clone()?)?.is_some();
+    let embedded = match file {
+        Some(file) if format == Format::Tar(Filter::Zstd) => {
+            crate::manifest::embedded_tar_zstd(&mut file.try_clone()?)?.is_some()
+        }
+        _ => false,
+    };
     if embedded || fs::symlink_metadata(&beside).is_ok() {
         return Err(Error::unsupported_format(
             "the archive has a manifest, which would no longer describe it; use xc add, rm or mv",
