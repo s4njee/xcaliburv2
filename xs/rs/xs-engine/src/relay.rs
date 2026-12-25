@@ -5,13 +5,15 @@
 //! takes for a client. The client keeps for itself what a server sends only to its client:
 //! the receiver's file events, progress and messages, printed here as a push prints them.
 //!
+//! An `s3://` address (F12) is such a host too: its server runs on this computer.
+//!
 //! With `--direct`, the receiver connects to the sender itself (F9's connections, opened by
 //! B instead of the client), and only the control frames pass through the client. When B
 //! cannot reach A, the file data goes through the client, said once.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::atomic::Ordering;
 
 use xs_wire::output::{OutputEvent, ProgressAck};
@@ -73,9 +75,17 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
 
     // The receiver first: the sender then asks only for what it can keep, so the two agree
     // unless the sender has less. Then the receiver is asked again, for what the sender has.
-    let transport = |iroh| if iroh { crate::PeerTransport::Iroh } else { crate::PeerTransport::Ssh };
+    let transport = |spec: &cli::RemoteSpec| {
+        if cli::object_url(OsStr::from_bytes(&spec.path)) && spec.host.is_empty() {
+            crate::PeerTransport::Objects
+        } else if spec.iroh {
+            crate::PeerTransport::Iroh
+        } else {
+            crate::PeerTransport::Ssh
+        }
+    };
     let open_receiver = |cli: &cli::Cli, wanted: u64| {
-        crate::open_peer(cli, &dest.host, transport(dest.iroh), b'R', &dest_paths, wanted, files_content)
+        crate::open_peer(cli, &dest.host, transport(dest), b'R', &dest_paths, wanted, files_content)
     };
     let mut receiver = match open_receiver(cli, receiving)? {
         Ok(peer) => peer,
@@ -85,7 +95,7 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
     let mut sender = match crate::open_peer(
         cli,
         &source.host,
-        transport(source.iroh),
+        transport(source),
         b'S',
         &source_paths,
         sending & (receiver.features | ONE_SIDED),

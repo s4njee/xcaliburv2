@@ -44,9 +44,26 @@ impl OutputEvent {
 
     /// As `encode`, ending with a flag byte and the digest when `digests`
     /// (`extended::FILE_DIGESTS` was agreed).
+    /// With `--fileflags`, a code has a twelfth column. One that says nothing of the flags gets
+    /// what the others say: new, nothing at all, or no change.
+    pub fn widen(&mut self) {
+        if self.code.len() == 11 && !self.code.starts_with(b"*deleting") {
+            self.code.push(match self.code[10] {
+                last @ (b'+' | b' ') => last,
+                _ => b'.',
+            });
+        }
+    }
+
     pub fn encode_with(&self, features: u64, digests: bool) -> Frame {
         let mut e = Encoder::new();
-        e.str(&self.code)
+        let mut wide = None;
+        if features & feature::FILEFLAGS != 0 {
+            let mut event = self.clone();
+            event.widen();
+            wide = Some(event.code);
+        }
+        e.str(wide.as_ref().unwrap_or(&self.code))
             .str(&self.path)
             .str(&self.source)
             .str(&self.target)

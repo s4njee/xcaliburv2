@@ -47,6 +47,7 @@ pub const FEATURES: u64 = feature::CORE
     | feature::RELATIVE
     | feature::FILES_FROM
     | feature::PROGRESS_ACK
+    | feature::TOTALS
     | feature::DELETE_AFTER
     | feature::DRY_RUN
     | feature::DELETE_GUARD;
@@ -847,6 +848,12 @@ pub fn receive<R: Read, W: Write + Send + 'static>(
     } else {
         0
     };
+    if features & feature::TOTALS != 0 {
+        let stats = crate::progress::stats();
+        stats.done_files.store(files, Ordering::Relaxed);
+        stats.done_bytes.store(up.bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+        output.send(frame_type::TOTALS, &crate::progress::encoded_totals())?;
+    }
     let mut done = Encoder::new();
     done.var(code as u64)
         .var(files)

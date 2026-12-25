@@ -1625,6 +1625,25 @@ pub fn summary((stats, verbose): (bool, i64), dry_run: bool, human: bool) -> Str
 pub(crate) const ROOM: &str = "the destination needs ";
 pub(crate) const TOO_LITTLE: &str = ": too little";
 
+/// What a server's receiver counted, as TOTALS carries it to a client that sees neither end's files.
+pub(crate) fn encoded_totals() -> Vec<u8> {
+    let stats = stats();
+    let mut totals = xs_wire::Encoder::new();
+    for counter in [
+        &stats.files_seen,
+        &stats.dirs_seen,
+        &stats.links_seen,
+        &stats.specials_seen,
+        &stats.bytes_seen,
+        &stats.done_files,
+        &stats.done_bytes,
+        &stats.matched_bytes,
+    ] {
+        totals.var(counter.load(Relaxed));
+    }
+    totals.bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

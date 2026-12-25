@@ -51,6 +51,7 @@ pub(super) struct Stat {
     ino: u64,
     atime: i64,
     crtime: i64,
+    flags: u32,
     /// What `-A`/`-X` found differing from the source before anything was written: the
     /// `IF_ACL`/`IF_XATTR` item flags of fs.cpp (see `note_metadata`).
     differs: MetadataDiffers,
@@ -131,6 +132,9 @@ impl Stat {
     pub(super) fn crtime(&self) -> i64 {
         self.crtime
     }
+    pub(super) fn flags(&self) -> u32 {
+        self.flags
+    }
 
     /// `--dest-index`'s copy (receiver/index.rs). `differs` is the source's, not kept.
     pub(super) fn put(&self, e: &mut xs_wire::Encoder) {
@@ -153,6 +157,7 @@ impl Stat {
             atime: d.svar()?,
             // Not kept: -N does not go with an index.
             crtime: 0,
+            flags: 0,
             differs: MetadataDiffers::default(),
         })
     }
@@ -188,6 +193,7 @@ impl From<&fs::Metadata> for Stat {
             ino: metadata.ino(),
             atime: metadata.atime(),
             crtime: ffi::crtime(metadata),
+            flags: ffi::file_flags(metadata),
             differs: MetadataDiffers::default(),
         }
     }
@@ -763,6 +769,61 @@ pub(super) fn keep_crtime(path: &Path, named: &Path, kind: u8, attrs: &Attrs, op
     crtime_set(named, ffi::set_crtime(path, attrs.crtime));
 }
 
+/// An entry whose flags `--fileflags` sets at the end of the run.
+pub(crate) struct FlagsLater {
+    path: PathBuf,
+    kind: u8,
+    flags: u32,
+    /// Files: the size and the time that say the copy is whole.
+    size: u64,
+    mtime: i64,
+    /// The file that was there, when it is to be replaced.
+    replaces: Option<u64>,
+}
+
+/// `--fileflags`: note the flags `path` is to have. They wait for the end, because a locked entry
+/// can be neither renamed, linked nor written to, and nothing can be made in a locked directory.
+/// A run that stops before that leaves a difference for the next one to find.
+pub(super) fn flags_later(opts: &Options, path: &Path, kind: u8, attrs: &Attrs, size: i64, before: Option<&Stat>, stays: bool) {
+    let had = before.map_or(0, Stat::flags);
+    if !opts.fileflags || opts.dry_run || kind == crate::protocol::T_LNK || (attrs.flags == 0 && had == 0) {
+        return;
+    }
+    let later = FlagsLater {
+        path: path.to_path_buf(),
+        kind,
+        flags: attrs.flags,
+        size: size.max(0) as u64,
+        mtime: attrs.mtime,
+        replaces: before.filter(|_| !stays && !opts.inplace).map(Stat::ino),
+    };
+    crate::context::with(|context| context.flags_later.lock().unwrap().push(later));
+}
+
+/// Set the flags that waited, once nothing else is left to change.
+pub(super) fn finish_flags(opts: &Options) {
+    let waiting = crate::context::with(|context| std::mem::take(&mut *context.flags_later.lock().unwrap()));
+    for later in waiting {
+        let now = match fs::symlink_metadata(&later.path) {
+            Ok(now) => Stat::from(&now),
+            // Not made, which was said, or left out by --compare-dest.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                crate::errors::flags_set(&later.path, Err(error));
+                continue;
+            }
+        };
+        // Locking what a failed copy left behind would keep the next run from mending it.
+        let whole = !now.is_file()
+            || now.len() == later.size
+                && later.replaces != Some(now.ino())
+                && (!opts.times || same_secs(opts, now.mtime(), later.mtime));
+        if whole && now.kind() == later.kind && now.flags() != later.flags {
+            crate::errors::flags_set(&later.path, ffi::set_file_flags(&later.path, later.flags));
+        }
+    }
+}
+
 /// A symlink's own permissions, where it has any.
 pub(super) fn chmod_link(path: &Path, mode: u32) {
     if fs::symlink_metadata(path).is_ok_and(|now| now.mode() & 0o7777 != mode) {
@@ -1328,6 +1389,7 @@ fn bulk_listing(path: &Path) -> Option<BTreeMap<Vec<u8>, Stat>> {
                 ino: entry.ino,
                 atime: entry.atime,
                 crtime: entry.crtime,
+                flags: entry.flags,
                 differs: MetadataDiffers::default(),
             }
         } else {
