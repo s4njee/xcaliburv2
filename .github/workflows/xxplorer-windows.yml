@@ -54,46 +54,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: xxplorer-windows
-      - name: With the fix
-        run: cargo test --locked -p xx-winapi --lib -- --nocapture openers shell_new
-      - name: Without it
+      - name: Test
         run: |
-          python -c "p='xxplorer/crates/xx-winapi/src/openers.rs'; s=open(p,encoding='utf-8').read(); a='-> Option<Apartment> {'; assert s.count(a)==1; open(p,'w',encoding='utf-8',newline='').write(s.replace(a, a+' if true { return None; }'))"
-          for i in 1 2 3; do cargo test --locked -p xx-winapi --lib -- threads_without_com || echo "WITHOUT: failed"; done
-          git checkout -- xxplorer
-      - name: Build
-        run: |
-          cargo test --locked -p xx-ui --lib --no-run 2>&1 | tee build.log
-          sed -nE 's/.*Executable.*\((.*)\).*/\1/p' build.log | tail -1 > exe.txt; cat exe.txt
-      - name: Many times
+          cargo test --locked -p xx-core -p xx-winapi -p xx-ops --lib --test windows_mounted --no-fail-fast
+          cargo test --locked -p xx-ui --lib one_disk
+      - name: Mounted
+        # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
+        if: success() || failure()
         shell: pwsh
         run: |
-          $dumps = "$env:RUNNER_TEMP\dumps"; mkdir $dumps | Out-Null
-          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
-          New-Item $key -Force | Out-Null
-          New-ItemProperty $key DumpFolder -Value $dumps -PropertyType ExpandString -Force | Out-Null
-          New-ItemProperty $key DumpType -Value 2 -PropertyType DWord -Force | Out-Null
-          New-ItemProperty $key DumpCount -Value 4 -PropertyType DWord -Force | Out-Null
-          $exe = (Resolve-Path (Get-Content exe.txt).Trim()).Path
-          $dir = (Resolve-Path xxplorer/crates/xx-ui).Path
-          $end = (Get-Date).AddMinutes(14); $runs = 0; $codes = @{}; $crashed = 0
-          while ((Get-Date) -lt $end -and $crashed -lt 3) {
-            $all = 1..2 | ForEach-Object {
-              Start-Process $exe -WorkingDirectory $dir -PassThru -NoNewWindow `
-                -RedirectStandardOutput "$env:RUNNER_TEMP\out$_.txt" -RedirectStandardError "$env:RUNNER_TEMP\err$_.txt" }
-            $all | ForEach-Object { $null = $_.Handle; $_.WaitForExit() }
-            foreach ($i in 0, 1) {
-              $code = '{0:x8}' -f $all[$i].ExitCode; $runs++; $codes[$code]++
-              if ($code -eq 'c0000005') { $crashed++; Get-Content "$env:RUNNER_TEMP\out$($i+1).txt" -Tail 6 }
-              elseif ($code -ne '00000000') { Get-Content "$env:RUNNER_TEMP\out$($i+1).txt" | Select-String 'FAILED|panicked' | Select -First 5 }
-            }
-          }
-          Write-Host "RUNS $runs"; $codes | Out-Host
-          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue
-          Write-Host "CDB $cdb"
-          $env:_NT_SYMBOL_PATH = "srv*$env:RUNNER_TEMP\sym*https://msdl.microsoft.com/download/symbols"
-          Get-ChildItem $dumps | ForEach-Object {
-            Write-Host "DUMP $($_.Name) $($_.Length)"
-            if ($cdb) { & $cdb -z $_.FullName -y "$(Split-Path $exe);$env:_NT_SYMBOL_PATH" -c '.ecxr; r; kn 60; ~*kn 25; q' | Select-Object -First 700 }
-          }
-          exit 0
+          $image = Join-Path $env:RUNNER_TEMP 'mounted.vhdx'
+          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'mounts/drive')
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXMOUNT quick',
+            "assign mount=`"$folder`"") | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_MOVE_VOLUME = $folder
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+          $failed = $LASTEXITCODE
+          $env:XXPLORER_TEST_MOUNTED = $folder
+          cargo test --locked -p xx-ops --test windows_mounted -- --ignored
+          $failed += $LASTEXITCODE
+          exit $failed
