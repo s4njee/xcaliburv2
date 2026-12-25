@@ -545,11 +545,66 @@ pub(crate) fn enqueue_save_drive(request: crate::imager::save::SaveRequest, cx: 
     }
 }
 
-pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
+/// What the New file menu makes a file from.
+#[derive(Clone)]
+pub(crate) enum Template {
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "Windows' own list has the folder's too")
+    )]
+    File(PathBuf),
+    #[cfg(windows)]
+    Windows(Box<xx_ops::windows::templates::NewTemplate>),
+}
+
+impl Template {
+    pub fn label(&self) -> String {
+        match self {
+            Self::File(_) => self.name().to_string_lossy().into_owned(),
+            #[cfg(windows)]
+            Self::Windows(template) => template.label().to_owned(),
+        }
+    }
+
+    /// The name to start with.
+    pub fn name(&self) -> OsString {
+        match self {
+            Self::File(file) => file.file_name().unwrap_or(file.as_os_str()).to_owned(),
+            #[cfg(windows)]
+            Self::Windows(template) => template.suggested_name().to_owned(),
+        }
+    }
+
+    pub fn make(
+        &self,
+        history: &xx_ops::UndoHistory,
+        folder: &Path,
+        name: &OsStr,
+    ) -> anyhow::Result<PathBuf> {
+        match self {
+            Self::File(file) => history.make_file(folder, name, Some(file)),
+            #[cfg(windows)]
+            Self::Windows(template) => history.make_from_template(folder, name, template),
+        }
+    }
+}
+
+pub(crate) fn templates(cx: &App) -> Vec<Template> {
     view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
 }
 
-fn load_templates() -> Vec<PathBuf> {
+/// Those that Explorer would make itself, through a program, are left out.
+#[cfg(windows)]
+fn load_templates() -> Vec<Template> {
+    (xx_ops::windows::templates::discover_templates().entries)
+        .into_iter()
+        .filter(|template| !template.requires_explorer())
+        .map(|template| Template::Windows(Box::new(template)))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn load_templates() -> Vec<Template> {
     let home = xx_desktop::xdg::home();
     let configured =
         std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
@@ -585,7 +640,7 @@ fn load_templates() -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .collect();
     templates.sort();
-    templates
+    templates.into_iter().map(Template::File).collect()
 }
 
 struct Card {
@@ -889,7 +944,7 @@ pub(crate) struct Operations {
     next_id: usize,
     /// The newest cleanly finished transfer, whose card offers Undo (B17).
     undoable: Option<usize>,
-    templates: Vec<PathBuf>,
+    templates: Vec<Template>,
     conflict: Option<ConflictPrompt>,
     conversions: conversion_queue::Scheduler,
     /// The Mac's Dock, sleep and Finder progress for running jobs (MAC-H3, H4).

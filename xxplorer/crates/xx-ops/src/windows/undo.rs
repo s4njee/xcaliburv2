@@ -20,6 +20,7 @@ use super::delete::ReadOnlyPolicy;
 use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
+use super::templates::NewTemplate;
 use super::transfer::{Job, look};
 use super::trash::{PreparedTrash, Receipt, Trash};
 use super::{Dir, PinnedDir};
@@ -383,6 +384,21 @@ impl UndoHistory {
             .and_then(|made| self.record(vec![made], OperationKind::Create, false))
             .context("File created, but recording Undo failed")?;
         Ok(parent.join(name))
+    }
+
+    /// A new file from one of Windows' templates. If the name is taken it gets a number.
+    pub fn make_from_template(
+        &self,
+        parent: &Path,
+        name: &OsStr,
+        template: &NewTemplate,
+    ) -> anyhow::Result<PathBuf> {
+        let dir = Dir::open_absolute(parent)?;
+        let made = dir.create_from_template_as(template, name)?;
+        Inverse::created(&dir, &made.name)
+            .and_then(|made| self.record(vec![made], OperationKind::Create, false))
+            .context("File created, but recording Undo failed")?;
+        Ok(parent.join(made.name))
     }
 
     /// A link to `target`: a symbolic one where Windows allows that, else a `.lnk` shortcut.
