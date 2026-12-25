@@ -1,11 +1,11 @@
 //! One thread reads what a client asks, and one writes to it.
 
-use crate::config::{Config, Result, failure};
+use crate::config::{Config, Result, access, failure};
 use crate::jobs::{Jobs, Subscriber};
 use crate::log::{Level, log};
+use crate::metrics::Metrics;
 use crate::notify::Notifier;
 use crate::peer::{Peer, Right};
-use crate::plan::Ready;
 use crate::scheduler::Outlooks;
 use crate::store::Store;
 use serde_json::Value;
@@ -13,13 +13,15 @@ use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use xb_plan::Ready;
 use xb_proto::{
     Call, Failure, FailureKind, Job, Line, Message, Plan, PlanStatus, Plans, Preview, Reply,
-    Status, VERSION, Welcome, read_line, write_line,
+    Repository, RetentionPreview, Status, VERSION, Welcome, read_line, write_line,
 };
 
 /// For each user, so that nobody can keep the others out.
@@ -35,6 +37,7 @@ pub struct Server {
     pub outlooks: Outlooks,
     pub notifier: Notifier,
     /// Tells the scheduler that plans changed.
+    pub metrics: Arc<Metrics>,
     pub wake: Sender<()>,
     pub system: bool,
     pub since: String,
@@ -229,6 +232,7 @@ impl Connection<'_> {
             | Call::PutPlan(_)
             | Call::RemovePlan { .. }
             | Call::RunPlan { .. }
+            | Call::DrillPlan { .. }
             | Call::PreviewPlan(_)
             | Call::PreviewSources(_)
             | Call::PreviewRetention { .. }
@@ -272,12 +276,13 @@ impl Connection<'_> {
                 Ok(Value::Null)
             }
             Call::RunPlan { name } => value(&self.server.run(&name)?),
+            Call::DrillPlan { name } => value(&self.server.drill(&name)?),
             Call::TestChannel { name } => self.server.notifier.test(&name).map(|()| Value::Null),
             Call::PreviewPlan(plan) => value(&preview(*plan)?),
             Call::PreviewSources(plan) => value(&Ready::new(*plan)?.sources()?),
             Call::PreviewRetention { plan, repository } => {
                 let repository = config.repository(&repository)?;
-                value(&Ready::new(*plan)?.kept(&repository)?)
+                value(&kept(&Ready::new(*plan)?, &repository)?)
             }
             Call::PlanText(plan) => value(&config.plan_text(&plan)?.1),
             Call::History {
@@ -363,6 +368,16 @@ impl Server {
         })
     }
 
+    fn drill(&self, name: &str) -> Result<Vec<Job>> {
+        let plan = self.config.plan(name)?;
+        for repository in plan.repositories() {
+            self.config.repository(repository)?;
+        }
+        plan.repositories()
+            .map(|repository| self.jobs.drill(&self.config, &plan, repository, false))
+            .collect()
+    }
+
     /// All destinations, or none when one of them cannot be used.
     fn run(&self, name: &str) -> Result<Vec<Job>> {
         let plan = self.config.plan(name)?;
@@ -378,16 +393,23 @@ impl Server {
 }
 
 fn preview(plan: Plan) -> Result<Preview> {
-    let ready = Ready::new(plan)?;
-    let mut next = Vec::new();
-    if let Some(timing) = ready.timing {
-        let mut last = x_time::now();
-        while next.len() < 5
-            && let Some(run) = timing.next(&last)
-        {
-            next.push(run.start.timestamp().to_string());
-            last = run.planned;
-        }
-    }
-    Ok(Preview { next })
+    let timing = Ready::new(plan)?.timing;
+    let starts = timing.map(|timing| timing.starts(5)).unwrap_or_default();
+    Ok(Preview {
+        next: starts
+            .iter()
+            .map(|start| start.timestamp().to_string())
+            .collect(),
+    })
+}
+
+fn kept(plan: &Ready, repository: &Repository) -> Result<RetentionPreview> {
+    let other = |error: xb_core::job::Error| failure(FailureKind::Other, error.message());
+    let access = access(repository);
+    let repo = access
+        .open(Path::new(&repository.url), &mut |_| Ok(None))
+        .map_err(other)?;
+    let caches = access.caches(&repo).ok();
+    let all = xb_core::snapshots::list(&repo, caches.as_ref()).map_err(other)?;
+    plan.kept(all).map_err(other)
 }

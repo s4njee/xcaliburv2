@@ -26,6 +26,7 @@ fn kind(job: &Job) -> &'static str {
         "backup" => "Backup",
         "restore" => "Restore",
         "check" => "Check",
+        "drill" => "Restore drill",
         "prune" => "Prune",
         "retain" => "Retention",
         "import_tar" => "Import",
@@ -55,6 +56,14 @@ fn outcome(job: &Job) -> String {
             None => progress.phase.as_deref().map_or_else(String::new, phase),
         },
         _ if job.failed > 0 => format!("{} failed", say::count(job.failed)),
+        _ if let Some(drill) = &job.drill => {
+            let mut text = format!("{} files came back", say::count(drill.files));
+            if let Some(millis) = drill.estimate_millis {
+                let time = say::time(std::time::Duration::from_millis(millis));
+                text.push_str(&format!(", all would take {time}"));
+            }
+            text
+        }
         _ if job.kind == "backup" => format!(
             "{} files, {} new",
             say::count(progress.entries),

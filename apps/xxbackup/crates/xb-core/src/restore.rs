@@ -24,6 +24,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 use xb_format::PartReader;
 use xb_format::snapshot::{
     ByteName, Entry, EntryType, Location, Object, PartRef, Repository, Snapshot, Store,
@@ -81,6 +82,9 @@ pub struct RestoreOptions {
     /// Where the repository is on this computer. `delete` leaves it alone.
     #[serde(skip)]
     pub repository: Option<PathBuf>,
+    /// The files go away again, so none gets a setuid bit.
+    #[serde(skip)]
+    pub scratch: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,6 +97,8 @@ pub struct Counters {
     pub deleted: u64,
     pub verified: u64,
     pub failed: u64,
+    /// Until all was written, without `verify`.
+    pub took: Duration,
 }
 
 /// An entry to restore and where it goes.
@@ -381,7 +387,11 @@ fn policy(options: &RestoreOptions) -> RestorePolicy {
         Overwrite::Never => job::OnConflict::Fail,
         _ => job::OnConflict::Replace,
     };
-    policy.permissions = Permissions::Special;
+    policy.permissions = if options.scratch {
+        Permissions::Exact
+    } else {
+        Permissions::Special
+    };
     if rustix::process::geteuid().is_root() {
         policy.owner = if options.numeric_ids {
             Owner::Numbers
@@ -1107,7 +1117,7 @@ pub fn restore_entries<S: Store + Sync>(
 }
 
 /// The manifest is read to its end, and so checked, before the first write.
-fn restore_from<S: Store + Sync>(
+pub(crate) fn restore_from<S: Store + Sync>(
     repo: &Repository<S>,
     snapshot: &Snapshot,
     read: impl FnOnce(&mut dyn FnMut(Entry) -> io::Result<()>) -> io::Result<()>,
@@ -1115,6 +1125,7 @@ fn restore_from<S: Store + Sync>(
     options: &RestoreOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<Counters> {
+    let started = Instant::now();
     let selected = Selected::new(options)?;
     let mut select = Select::new(&selected, options.delete);
     let mut failed = None;
@@ -1313,6 +1324,7 @@ fn restore_from<S: Store + Sync>(
             message: format!("{count} entries did not get their {attribute}"),
         }))?;
     }
+    progress.counters.took = started.elapsed();
     if options.verify {
         let dir = Dir::open_ambient_dir(target, ambient_authority())?;
         verify(&dir, &items, &mut progress)?;

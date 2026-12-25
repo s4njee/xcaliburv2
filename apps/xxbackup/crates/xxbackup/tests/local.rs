@@ -1732,3 +1732,68 @@ fn a_rewrite_signs_only_what_was_signed() {
     place.run(&["restore", "latest", "-t", "out", "-q"], 0);
     assert!(!place.below("out", "src/large").exists());
 }
+
+#[test]
+fn a_drill_restores_compares_and_cleans_up() {
+    for init in [&["--encryption", "off"][..], &[]] {
+        let place = Place::new();
+        let part = two_backups(&place, init);
+        fs::create_dir(place.path("scratch")).unwrap();
+        let empty = || {
+            fs::read_dir(place.path("scratch"))
+                .unwrap()
+                .next()
+                .is_none()
+        };
+        let full = ["drill", "--full", "--scratch", "scratch"];
+        let shown = place.text(&full);
+        assert!(shown.starts_with("Restored the whole snapshot "), "{shown}");
+        assert!(empty());
+
+        // The command sees what a restore would bring, and decides.
+        let source = place.path("src");
+        let command = format!(
+            "test . -ef \"$XXB_DRILL_DIR\" && cmp '.{0}/docs/a.txt' '{0}/docs/a.txt' && \
+             echo \"$XXB_SNAPSHOT_ID\" > '{0}/../seen'",
+            source.display()
+        );
+        place.run(&[&full[..], &["--command", &command]].concat(), 0);
+        let seen = fs::read_to_string(place.path("seen")).unwrap();
+        let listed = place.json(&["snapshots", "--json", "latest"]);
+        assert_eq!(listed[0]["id"], seen.trim());
+        let out = place.run(&[&full[..], &["--command", "exit 7"]].concat(), 1);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("command of the drill failed"),
+            "{out:?}"
+        );
+        place.run(
+            &[&full[..], &["--command", "sleep 60", "--timeout", "1s"]].concat(),
+            1,
+        );
+        assert!(empty());
+
+        // A sample stays in its limits.
+        let out = place.text(&["drill", "--size", "1k", "--files", "2", "--json"]);
+        let drilled = out
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["event"] == "drilled")
+            .unwrap();
+        let report = &drilled["data"];
+        assert_eq!(report["files"], 2, "{report}");
+        assert!(report["bytes"].as_u64().unwrap() < 1024, "{report}");
+        assert!(report["total_files"].as_u64().unwrap() > 2, "{report}");
+
+        // In the middle of the large file.
+        flip(&part);
+        let out = place.run(&full, 1);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("did not come back"),
+            "{out:?}"
+        );
+        assert!(empty());
+        fs::remove_file(&part).unwrap();
+        place.run(&full, 1);
+        assert!(empty());
+    }
+}

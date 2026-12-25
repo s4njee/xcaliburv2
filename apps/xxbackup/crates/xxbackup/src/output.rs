@@ -10,7 +10,7 @@ use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
 use xb_core::stats::{Stats, Totals};
-use xb_core::{repair, replicate, rewrite};
+use xb_core::{drill, repair, replicate, rewrite};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -402,6 +402,38 @@ fn replicated(report: &replicate::Report) -> String {
     )
 }
 
+fn drilled(report: &drill::Report) -> String {
+    let all = report.full || report.files == report.total_files;
+    let what = if all {
+        "the whole snapshot"
+    } else {
+        "some files of the snapshot"
+    };
+    let seconds = |millis: u64| format!("{:.1} s", millis as f64 / 1000.);
+    let mut text = format!(
+        "Restored {what} {}: {}, {} came back as they were, in {}\n",
+        report.snapshot,
+        count(report.files, "file"),
+        size(report.bytes),
+        seconds(report.millis)
+    );
+    if !all {
+        let all = format!(
+            "{}, {}",
+            count(report.total_files, "file"),
+            size(report.total_bytes)
+        );
+        text.push_str(&match report.estimate() {
+            Some(time) => format!(
+                "At this speed all of it ({all}) would take about {}\n",
+                seconds(time.as_millis() as u64)
+            ),
+            None => format!("The snapshot has {all}\n"),
+        });
+    }
+    text
+}
+
 fn rewritten(report: &rewrite::Report) -> String {
     if report.replaced == 0 {
         return if report.skipped == 0 {
@@ -641,6 +673,11 @@ impl<'a> Events<'a> {
                 self.clear();
                 self.reported = true;
                 io::stdout().write_all(replicated(report).as_bytes())?;
+            }
+            Event::Drilled(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(drilled(report).as_bytes())?;
             }
             Event::Rewritten(report) => {
                 self.clear();

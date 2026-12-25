@@ -6,19 +6,20 @@ mod config;
 mod edit;
 mod jobs;
 mod log;
+mod metrics;
 mod notify;
 mod peer;
-mod plan;
-mod schedule;
 mod scheduler;
 mod server;
 mod store;
 mod systemd;
+mod traces;
 
 use clap::Parser;
 use config::Config;
 use jobs::Jobs;
 use log::{Level, log};
+use metrics::Metrics;
 use notify::Notifier;
 use scheduler::{Outlooks, Scheduler};
 use server::{PROGRAM, Server};
@@ -144,13 +145,17 @@ fn run(options: Options) -> io::Result<ExitCode> {
     let config = Config::new(config);
     let failed = |failure: xb_proto::Failure| io::Error::other(failure.message);
     let settings = config.settings().map_err(failed)?;
+    log::set(settings.log);
     let store = Store::open(state, settings.history_days, &x_time::now())?;
     let store = Arc::new(store);
+    let metrics = Arc::new(Metrics::new(&store.all()));
     let notifier = Notifier::new(config.clone(), system);
     let jobs = Jobs::new(
         Arc::clone(&store),
         notifier.clone(),
         settings.concurrent_jobs,
+        Arc::clone(&metrics),
+        settings.traces.clone(),
     )
     .map_err(failed)?;
     let outlooks = Outlooks::default();
@@ -161,10 +166,14 @@ fn run(options: Options) -> io::Result<ExitCode> {
         store: Arc::clone(&store),
         outlooks: Arc::clone(&outlooks),
         notifier: notifier.clone(),
+        metrics,
         wake,
         system,
         since: jiff::Timestamp::now().to_string(),
     });
+    if let Some(address) = settings.metrics {
+        metrics::listen(address, Arc::clone(&server));
+    }
     thread::spawn(move || server::listen(&listener, &server));
     let scheduler = Scheduler::new(store, outlooks);
     let (queue, teller) = (jobs.clone(), notifier.clone());

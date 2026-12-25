@@ -482,6 +482,7 @@ xxbackup/
                  serve client, rclone. Blocking API over an internal tokio runtime.
     xb-core/     The engine: scan, files cache, chunk, dedup index, pipeline, backup, restore,
                  forget/prune, check/repair, copy, catalog, locks, jobs/events/questions.
+    xb-plan/     What plans say and what is wrong with them. For the daemon and `xxbackup plan`.
     xb-proto/    Serde types: daemon IPC, server protocol, console API. Versioned.
     xxbackup/    CLI (restic-shaped), also `xxbackup serve`.
     xxbackupd/   Daemon: scheduler, job queue, IPC server, notifications, metrics, console agent.
@@ -1517,6 +1518,22 @@ report pass/fail and time-to-restore (measured RTO).
 **Done when:** a drill on a deliberately corrupted repository fails loudly and alerts; drill
 results feed the "0 errors" of 3-2-1-1-0.
 
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- `xxbackup drill` restores up to 100 random files with at most 1 GiB (`--files`, `--size`), or everything with
+  `--full`, to a private temporary folder. It reads them back, compares them with the snapshot, whose `files.b3`
+  was checked first, and deletes them. `--command` runs a script on them, which decides too.
+- It says how long the restore took. From a sample of 16 MiB or more it also guesses how long all would take.
+- `[drill]` in a plan has its own times. A drill takes the newest snapshot of the plan from each destination, waits for
+  the plan's conditions and never runs beside its backup. One that was missed or stopped is made up for.
+- A drill that fails is a failure for all channels of `notify.toml`. A good one is a success, except for a `ping`,
+  which only hears of good backups. The "0" of 3-2-1-1-0 needs a good last check or drill, and no bad one.
+- **Tests:** a flipped byte and a lost part make the drill fail, and nothing stays behind
+  ([local.rs](crates/xxbackup/tests/local.rs)); the daemon starts one on its own and tells a webhook
+  ([daemon.rs](crates/xxbackupd/tests/daemon.rs)).
+- **Open:** the plan editor of the app keeps `[drill]` and cannot change it. A drill as another user than the one who
+  made the backup can fail on files that this user may not read. The guess was not compared with a real large restore.
+
 ### Epic STO — Storage backends
 
 **STO-1 — Backend trait and local filesystem** · M1 · M · FD-1
@@ -2025,7 +2042,7 @@ are tested with a fake clock.
 - AC power comes from `/sys` or `pmset`, a metered network from NetworkManager, idle time from logind or
   `ioreg`. What cannot be found out does not hold up a backup.
 - `Request::Retain` forgets and prunes as one job after each good backup of a plan.
-- **Open:** drills come with RES-8. The conditions were not tried on a laptop with Linux. A failed run waits
+- **Open:** the conditions were not tried on a laptop with Linux. A failed run waits
   for the next time in the schedule. Destinations are all backed up directly; copies between repositories are not
   in the plan yet.
 
@@ -2061,10 +2078,32 @@ Prometheus endpoint (last success time, duration, bytes, dedup, errors per plan)
 JSON logs to journald with structured fields; Grafana dashboard JSON in `docs/`.
 **Done when:** the dashboard renders from a test Prometheus scrape.
 
+**Status report · 2026-12-25 · Implemented; the dashboard was not opened in Grafana yet**
+
+- `metrics`, `traces` and `log` in `daemon.toml`. All are off without it, and metrics on an address that other computers
+  reach log a warning. A port that is taken stops the metrics and not the backups.
+- Each job gets an OTLP trace with a span for each phase. `curl` sends it, as it does messages.
+- Entries in the journal have fields, over its own socket. Values cannot add fields.
+- [grafana-dashboard.json](docs/grafana-dashboard.json) asks only for what the daemon has, which a
+  [test](crates/xxbackupd/tests/daemon.rs) with a real daemon checks.
+- **Open:** Prometheus and Grafana themselves have not read any of it, and neither has an OpenTelemetry collector.
+
 **DMN-7 — Policy as code** · M4 · S · DMN-3
 `xxbackup plan validate|import|export|diff`; schema published; works with config management
 (Ansible example).
 **Done when:** invalid plans fail validation with line/column errors.
+
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- `xxbackup plan validate FILE...` needs no daemon and says `FILE:LINE:COLUMN: what is wrong`, also for settings
+  that parse and make no sense. `--json` has the same as a list.
+- `plan import`, `plan export` and `plan diff` speak to the daemon. `diff` compares what the plans say and not
+  their text, and exits with 3 if an import would change something. `export` keeps comments, and `import` checks
+  all files before the first goes in.
+- The [schema](docs/plan.schema.json) is for editors. A [test](crates/xb-plan/src/file.rs) fails if it lacks a setting.
+- What a plan may say moved from the daemon to [`xb-plan`](crates/xb-plan/src/lib.rs), so both programs find the same mistakes.
+- [docs/daemon.md](docs/daemon.md) has an example for Ansible. **Open:** it was not run with a real Ansible, and an import does not carry
+  comments into the daemon's files. Copying the file does.
 
 **DMN-8 — RPO monitoring** · M3 · S · DMN-3
 Each plan has an RPO; the daemon (and console) alert when the last successful snapshot is older,
@@ -2117,7 +2156,7 @@ keeps), schedule preview (next 5 runs).
   when the file has a mistake. Before, the daemon replaced such a file.
 - **Not as in the artboard:** folders are lines of text without sizes and without a folder dialog. There is no
   dry run against the repository, no kind of next run, and no tag that is never forgotten. Databases, command
-  output, drills, copies between repositories, part sizes and upload limits are not in a plan yet.
+  output, copies between repositories, part sizes and upload limits are not in a plan yet.
 - **Open:** a plan cannot be removed or renamed here, and repositories are added with `xxbackup daemon add`.
 
 **GUI-4 — Jobs and progress** · M3 · M · GUI-1

@@ -5,7 +5,6 @@
 //! about a failure repeats it.
 
 use crate::log::{Level, log};
-use crate::schedule::clock;
 use jiff::civil::Time;
 use jiff::{Timestamp, ToSpan, Zoned};
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 use xb_core::engine::host_name;
+use xb_plan::schedule::clock;
 use xb_proto::{Job, State, valid_name};
 
 /// Between two tries. The network may not be there yet after a sleep.
@@ -146,18 +146,22 @@ impl Notice {
         let backup = job.kind == "backup";
         let (event, how) = match job.state {
             State::Running if backup => (On::Start, "started"),
-            State::Succeeded if backup => (On::Success, "succeeded"),
+            State::Succeeded if backup || job.kind == "drill" => (On::Success, "succeeded"),
             State::Partial => (On::Warning, "ended, some files failed"),
             State::Failed => (On::Failure, "failed"),
             _ => return None,
         };
         let host = host_name();
-        let what = if backup {
-            "Backup"
-        } else {
-            "Cleaning up after the backup"
+        let what = match job.kind.as_str() {
+            "backup" => "Backup",
+            "drill" => "Restore drill",
+            _ => "Cleaning up after the backup",
         };
-        let mut text = format!("{what} to {} on {host} {how}.", job.repository);
+        let mut text = format!(
+            "{what} {} {} on {host} {how}.",
+            if job.kind == "drill" { "from" } else { "to" },
+            job.repository
+        );
         if let Some(error) = &job.error {
             text.push_str(&format!("\n{error}"));
         }
@@ -286,7 +290,11 @@ impl Channel {
     fn wants(&self, notice: &Notice) -> bool {
         self.concerns(&notice.plan)
             && match self.kind {
-                Kind::Ping => notice.event != On::Overdue,
+                // A good drill does not mean that there was a backup.
+                Kind::Ping => {
+                    let drill = notice.job.as_ref().is_some_and(|job| job.kind == "drill");
+                    notice.event != On::Overdue && !(drill && notice.event != On::Failure)
+                }
                 _ => self.digest.is_none() && self.on.contains(&notice.event),
             }
     }
@@ -453,7 +461,7 @@ fn setting(name: &str, value: &str) -> String {
     line
 }
 
-fn curl(
+pub fn curl(
     url: &str,
     headers: &[String],
     body: Option<&str>,
@@ -570,18 +578,19 @@ impl Notifier {
     pub fn tell(&self, notice: &Notice) {
         for channel in self.channels() {
             if channel.wants(notice) {
-                self.post(channel, notice.clone());
+                let notice = notice.clone();
+                self.post(channel.name.clone(), move || channel.send(&notice));
             }
         }
     }
 
-    fn post(&self, channel: Channel, notice: Notice) {
+    /// Send something without waiting for it, with a few tries.
+    pub fn post(&self, name: String, send: impl Fn() -> Result<(), String> + Send + 'static) {
         *self.sending.count.lock().unwrap() += 1;
         let sending = Arc::clone(&self.sending);
         thread::spawn(move || {
             let mut pauses = PAUSES.into_iter();
-            while let Err(error) = channel.send(&notice) {
-                let name = &channel.name;
+            while let Err(error) = send() {
                 let Some(pause) = pauses.next() else {
                     log(Level::Error, format!("cannot reach {name}: {error}"));
                     break;
@@ -642,7 +651,7 @@ impl Notifier {
             if (*last < due && due <= *now) || missed {
                 let start = now.checked_sub(1.day()).unwrap_or_else(|_| now.clone());
                 if let Some(notice) = digest(&channel, &jobs(start.timestamp())) {
-                    self.post(channel, notice);
+                    self.post(channel.name.clone(), move || channel.send(&notice));
                 }
             }
         }
@@ -718,6 +727,7 @@ mod tests {
             error: Some("no space for \"ü\"\n<@everyone>\\".into()),
             warnings: 0,
             failed: 0,
+            drill: None,
         })
         .unwrap()
     }

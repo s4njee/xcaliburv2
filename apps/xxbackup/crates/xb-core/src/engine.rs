@@ -4,6 +4,7 @@
 use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
 use crate::dedup::{DedupIndex, MemoryIndex};
+use crate::drill::{self, DrillOptions};
 use crate::files_cache::Mode as CacheMode;
 use crate::fs_snapshot::{self, Provider};
 use crate::hooks::Hooks;
@@ -228,6 +229,7 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         Request::Backup { .. }
             | Request::Restore { .. }
             | Request::Check { .. }
+            | Request::Drill { .. }
             | Request::Prune { .. }
             | Request::Retain { .. }
             | Request::RepairIndex { .. }
@@ -263,6 +265,12 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             filter,
             options,
         } => run_restore(&access, &repo, &snapshot, &target.0, &filter, &options, ctx),
+        Request::Drill {
+            repo,
+            snapshot,
+            filter,
+            options,
+        } => run_drill(&access, &repo, &snapshot, &filter, &options, ctx),
         Request::Check {
             repo,
             read_data,
@@ -842,6 +850,29 @@ fn run_backup(
     }))
 }
 
+fn find(access: &Access, repo: &Repository, name: &str, filter: &Filter) -> Result<Snapshot> {
+    let caches = access.caches(repo)?;
+    let mut known = snapshots::list(repo, Some(&caches))?;
+    known.retain(|snapshot| filter.matches(snapshot));
+    let id = snapshots::resolve(&known, name)?.id.parse()?;
+    repo.snapshot(&id)?
+        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))
+}
+
+fn run_drill(
+    access: &Access,
+    path: &JobPath,
+    name: &str,
+    filter: &Filter,
+    options: &DrillOptions,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let repo = access.open_for(path, ctx)?;
+    let _lease = access.lock_to_read(&repo, ctx)?;
+    let snapshot = find(access, &repo, name, filter)?;
+    drill::drill(&repo, &snapshot, path.0.as_os_str(), options, ctx).map(drop)
+}
+
 fn run_restore(
     access: &Access,
     path: &JobPath,
@@ -853,13 +884,7 @@ fn run_restore(
 ) -> Result<()> {
     let repo = access.open_for(path, ctx)?;
     let _lease = access.lock_to_read(&repo, ctx)?;
-    let caches = access.caches(&repo)?;
-    let mut known = snapshots::list(&repo, Some(&caches))?;
-    known.retain(|snapshot| filter.matches(snapshot));
-    let id = snapshots::resolve(&known, name)?.id.parse()?;
-    let snapshot = repo
-        .snapshot(&id)?
-        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+    let snapshot = find(access, &repo, name, filter)?;
     let options = RestoreOptions {
         // An address is not a path that exists.
         repository: path.0.canonicalize().ok(),

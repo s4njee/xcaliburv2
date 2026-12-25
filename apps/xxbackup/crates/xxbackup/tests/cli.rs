@@ -29,16 +29,15 @@ fn events(out: &Output) -> Vec<Event> {
 #[test]
 fn help_lists_the_commands_and_each_stub_fails_closed() {
     let help = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
-    for name in ["mount", "drill", "plan"] {
-        let line = help
-            .lines()
-            .find(|line| line.split_whitespace().next() == Some(name))
-            .unwrap_or_else(|| panic!("missing command {name}"));
-        assert!(line.contains("not yet"), "{line}");
-        let out = run(&[name], 1);
-        assert!(out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("not yet"));
-    }
+    let name = "mount";
+    let line = help
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(name))
+        .unwrap_or_else(|| panic!("missing command {name}"));
+    assert!(line.contains("not yet"), "{line}");
+    let out = run(&[name], 1);
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not yet"));
     for name in [
         "init",
         "daemon",
@@ -48,6 +47,8 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
         "copy",
         "replicate",
         "repair",
+        "plan",
+        "drill",
         "rewrite",
         "snapshots",
         "ls",

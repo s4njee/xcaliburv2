@@ -14852,6 +14852,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xb-plan"
+version = "0.0.1"
+dependencies = [
+ "jiff 0.2.46",
+ "jsonschema",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "x-time",
+ "xb-core",
+ "xb-proto",
+]
+
+[[package]]
 name = "xb-proto"
 version = "0.0.1"
 dependencies = [
@@ -16392,6 +16406,7 @@ dependencies = [
  "xb-core",
  "xb-format",
  "xb-fuse",
+ "xb-plan",
  "xb-proto",
  "xc-core",
  "zstd 0.13.6",
@@ -16413,6 +16428,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "ctrlc",
+ "getrandom 0.3.4",
  "jiff 0.2.46",
  "nix 0.32.0",
  "serde",
@@ -16424,6 +16440,7 @@ dependencies = [
  "x-time",
  "xb-core",
  "xb-format",
+ "xb-plan",
  "xb-proto",
 ]
 

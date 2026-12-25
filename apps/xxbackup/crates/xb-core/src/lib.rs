@@ -8,6 +8,7 @@ pub mod backup;
 pub mod browse;
 pub mod check;
 pub mod dedup;
+pub mod drill;
 pub mod dump;
 pub mod engine;
 pub mod files_cache;

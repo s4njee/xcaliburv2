@@ -5,6 +5,7 @@ mod cli;
 mod daemon;
 mod fake;
 mod output;
+mod plan;
 
 use clap::{ArgMatches, FromArgMatches};
 use cli::{KeyCommand, Options, Outcome, Select};
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use xb_core::drill::DrillOptions;
 use xb_core::dump::{self, Archive};
 use xb_core::engine::{self, Access, BackupOptions, CheckOptions, ImportOptions};
 use xb_core::hooks::Hooks;
@@ -101,8 +103,10 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "replicate" => replicate(&parsed(args), options),
         "import-tar" => import_tar(parsed(args), options),
         "check" => check(&parsed(args), options),
+        "drill" => drill(parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
+        "plan" => plan::run(parsed(args), options),
         "rewrite" => rewrite(parsed(args), options),
         "repair" => repair(parsed(args), options),
         "key" => key(&parsed(args), options),
@@ -764,6 +768,25 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
             threads: args.threads,
             dry_run: args.dry_run,
             repository: None,
+            scratch: false,
+        }),
+    };
+    let access = access(options, args.no_lock);
+    follow(engine::start(request, access)?, options)
+}
+
+fn drill(args: cli::Drill, options: &Options) -> Result<ExitCode> {
+    let request = Request::Drill {
+        repo: repo(options)?.into(),
+        snapshot: args.snapshot,
+        filter: Box::new(filter(&args.select)?),
+        options: Box::new(DrillOptions {
+            full: args.full,
+            files: args.files,
+            bytes: args.size,
+            scratch: args.scratch.map(Into::into),
+            command: args.command,
+            timeout: args.timeout.map(|time| time.as_secs().max(1)),
         }),
     };
     let access = access(options, args.no_lock);

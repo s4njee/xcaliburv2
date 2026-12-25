@@ -581,6 +581,7 @@ pub(crate) mod tests {
             error: None,
             warnings: 0,
             failed: 0,
+            drill: None,
         }
     }
 

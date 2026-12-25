@@ -395,6 +395,14 @@ pub enum DaemonCommand {
         #[arg(long)]
         follow: bool,
     },
+    /// Try to restore from each destination of a plan now
+    Drill {
+        #[arg(value_name = "PLAN")]
+        plan: String,
+        /// Show what the drills do until they end
+        #[arg(long)]
+        follow: bool,
+    },
     /// Send a test message to a channel of notify.toml
     Notify {
         #[arg(value_name = "CHANNEL")]
@@ -420,6 +428,44 @@ pub enum DaemonCommand {
     Cancel {
         #[arg(value_name = "JOB")]
         job: u64,
+    },
+}
+
+#[derive(Args)]
+pub struct Plan {
+    /// Speak to the daemon of the whole computer, not to that of this user
+    #[arg(long, global = true)]
+    pub system: bool,
+    #[command(subcommand)]
+    pub command: PlanCommand,
+}
+
+#[derive(Subcommand)]
+pub enum PlanCommand {
+    /// Look for mistakes in plan files. This needs no daemon
+    Validate {
+        /// Plan files. - is standard input
+        #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+    },
+    /// Give plan files to the daemon. The name of the file is that of the plan
+    Import {
+        #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+    },
+    /// Show the files of the daemon's plans, or write them to a folder
+    Export {
+        /// Names of plans. Without any, all of them
+        #[arg(value_name = "PLAN")]
+        plans: Vec<String>,
+        /// Write a file for each plan into this folder. Existing files stay as they are
+        #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+        to: Option<PathBuf>,
+    },
+    /// Show what importing plan files would change. Exit code 3 if something would
+    Diff {
+        #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
     },
 }
 
@@ -684,6 +730,36 @@ pub struct Restore {
 }
 
 #[derive(Args)]
+pub struct Drill {
+    /// A snapshot ID, how it starts, or latest
+    #[arg(value_name = "SNAPSHOT", default_value = "latest")]
+    pub snapshot: String,
+    /// Restore the whole snapshot, and not only some files
+    #[arg(long, conflicts_with_all = ["files", "size"])]
+    pub full: bool,
+    /// Restore at most N files, chosen at random [default: 100]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub files: Option<u64>,
+    /// Which together have at most SIZE [default: 1G]
+    #[arg(long, value_name = "SIZE", value_parser = size)]
+    pub size: Option<u64>,
+    /// Make the temporary folder in DIR and not where the system has them
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub scratch: Option<PathBuf>,
+    /// Then run a command with sh in the folder with the restored files. It has to succeed
+    #[arg(long, value_name = "COMMAND")]
+    pub command: Option<String>,
+    /// How long the command may run [default: 1h]
+    #[arg(long, value_name = "TIME", value_parser = duration, requires = "command")]
+    pub timeout: Option<Duration>,
+    /// Do not lock the repository, for one that cannot be written to
+    #[arg(long)]
+    pub no_lock: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
 pub struct Check {
     /// Also read and verify the content of all parts
     #[arg(long)]
@@ -924,11 +1000,7 @@ pub enum Outcome {
     Cancelled,
 }
 
-const STUBS: &[(&str, &str)] = &[
-    ("mount", "Mount snapshots read-only with FUSE"),
-    ("drill", "Run a verification restore"),
-    ("plan", "Validate, import, export or compare backup plans"),
-];
+const STUBS: &[(&str, &str)] = &[("mount", "Mount snapshots read-only with FUSE")];
 
 pub fn command() -> Command {
     let cmd = Command::new("xxbackup")
@@ -970,6 +1042,9 @@ pub fn command() -> Command {
         .subcommand(Export::augment_args(Command::new("export").about(
             "Copy a snapshot into another repository, for tar alone",
         )))
+        .subcommand(Plan::augment_args(Command::new("plan").about(
+            "Check, import, export or compare the daemon's backup plans",
+        )))
         .subcommand(Rewrite::augment_args(Command::new("rewrite").about(
             "Take files out of snapshots, such as a password that was saved by accident",
         )))
@@ -984,6 +1059,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Check::augment_args(Command::new("check").about(
             "Verify repository structure and stored data",
+        )))
+        .subcommand(Drill::augment_args(Command::new("drill").about(
+            "Try a restore: bring files back to a temporary folder, compare them and delete them",
         )))
         .subcommand(Forget::augment_args(Command::new("forget").about(
             "Remove snapshots, by name or with rules for what to keep",

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xxbackup.invalid/plan.schema.json",
+  "title": "A backup plan of xxbackupd",
+  "description": "A TOML file in plans/ of the settings. The name of the file is the name of the plan. docs/daemon.md describes it, and `xxbackup plan validate` also finds mistakes that this schema cannot express.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sources", "destination"],
+  "properties": {
+    "name": {"type": "string", "description": "Ignored. The name of the file counts."},
+    "description": {"type": "string"},
+    "enabled": {"type": "boolean", "default": true, "description": "Without it the plan runs only when somebody asks."},
+    "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/path"}},
+    "one-file-system": {"type": "boolean", "default": false},
+    "fs-snapshot": {"enum": ["auto", "btrfs", "zfs", "lvm"], "description": "Read from a snapshot of the file system."},
+    "tags": {"$ref": "#/$defs/texts"},
+    "files-cache": {"type": "string", "description": "As xxbackup backup --files-cache."},
+    "threads": {"type": "integer", "minimum": 0},
+    "sign": {"$ref": "#/$defs/path", "description": "The file with the key that signs snapshots."},
+    "rpo": {"$ref": "#/$defs/duration", "description": "How old the last good backup may get."},
+    "exclude": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "patterns": {"$ref": "#/$defs/texts"},
+        "ignore-case": {"$ref": "#/$defs/texts"},
+        "files": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+        "presets": {"type": "array", "items": {"enum": ["caches", "trash", "node_modules"]}},
+        "caches": {"type": "boolean", "default": false},
+        "if-present": {"$ref": "#/$defs/texts"},
+        "larger-than": {"type": "string", "examples": ["20GB"]}
+      }
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [{"required": ["every"]}, {"required": ["cron"]}],
+      "properties": {
+        "every": {"$ref": "#/$defs/duration"},
+        "cron": {"type": "string", "examples": ["0 2 * * *", "@daily"]},
+        "windows": {"type": "array", "items": {"type": "string", "pattern": "^ *[0-9]{1,2}:[0-9]{2} *- *[0-9]{1,2}:[0-9]{2} *$"}},
+        "jitter": {"$ref": "#/$defs/duration"},
+        "catch-up": {"type": "boolean", "default": true},
+        "full-scan": {"type": "string", "pattern": "^ *[0-9]{1,2}:[0-9]{2} *$"}
+      }
+    },
+    "conditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ac-power": {"type": "boolean", "default": false},
+        "unmetered": {"type": "boolean", "default": false},
+        "idle": {"$ref": "#/$defs/duration"}
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Commands for sh -c.",
+      "properties": {
+        "before": {"type": "string"},
+        "after": {"type": "string"},
+        "on-error": {"type": "string"},
+        "timeout": {"$ref": "#/$defs/duration"}
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "last": {"$ref": "#/$defs/keep"},
+        "hourly": {"$ref": "#/$defs/keep"},
+        "daily": {"$ref": "#/$defs/keep"},
+        "weekly": {"$ref": "#/$defs/keep"},
+        "monthly": {"$ref": "#/$defs/keep"},
+        "yearly": {"$ref": "#/$defs/keep"},
+        "within": {"$ref": "#/$defs/span"},
+        "within-hourly": {"$ref": "#/$defs/span"},
+        "within-daily": {"$ref": "#/$defs/span"},
+        "within-weekly": {"$ref": "#/$defs/span"},
+        "within-monthly": {"$ref": "#/$defs/span"},
+        "within-yearly": {"$ref": "#/$defs/span"},
+        "prune": {"type": "boolean", "default": false}
+      }
+    },
+    "drill": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Restore some files to a temporary folder now and then, and compare them with the snapshot.",
+      "oneOf": [{"required": ["every"]}, {"required": ["cron"]}],
+      "properties": {
+        "every": {"$ref": "#/$defs/duration"},
+        "cron": {"type": "string"},
+        "full": {"type": "boolean", "default": false, "description": "The whole snapshot. Not with files or size."},
+        "files": {"type": "integer", "minimum": 1, "default": 100},
+        "size": {"type": "string", "default": "1GB"},
+        "scratch": {"$ref": "#/$defs/path"},
+        "command": {"type": "string"},
+        "timeout": {"$ref": "#/$defs/duration"}
+      }
+    },
+    "destination": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repository"],
+        "properties": {
+          "repository": {"type": "string", "minLength": 1, "maxLength": 64},
+          "role": {"enum": ["primary", "offsite", "immutable"], "default": "primary"},
+          "enabled": {"type": "boolean", "default": true}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "path": {"type": "string", "pattern": "^/", "description": "A path from the root."},
+    "texts": {"type": "array", "items": {"type": "string"}},
+    "duration": {"type": "string", "minLength": 1, "examples": ["90m", "1h30m", "2d"]},
+    "span": {"type": "string", "minLength": 1, "examples": ["2y5m7d3h"]},
+    "keep": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}]}
+  }
+}

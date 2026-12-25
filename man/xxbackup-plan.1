@@ -4,18 +4,21 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-plan \- Validate, import, export or compare backup plans (not yet implemented)
+xxbackup\-plan \- Check, import, export or compare the daemon\*(Aqs backup plans
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup plan\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup plan\fR [\fB\-\-system\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Validate, import, export or compare backup plans (not yet implemented)
+Check, import, export or compare the daemon\*(Aqs backup plans
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-system\fR
+Speak to the daemon of the whole computer, not to that of this user
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
 Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
@@ -49,8 +52,20 @@ Show job phases (\-vv also shows individual entries)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.SH SUBCOMMANDS
 .TP
-[\fIOPERAND\fR]
-Reserved command arguments
+xxbackup\-plan\-validate(1)
+Look for mistakes in plan files. This needs no daemon
+.TP
+xxbackup\-plan\-import(1)
+Give plan files to the daemon. The name of the file is that of the plan
+.TP
+xxbackup\-plan\-export(1)
+Show the files of the daemon\*(Aqs plans, or write them to a folder
+.TP
+xxbackup\-plan\-diff(1)
+Show what importing plan files would change. Exit code 3 if something would
 .SH "SEE ALSO"
 .BR xxbackup (1)

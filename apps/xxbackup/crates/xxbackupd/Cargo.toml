@@ -11,6 +11,7 @@ publish = false
 base64.workspace = true
 clap = { workspace = true, features = ["derive"] }
 ctrlc = { workspace = true, features = ["termination"] }
+getrandom.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 nix = { workspace = true, features = ["socket", "user", "fs"] }
 serde.workspace = true
@@ -20,6 +21,7 @@ toml = { workspace = true, features = ["std", "serde", "parse", "display"] }
 toml_edit.workspace = true
 x-time.workspace = true
 xb-core.workspace = true
+xb-plan.workspace = true
 xb-proto.workspace = true
 
 [dev-dependencies]

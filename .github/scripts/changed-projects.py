@@ -54,7 +54,7 @@ PROJECTS = {
 # checks its own against its command line, so a change there checks them all.
 DOCS_FOLDERS = ("man/", "completions/")
 DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xnet", "tools/xon", "tools/xq",
-                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop")
+                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop", "apps/xxbackup")
 # Files whose change can affect every project.
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.

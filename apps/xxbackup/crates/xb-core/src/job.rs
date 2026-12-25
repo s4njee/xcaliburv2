@@ -15,6 +15,7 @@ pub use xc_core::questions::{
     FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
 };
 
+use crate::drill::{self, DrillOptions};
 use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
 use crate::repair::{self, RepairOptions};
@@ -58,6 +59,15 @@ pub enum Request {
         filter: Box<Filter>,
         #[serde(default, skip_serializing_if = "is_default")]
         options: Box<RestoreOptions>,
+    },
+    /// Restore some of a snapshot to a temporary folder, to see that it works.
+    Drill {
+        repo: JobPath,
+        snapshot: String,
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<DrillOptions>,
     },
     Check {
         repo: JobPath,
@@ -167,6 +177,9 @@ impl Request {
                     "restore needs a snapshot and target",
                 ));
             }
+            Self::Drill { snapshot, .. } if snapshot.is_empty() => {
+                return Err(Error::invalid_request("a drill needs a snapshot"));
+            }
             Self::Export {
                 snapshot,
                 destination,
@@ -202,6 +215,7 @@ impl Request {
             | Self::Snapshots { repo }
             | Self::Restore { repo, .. }
             | Self::Check { repo, .. }
+            | Self::Drill { repo, .. }
             | Self::Forget { repo, .. }
             | Self::Prune { repo, .. }
             | Self::Retain { repo, .. }
@@ -295,6 +309,7 @@ pub enum Event {
     },
     Repaired(repair::Report),
     Rewritten(rewrite::Report),
+    Drilled(drill::Report),
     Replicated(replicate::Report),
     /// What a dry run of a backup found.
     Estimated(Estimate),

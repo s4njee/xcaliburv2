@@ -60,6 +60,10 @@ pub enum Call {
     RunPlan {
         name: String,
     },
+    /// Try to restore from each destination of a plan now. Answered with a list of [`Job`].
+    DrillPlan {
+        name: String,
+    },
     /// Check a plan without saving it. Answered with [`Preview`].
     PreviewPlan(Box<Plan>),
     /// Count what a plan takes and leaves out. Answered with [`SourcesPreview`].
@@ -252,7 +256,7 @@ pub fn valid_name(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub id: u64,
-    /// `backup`, `restore`, `check`, `retain`, `prune` or `import_tar`.
+    /// `backup`, `restore`, `check`, `drill`, `retain`, `prune` or `import_tar`, for example.
     pub kind: String,
     /// The name of the repository.
     pub repository: String,
@@ -278,6 +282,24 @@ pub struct Job {
     /// Files and folders that failed.
     #[serde(default)]
     pub failed: u64,
+    /// What a drill found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill: Option<Drilled>,
+}
+
+/// How a practice restore went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drilled {
+    /// Whether it was the whole snapshot.
+    pub full: bool,
+    /// What came back as it was.
+    pub files: u64,
+    pub bytes: u64,
+    /// How long the restore took.
+    pub millis: u64,
+    /// How long a restore of the whole snapshot would take, if there is enough to go by.
+    pub estimate_millis: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

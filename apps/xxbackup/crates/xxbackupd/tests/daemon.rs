@@ -686,6 +686,132 @@ fn people_hear_of_backups_and_of_their_absence() {
 }
 
 #[test]
+fn people_hear_of_a_repository_that_cannot_be_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, events) = webhook();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    let text = format!("[[channel]]\nname = \"it\"\nkind = \"webhook\"\nurl = \"{url}\"");
+    fs::write(dir.path().join("config/notify.toml"), text).unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    let scratch = dir.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    plan(dir.path(), &mut client, |plan| {
+        plan.drill = Some(xb_proto::Drill {
+            every: Some("7d".into()),
+            scratch: Some(scratch.to_str().unwrap().into()),
+            ..xb_proto::Drill::default()
+        });
+    });
+    let name = || "home".to_owned();
+    let call = Call::RunPlan { name: name() };
+    client.call::<Value>(call).unwrap();
+    let saved = wait_for(&mut client, 1).remove(0);
+    let call = Call::DrillPlan { name: name() };
+    client.call::<Value>(call.clone()).unwrap();
+    let jobs = wait_for(&mut client, 2);
+    assert_eq!((&*jobs[0].kind, jobs[0].state), ("drill", State::Succeeded));
+    assert_eq!(jobs[0].snapshot, saved.snapshot);
+    assert_eq!(jobs[0].drill.as_ref().unwrap().files, 1);
+
+    let mut parts = walk(&dir.path().join("repo/parts"));
+    parts.retain(|path| !path.to_str().unwrap().contains(".idx"));
+    assert_eq!(parts.len(), 1);
+    fs::remove_file(&parts[0]).unwrap();
+    // Eight days later the time for one has come, and nobody asks.
+    assert!(daemon.stop().success());
+    let file = dir.path().join("state/plans.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let old = jiff::Timestamp::now() - Duration::from_secs(8 * 86_400);
+    state["home"]["seen"] = old.to_string().into();
+    fs::write(&file, state.to_string()).unwrap();
+    let daemon = Daemon::start(dir.path());
+    let event = events.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(event["event"], "failure", "{event}");
+    assert_eq!(event["job"]["kind"], "drill");
+    let jobs = wait_for(&mut daemon.client(), 3);
+    assert!(
+        jobs[0].scheduled && jobs[0].state == State::Failed,
+        "{jobs:?}"
+    );
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+}
+
+fn metrics(address: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    write!(stream, "GET /metrics HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    text.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+#[test]
+fn prometheus_and_the_dashboard_get_what_they_ask_for() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    // A port that was free a moment ago.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let (collector, traces) = webhook();
+    let text = format!("metrics = \"{address}\"\ntraces = \"{collector}\"\nlog = \"json\"");
+    fs::write(dir.path().join("config/daemon.toml"), text).unwrap();
+    let log = dir.path().join("log");
+    let mut command = command(dir.path());
+    command.stderr(fs::File::create(&log).unwrap());
+    let daemon = Daemon::with(dir.path(), &mut command);
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    plan(dir.path(), &mut client, |plan| {
+        plan.rpo = Some("1d".into());
+        plan.schedule = Some(Schedule {
+            every: Some("1d".into()),
+            ..Schedule::default()
+        });
+    });
+    let name = "home".into();
+    client.call::<Value>(Call::RunPlan { name }).unwrap();
+    wait_for(&mut client, 1);
+    let trace = traces.recv_timeout(PATIENCE).unwrap();
+    let spans = &trace["resourceSpans"][0]["scopeSpans"][0]["spans"];
+    assert_eq!(spans[0]["name"], "backup");
+    assert!(spans.as_array().unwrap().len() > 1, "{spans}");
+
+    let page = metrics(&address);
+    let good = "xxbackup_last_job_ok{plan=\"home\",repository=\"local\",kind=\"backup\"} 1\n";
+    assert!(page.contains(good), "{page}");
+    assert!(page.contains("xxbackup_plan_rpo_seconds{plan=\"home\"} 86400\n"));
+
+    let dashboard = include_str!("../../../docs/grafana-dashboard.json");
+    let dashboard: Value = serde_json::from_str(dashboard).unwrap();
+    let mut asked = 0;
+    for panel in dashboard["panels"].as_array().unwrap() {
+        for target in panel["targets"].as_array().unwrap() {
+            let expression = target["expr"].as_str().unwrap();
+            for name in expression.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                if name.starts_with("xxbackup_") {
+                    asked += 1;
+                    assert!(page.contains(&format!("# TYPE {name} ")), "{name}");
+                }
+            }
+        }
+    }
+    assert!(asked > 10);
+
+    // Each line about a job says which.
+    let log = fs::read_to_string(log).unwrap();
+    let lines: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).expect(line))
+        .collect();
+    let ended = lines.iter().find(|it| it["state"] == "succeeded").unwrap();
+    assert_eq!(ended["plan"], "home");
+    assert_eq!(ended["repository"], "local");
+}
+
+#[test]
 fn a_plan_can_be_tried_before_it_is_saved() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(dir.path());

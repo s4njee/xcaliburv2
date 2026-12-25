@@ -1,17 +1,20 @@
 //! The settings on disk. They are read again each time, so an editor or a
 //! configuration management tool can change them too.
 
+use crate::log::Format;
 use crate::notify::Channels;
-use crate::plan::Ready;
 use crate::store::write;
 use nix::fcntl::{Flock, FlockArg};
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use xb_core::engine::Access;
 use xb_core::password::Source;
+use xb_plan::Ready;
+use xb_plan::file::{self, Located};
 use xb_proto::{Failure, FailureKind, Plan, Repository, valid_name};
 
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -28,12 +31,18 @@ fn invalid(message: impl std::fmt::Display) -> Failure {
 }
 
 /// `daemon.toml`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
 pub struct Settings {
     /// Jobs that write at the same time, in different repositories.
     pub concurrent_jobs: usize,
     pub history_days: u32,
+    /// How lines on standard error look. The journal has its own way.
+    pub log: Format,
+    /// Where Prometheus can ask, such as `127.0.0.1:9187`.
+    pub metrics: Option<SocketAddr>,
+    /// Where to send traces, such as `http://127.0.0.1:4318/v1/traces`.
+    pub traces: Option<String>,
 }
 
 impl Default for Settings {
@@ -41,6 +50,9 @@ impl Default for Settings {
         Self {
             concurrent_jobs: 2,
             history_days: 365,
+            log: Format::Text,
+            metrics: None,
+            traces: None,
         }
     }
 }
@@ -90,6 +102,13 @@ impl Config {
         if settings.concurrent_jobs == 0 {
             return Err(invalid(format!(
                 "{}: concurrent-jobs has to be 1 or more",
+                path.display()
+            )));
+        }
+        let traces = settings.traces.as_deref();
+        if traces.is_some_and(|url| !url.starts_with("http://") && !url.starts_with("https://")) {
+            return Err(invalid(format!(
+                "{}: traces has to be an address with http:// or https://",
                 path.display()
             )));
         }
@@ -214,10 +233,7 @@ impl Config {
 
     pub fn plan(&self, name: &str) -> Result<Ready> {
         let (path, text) = self.read(Kind::Plan, name)?;
-        let mut plan: Plan = parse(&path, &text)?;
-        plan.name = name.to_owned();
-        Ready::new(plan)
-            .map_err(|error| failure(error.kind, format!("{}: {}", path.display(), error.message)))
+        file::read(name, &text).map_err(|error| invalid(format!("{}:{error}", path.display())))
     }
 
     /// What did not change keeps its place and its comments in the file.
@@ -266,13 +282,8 @@ impl Config {
 
 fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
     toml::from_str(text).map_err(|error| {
-        let start = error.span().map_or(0, |span| span.start);
-        let line = text.as_bytes()[..start.min(text.len())]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count();
-        let at = format!("{}:{}", path.display(), line + 1);
-        invalid(format!("{at}: {}", error.message()))
+        let error = Located::from_toml(text, &error);
+        invalid(format!("{}:{error}", path.display()))
     })
 }
 
@@ -496,7 +507,7 @@ repository = "nas"
         fs::write(&file, "sources = [\"/home\"]\ncolour = 1").unwrap();
         let (good, bad) = config.plans().unwrap();
         assert!(good.is_empty());
-        assert!(bad[0].message.contains("home.toml:2: "), "{bad:?}");
+        assert!(bad[0].message.contains("home.toml:2:1: "), "{bad:?}");
     }
 
     #[test]
@@ -523,7 +534,9 @@ repository = "nas"
         Ready::new(plan).unwrap();
         let settings: Settings = toml::from_str(examples[1]).unwrap();
         assert_eq!(settings, Settings::default());
-        let channels: Channels = toml::from_str(examples[2]).unwrap();
+        let settings: Settings = toml::from_str(examples[2]).unwrap();
+        assert!(settings.metrics.is_some() && settings.traces.is_some());
+        let channels: Channels = toml::from_str(examples[3]).unwrap();
         channels.check(false).unwrap();
     }
 }

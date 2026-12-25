@@ -54,6 +54,9 @@ pub struct Plan {
     /// What to keep of the snapshots of this plan. Without it all.
     #[serde(default, skip_serializing_if = "is_default")]
     pub retention: Option<Retention>,
+    /// Try to restore from each destination, now and then.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub drill: Option<Drill>,
     /// Each gets its own backup.
     #[serde(rename = "destination")]
     pub destinations: Vec<Destination>,
@@ -78,6 +81,7 @@ impl Default for Plan {
             conditions: Conditions::default(),
             hooks: Hooks::default(),
             retention: None,
+            drill: None,
             destinations: Vec::new(),
         }
     }
@@ -204,6 +208,34 @@ pub struct Retention {
     /// Then delete what no snapshot needs any more.
     #[serde(skip_serializing_if = "is_default")]
     pub prune: bool,
+}
+
+/// A restore to a temporary folder, which is compared with the snapshot. It has
+/// either `every` or `cron`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct Drill {
+    #[serde(skip_serializing_if = "is_default")]
+    pub every: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub cron: Option<String>,
+    /// Restore the whole snapshot, and not only some files.
+    #[serde(skip_serializing_if = "is_default")]
+    pub full: bool,
+    /// How many files at most, chosen at random.
+    #[serde(skip_serializing_if = "is_default")]
+    pub files: Option<u64>,
+    /// How big they may be together, such as `1GB`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub size: Option<String>,
+    /// Make the temporary folder in this one.
+    #[serde(skip_serializing_if = "is_default")]
+    pub scratch: Option<String>,
+    /// For `sh -c`, with the restored files. The drill fails if it does.
+    #[serde(skip_serializing_if = "is_default")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub timeout: Option<String>,
 }
 
 /// A number, or the text `unlimited`.

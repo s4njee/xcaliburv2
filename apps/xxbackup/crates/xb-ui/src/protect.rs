@@ -104,7 +104,7 @@ pub fn rules(status: &PlanStatus, repositories: &[Repository], history: &[Job]) 
     ]
 }
 
-/// The last check of each repository.
+/// The last check and the last drill of each repository.
 fn errors(good: &[&Destination], history: &[Job]) -> Rule {
     let rule = |grade, detail, fix| Rule {
         number: "0",
@@ -116,17 +116,29 @@ fn errors(good: &[&Destination], history: &[Job]) -> Rule {
     let mut unchecked = None;
     for to in good {
         let name = &to.repository;
-        let check = history
-            .iter()
-            .find(|job| job.kind == "check" && job.repository == *name);
+        let last = |kind: &str| {
+            let mut jobs = history.iter();
+            let job = jobs.find(|job| {
+                job.kind == kind && job.repository == *name && job.state != State::Cancelled
+            });
+            job.map(|job| job.state)
+        };
         let fix = Some(Fix::Check(name.clone()));
-        match check.map(|job| job.state) {
-            Some(State::Succeeded) => {}
-            Some(State::Failed | State::Partial) => {
-                let detail = format!("The last check of {name} found errors");
-                return rule(Grade::Missing, detail, fix);
+        let mut good = false;
+        for (kind, bad) in [
+            ("check", "The last check of {} found errors"),
+            ("drill", "The last restore drill from {} failed"),
+        ] {
+            match last(kind) {
+                Some(State::Succeeded) => good = true,
+                Some(State::Failed | State::Partial) => {
+                    return rule(Grade::Missing, bad.replace("{}", name), fix);
+                }
+                _ => {}
             }
-            _ => unchecked = Some((name, fix)),
+        }
+        if !good {
+            unchecked = Some((name, fix));
         }
     }
     match unchecked {
@@ -134,7 +146,7 @@ fn errors(good: &[&Destination], history: &[Job]) -> Rule {
         None if good.is_empty() => rule(Grade::Unknown, "There is nothing to check".into(), None),
         None => rule(
             Grade::Met,
-            "All repositories passed their last check".into(),
+            "All repositories passed their last check or drill".into(),
             None,
         ),
     }
@@ -365,6 +377,21 @@ mod tests {
         assert_eq!(score(&rules), 1);
         assert_eq!(rules[2].fix, Some(Fix::Destinations("home".into())));
         assert_eq!(oldest(&full), None);
+        let time = "2026-12-25T00:00:00Z".to_owned();
+        full.last_success.insert("cloud".into(), time);
+        // A drill counts too, and a good one does not hide what a check found.
+        let mut drill = |state| {
+            let mut job = check("cloud", state);
+            job.kind = "drill".into();
+            history.insert(0, job);
+            grades(&full, &history)[4]
+        };
+        assert_eq!(drill(State::Succeeded), Missing);
+        history.retain(|job| job.kind != "check" || job.repository != "cloud");
+        assert_eq!(grades(&full, &history)[4], Met);
+        history[0].state = State::Failed;
+        assert_eq!(grades(&full, &history)[4], Missing);
+        full.last_success.remove("cloud");
         // A plan without any backup does not pass for lack of errors.
         full.last_success.clear();
         assert_eq!(grades(&full, &history)[4], Unknown);

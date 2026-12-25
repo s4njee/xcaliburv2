@@ -64,6 +64,7 @@ members = [
     "apps/xxbackup/crates/xb-core",
     "apps/xxbackup/crates/xb-format",
     "apps/xxbackup/crates/xb-fuse",
+    "apps/xxbackup/crates/xb-plan",
     "apps/xxbackup/crates/xb-proto",
     "apps/xxbackup/crates/xb-store",
     "apps/xxbackup/crates/xb-ui",
@@ -155,6 +156,7 @@ default-members = [
     "apps/xxbackup/crates/xb-core",
     "apps/xxbackup/crates/xb-format",
     "apps/xxbackup/crates/xb-fuse",
+    "apps/xxbackup/crates/xb-plan",
     "apps/xxbackup/crates/xb-proto",
     "apps/xxbackup/crates/xb-store",
     "apps/xxbackup/crates/xb-ui",
@@ -372,6 +374,7 @@ x-time = { version = "0.1.0", path = "crates/common/x-time" }
 xb-core = { path = "apps/xxbackup/crates/xb-core" }
 xb-format = { path = "apps/xxbackup/crates/xb-format" }
 xb-fuse = { path = "apps/xxbackup/crates/xb-fuse" }
+xb-plan = { path = "apps/xxbackup/crates/xb-plan" }
 xb-proto = { path = "apps/xxbackup/crates/xb-proto" }
 xb-store = { path = "apps/xxbackup/crates/xb-store" }
 xb-ui = { path = "apps/xxbackup/crates/xb-ui" }

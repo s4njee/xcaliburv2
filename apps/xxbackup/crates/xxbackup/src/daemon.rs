@@ -12,7 +12,7 @@ use xb_proto::{
     Call, Client, FailureKind, Job, Level, PlanStatus, Plans, Push, Repository, State, Status,
 };
 
-fn failed(error: xb_proto::Error) -> Error {
+pub fn failed(error: xb_proto::Error) -> Error {
     match error {
         xb_proto::Error::Refused(failure) => {
             let kind = match failure.kind {
@@ -30,7 +30,7 @@ fn failed(error: xb_proto::Error) -> Error {
     }
 }
 
-fn connect(system: bool) -> Result<Client> {
+pub fn connect(system: bool) -> Result<Client> {
     let path = xb_proto::socket(system)
         .ok_or_else(|| Error::invalid_request("HOME is not set, so the daemon cannot be found"))?;
     Client::connect(&path, concat!("xxbackup ", env!("CARGO_PKG_VERSION"))).map_err(|error| {
@@ -112,11 +112,15 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
                 }
             }
         }
-        DaemonCommand::Run { plan, follow: wait } => {
+        DaemonCommand::Run { plan, follow: wait } | DaemonCommand::Drill { plan, follow: wait } => {
             if *wait {
                 client.call::<Vec<Job>>(Call::Subscribe).map_err(failed)?;
             }
-            let call = Call::RunPlan { name: plan.clone() };
+            let name = plan.clone();
+            let (call, to) = match command {
+                DaemonCommand::Drill { .. } => (Call::DrillPlan { name }, "with"),
+                _ => (Call::RunPlan { name }, "to"),
+            };
             let jobs: Vec<Job> = client.call(call).map_err(failed)?;
             if *wait {
                 let ids = jobs.iter().map(|job| job.id).collect();
@@ -128,7 +132,7 @@ pub fn run(system: bool, command: &DaemonCommand, options: &Options) -> Result<E
                 for job in &jobs {
                     writeln!(
                         io::stdout(),
-                        "Started job {} to {}",
+                        "Started job {} {to} {}",
                         job.id,
                         clean(&job.repository)
                     )?;
