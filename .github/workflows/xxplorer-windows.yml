@@ -7,11 +7,6 @@ name: xxplorer (Windows)
 on:
   push:
     branches: [main, claude/xxplorer-windows-6]
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xs/rs/xs-download/**'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
   pull_request:
     paths:
       - 'xxplorer/crates/**'
