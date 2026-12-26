@@ -11,12 +11,15 @@ use windows_sys::Win32::{
     System::WindowsProgramming::DRIVE_FIXED,
 };
 
+const STAGE: &str = ".xxpart-trash-get-";
+
 /// These are explicit Shell refusal codes, not a mapping of generic IO failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecycleRefused {
     TooLarge,
     Disabled,
     BinUnavailable,
+    PathTooLong,
 }
 
 impl std::fmt::Display for RecycleRefused {
@@ -25,6 +28,7 @@ impl std::fmt::Display for RecycleRefused {
             Self::TooLarge => "Windows reported that this item is too large for the Recycle Bin",
             Self::Disabled => "Windows reported that recycling is disabled for this item",
             Self::BinUnavailable => "Windows reported no Recycle Bin for this item",
+            Self::PathTooLong => "The path of this item is too long for the Recycle Bin",
         })
     }
 }
@@ -166,8 +170,9 @@ impl Directory {
         shell_recycle::drive_path(&self.0.diagnostic_drive_path()?)
     }
 
-    /// Claim a hidden, exclusively owned stage before offering its path to the Shell.
-    pub fn create_recycle_stage(&self, restoring: bool) -> io::Result<(String, Self)> {
+    /// Claim a hidden, exclusively owned folder for what the Shell takes out of the bin. The Shell
+    /// reapplies inherited permissions then, so the folder inherits those of its parent.
+    pub fn create_restore_stage(&self) -> io::Result<(String, Self)> {
         self.publication_volume()?;
         let mut bytes = [0u8; 16];
         // SAFETY: the system RNG requires no algorithm handle with this flag and
@@ -183,38 +188,12 @@ impl Directory {
         if code != 0 {
             return Err(nt_error(code));
         }
-        // Keep the two prefixes the same length. A put path admitted near the Shell's
-        // path limit must not become too long simply because it is an undo request.
-        let phase = if restoring { "get" } else { "put" };
-        let nonce = format!("{:032x}", u128::from_be_bytes(bytes));
-        let name = format!(".xxpart-trash-{phase}-{nonce}");
+        let name = format!("{STAGE}{:032x}", u128::from_be_bytes(bytes));
         validate_stage_name(&name)?;
-        if restoring {
-            // The Shell reapplies inherited permissions when moving out of the bin.
-            // Give the incoming payload the original parent's inheritance, not the
-            // protected DACL used on a source stage.
-            return self.create_stage(&name).map(|stage| (name, stage));
-        }
-        let protection = crate::private_directory::PrivateDirectory::for_user()?;
-        let file = self.relative_open_with_security(
-            component_wide(OsStr::new(&name))?,
-            RelativeOpen {
-                access: DIRECTORY_ACCESS | FILE_WRITE_ATTRIBUTES,
-                share: SHARE,
-                options: FILE_DIRECTORY_FILE,
-                disposition: FILE_CREATE,
-                attributes: STAGE_ATTRIBUTES,
-                object_attributes: OBJ_DONT_REPARSE,
-                retry_locks: false,
-            },
-            Some(&protection),
-        )?;
-        let stage = Self::from_file(file)?;
-        stage.confirm_stage_attributes()?;
-        Ok((name, stage))
+        self.create_stage(&name).map(|stage| (name, stage))
     }
 
-    /// Verify the drive and name before parking the user's selection.
+    /// Verify the drive and name before the Shell gets the item.
     pub fn check_recycle_support(&self, name: &OsStr) -> io::Result<()> {
         self.publication_volume()?;
         if !matches!(self.0.file_system()?, FileSystem::Ntfs) {
@@ -240,8 +219,16 @@ impl Directory {
         Ok(())
     }
 
-    /// Recycle an exact item in a stage exclusively claimed by the application.
-    pub fn recycle_staged(&self, name: &OsStr, expected: RenameStamp) -> io::Result<Recycled> {
+    /// Whether the item can come back through a stage beside its place, where its path is longer.
+    pub fn recycle_stage_fits(&self, name: &OsStr) -> io::Result<()> {
+        let folder = shell_recycle::drive_path(&self.0.diagnostic_drive_path()?)?;
+        let stage = folder.join(format!("{STAGE}{:032x}", 0));
+        shell_recycle::drive_path(&stage.join(name)).map(drop)
+    }
+
+    /// Recycle an exact item. One that took its place at the last moment is noticed in the bin, and
+    /// is an error.
+    pub fn recycle_checked(&self, name: &OsStr, expected: RenameStamp) -> io::Result<Recycled> {
         self.check_recycle_support(name)?;
         let expected = self.leave_cloud(name, expected)?;
         let guarded = ShellFolder::from_directory(self)?;

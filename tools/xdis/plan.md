@@ -1195,7 +1195,10 @@ Step 10 notes (2026-12-08, the full Dekai run):
   - `xdis failures` lists them (`--tsv` for scripts: job, xxh3, size, mtime_ns, failed_at, run, path,
     error). `--retry-failures` encodes them again.
   - A run with failures stays active, and keeps its `errors.log`. The exit code is 1 only when this
-    invocation had new failures. `xd` is not affected: like fd, it runs every command each time.
+    invocation had new failures: a scheduled run over a library with one file that can never convert
+    would otherwise fail for ever (LLM-G12). The summary, the `failed_before` of `--progress=json` and
+    `xdis status --json` name them on every run. `xd` is not affected: like fd, it runs every command
+    each time.
   - Tests: `a_failed_page_keeps_the_original_and_is_not_encoded_again` (resume, `--fresh`,
     `--retry-failures`, the record and its hash), `a_changed_file_is_no_longer_a_known_failure`,
     and ledger tests for the record and the V3 upgrade.

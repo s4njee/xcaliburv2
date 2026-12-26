@@ -1397,7 +1397,8 @@ impl<W: Write> Driver<'_, W> {
                 && unit.stamp.mtime_ns == candidate.stamp.mtime_ns;
             match state {
                 UnitState::Failed if keep_failure => {
-                    self.summary.already_settled += 1;
+                    self.settled += 1;
+                    self.summary.failed_before += 1;
                     remove_dir(&self.layout.unit_dir(unit.id))?;
                     continue;
                 }

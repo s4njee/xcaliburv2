@@ -6,6 +6,7 @@
 - **Needs:** `fd`, unless you give it a list with `--xd-files`. For other machines, `xdis` there and ssh without a
   password. Without settings it uses this machine alone.
 - **Can wait for input:** no.
+- **Don't use it when** one machine is fast enough. Use `fd -x` or `xargs -P`.
 
 For hundreds of files or many hours, use [xdis](xdis.md): it checks each result and remembers what failed. On one
 machine, `fd -x` or `xargs -P` does the same as `xd`.

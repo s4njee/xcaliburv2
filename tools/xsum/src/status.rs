@@ -1,7 +1,23 @@
 use std::io::{self, IsTerminal};
 
 use x_term::event::Events;
-use x_term::{ColorChoice, Live, Role, Theme};
+use x_term::{ColorChoice, Live, Role, Theme, exit};
+
+/// The code for an error. 1 is the answer "no", as for a difference; what kept xsum from finding
+/// out has one of its own (LLM-G2).
+pub fn exit_code(error: &anyhow::Error) -> u8 {
+    if error.is::<crate::signatures::NotSigned>() {
+        return exit::PARTIAL as u8;
+    }
+    let io = error.chain().find_map(|cause| {
+        let io = cause.downcast_ref::<io::Error>().map(io::Error::kind);
+        io.or_else(|| {
+            let errno = cause.downcast_ref::<rustix::io::Errno>()?;
+            Some(io::Error::from(*errno).kind())
+        })
+    });
+    io.map_or(exit::DATA_ERR, exit::for_io) as u8
+}
 
 #[derive(Clone, Copy, Default, clap::ValueEnum)]
 pub enum Progress {
@@ -85,7 +101,7 @@ impl Status {
                 } else {
                     eprintln!("xsum: {error:#}");
                 }
-                1
+                exit_code(&error)
             }
         };
         if let Some(events) = &mut self.events {

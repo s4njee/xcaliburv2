@@ -73,6 +73,17 @@ jobs:
         run: |
           export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+      - name: Case
+        # Folders that tell capitals from small letters, as WSL's do. Windows has to be told first.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' NtfsEnableDirCaseSensitivity 1 -Type DWord
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored differ_in_case
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_rename -- --ignored sensitive_directory
+          $failed += $LASTEXITCODE
+          exit $failed
       - name: Sticks
         # FAT32 and exFAT, as on most sticks, on two small disk images made here.
         if: success() || failure()
@@ -99,6 +110,20 @@ jobs:
           cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
           $failed += $LASTEXITCODE
           exit $failed
+      - name: Pulled
+        # Drives that go away in the middle of a job, on disk images made here.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $env:XXPLORER_TEST_PULL = (@(@('ntfs', 'P'), @('exfat', 'Q')) | ForEach-Object {
+            $image = Join-Path $env:RUNNER_TEMP "pull$($_[1]).vhdx"
+            @("create vdisk file=`"$image`" maximum=400", 'attach vdisk',
+              'create partition primary', "format fs=$($_[0]) label=XXPULL quick",
+              "assign letter=$($_[1])") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            "$($_[1]):\=$image"
+          }) -join ';'
+          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
       - name: Mounted
         # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
         if: success() || failure()
@@ -130,10 +155,39 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
           $env:XXPLORER_TEST_EJECT_IMAGE = $image
-          cargo test --locked -p xx-sys --test windows_eject -- --ignored
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored volumes
+          $failed = $LASTEXITCODE
+          # One that isn't formatted.
+          $image = Join-Path $env:RUNNER_TEMP 'raw.vhdx'
+          @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+            'create partition primary', 'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_RAW = 'W:\'
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored read
+          $failed += $LASTEXITCODE
+          # One that BitLocker has locked, with a password only for this run.
+          $image = Join-Path $env:RUNNER_TEMP 'locked.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXLOCKED quick',
+            'assign letter=X') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_LOCKED = 'X:\'
+          $env:XXPLORER_TEST_LOCKED_KEY = [guid]::NewGuid().ToString()
+          $key = ConvertTo-SecureString $env:XXPLORER_TEST_LOCKED_KEY -AsPlainText -Force
+          Enable-BitLocker X: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+          foreach ($i in 1..60) {
+            if ((Get-BitLockerVolume X:).VolumeStatus -eq 'FullyEncrypted') { break }
+            Start-Sleep 1
+          }
+          Lock-BitLocker X: -ForceDismount -ErrorAction Stop | Out-Host
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored locked
+          $failed += $LASTEXITCODE
+          exit $failed
       - name: Network
         if: success() || failure()
         run: cargo test --locked -p xx-winapi --lib -- --ignored wake
+      - name: Notices
+        run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
       - name: Share
         # A network share of this machine, through the same tests as the sticks.
         if: success() || failure()
@@ -147,6 +201,9 @@ jobs:
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
+          cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
           $failed += $LASTEXITCODE
@@ -193,6 +250,10 @@ jobs:
           net use $share /user:xxshare $password | Out-Host
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture dropped
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --nocapture server_stops
           $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
           wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host

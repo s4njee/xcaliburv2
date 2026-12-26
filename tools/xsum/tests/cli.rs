@@ -117,7 +117,7 @@ fn rejects_escaping_and_duplicate_names_and_never_follows_links() {
             dir.path(),
             &["-c", "files.b3", "--root", "tree", "--listed-only"],
         );
-        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(result.status.code(), Some(65));
         assert!(result.stdout.is_empty(), "{result:?}");
         assert!(String::from_utf8_lossy(&result.stderr).contains("manifest line"));
     }
@@ -171,7 +171,7 @@ fn algorithm_headers_are_unambiguous_and_extended_digests_work() {
             )
             .status
             .code(),
-            Some(1)
+            Some(65)
         );
     }
 }
@@ -220,6 +220,30 @@ fn compares_local_trees_and_quick_only_hashes_candidates() {
         stdout(&differences),
         "ONLY LEFT \"only-left\"\nONLY RIGHT \"only-right\"\n"
     );
+    let json = run(dir.path(), &["diff", "--quick", "--json", "left", "right"]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(
+        stdout(&json),
+        "{\"differences\":[{\"change\":\"only_left\",\"path\":\"only-left\"},\
+         {\"change\":\"only_right\",\"path\":\"only-right\"}],\"same\":false}\n"
+    );
+}
+
+/// 1 is "they differ". What could not be compared has another code (LLM-G2).
+#[test]
+fn an_error_is_not_a_difference() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("tree")).unwrap();
+    for (args, code) in [
+        (&["diff", "tree", "nowhere"][..], 66),
+        (&["-r", "nowhere"], 66),
+        (&["-c", "nowhere"], 66),
+        (&["diff", "tree"], 2),
+    ] {
+        let result = run(dir.path(), args);
+        assert_eq!(result.status.code(), Some(code), "{args:?}: {result:?}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+    }
 }
 
 #[test]
@@ -378,7 +402,7 @@ fn post_quantum_signatures_authenticate_exact_manifest_bytes_with_trusted_keys()
             String::from_utf8_lossy(&checked.stderr).contains("signature verification failed"),
             "{checked:?}"
         );
-        assert_eq!(run(root, &["keygen", "--out", &key]).status.code(), Some(1));
+        assert_eq!(run(root, &["keygen", "--out", &key]).status.code(), Some(3));
         okay(run(
             root,
             &[

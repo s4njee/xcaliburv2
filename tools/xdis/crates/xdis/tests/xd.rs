@@ -71,3 +71,15 @@ fn a_whole_list_runs() {
     assert!(out.status.success(), "{out:?}");
     assert!(!text(&out.stderr).contains("do not exist"), "{out:?}");
 }
+
+#[test]
+fn the_version_names_xd_first() {
+    let dir = work();
+    for option in ["--version", "-V"] {
+        let out = xd(dir.path(), &[option]);
+        assert!(out.status.success(), "{out:?}");
+        let lines = text(&out.stdout);
+        assert!(lines.starts_with(concat!("xd ", env!("CARGO_PKG_VERSION"), "\n")), "{lines}");
+        assert!(lines.contains("finds files with fd"), "{lines}");
+    }
+}

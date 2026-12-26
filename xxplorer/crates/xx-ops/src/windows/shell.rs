@@ -71,8 +71,19 @@ impl Trash {
     pub fn put(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let parent = path.parent().context("A whole drive can't be recycled")?;
         let name = path.file_name().context("Missing source filename")?;
+        let original = Dir::open_shown(parent)?
+            .prepare_trash(name)
+            .map_err(|error| {
+                let refused = is_refusal(&error);
+                let error = anyhow::Error::new(error);
+                if refused {
+                    error.context(NoTrash(path.to_owned()))
+                } else {
+                    error
+                }
+            })?;
         let entry = self
-            .recycle(Dir::open_shown(parent)?.prepare_trash(name)?)
+            .recycle(original)
             .map_err(|failure| refusal(failure, path))?;
         Ok(entry.recycled.path().to_owned())
     }
@@ -129,23 +140,32 @@ impl Trash {
 /// A failure to recycle `path`. When Windows has no Recycle Bin for it, and it is still where it
 /// was, that is a [`NoTrash`], after which the shell offers to delete it.
 pub(super) fn refusal(failure: TrashFailure, path: &Path) -> anyhow::Error {
-    let refused = (failure.source.get_ref()).is_some_and(|error| error.is::<RecycleRefused>());
-    if refused && failure.staged.is_none() && !failure.check_recycle_bin {
+    if is_refusal(&failure.source) && !failure.check_recycle_bin {
         anyhow::Error::new(failure).context(NoTrash(path.to_owned()))
     } else {
         failure.into()
     }
 }
 
-/// Which of `paths` can't go to the Recycle Bin, because their drive has none: network drives,
-/// and those that aren't NTFS.
+/// Which of `paths` can't go to the Recycle Bin. Their drive has none, as network drives and those
+/// that aren't NTFS, or the path is too long for it.
 pub fn without_trash(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut folders = HashMap::new();
     let mut lacks = |path: &Path| {
         let (folder, name) = (path.parent()?, path.file_name()?);
-        Some(*folders.entry(folder.to_owned()).or_insert_with(|| {
-            Dir::open_shown(folder).is_ok_and(|dir| dir.lacks_recycle_bin(name))
-        }))
+        let dir = (folders.entry(folder.to_owned())).or_insert_with(|| {
+            let dir = Dir::open_shown(folder).ok()?;
+            let without = dir.lacks_recycle_bin(name);
+            Some((dir, without))
+        });
+        let (dir, without) = dir.as_ref()?;
+        Some(
+            *without
+                || dir
+                    .0
+                    .recycle_stage_fits(name)
+                    .is_err_and(|error| is_refusal(&error)),
+        )
     };
     (paths.iter())
         .filter(|path| lacks(path) == Some(true))
@@ -156,9 +176,15 @@ pub fn without_trash(paths: &[PathBuf]) -> Vec<PathBuf> {
 impl Dir {
     fn lacks_recycle_bin(&self, name: &OsStr) -> bool {
         self.is_remote_delete_location().unwrap_or(false)
-            || (self.0.check_recycle_support(name))
-                .is_err_and(|error| error.kind() == io::ErrorKind::Unsupported)
+            || (self.0.check_recycle_support(name)).is_err_and(|error| {
+                // That is about one item, not about the drive.
+                error.kind() == io::ErrorKind::Unsupported && !is_refusal(&error)
+            })
     }
+}
+
+fn is_refusal(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|error| error.is::<RecycleRefused>())
 }
 
 /// Read-only files are asked about before they are deleted for good, not before recycling.

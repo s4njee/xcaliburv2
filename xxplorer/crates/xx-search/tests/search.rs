@@ -555,3 +555,17 @@ fn names_inside_archives() {
     little.archives.as_mut().unwrap().unpacked_limit = 0;
     assert_eq!(found("report small", &little).1, 2);
 }
+
+/// Most Windows programs stop at 260 letters.
+#[test]
+fn finds_what_has_a_very_long_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = (0..4).fold(dir.path().to_owned(), |at, _| at.join("l".repeat(100)));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("report.txt"), b"total due").unwrap();
+    for query in ["report", "content:\"total due\""] {
+        let found = run(dir.path(), query, &Options::default());
+        assert_eq!(found.len(), 1, "{query}: {found:?}");
+        assert!(found.iter().all(|path| path.ends_with("report.txt")));
+    }
+}

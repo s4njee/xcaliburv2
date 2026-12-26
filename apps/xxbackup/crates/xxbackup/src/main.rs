@@ -1,5 +1,9 @@
 //! The CLI consumes the same job stream as the daemon.
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(println)]
+extern crate x_term;
+
 mod browse;
 mod cli;
 mod daemon;

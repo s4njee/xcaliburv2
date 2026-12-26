@@ -10,6 +10,10 @@ macro_rules! eprintln {
     };
 }
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod acls;
 mod after;
 pub mod api;
@@ -1813,6 +1817,9 @@ fn spawn_peer(cli: &cli::Cli, host: &[u8], selected: PeerTransport) -> io::Resul
         }
     }
     command.arg("--server");
+    if helper && cli.verbose < 0 {
+        command.env("XS_HELPER_QUIET", "1");
+    }
     DataStreams::hand_to(&mut command)?;
     let report = if helper { transport::helper_report_socket(&mut command).ok() } else { None };
     let child = start_peer(&mut command, false);

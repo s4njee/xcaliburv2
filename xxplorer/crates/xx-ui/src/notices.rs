@@ -1,5 +1,5 @@
-//! Job notices on a Mac (MAC-H2): finished and failed jobs, shown by the notification centre
-//! while xxplorer is in the background, with Show (and Undo, for a job that can be undone).
+//! Job notices on a Mac and Windows (MAC-H2, WIN-S10): finished and failed jobs, shown by the
+//! system while xxplorer is in the background, with Show (and Undo, for a job that can be undone).
 //! A click on the notice itself also shows. Each notice remembers what its buttons act on.
 
 use std::collections::HashMap;
