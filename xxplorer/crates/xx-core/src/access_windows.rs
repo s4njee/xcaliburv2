@@ -82,8 +82,11 @@ fn grant(path: &Path) -> Option<String> {
         return None;
     }
     let user = refusal::user().ok()?.text();
+    // In a folder, what is in it too.
+    let folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let inherited = if folder { "(OI)(CI)" } else { "" };
     Some(format!(
-        r#"icacls "{text}" /remove:d "*{user}" /grant "*{user}:(M)""#
+        r#"icacls "{text}" /remove:d "*{user}" /grant "*{user}:{inherited}(M)""#
     ))
 }
 
