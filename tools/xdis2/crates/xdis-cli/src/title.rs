@@ -469,7 +469,8 @@ pub(crate) fn add(
     let titles = resolve_titles(env, args)?;
     Ok(
         match add_titles(env, args, replace, wanted, submit, titles)? {
-            Ok(()) => exit::OK,
+            Ok(0) => exit::OK,
+            Ok(_) => exit::PARTIAL,
             Err(refused) => {
                 for reason in &refused.reasons {
                     eprintln!("xdis2: {reason}");
@@ -487,7 +488,7 @@ pub(crate) fn add(
     )
 }
 
-/// Adds all files of the titles, or none.
+/// Adds all files of the titles, or none. Says how many failed before and are not queued.
 pub(crate) fn add_titles(
     env: &Env,
     args: &TitleArgs,
@@ -495,7 +496,7 @@ pub(crate) fn add_titles(
     wanted: &AimArgs,
     submit: Option<&crate::queue::AddArgs>,
     given: Vec<Title>,
-) -> Result<std::result::Result<(), Refused>> {
+) -> Result<std::result::Result<usize, Refused>> {
     let refuse = |code, reason: String| {
         Ok(Err(Refused {
             code,
@@ -638,11 +639,12 @@ pub(crate) fn add_titles(
             eprintln!("xdis2: {warning}");
         }
     }
+    let mut failed = 0;
     for (title, planned, earlier) in ready {
         let about = (title.name.as_str(), title.recipe_text.as_deref());
-        submit_title(env, args, submit, &mut store, about, &planned, &earlier)?;
+        failed += submit_title(env, args, submit, &mut store, about, &planned, &earlier)?;
     }
-    Ok(Ok(()))
+    Ok(Ok(failed))
 }
 
 /// What there is of a file before it is added.
@@ -713,6 +715,7 @@ pub(crate) fn old_file(
     })
 }
 
+/// Adds the files, and returns how many of them failed before and are not queued.
 pub(crate) fn submit_title(
     env: &Env,
     args: &TitleArgs,
@@ -721,7 +724,7 @@ pub(crate) fn submit_title(
     (name, recipe): (&str, Option<&str>),
     planned: &[Planned],
     earlier: &[Earlier],
-) -> Result<()> {
+) -> Result<usize> {
     let batch = submit
         .map(|options| crate::queue::Submission::new(env, options, store))
         .transpose()?;
@@ -806,5 +809,26 @@ pub(crate) fn submit_title(
         if new == 1 { "" } else { "s" },
         args.queue
     );
-    Ok(())
+    if submit.is_none() {
+        return Ok(0);
+    }
+    let mut failed = Vec::new();
+    for old in &added {
+        if matches!(old, xdis_store::Added::Existing(_))
+            && store.job(old.id())?.state == xdis_core::JobState::Failed
+        {
+            failed.push(old.id());
+        }
+    }
+    if !failed.is_empty() {
+        // One that is tried again keeps this state until its turn comes.
+        let queued = crate::queue::in_xq(store).unwrap_or_default();
+        failed.retain(|id| queued.iter().all(|(queued, _)| queued.job != *id));
+    }
+    for id in &failed {
+        eprintln!(
+            "xdis2: job {id} failed before and was not queued again; to go on with it: xdis2 job retry {id}"
+        );
+    }
+    Ok(failed.len())
 }
