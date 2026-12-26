@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh]
+        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh, test-tape.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
@@ -105,4 +105,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev jq rclone
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # An imitated tape drive. The kernel of the runner has its driver in another package.
+      - if: matrix.script == 'test-tape.sh'
+        run: sudo apt-get install -y --no-install-recommends tgt open-iscsi mt-st "linux-modules-extra-$(uname -r)"
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}

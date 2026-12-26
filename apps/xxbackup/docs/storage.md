@@ -85,6 +85,38 @@ the data over UDP at a rate that it finds out itself, while SSH or iroh stays in
 - **When not to use it:** it takes what the line has, and yields to others less than SSH does. `--limit-upload` holds
   it back. If more than 2 % of the packets are lost, it can be slower than SSH.
 
+## Tapes
+
+On Linux a snapshot can go to a tape, for example to keep one a year in another building:
+
+```sh
+xxbackup export latest --to-tape /dev/nst0
+```
+
+The tape gets a tar with a new repository in it that has this one snapshot, whole. It is encrypted with a password of its
+own, which xxbackup asks for (or `--dest-password-file`). Afterwards the tape is read back and compared.
+
+- **What is on the tape stays:** each copy goes behind the last one. `--overwrite-tape` starts at the beginning instead,
+  and then everything on the tape is lost.
+- **Which tape has what:** `xxbackup tapes` lists what this computer has written, with the label and the number of the
+  file on the tape. Write the label on the cartridge too, or choose one with `--label`. The list is a file on this
+  computer. The label is also in the tar and can be read without a password.
+- **One tape:** a copy has to fit on what is left of the tape. If it does not, xxbackup says that the last file is of no
+  use. The others are not touched.
+- **Temporary space:** parts go to the drive one by one. A file larger than a part needs space for itself in `TMPDIR`.
+
+To restore, go to the file on the tape, here number 2 of `xxbackup tapes`, and unpack it with GNU tar. The folder is a
+repository, for xxbackup or for the stock tools that its `RECOVERY.md` names:
+
+```sh
+mt -f /dev/nst0 rewind
+mt -f /dev/nst0 fsf 2
+tar -b 512 -xf /dev/nst0
+xxbackup --repo ./xxbackup-* restore latest --target ./restored
+```
+
+`scripts/test-tape.sh` does this with an imitated drive behind the tape driver of Linux. No real drive was ever used.
+
 ## Storage classes and cold storage
 
 `?class=NAME` puts the content of parts, which is nearly all of a repository, in another storage class. Indexes,
