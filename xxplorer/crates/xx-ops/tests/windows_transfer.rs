@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use xx_core::names::Rules;
 use xx_ops::windows::Dir;
 use xx_ops::windows::delete::ReadOnlyPolicy;
 use xx_ops::{Job, JobOutcome, JobProgress, Transfer, Trash, pending_jobs};
@@ -368,6 +369,99 @@ fn a_taken_name_is_a_question_with_three_answers() -> Result {
     assert!(names.contains(&"note.TXT".into()), "{names:?}");
     assert_eq!(job.undo(&Trash)?, 0, "what it replaced is gone");
     fixture.tidy()
+}
+
+/// Two files whose names differ only in case, in a new folder that tells case apart, as WSL's do.
+fn two_cases(folder: &Path) -> Result {
+    fs::create_dir(folder)?;
+    let made = Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(folder)
+        .arg("enable")
+        .output()?;
+    assert!(made.status.success(), "{made:?}");
+    fs::write(folder.join("note.txt"), b"small")?;
+    fs::write(folder.join("NOTE.txt"), b"capital")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a Windows that lets folders tell case apart"]
+fn names_that_differ_in_case_each_folder_by_its_own_rule() -> Result {
+    let fixture = Fixture::new(None)?;
+    let (small, capital) = ("note.txt", "NOTE.txt");
+    let ours = fixture.from.join("two");
+    two_cases(&ours)?;
+    assert!(Rules::of(&ours).case_sensitive);
+    assert!(!Rules::of(&fixture.to).case_sensitive);
+    let copy = |sources: &[PathBuf], to: &Path| {
+        Job::create(&fixture.jobs, sources, to, Transfer::Copy, |_| Ok(()))
+    };
+
+    // Both can't be in an ordinary folder, and neither replaces the other.
+    let both = [ours.join(small), ours.join(capital)];
+    assert!(copy(&both, &fixture.to).is_err());
+    let mut job = copy(std::slice::from_ref(&ours), &fixture.to)?;
+    let outcome = run(&mut job)?;
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+    job.discard()?;
+
+    // In a folder that tells them apart, only the same spelling is a conflict.
+    let theirs = fixture.to.join("apart");
+    two_cases(&theirs)?;
+    fs::remove_file(theirs.join(small))?;
+    fs::write(theirs.join("NOTE (2).txt"), b"other")?;
+    done(&mut copy(&both[..1], &theirs)?)?;
+    assert_eq!(fs::read(theirs.join(small))?, b"small");
+    let mut job = copy(&both[..1], &theirs)?;
+    assert!(run(&mut job)?.errors[0].conflict);
+    assert_eq!(job.keep_both(0)?, OsStr::new("note (2).txt"));
+    done(&mut job)?;
+    assert_eq!(fs::read(theirs.join("note (2).txt"))?, b"small");
+    assert_eq!(fs::read(theirs.join("NOTE (2).txt"))?, b"other");
+    assert_eq!(fs::read(theirs.join(capital))?, b"capital");
+
+    // Merged into an ordinary folder, the second one asks.
+    let plain = fixture.to.join("two");
+    fs::create_dir(&plain)?;
+    let mut job = copy(std::slice::from_ref(&ours), &fixture.to)?;
+    assert!(run(&mut job)?.errors[0].conflict);
+    let merge = job.merge(0)?;
+    run(&mut job)?;
+    for (at, source) in merge.sources.iter().enumerate() {
+        let mut one = copy(std::slice::from_ref(source), &merge.destination)?;
+        let outcome = run(&mut one)?;
+        assert_eq!(outcome.errors.len(), at);
+        if at == 1 {
+            assert!(outcome.errors[0].conflict);
+            assert!(one.keep_both(0)?.to_str().unwrap().contains(" (2)"));
+            done(&mut one)?;
+        }
+    }
+    assert_eq!(fs::read_dir(&plain)?.count(), 2);
+    fixture.tidy()
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn on_a_stick_a_name_in_other_case_is_taken() -> Result {
+    on_sticks(|stick| {
+        let fixture = Fixture::new(Some(stick))?;
+        assert!(!Rules::of(&fixture.to).case_sensitive);
+        let (taken, note) = (fixture.to.join("NOTE.txt"), fixture.from.join("note.TXT"));
+        fs::write(&taken, b"older")?;
+        fs::write(&note, b"new")?;
+        let mut job = Job::create(&fixture.jobs, &[note], &fixture.to, Transfer::Copy, |_| {
+            Ok(())
+        })?;
+        assert!(run(&mut job)?.errors[0].conflict);
+        assert_eq!(job.keep_both(0)?, OsStr::new("note (2).TXT"));
+        done_on_a_stick(&mut job)?;
+        assert_eq!(fs::read(&taken)?, b"older");
+        assert_eq!(fs::read(fixture.to.join("note (2).TXT"))?, b"new");
+        fixture.tidy()
+    })
 }
 
 #[test]

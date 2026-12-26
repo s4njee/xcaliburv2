@@ -73,6 +73,17 @@ jobs:
         run: |
           export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+      - name: Case
+        # Folders that tell capitals from small letters, as WSL's do. Windows has to be told first.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' NtfsEnableDirCaseSensitivity 1 -Type DWord
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored differ_in_case
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_rename -- --ignored sensitive_directory
+          $failed += $LASTEXITCODE
+          exit $failed
       - name: Sticks
         # FAT32 and exFAT, as on most sticks, on two small disk images made here.
         if: success() || failure()
