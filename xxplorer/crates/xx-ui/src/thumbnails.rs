@@ -211,7 +211,8 @@ fn support(inner: &mut Inner, mime: &Arc<str>, cx: &App) -> Option<String> {
     // Quick Look draws text too, but a page of tiny words says less than our icon, and the
     // previews show the text itself.
     let text = ancestry.iter().any(|mime| mime == "text/plain") && !mime.ends_with("/rtf");
-    let ok = (cfg!(target_os = "macos") && !text)
+    // On Windows the programs installed there know by the file's extension: `produce` asks.
+    let ok = (cfg!(any(target_os = "macos", windows)) && !text)
         || xx_thumb::generate::builtin_supports(mime)
         || thumbnailers::find(&inner.registry, &ancestry).is_some();
     let joined = ok.then(|| ancestry.join(";"));
@@ -822,6 +823,14 @@ fn produce(
     }
     if known == Lookup::Failed {
         return None;
+    }
+    #[cfg(windows)]
+    {
+        let mime = req.mimes.as_deref().and_then(|all| all.split(';').next());
+        let ours = mime.is_some_and(xx_thumb::generate::builtin_supports);
+        if !ours && !xx_thumb::helper::installed_draws(path) {
+            return None;
+        }
     }
     let (target, flavor) = match size {
         Size::Shared(flavor) => (root.to_path_buf(), flavor.dir()),

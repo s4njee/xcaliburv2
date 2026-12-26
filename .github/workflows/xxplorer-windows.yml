@@ -60,4 +60,4 @@ jobs:
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Long
-        run: cargo test --locked --no-fail-fast -p xx-winapi -p xx-ops -p xx-search -p xx-du
+        run: cargo test --locked --no-fail-fast --lib --tests -p xx-winapi -p xx-ops -p xx-search -p xx-du

@@ -6,13 +6,12 @@
 //! ```
 //!
 //! It caps its own memory and CPU (children inherit the limits; on Windows it can have none), lowers its priority, then
-//! decodes with the built-in decoders or an installed `.thumbnailer` (on Linux
-//! in a `sandbox`), and writes the cache
+//! decodes with the built-in decoders, an installed `.thumbnailer` (on Linux
+//! in a `sandbox`) or, on Windows, the program registered there for thumbnails, and writes the cache
 //! entry, or a failure entry so the file isn't retried until it changes.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -28,7 +27,6 @@ use crate::thumbnailers;
 /// Per-helper limits (plan §6.3: "sandboxed with a timeout and a 512 MB rlimit").
 pub const DATA_LIMIT: u64 = 512 * 1024 * 1024;
 pub const CPU_SECONDS: u64 = 20;
-#[cfg(unix)]
 pub const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,8 +134,8 @@ fn generate_in(
                 }
             })
         }
-        #[cfg(not(unix))]
-        Err(anyhow::anyhow!("No thumbnailer for this type"))
+        #[cfg(windows)]
+        installed(path, max)
     };
     match thumb {
         Ok(t) => {
@@ -184,6 +182,25 @@ fn generate_in(
 /// Larger than any PNG of a thumbnail's size.
 #[cfg(unix)]
 const EXTERNAL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Whether a program draws files like this one for Windows (WIN-V02). It opens nothing.
+#[cfg(windows)]
+pub fn installed_draws(path: &Path) -> bool {
+    xx_winapi::thumbnails::known(path)
+}
+
+#[cfg(windows)]
+fn installed(path: &Path, max: u32) -> anyhow::Result<generate::Thumb> {
+    use xx_winapi::thumbnails;
+    anyhow::ensure!(installed_draws(path), "No thumbnailer for this type");
+    let drawn = thumbnails::draw(path, max, EXTERNAL_TIMEOUT)?;
+    let image = image::RgbaImage::from_raw(drawn.width, drawn.height, drawn.pixels)
+        .ok_or_else(|| anyhow::anyhow!("The installed thumbnailer gave no usable picture"))?;
+    Ok(generate::Thumb {
+        image: generate::fit(image.into(), max),
+        original: None,
+    })
+}
 
 #[cfg(unix)]
 fn external(
@@ -395,7 +412,9 @@ mod tests {
             assert_eq!(made("image/png", "a b.png"), EXIT_OK);
             assert_eq!(made("image/svg+xml", "c.svg"), EXIT_OK);
             assert_eq!(made("image/png", "bad.png"), EXIT_FAILED);
-            assert_eq!(made("video/mp4", "d.mp4"), EXIT_FAILED);
+            assert_eq!(made("video/mp4", "d.xx-nobody"), EXIT_FAILED);
+            // As if we couldn't read it ourselves: Windows' own program does.
+            assert_eq!(made("application/x-other", "e.bmp"), EXIT_OK);
             return;
         }
         let d = tempfile::tempdir().unwrap();
@@ -404,7 +423,10 @@ mod tests {
             .save(&picture)
             .unwrap();
         std::fs::write(d.path().join("bad.png"), "nope").unwrap();
-        std::fs::write(d.path().join("d.mp4"), "no thumbnailer").unwrap();
+        std::fs::write(d.path().join("d.xx-nobody"), "no thumbnailer").unwrap();
+        RgbaImage::from_pixel(300, 200, image::Rgba([1, 2, 3, 255]))
+            .save(d.path().join("e.bmp"))
+            .unwrap();
         std::fs::write(
             d.path().join("c.svg"),
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>"#,
