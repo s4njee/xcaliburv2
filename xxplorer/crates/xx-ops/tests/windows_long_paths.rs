@@ -46,11 +46,16 @@ fn transfer(jobs: &Path, source: &Path, to: &Path, operation: Transfer) -> Resul
 
 #[test]
 fn copies_and_moves_go_far_down_and_come_back() -> Result {
-    let f = tempfile::tempdir()?;
-    let jobs = f.path().join("jobs");
-    let to = deep(&f.path().join("to"))?;
-    let album = album(f.path())?;
-    let (history, trash) = (UndoHistory::new(&jobs), Trash::system(f.path()));
+    copy_and_move(tempfile::tempdir()?.path())
+}
+
+fn copy_and_move(f: &Path) -> Result {
+    // On this computer, as the app has them.
+    let own = tempfile::tempdir()?;
+    let jobs = own.path().join("jobs");
+    let to = deep(&f.join("to"))?;
+    let album = album(f)?;
+    let (history, trash) = (UndoHistory::new(&jobs), Trash::system(f));
 
     transfer(&jobs, &album, &to, Transfer::Copy)?;
     whole(&to.join("Album"))?;
@@ -134,9 +139,14 @@ fn what_is_too_long_for_the_recycle_bin_is_offered_for_deleting() -> Result {
 
 #[test]
 fn archives_are_made_and_extracted_far_down() -> Result {
-    let f = tempfile::tempdir()?;
-    let jobs = f.path().join("jobs");
-    let to = deep(&f.path().join("to"))?;
+    make_and_extract(tempfile::tempdir()?.path())
+}
+
+fn make_and_extract(f: &Path) -> Result {
+    // On this computer, as the app has them.
+    let own = tempfile::tempdir()?;
+    let jobs = own.path().join("jobs");
+    let to = deep(&f.join("to"))?;
     let quiet = |_: Progress| Ok(());
     let run = |action: Action, out: &Path| -> Result<PathBuf> {
         let mut job = ArchiveJob::create(&jobs, &action, out)?;
@@ -149,7 +159,7 @@ fn archives_are_made_and_extracted_far_down() -> Result {
     ] {
         let archive = to.join(name);
         let action = Action::Compress {
-            sources: vec![album(f.path())?],
+            sources: vec![album(f)?],
             format,
             mac: MacMetadata::Leave,
         };
@@ -172,4 +182,15 @@ fn archives_are_made_and_extracted_far_down() -> Result {
         whole(if inside.exists() { &inside } else { &made })?;
     }
     Ok(())
+}
+
+/// Needs a folder on a network share, in `XXPLORER_TEST_SHARE`.
+#[test]
+#[ignore]
+fn far_down_on_a_share() -> Result {
+    let share = std::env::var_os("XXPLORER_TEST_SHARE").context("no share")?;
+    let f = tempfile::tempdir_in(share)?;
+    assert!(f.path().as_os_str().to_string_lossy().starts_with(r"\\"));
+    copy_and_move(f.path()).context("copying")?;
+    make_and_extract(f.path()).context("archives")
 }

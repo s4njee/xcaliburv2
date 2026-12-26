@@ -103,6 +103,30 @@ pub struct Lost {
 }
 
 /// What [`verify`] found.
+///
+/// # Example
+///
+/// ```
+/// use std::io::Cursor;
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::tar::TarWriter;
+/// use xc_core::stream::verify::{VerifySettings, verify};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let mut tar = TarWriter::new(Vec::new());
+/// let end = tar.append_bytes("a.txt", b"text")?.end;
+/// let mut bytes = tar.finish()?;
+/// let settings = VerifySettings::new(Filter::None);
+/// let report = verify::<()>(Cursor::new(bytes.clone()), settings.clone(), |_| Ok(()))?;
+/// assert!(report.is_whole());
+///
+/// // Without its end nothing is damaged, but more members may be missing.
+/// bytes.truncate(end as usize);
+/// let report = verify::<()>(Cursor::new(bytes), settings, |_| Ok(()))?;
+/// assert!(report.is_undamaged() && !report.is_whole());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct VerifyReport {

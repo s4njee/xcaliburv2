@@ -57,8 +57,7 @@ impl Contents {
 /// (WIN-D02). They are written to a private folder first, whose items this returns: pasting copies
 /// those like any other. Their program may take long to give them.
 pub fn receive_files() -> anyhow::Result<Vec<PathBuf>> {
-    let local = xx_core::dirs::windows::local_app_dir()?;
-    receive_into(&local.join("received"))?.context("Clipboard contains no files")
+    receive_into(&received()?)?.context("Clipboard contains no files")
 }
 
 /// Whether there is something for [`receive_files`].
@@ -66,22 +65,30 @@ pub fn offers_files() -> bool {
     virtual_files::on_clipboard()
 }
 
+/// The folder of what was received.
+pub(crate) fn received() -> anyhow::Result<PathBuf> {
+    Ok(xx_core::dirs::windows::local_app_dir()?.join("received"))
+}
+
 /// How long what was received is kept: the job that copies it may have to wait.
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 fn receive_into(folder: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
+    let taken = virtual_files::with_clipboard(|source| keep(source, folder));
+    taken.context("Could not get the copied files from their program")
+}
+
+/// Write what `source` offers into a new folder in `folder`, and return the items in it.
+pub(crate) fn keep(source: &Source, folder: &Path) -> io::Result<Vec<PathBuf>> {
     fs::create_dir_all(folder)?;
     forget_old(folder);
-    let taken = virtual_files::with_clipboard(|source| {
-        let own = tempfile::Builder::new()
-            .prefix("paste-")
-            .tempdir_in(folder)?;
-        let items = write_all(source, own.path())?;
-        // From here on `forget_old` removes it.
-        let _ = own.keep();
-        Ok(items)
-    });
-    taken.context("Could not get the copied files from their program")
+    let own = tempfile::Builder::new()
+        .prefix("received-")
+        .tempdir_in(folder)?;
+    let items = write_all(source, own.path())?;
+    // From here on `forget_old` removes it.
+    let _ = own.keep();
+    Ok(items)
 }
 
 fn forget_old(folder: &Path) {

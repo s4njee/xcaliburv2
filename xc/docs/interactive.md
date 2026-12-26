@@ -20,6 +20,8 @@ Append and update prompt for an input operand and again at the point
 where it is added. Concatenate prompts once per input archive. An
 unchanged update operand does not prompt. During extraction, declining a
 directory record does not decline the archived entries below it.
+An incremental restore (`-xwG`) also asks before it deletes each file or
+directory that the backup no longer has.
 
 Prompts use the same output as member listings, including
 [`--index-file`](index-file.md). Prompts normally read replies from

@@ -22,10 +22,12 @@ attempt that triggers rollover. Consequently, a creation report is not
 a physical offset in the files on disk. Tests cover rollover with GNU and
 PAX archives, with and without volume labels. Some PAX layouts with small
 volumes still report different write positions from GNU tar. With `-i`,
-listing reports zero blocks and continues until EOF. On checksum errors
-with `-R`, it reports where it resumes looking for the next header and
-returns failure after the scan. Other damaged archive diagnostics are
-still open.
+listing reports zero blocks and continues until EOF.
+
+After a header with a wrong checksum, listing, extraction and comparison say
+`Skipping to next header`, go on with the next valid header, and return
+status 2. With `-R` they also report where. Editing an archive (`-r`, `-u`,
+`-A`, `--delete`) and reading several volumes stop there instead.
 
 For a regular uncompressed archive, `--seek` (`-n`) allows `xct` to skip
 unwanted payload in whole records. This is the default when the input

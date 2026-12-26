@@ -27,6 +27,7 @@ lint() { cargo clippy --locked "$@" --all-targets -- -D warnings; }
 lacks() {
     local tool tools=()
     case $1 in
+        docs) tools=(python3) ;;
         exports) tools=(b3sum mtree python3) ;;
         signatures) tools=(minisign) ;;
         age) tools=(age age-keygen rage rage-keygen) ;;
@@ -60,7 +61,10 @@ step_headless() {
     fi
 }
 
-step_docs() { RUSTDOCFLAGS='-D warnings' cargo doc --locked -p xc-core --no-deps; }
+step_docs() {
+    RUSTDOCFLAGS='-D warnings' cargo doc --locked -p xc-core --no-deps
+    xc/scripts/api-examples.py
+}
 
 step_build() { cargo build --locked "${packages[@]}" --all-targets; }
 

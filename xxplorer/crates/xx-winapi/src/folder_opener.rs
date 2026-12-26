@@ -4,6 +4,7 @@
 //! - `Software\Classes\Directory\shell` and `…\Drive\shell`: `xxplorer` as the default command
 //! - `…\shell\xxplorer`: its words, icon and `command`
 //! - `Software\xxplorer\Folders`: the default commands from before
+//! - `Software\Classes\smb`: `smb:` links, unless another program has them already (WIN-N08)
 //!
 //! Windows' own "Show in folder" and Win+E stay with Explorer, whatever a program sets.
 
@@ -84,6 +85,27 @@ impl Folders {
         Opener::Other(verb.to_string_lossy().into_owned())
     }
 
+    fn links(&self) -> String {
+        format!(r"{}\smb", self.classes)
+    }
+
+    /// Take `smb:` links, which Windows knows nothing of, if nobody else does.
+    fn claim_links(&self) -> io::Result<()> {
+        let key = self.links();
+        let command = format!(r"{key}\shell\open\command");
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let known =
+                get(root, &key, "URL Protocol")?.is_some() || get(root, &command, "")?.is_some();
+            if known {
+                return Ok(());
+            }
+        }
+        // The command first: by it `release` knows that the rest is ours.
+        set(&command, "", &self.command())?;
+        set(&key, "", OsStr::new("URL:Windows share"))?;
+        set(&key, "URL Protocol", OsStr::new(""))
+    }
+
     /// Open folders and drives with this program from now on.
     pub fn claim(&self) -> io::Result<()> {
         let result = CLASSES.iter().try_for_each(|class| {
@@ -103,6 +125,7 @@ impl Folders {
             }
             Ok(())
         });
+        let result = result.and_then(|()| self.claim_links());
         if result.is_err() {
             let _ = self.release();
         }
@@ -124,6 +147,15 @@ impl Folders {
             remove_tree(&format!(r"{shell}\{VERB}"))?;
             remove_if_empty(&shell);
             remove_if_empty(&format!(r"{}\{class}", self.classes));
+        }
+        let links = self.links();
+        let command = get(
+            HKEY_CURRENT_USER,
+            &format!(r"{links}\shell\open\command"),
+            "",
+        )?;
+        if command == Some(self.command()) {
+            remove_tree(&links)?;
         }
         remove_tree(&self.kept)?;
         if let Some((above, _)) = self.kept.rsplit_once('\\') {
@@ -302,6 +334,10 @@ mod tests {
                 r#""C:\Program Files\xxplorer.exe" "%1""#
             );
         }
+        assert_eq!(
+            corner.get(r"Classes\smb\shell\open\command"),
+            corner.get(r"Classes\Drive\shell\xxplorer\command")
+        );
         // Another copy of the program isn't this one.
         let other = Folders {
             classes: folders.classes.clone(),
@@ -312,6 +348,7 @@ mod tests {
         folders.release().unwrap();
         assert!(!corner.is_there(r"Classes\Directory"));
         assert!(!corner.is_there(r"Classes\Drive"));
+        assert!(!corner.is_there(r"Classes\smb"));
         assert!(!corner.is_there("App"));
         assert_eq!(corner.get("Other").unwrap(), "x");
     }
@@ -327,10 +364,16 @@ mod tests {
         folders.release().unwrap();
         assert_eq!(corner.get(r"Classes\Directory\shell").unwrap(), "finder");
 
+        let links = format!(r"{}\shell\open\command", folders.links());
+        set(&links, "", OsStr::new("theirs.exe")).unwrap();
         folders.claim().unwrap();
         set(&shell, "", OsStr::new("later")).unwrap();
         folders.release().unwrap();
         assert_eq!(corner.get(r"Classes\Directory\shell").unwrap(), "later");
         assert!(!corner.is_there(r"Classes\Directory\shell\xxplorer"));
+        assert_eq!(
+            corner.get(r"Classes\smb\shell\open\command").unwrap(),
+            "theirs.exe"
+        );
     }
 }

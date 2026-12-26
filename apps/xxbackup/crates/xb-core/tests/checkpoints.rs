@@ -14,7 +14,7 @@ use xb_core::backup::{BackupSpec, Pace, backup};
 use xb_core::dedup::disk::DiskIndex;
 use xb_core::files_cache::{FilesCache, Mode};
 use xb_core::job::{self, Error, ErrorKind, Event, Reporter, Silent};
-use xb_core::scan::InterimScanner;
+use xb_core::scan::DiskScanner;
 use xb_format::snapshot::{Compression, Config, Location, Object, Repository, Store};
 use xb_format::{RepositoryIdentity, SecretString};
 use xb_store::{Backend, LocalStore};
@@ -125,7 +125,7 @@ impl Place {
         let failed = backup(
             &repo,
             &eager(&self.source),
-            &InterimScanner,
+            &DiskScanner,
             Some(&files),
             &mut index,
             &mut Silent,
@@ -333,7 +333,7 @@ fn a_cancelled_backup_leaves_a_checkpoint() {
     let error = backup(
         &repo,
         &spec,
-        &InterimScanner,
+        &DiskScanner,
         None,
         &mut index,
         &mut Stop {

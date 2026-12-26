@@ -46,6 +46,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Shared flags to cancel and pause one job. Clones refer to the same flags.
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+/// use xc_core::cancel::{self, CancelToken};
+///
+/// let token = CancelToken::new();
+/// token.pause();
+/// assert!(token.is_paused());
+/// let worker = token.clone();
+/// let work = std::thread::spawn(move || {
+///     // Waits here until the token is resumed.
+///     cancel::scope(&worker, || cancel::check())
+/// });
+/// std::thread::sleep(Duration::from_millis(20));
+/// assert!(!work.is_finished());
+/// token.resume();
+/// assert!(work.join().unwrap().is_ok());
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken(Arc<Flags>);
 
@@ -112,6 +132,21 @@ pub fn scope<T>(token: &CancelToken, f: impl FnOnce() -> T) -> T {
 }
 
 /// The token of the job running on this thread, if any.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::cancel::{self, CancelToken};
+///
+/// assert!(cancel::current().is_none());
+/// let token = CancelToken::new();
+/// cancel::scope(&token, || {
+///     // Hand the job's token to a thread that helps with it.
+///     let token = cancel::current().unwrap();
+///     std::thread::spawn(move || cancel::scope(&token, cancel::check)).join().unwrap()
+/// })
+/// .unwrap();
+/// ```
 pub fn current() -> Option<CancelToken> {
     CURRENT.with(|current| current.borrow().clone())
 }
@@ -178,6 +213,18 @@ pub fn stdin() -> io::Result<impl io::Read> {
 }
 
 /// The error an operation returns when its job was cancelled.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::ErrorKind;
+/// use xc_core::cancel::Cancelled;
+///
+/// // A caller's own step in a job ends it the same way.
+/// let error = xc_core::Error::from(anyhow::Error::new(Cancelled));
+/// assert!(error.is_cancelled());
+/// assert_eq!(*error.kind(), ErrorKind::Cancelled);
+/// ```
 #[derive(Debug)]
 pub struct Cancelled;
 

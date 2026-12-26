@@ -93,6 +93,36 @@ pub struct Question {
 #[serde(tag = "question", rename_all = "snake_case")]
 #[non_exhaustive]
 /// What a question asks.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::questions::{Answer, OnConflict, QuestionKind, Resolution, Scope, Secret};
+///
+/// fn answer(kind: &QuestionKind) -> Answer {
+///     match kind {
+///         QuestionKind::Conflict(conflict) => {
+///             println!("{} is there already", conflict.path.display());
+///             // For the rest of the job, but only for files that replace files, say.
+///             println!("{:?}", conflict.kind());
+///             Answer::Conflict { resolution: Resolution::Skip, scope: Scope::Job }
+///         }
+///         // Ask at most three times.
+///         QuestionKind::Password { attempt, .. } if *attempt < 3 => {
+///             Answer::Password { password: Secret::new("correct horse") }
+///         }
+///         QuestionKind::Password { .. } => Answer::Skip,
+///         QuestionKind::Confirmation { message, .. } => {
+///             println!("{message}");
+///             Answer::Confirm { yes: false }
+///         }
+///         _ => Answer::Skip,
+///     }
+/// }
+/// # let kind = QuestionKind::Password { archive: "a.zip".into(), member: None, attempt: 3, headers_encrypted: false };
+/// # assert_eq!(answer(&kind), Answer::Skip);
+/// # let _ = OnConflict::Ask;
+/// ```
 pub enum QuestionKind {
     /// Something already exists where an entry is about to be written.
     /// Answer with [`Answer::Conflict`].
@@ -306,6 +336,18 @@ pub enum OnConflict {
 /// A password or other secret. Its bytes are kept out of swap where the
 /// system allows it and overwritten when it is dropped, and `Debug` does
 /// not show them.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::questions::Secret;
+///
+/// let secret = Secret::new("correct horse");
+/// assert_eq!(secret.expose(), b"correct horse");
+/// assert!(!format!("{secret:?}").contains("horse"));
+/// // Nor does it get into JSON.
+/// assert!(serde_json::to_string(&secret).is_err());
+/// ```
 pub struct Secret(crate::locked::Locked);
 
 impl Clone for Secret {
