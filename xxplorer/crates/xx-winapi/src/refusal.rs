@@ -11,10 +11,12 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation as f;
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     AccessCheck, AdjustTokenPrivileges, CheckTokenMembership, DACL_SECURITY_INFORMATION,
-    DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
-    GetTokenInformation, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
+    DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetTokenInformation,
+    LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR,
     SE_BACKUP_NAME, SE_RESTORE_NAME, SecurityIdentification, TOKEN_ADJUST_PRIVILEGES,
     TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
@@ -22,8 +24,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED,
     FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_WRITE_DATA, READ_CONTROL,
+    FILE_LIST_DIRECTORY, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -135,10 +137,12 @@ fn denied(path: &Path, want: Want, error: io::Error) -> Refusal {
     if want == Want::Write && attributes & FILE_ATTRIBUTE_READONLY != 0 {
         return Refusal::ReadOnly;
     }
-    let owner = crate::owner::of(path).ok();
-    let allowed = allowed(path, want.right());
+    let (allowed, owner) = match rules(path) {
+        Ok((rules, owner)) => (allowed(&rules, want.right()).ok(), Some(owner)),
+        Err(_) => (None, None),
+    };
     // Another computer decides about its own: what it says of its rules isn't all.
-    if crate::volumes::is_remote(path) || !matches!(allowed, Ok(true)) {
+    if crate::volumes::is_remote(path) || allowed != Some(true) {
         let yours = owner.as_ref().is_some_and(is_one_of_us);
         return Refusal::Rules { owner, yours };
     }
@@ -161,34 +165,53 @@ fn token(rights: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
-/// Whether the rules of the item give this account `right`.
-fn allowed(path: &Path, right: u32) -> io::Result<bool> {
-    let file = open(path, READ_CONTROL | FILE_READ_ATTRIBUTES)?;
-    let parts = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-    // In words, for its alignment. No descriptor is longer than 64 kB.
-    let mut record = vec![0u64; 512];
-    loop {
-        let size = size_of_val(record.as_slice()) as u32;
-        let mut needed = 0;
-        // SAFETY: a live handle, and a buffer as long as it says.
-        let done = unsafe {
-            GetKernelObjectSecurity(
-                file.as_raw_handle(),
-                parts,
-                record.as_mut_ptr().cast(),
-                size,
-                &mut needed,
-            )
-        };
-        if done != 0 {
-            break;
-        }
-        let error = io::Error::last_os_error();
-        if needed <= size {
-            return Err(error);
-        }
-        record.resize(needed.div_ceil(8) as usize, 0);
+/// Who owns an item, and who may do what with it.
+struct Rules(PSECURITY_DESCRIPTOR);
+
+impl Drop for Rules {
+    fn drop(&mut self) {
+        // SAFETY: Windows allocated it for us, and it is freed once.
+        unsafe { LocalFree(self.0) };
     }
+}
+
+/// The rules of the item at `path`. Its owner may always read them, but not through a file that is
+/// opened as usual: that asks for more.
+fn rules(path: &Path) -> io::Result<(Rules, Sid)> {
+    let mut name = crate::names::verbatim(path);
+    if name.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    name.push(0);
+    let (mut record, mut owner) = (null_mut(), null_mut());
+    // SAFETY: the name ends in NUL, and the outputs outlive the call. Those not asked for may be
+    // null.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut record,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let rules = Rules(record);
+    if owner.is_null() {
+        return Err(io::Error::other("Windows names no owner"));
+    }
+    // SAFETY: a valid SID inside `record`, which is still there.
+    let owner = unsafe { Sid::copy(owner) };
+    Ok((rules, owner))
+}
+
+/// Whether `rules` give this account `right`.
+fn allowed(rules: &Rules, right: u32) -> io::Result<bool> {
     let own = token(TOKEN_DUPLICATE | TOKEN_QUERY)?;
     let mut asking = null_mut();
     // SAFETY: a live token, and an output that outlives the call.
@@ -210,7 +233,7 @@ fn allowed(path: &Path, right: u32) -> io::Result<bool> {
     // outputs that outlive the call and are as long as they say.
     let done = unsafe {
         AccessCheck(
-            record.as_mut_ptr().cast(),
+            rules.0,
             asking.as_raw_handle(),
             right,
             &mapping,
@@ -322,7 +345,8 @@ mod tests {
             (&file, Want::Remove),
         ] {
             assert!(of(path, want).is_none(), "{want:?}");
-            assert!(allowed(path, want.right()).unwrap(), "{want:?}");
+            let (rules, _) = rules(path).unwrap();
+            assert!(allowed(&rules, want.right()).unwrap(), "{want:?}");
         }
         let gone = of(&dir.path().join("b"), Want::Read);
         assert!(matches!(gone, Some(Refusal::Missing)), "{gone:?}");
