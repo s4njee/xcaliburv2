@@ -90,7 +90,7 @@ others go on. `xdis2 job show 3` has the reason. When you have removed it:
 xdis2 job retry 3
 ```
 
-Checked chunks are kept.
+Checked chunks are kept. `xdis2 add` does not queue a failed episode again. It names it, and exits with 1.
 
 **If every machine fails in the same way**, it is not the machines. Look at the source, at `video.script` and at
 `svt_av1_params`.

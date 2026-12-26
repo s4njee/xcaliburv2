@@ -116,6 +116,17 @@ fn place(path: &Path) -> Option<PathBuf> {
     Some(place)
 }
 
+/// With `under` in the place of the first directory.
+fn moved(under: Option<&Path>, tree: PathBuf) -> PathBuf {
+    let Some(under) = under else { return tree };
+    let mut rest = tree.components();
+    rest.next();
+    match rest.as_path() {
+        rest if rest.as_os_str().is_empty() => under.to_owned(),
+        rest => under.join(rest),
+    }
+}
+
 fn metadata(member: MemberMeta) -> Result<Metadata, String> {
     let kind = match member.kind {
         MemberKind::File => Kind::File,
@@ -179,10 +190,30 @@ impl<S: Store> Run<'_, S> {
         input: Box<dyn Read + Send>,
         reporter: &mut dyn Reporter,
     ) -> job::Result<()> {
+        self.import_from(None, input, reporter)
+    }
+
+    /// The tar has one directory with all of its members, whose place `tree`
+    /// is.
+    pub(super) fn import_under(
+        &mut self,
+        tree: &Path,
+        input: Box<dyn Read + Send>,
+        reporter: &mut dyn Reporter,
+    ) -> job::Result<()> {
+        self.import_from(Some(tree), input, reporter)
+    }
+
+    fn import_from(
+        &mut self,
+        under: Option<&Path>,
+        input: Box<dyn Read + Send>,
+        reporter: &mut dyn Reporter,
+    ) -> job::Result<()> {
         self.loose = true;
         let reporter = RefCell::new(reporter);
         let mut tar = Window::new(Blocks::new(input, &reporter)?);
-        let result = self.members(&mut tar, &reporter);
+        let result = self.members(under, &mut tar, &reporter);
         // Not as the error of a read that it comes with.
         reporter.borrow().cancelled()?;
         result
@@ -190,6 +221,7 @@ impl<S: Store> Run<'_, S> {
 
     fn members<R: Read>(
         &mut self,
+        under: Option<&Path>,
         tar: &mut Window<R>,
         reporter: &RefCell<&mut dyn Reporter>,
     ) -> job::Result<()> {
@@ -197,12 +229,12 @@ impl<S: Store> Run<'_, S> {
         let mut directories = HashSet::new();
         // Those that something is in.
         let mut needed = BTreeSet::new();
-        let mut id = 0;
+        let mut id = self.counters.entries;
         while let Some((member, mut content)) = MemberReader::next(&mut *tar, offset)? {
             reporter.borrow().cancelled()?;
             offset = content.end();
             let shown = member.path.clone();
-            let tree = place(&member.path);
+            let tree = place(&member.path).map(|tree| moved(under, tree));
             // The root of a snapshot has no entry.
             if tree
                 .as_ref()
@@ -217,7 +249,13 @@ impl<S: Store> Run<'_, S> {
             })?;
             let found = tree
                 .ok_or_else(|| "its path leads out of the tar".to_owned())
-                .and_then(|tree| Ok((tree, metadata(member)?)));
+                .and_then(|tree| {
+                    let mut meta = metadata(member)?;
+                    if let Kind::Hardlink(target) = &mut meta.kind {
+                        *target = moved(under, std::mem::take(target));
+                    }
+                    Ok((tree, meta))
+                });
             let failed = found.is_err();
             match found {
                 Ok((tree, meta)) => {
@@ -262,7 +300,7 @@ impl<S: Store> Run<'_, S> {
         // Who writes it may be waiting for that.
         io::copy(tar, &mut io::sink())?;
         for tree in needed {
-            if !directories.contains(&tree) {
+            if !directories.contains(&tree) && !self.made.contains(&tree) {
                 let node = made_up(&tree, ScanKind::Directory, 0o755);
                 self.special(&node, Kind::Directory, Metadata::default())?;
                 self.counters.entries += 1;

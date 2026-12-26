@@ -55,7 +55,7 @@ impl MainWindow {
     /// Open the editor. Without a name, for a new plan.
     fn open_editor(&mut self, name: Option<&str>, tab: Tab, cx: &mut Context<Self>) {
         // What was typed in the one that is open stays.
-        if self.editor.is_some() {
+        if self.editor.is_some() || self.restorer.is_some() {
             return;
         }
         let plans = &self.model.read(cx).plans.plans;
@@ -95,19 +95,32 @@ impl MainWindow {
 
     pub(crate) fn plan_dialog(&self) -> Option<impl IntoElement> {
         let (editor, _) = self.editor.as_ref()?;
-        Some(
-            div()
-                .id("scrim")
-                .track_focus(&self.dialog)
-                .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(24.))
-                .bg(gpui::rgba(0x0000_0099))
-                .child(editor.clone()),
-        )
+        Some(self.over(editor.clone()))
+    }
+
+    pub(crate) fn restore_dialog(&self) -> Option<impl IntoElement> {
+        let (restorer, _) = self.restorer.as_ref()?;
+        Some(self.over(restorer.clone()))
+    }
+
+    pub(crate) fn storage_dialog(&self) -> Option<impl IntoElement> {
+        let (dialog, _) = self.storage_dialog.as_ref()?;
+        Some(self.over(dialog.clone()))
+    }
+
+    /// A dialog over all of the window.
+    pub(crate) fn over(&self, dialog: impl IntoElement) -> impl IntoElement {
+        div()
+            .id("scrim")
+            .track_focus(&self.dialog)
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(gpui::rgba(0x0000_0099))
+            .child(dialog)
     }
 }

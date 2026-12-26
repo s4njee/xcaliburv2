@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use notify::Watcher;
 use notify::{EventKind, RecursiveMode};
 
+#[cfg(any(windows, test))]
+mod keep;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

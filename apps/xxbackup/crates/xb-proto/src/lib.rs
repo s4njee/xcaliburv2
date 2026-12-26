@@ -6,13 +6,19 @@
 //! between to those who subscribed. Neither side has to know all fields that
 //! the other sends.
 
+mod browse;
 mod client;
 mod line;
+mod manage;
 mod plan;
+mod settings;
 
+pub use browse::*;
 pub use client::{Client, Error, Result, socket};
 pub use line::{MAX_LINE, read_line, write_line};
+pub use manage::*;
 pub use plan::*;
+pub use settings::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,6 +51,60 @@ pub enum Call {
     RemoveRepository {
         name: String,
     },
+    /// What a first plan could have. Answered with [`Suggestions`].
+    Suggest,
+    /// Answered with [`Service`].
+    Settings,
+    /// What did not change keeps its place in the file. The same answer.
+    PutSettings(Settings),
+    /// Who hears how backups went. Answered with [`Channels`].
+    Channels,
+    /// Replaces the channel of this name, or adds it.
+    PutChannel(Box<Channel>),
+    RemoveChannel {
+        name: String,
+    },
+    /// Whether there is a repository at this address, and so whether the daemon
+    /// can reach it. Answered with a truth value.
+    ProbeRepository(Repository),
+    /// Make a repository and add it, or with `existing` add one that is there.
+    /// Without a password it is not encrypted, unless `repository` names a file
+    /// or a command that has one.
+    CreateRepository {
+        repository: Repository,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Hidden>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        immutable: Option<Immutable>,
+        #[serde(default)]
+        existing: bool,
+    },
+    /// Open a repository and look. Answered with [`About`].
+    AboutRepository {
+        repository: String,
+    },
+    /// The page to print that opens the repository without a password.
+    /// Answered with its text.
+    RecoveryKit {
+        repository: String,
+    },
+    /// Let another password or the owner of an age recipient open a repository.
+    /// Answered with the ID of the key.
+    AddKey {
+        repository: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Hidden>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipient: Option<String>,
+    },
+    RemoveKey {
+        repository: String,
+        key: String,
+    },
+    /// End locks that nobody holds any more. Answered with a list of [`Ended`].
+    Unlock {
+        repository: String,
+    },
     /// How big the repositories are, as far as the daemon has measured them.
     /// Answered with a map from names to [`Size`].
     Sizes,
@@ -58,6 +118,10 @@ pub enum Call {
     },
     /// Run a plan now, whatever its conditions. Answered with a list of [`Job`].
     RunPlan {
+        name: String,
+    },
+    /// Try to restore from each destination of a plan now. Answered with a list of [`Job`].
+    DrillPlan {
         name: String,
     },
     /// Check a plan without saving it. Answered with [`Preview`].
@@ -75,6 +139,47 @@ pub enum Call {
     /// Send a test message to a channel of `notify.toml`, and wait until it is there.
     TestChannel {
         name: String,
+    },
+    /// What a request to restore would do, or one to put files into an archive.
+    /// Nothing is written. Answered with [`RestorePreview`].
+    PreviewRestore {
+        request: serde_json::Value,
+    },
+    /// The snapshots of a repository, the newest first, as a list of [`Snapshot`].
+    /// At first this opens the repository, and always it looks for new ones.
+    Snapshots {
+        repository: String,
+    },
+    /// What a directory of a snapshot has, in the order of the names from the one
+    /// after `after` on. Answered with [`Folder`].
+    Folder {
+        repository: String,
+        snapshot: String,
+        path: Name,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Name>,
+    },
+    /// What is in a directory, or with `deep` anywhere below it, and differs from
+    /// the snapshot before. Answered with [`Changes`].
+    Changes {
+        repository: String,
+        snapshot: String,
+        path: Name,
+        #[serde(default)]
+        deep: bool,
+    },
+    /// All versions of a file in the snapshots of the same computer and paths.
+    /// Answered with [`Versions`].
+    Versions {
+        repository: String,
+        snapshot: String,
+        path: Name,
+    },
+    /// Files in all snapshots of a repository by a part of their path, a pattern
+    /// or the BLAKE3 of their content. Answered with [`Matches`].
+    Search {
+        repository: String,
+        text: String,
     },
     /// Start a job. `request` is what `xb_core::job::Request` reads, with the
     /// name of a repository as its `repo`. Answered with the [`Job`].
@@ -220,6 +325,27 @@ pub struct Repository {
     /// Bytes per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_upload: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_download: Option<u64>,
+}
+
+/// What a restore would do. Folders are not counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RestorePreview {
+    pub create: u64,
+    /// Files that would be put in the place of others.
+    pub replace: u64,
+    pub keep: u64,
+    /// Files and folders.
+    pub delete: u64,
+    /// To write.
+    pub bytes: u64,
+    /// Files in the repository to read, and how much of them.
+    pub parts: u64,
+    pub fetch: u64,
+    /// Bytes that the target has room for.
+    pub free: Option<u64>,
 }
 
 /// A repository as it was after a job.
@@ -235,6 +361,9 @@ pub struct Size {
     pub content_bytes: u64,
     /// What the repository takes up.
     pub stored_bytes: u64,
+    pub parts: u64,
+    pub encrypted: Option<bool>,
+    pub immutable: Option<Immutable>,
     /// Times and what it took up then, the oldest first.
     pub growth: Vec<(String, u64)>,
 }
@@ -252,7 +381,7 @@ pub fn valid_name(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub id: u64,
-    /// `backup`, `restore`, `check`, `retain`, `prune` or `import_tar`.
+    /// `backup`, `restore`, `check`, `drill`, `retain`, `prune` or `import_tar`, for example.
     pub kind: String,
     /// The name of the repository.
     pub repository: String,
@@ -278,6 +407,24 @@ pub struct Job {
     /// Files and folders that failed.
     #[serde(default)]
     pub failed: u64,
+    /// What a drill found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill: Option<Drilled>,
+}
+
+/// How a practice restore went.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drilled {
+    /// Whether it was the whole snapshot.
+    pub full: bool,
+    /// What came back as it was.
+    pub files: u64,
+    pub bytes: u64,
+    /// How long the restore took.
+    pub millis: u64,
+    /// How long a restore of the whole snapshot would take, if there is enough to go by.
+    pub estimate_millis: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -331,7 +331,7 @@ impl Job {
             "Links are made one at a time on Windows"
         );
         let to =
-            Dir::open_absolute(target).with_context(|| format!("Opening {}", target.display()))?;
+            Dir::open_shown(target).with_context(|| format!("Opening {}", target.display()))?;
         let folder = encode(target.as_os_str())?;
         let target = to.pin()?;
         let case = to.name_case()?;
@@ -399,7 +399,7 @@ impl Job {
             names.push(output);
         }
         fs::create_dir_all(job_dir)?;
-        let jobs = Dir::open_absolute(job_dir)?;
+        let jobs = Dir::open_shown(job_dir)?;
         let (id, journal) = loop {
             let id = format!("{:016x}", RandomState::new().build_hasher().finish());
             match jobs.0.open_journal(OsStr::new(&journal_name(&id)), true) {
@@ -441,7 +441,7 @@ impl Job {
             .filter(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .context("Not a job")?
             .to_owned();
-        let mut journal = Dir::open_absolute(parent)?.0.open_journal(name, false)?;
+        let mut journal = Dir::open_shown(parent)?.0.open_journal(name, false)?;
         let mut bytes = Vec::new();
         journal.read_to_end(&mut bytes)?;
         // A power cut can leave zeros where the last write was.

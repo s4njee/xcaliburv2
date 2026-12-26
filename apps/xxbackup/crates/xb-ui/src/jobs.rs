@@ -2,6 +2,7 @@
 
 use crate::assets::Icon;
 use crate::bb::{self, Button, Progress, ProgressStyle, Rate, Tone};
+use crate::keys;
 use crate::overview::{fraction, heading, page, route, state, table_head};
 use crate::say;
 use crate::theme::Palette;
@@ -25,7 +26,9 @@ fn kind(job: &Job) -> &'static str {
     match job.kind.as_str() {
         "backup" => "Backup",
         "restore" => "Restore",
+        "dump" => "Archive",
         "check" => "Check",
+        "drill" => "Restore drill",
         "prune" => "Prune",
         "retain" => "Retention",
         "import_tar" => "Import",
@@ -55,6 +58,14 @@ fn outcome(job: &Job) -> String {
             None => progress.phase.as_deref().map_or_else(String::new, phase),
         },
         _ if job.failed > 0 => format!("{} failed", say::count(job.failed)),
+        _ if let Some(drill) = &job.drill => {
+            let mut text = format!("{} files came back", say::count(drill.files));
+            if let Some(millis) = drill.estimate_millis {
+                let time = say::time(std::time::Duration::from_millis(millis));
+                text.push_str(&format!(", all would take {time}"));
+            }
+            text
+        }
         _ if job.kind == "backup" => format!(
             "{} files, {} new",
             say::count(progress.entries),
@@ -83,6 +94,7 @@ fn phases(job: &Job) -> &'static [&'static str] {
             "finishing_extraction",
             "verifying",
         ],
+        "dump" => &["scanning", "extracting"],
         "check" => &["reading", "verifying"],
         _ => &[],
     }
@@ -281,9 +293,9 @@ impl MainWindow {
             let act = Self::act(cx, move |this, _, cx| {
                 this.model.update(cx, |model, cx| model.cancel(id, cx));
             });
-            bb::activate(cancel, p, act)
+            bb::activate(cancel, p, act).into_any_element()
         } else {
-            cancel
+            cancel.into_any_element()
         };
         let hint = match job.kind.as_str() {
             "backup" if !over => "A backup that is cancelled goes on from its checkpoint next time",
@@ -619,30 +631,32 @@ impl MainWindow {
                     .children(filter),
             )
             .child(
-                div()
-                    .id("job-log")
-                    .debug_selector(|| "job-log".into())
-                    .role(Role::Log)
-                    .aria_label("Log")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .border_1()
-                    .border_color(p.border_default)
-                    .rounded(px(p.radius_card))
-                    .bg(p.bg_panel)
-                    .font_family(p.mono)
-                    .text_size(px(11.))
-                    .children(lines)
-                    .when(none, |d| {
-                        d.text_color(p.text_dim).child(if job.warnings > 0 {
-                            "The log is not kept. The service's own log has the warnings."
-                        } else {
-                            "Nothing yet. The log has what came while this window was open."
-                        })
-                    }),
+                keys::scroll(
+                    div()
+                        .id("job-log")
+                        .debug_selector(|| "job-log".into())
+                        .role(Role::Log)
+                        .aria_label("Log")
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .border_1()
+                        .border_color(p.border_default)
+                        .rounded(px(p.radius_card))
+                        .bg(p.bg_panel)
+                        .font_family(p.mono)
+                        .text_size(px(11.)),
+                )
+                .stop()
+                .children(lines)
+                .when(none, |d| {
+                    d.child(div().text_color(p.text_dim).child(if job.warnings > 0 {
+                        "The log is not kept. The service's own log has the warnings."
+                    } else {
+                        "Nothing yet. The log has what came while this window was open."
+                    }))
+                }),
             )
     }
 }

@@ -304,6 +304,10 @@ layout. No sniffing, nested optional codecs or plaintext fallback is allowed.
    leaves stored data unchanged. Removing a wrapper cannot revoke a known
    identity. Rotation creates new wrappers and uses the new identity for new
    data. Keep every required generation until all retained data is migrated.
+   A rotation stores the replaced identity encrypted to the new one, and the
+   new identity encrypted to itself, as two more `keys/K.age`. Whoever has the
+   newest identity finds all earlier ones by opening these, one after the
+   other. The identity that the others lead away from is the one for writing.
    Never put keys or passphrases in arguments, logs or public config.
 4. `b3` is always unkeyed BLAKE3-256. For plain data `id = b3`. For encrypted
    data, use BLAKE3's standard derive_key interface with context

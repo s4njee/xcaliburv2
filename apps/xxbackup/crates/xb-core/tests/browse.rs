@@ -302,3 +302,44 @@ fn queries_combine_name_type_size_and_time() {
     };
     assert_eq!(found(digest), "/a.odt");
 }
+
+#[test]
+fn a_search_has_each_file_once() {
+    let mut place = Place::new();
+    let write = |place: &Place, name: &str, text: &str| {
+        fs::create_dir_all(place.src(name).parent().unwrap()).unwrap();
+        fs::write(place.src(name), text).unwrap();
+    };
+    write(&place, "notes/Report.txt", "1");
+    write(&place, "report (1).txt", "same");
+    place.backup("here");
+    write(&place, "notes/Report.txt", "22");
+    place.backup("here");
+    fs::remove_file(place.src("notes/Report.txt")).unwrap();
+    place.backup("here");
+    let (catalog, all) = place.catalog();
+    let found = |text: &str, limit| {
+        let query = Query::words(text).unwrap();
+        let (hits, more) = catalog.search(&all, &query, limit).unwrap();
+        let hits = hits.iter().map(|hit| {
+            let path = hit.node.path.0.to_str().unwrap();
+            format!("{path} {} {}", hit.versions, hit.snapshots)
+        });
+        (hits.collect::<Vec<_>>().join(", "), more)
+    };
+    let (notes, other) = ("/notes/Report.txt 2 2", "/report (1).txt 1 3");
+    let both = format!("{notes}, {other}");
+    assert_eq!(found("report", 9), (both.clone(), false));
+    assert_eq!(found("REP*.txt", 2), (both, false));
+    assert_eq!(found("report", 1), (notes.into(), true));
+    // What is in a folder does not have its name.
+    assert_eq!(found("notes", 9).0, "/notes 1 3");
+    assert_eq!(found("notes/rep", 9).0, notes);
+    assert_eq!(found("(1).", 9).0, other);
+    let digest = blake3::hash(b"same").to_hex();
+    assert_eq!(found(&digest, 9).0, other);
+    let query = Query::words("notes/").unwrap();
+    let (hits, _) = catalog.search(&all, &query, 9).unwrap();
+    // As it was at last.
+    assert_eq!((hits[0].node.size, &hits[0].newest.id), (2, &all[1].id));
+}

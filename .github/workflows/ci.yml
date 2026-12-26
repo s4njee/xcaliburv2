@@ -371,7 +371,7 @@ jobs:
         run: brew install xxhash zstd pkgconf
       - name: Test
         run: |
-          cargo test --locked -p xs-wire -p xs-browse -p xs-engine --no-fail-fast
+          cargo test --locked -p xs-wire -p xs-scan -p xs-browse -p xs-engine --no-fail-fast
           cargo test --locked -p xs --no-fail-fast
 
   # xv's server and viewer on Apple silicon: capture, encode and input are per-OS code.
