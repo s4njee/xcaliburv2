@@ -11,7 +11,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_CONTROL, VK_ESCAPE, VK_F11, VK_RETURN, VK_SPACE,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3,
+    VK_F5, VK_F11, VK_HOME, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
@@ -398,11 +399,15 @@ fn files_to_look_at(folder: &Path) {
 
 /// The app at `folder`, in the screen's corner and with the keyboard.
 fn with_the_keyboard(folder: &Path) -> App {
-    let name = folder.file_name().unwrap().to_str().unwrap();
     let key = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_nanos() as u64;
+    with_the_keyboard_and_pipe(folder, key)
+}
+
+fn with_the_keyboard_and_pipe(folder: &Path, key: u64) -> App {
+    let name = folder.file_name().unwrap().to_str().unwrap();
     let app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
         .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
         .stdout(Stdio::null())
@@ -481,13 +486,13 @@ fn every_kind_of_file_is_previewed() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-fn press_with_ctrl(key: u16) {
-    let ctrl = |flags| {
+fn press_with(held: &[u16], key: u16) {
+    let hold = |held: u16, flags| {
         let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wVk: VK_CONTROL,
+                    wVk: held,
                     dwFlags: flags,
                     ..Default::default()
                 },
@@ -497,9 +502,143 @@ fn press_with_ctrl(key: u16) {
         let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
         assert_eq!(sent, 1);
     };
-    ctrl(0);
+    held.iter().for_each(|&key| hold(key, 0));
     press(key);
-    ctrl(KEYEVENTF_KEYUP);
+    held.iter()
+        .rev()
+        .for_each(|&key| hold(key, KEYEVENTF_KEYUP));
+}
+
+fn press_with_ctrl(key: u16) {
+    press_with(&[VK_CONTROL], key);
+}
+
+/// Types small letters, `-` and `.` into the box that just opened, and presses Enter.
+fn answer(text: &str) {
+    thread::sleep(Duration::from_millis(700));
+    for letter in text.bytes() {
+        press(match letter {
+            b'-' => VK_OEM_MINUS,
+            b'.' => VK_OEM_PERIOD,
+            _ => letter.to_ascii_uppercase().into(),
+        });
+    }
+    thread::sleep(Duration::from_millis(300));
+    press(VK_RETURN);
+}
+
+/// `m4-ops.sh` on Windows (WIN-CI03): copying to the other pane, a new folder, renaming, the
+/// Recycle Bin and Undo with the keyboard, and Undo of what was done before a restart (WIN-T04).
+#[test]
+#[ignore = "opens windows and types"]
+fn files_are_changed_and_undone_with_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (left, right) = (root.join("left"), root.join("right"));
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    fs::write(left.join("a-copy.txt"), "copied").unwrap();
+    fs::write(left.join("z-name.txt"), "renamed").unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let pipe = Instance::for_test(Service::Browser, key).unwrap();
+    // What the windows show: a folder, how many items it has and the one chosen.
+    let line = |folder: &Path, count: usize, chosen: Option<&str>| {
+        let mut line = format!("{}\t{count}", folder.display());
+        if let Some(name) = chosen {
+            line += &format!("\t{}", folder.join(name).display());
+        }
+        line
+    };
+    let expect = |what: &str, lines: &[String]| {
+        let start = Instant::now();
+        loop {
+            let shown = pipe.locations().unwrap_or_default();
+            if shown == lines {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                // The panes and dialogs settle before the next key.
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("changes failed");
+                panic!("{what}: {shown:?}, not {lines:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let open = |arguments: &[&Path]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+            .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+            .args(arguments)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    let select = |name: &str| open(&[Path::new("--select"), &left.join(name)]);
+
+    let mut app = with_the_keyboard_and_pipe(&left, key);
+    expect("the folder", &[line(&left, 2, None)]);
+    press(VK_F3);
+    press_with_ctrl(VK_F3);
+    open(&[&right]);
+    expect("two panes", &[line(&right, 0, None), line(&left, 2, None)]);
+    press_with_ctrl(VK_F3);
+    press(VK_HOME);
+    press(VK_F5);
+    expect(
+        "a copy in the other pane",
+        &[line(&left, 2, Some("a-copy.txt")), line(&right, 1, None)],
+    );
+    assert_eq!(fs::read(right.join("a-copy.txt")).unwrap(), b"copied");
+    picture("changes copied");
+
+    press(VK_F3);
+    expect("one pane", &[line(&left, 2, Some("a-copy.txt"))]);
+    press_with(&[VK_CONTROL, VK_SHIFT], b'N'.into());
+    answer("added-folder");
+    expect("a new folder", &[line(&left, 3, Some("added-folder"))]);
+    assert!(left.join("added-folder").is_dir());
+
+    select("z-name.txt");
+    expect("one to rename", &[line(&left, 3, Some("z-name.txt"))]);
+    press(VK_F2);
+    thread::sleep(Duration::from_millis(500));
+    press_with_ctrl(b'A'.into());
+    answer("renamed.txt");
+    until("the new name", 15, || {
+        left.join("renamed.txt").exists().then_some(())
+    });
+    assert!(!left.join("z-name.txt").exists());
+
+    select("renamed.txt");
+    let chosen = [line(&left, 3, Some("renamed.txt"))];
+    expect("one to delete", &chosen);
+    press(VK_DELETE);
+    expect("in the Recycle Bin", &[line(&left, 2, None)]);
+    assert!(!left.join("renamed.txt").exists());
+    press_with_ctrl(b'Z'.into());
+    until("back from the Recycle Bin", 15, || {
+        left.join("renamed.txt").exists().then_some(())
+    });
+    assert_eq!(fs::read(left.join("renamed.txt")).unwrap(), b"renamed");
+    expect("Undo", &[line(&left, 3, None)]);
+
+    press_with(&[VK_CONTROL, VK_SHIFT], b'N'.into());
+    answer("before-restart");
+    expect("another folder", &[line(&left, 4, Some("before-restart"))]);
+    press_with_ctrl(b'Q'.into());
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    drop(app);
+    let mut app = with_the_keyboard_and_pipe(&left, key);
+    expect("after the restart", &[line(&left, 4, None)]);
+    press_with_ctrl(b'Z'.into());
+    expect("Undo after the restart", &[line(&left, 3, None)]);
+    assert!(!left.join("before-restart").exists());
+    picture("changes undone");
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// WIN-A05: Extract Here with the keyboard, and Undo.
