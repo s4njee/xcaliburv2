@@ -4407,6 +4407,7 @@ dependencies = [
  "xb-format",
  "xb-store",
  "xc-core",
+ "xs-scan",
  "zeroize",
 ]
 
@@ -4505,6 +4506,13 @@ dependencies = [
  "zeroize",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "xs-scan"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
