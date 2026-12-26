@@ -128,6 +128,8 @@ pub struct Model {
     socket: Option<PathBuf>,
     scope: Scope,
     refreshing: bool,
+    /// The service has said what plans and repositories there are.
+    pub known: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -153,6 +155,7 @@ impl Model {
             socket: None,
             scope: Scope::Any,
             refreshing: false,
+            known: false,
             _tasks: Vec::new(),
         }
     }
@@ -344,6 +347,7 @@ impl Model {
             let answers = (plans.await, repositories.await, history.await, sizes.await);
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
+                this.known |= answers.0.is_ok() && answers.1.is_ok();
                 if let Ok(plans) = answers.0 {
                     this.plans = plans;
                 }
@@ -525,6 +529,14 @@ fn attend(socket: &Path, events: &Sender<Event>) -> Result<(), (bool, String)> {
     }
 }
 
+/// The program that came with this one, or else the one that is installed.
+pub(crate) fn program(name: &str) -> PathBuf {
+    let beside = std::env::current_exe().ok();
+    let beside = beside.map(|program| program.with_file_name(name));
+    let beside = beside.filter(|program| program.exists());
+    beside.unwrap_or_else(|| name.into())
+}
+
 fn start_service(system: bool) -> Result<(), String> {
     if cfg!(target_os = "linux") {
         let mut command = Command::new("systemctl");
@@ -542,11 +554,7 @@ fn start_service(system: bool) -> Result<(), String> {
         }
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let beside = std::env::current_exe()
-        .ok()
-        .map(|program| program.with_file_name("xxbackupd"))
-        .filter(|program| program.exists());
-    let program = beside.unwrap_or_else(|| "xxbackupd".into());
+    let program = program("xxbackupd");
     let mut child = Command::new(&program)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -581,6 +589,7 @@ pub(crate) mod tests {
             error: None,
             warnings: 0,
             failed: 0,
+            drill: None,
         }
     }
 

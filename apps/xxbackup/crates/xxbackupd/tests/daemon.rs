@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 use xb_core::job::Secret;
 use xb_format::snapshot::Compression;
 use xb_proto::{
-    Call, Client, Destination, Error, FailureKind, Job, Keep, Line, Plan, Plans, Preview, Push,
-    Repository, Retention, RetentionPreview, Role, Schedule, Size, SourcesPreview, State, Status,
-    read_line,
+    About, Call, Change, Changes, Channel, ChannelKind, Channels, Client, Destination, Ended,
+    Error, FailureKind, Folder, Hidden, Immutable, Job, Keep, Line, Matches, Name, On, Plan, Plans,
+    Preview, Push, Repository, RestorePreview, Retention, RetentionPreview, Role, Schedule,
+    Service, Settings, Size, Snapshot, SourcesPreview, State, Status, Versions, read_line,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -373,7 +374,12 @@ fn a_folder_that_others_can_change_is_refused() {
     let run = dir.path().join("run");
     fs::create_dir(&run).unwrap();
     fs::set_permissions(&run, fs::Permissions::from_mode(0o777)).unwrap();
-    let out = command(dir.path()).output().unwrap();
+    // A program that a service of systemd starts, such as a terminal, passes this on. The
+    // output does not go to the journal then.
+    let out = command(dir.path())
+        .env("JOURNAL_STREAM", "8:1")
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("others can change"));
 }
@@ -487,8 +493,10 @@ fn a_plan_backs_up_and_keeps_what_it_says() {
             "{jobs:?}"
         );
     }
-    let repo =
-        xb_core::repository::open(&dir.path().join("repo"), None, &mut |_| Ok(None)).unwrap();
+    let repo = xb_core::repository::open(&dir.path().join("repo"), Default::default(), &mut |_| {
+        Ok(None)
+    })
+    .unwrap();
     let mut left = xb_core::snapshots::list(&repo, None).unwrap();
     left.retain(|snapshot| snapshot.tags == ["plan:home"]);
     assert_eq!(left.len(), 2);
@@ -686,6 +694,148 @@ fn people_hear_of_backups_and_of_their_absence() {
 }
 
 #[test]
+fn people_hear_of_a_repository_that_cannot_be_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, events) = webhook();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    let text = format!("[[channel]]\nname = \"it\"\nkind = \"webhook\"\nurl = \"{url}\"");
+    fs::write(dir.path().join("config/notify.toml"), text).unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    let scratch = dir.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    plan(dir.path(), &mut client, |plan| {
+        plan.drill = Some(xb_proto::Drill {
+            every: Some("7d".into()),
+            scratch: Some(scratch.to_str().unwrap().into()),
+            ..xb_proto::Drill::default()
+        });
+    });
+    let name = || "home".to_owned();
+    let call = Call::RunPlan { name: name() };
+    client.call::<Value>(call).unwrap();
+    let saved = wait_for(&mut client, 1).remove(0);
+    let call = Call::DrillPlan { name: name() };
+    client.call::<Value>(call.clone()).unwrap();
+    let jobs = wait_for(&mut client, 2);
+    assert_eq!((&*jobs[0].kind, jobs[0].state), ("drill", State::Succeeded));
+    assert_eq!(jobs[0].snapshot, saved.snapshot);
+    assert_eq!(jobs[0].drill.as_ref().unwrap().files, 1);
+
+    let mut parts = walk(&dir.path().join("repo/parts"));
+    parts.retain(|path| !path.to_str().unwrap().contains(".idx"));
+    assert_eq!(parts.len(), 1);
+    fs::remove_file(&parts[0]).unwrap();
+    // Eight days later the time for one has come, and nobody asks.
+    assert!(daemon.stop().success());
+    let file = dir.path().join("state/plans.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let old = jiff::Timestamp::now() - Duration::from_secs(8 * 86_400);
+    state["home"]["seen"] = old.to_string().into();
+    fs::write(&file, state.to_string()).unwrap();
+    let daemon = Daemon::start(dir.path());
+    let event = events.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(event["event"], "failure", "{event}");
+    assert_eq!(event["job"]["kind"], "drill");
+    let jobs = wait_for(&mut daemon.client(), 3);
+    assert!(
+        jobs[0].scheduled && jobs[0].state == State::Failed,
+        "{jobs:?}"
+    );
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+}
+
+fn metrics(address: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    write!(stream, "GET /metrics HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    text.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+#[test]
+fn prometheus_and_the_dashboard_get_what_they_ask_for() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("config")).unwrap();
+    // A port that was free a moment ago.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let (collector, traces) = webhook();
+    let text = format!("metrics = \"{address}\"\ntraces = \"{collector}\"\nlog = \"json\"");
+    fs::write(dir.path().join("config/daemon.toml"), text).unwrap();
+    let log = dir.path().join("log");
+    let mut command = command(dir.path());
+    command.stderr(fs::File::create(&log).unwrap());
+    // Where nobody is signed in, the computer cannot be kept awake.
+    let tools = dir.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for name in ["systemd-inhibit", "caffeinate"] {
+        let tool = tools.join(name);
+        fs::write(&tool, "#!/bin/sh\necho 'Failed to inhibit' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    command.env("PATH", format!("{}:{path}", tools.display()));
+    let daemon = Daemon::with(dir.path(), &mut command);
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    plan(dir.path(), &mut client, |plan| {
+        plan.rpo = Some("1d".into());
+        plan.schedule = Some(Schedule {
+            every: Some("1d".into()),
+            ..Schedule::default()
+        });
+    });
+    let name = "home".into();
+    client.call::<Value>(Call::RunPlan { name }).unwrap();
+    wait_for(&mut client, 1);
+    let trace = traces.recv_timeout(PATIENCE).unwrap();
+    let spans = &trace["resourceSpans"][0]["scopeSpans"][0]["spans"];
+    assert_eq!(spans[0]["name"], "backup");
+    assert!(spans.as_array().unwrap().len() > 1, "{spans}");
+
+    let page = metrics(&address);
+    let good = "xxbackup_last_job_ok{plan=\"home\",repository=\"local\",kind=\"backup\"} 1\n";
+    assert!(page.contains(good), "{page}");
+    assert!(page.contains("xxbackup_plan_rpo_seconds{plan=\"home\"} 86400\n"));
+
+    let dashboard = include_str!("../../../docs/grafana-dashboard.json");
+    let dashboard: Value = serde_json::from_str(dashboard).unwrap();
+    let mut asked = 0;
+    for panel in dashboard["panels"].as_array().unwrap() {
+        for target in panel["targets"].as_array().unwrap() {
+            let expression = target["expr"].as_str().unwrap();
+            for name in expression.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                if name.starts_with("xxbackup_") {
+                    asked += 1;
+                    assert!(page.contains(&format!("# TYPE {name} ")), "{name}");
+                }
+            }
+        }
+    }
+    assert!(asked > 10);
+
+    // Each line about a job says which.
+    let said = || fs::read_to_string(&log).unwrap();
+    let started = Instant::now();
+    while !said().contains("may sleep during jobs: Failed to inhibit") {
+        assert!(started.elapsed() < PATIENCE, "{}", said());
+        thread::sleep(Duration::from_millis(10));
+    }
+    let log = said();
+    let lines: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).expect(line))
+        .collect();
+    let ended = lines.iter().find(|it| it["state"] == "succeeded").unwrap();
+    assert_eq!(ended["plan"], "home");
+    assert_eq!(ended["repository"], "local");
+}
+
+#[test]
 fn a_plan_can_be_tried_before_it_is_saved() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(dir.path());
@@ -776,4 +926,328 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// GUI-5: what the snapshot browser of the app asks.
+#[test]
+fn snapshots_are_browsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    repository(dir.path(), &mut client, None);
+    subscribe(&mut client);
+    let source = dir.path().join("source");
+    fs::create_dir_all(source.join("deep/er")).unwrap();
+    let write = |name: &str, text: &str| fs::write(source.join(name), text).unwrap();
+    write("stays", "1");
+    write("goes", "1");
+    write("deep/er/changes", "1");
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+    // Snapshots have the time in seconds.
+    thread::sleep(Duration::from_millis(1100));
+    fs::remove_file(source.join("goes")).unwrap();
+    write("comes", "2");
+    write("deep/er/changes", "22");
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+
+    let named = || "local".to_owned();
+    let list = |client: &mut Client| -> Vec<Snapshot> {
+        let repository = named();
+        client.call(Call::Snapshots { repository }).unwrap()
+    };
+    let snapshots = list(&mut client);
+    assert_eq!(snapshots.len(), 2);
+    let (new, old) = (&snapshots[0], &snapshots[1]);
+    assert_eq!(new.previous.as_ref(), Some(&old.id));
+    assert_eq!((&old.previous, new.files), (&None, 3));
+
+    let folder = Name(source.as_os_str().as_encoded_bytes().to_vec());
+    let page: Folder = client
+        .call(Call::Folder {
+            repository: named(),
+            snapshot: old.id.clone(),
+            path: folder.clone(),
+            after: None,
+        })
+        .unwrap();
+    let names: Vec<_> = page.entries.iter().map(|it| it.name.text()).collect();
+    assert_eq!(
+        (names, page.more),
+        (vec!["deep".into(), "goes".into(), "stays".into()], false)
+    );
+
+    let mut changes = |deep| -> Vec<(String, Change)> {
+        let call = Call::Changes {
+            repository: named(),
+            snapshot: new.id.clone(),
+            path: folder.clone(),
+            deep,
+        };
+        let changes: Changes = client.call(call).unwrap();
+        let entries = changes.entries.iter();
+        let all = entries.map(|it| (it.name.last().text().into(), it.change.unwrap()));
+        all.filter(|(_, change)| *change != Change::Metadata)
+            .collect()
+    };
+    let of = |name: &str, change| (name.to_owned(), change);
+    let (added, removed) = (of("comes", Change::Added), of("goes", Change::Removed));
+    let below = of("deep", Change::Modified);
+    assert_eq!(changes(false), [added.clone(), below, removed.clone()]);
+    let below = of("changes", Change::Modified);
+    assert_eq!(changes(true), [added, below, removed]);
+
+    let mut versions = |name: &str| -> Versions {
+        let call = Call::Versions {
+            repository: named(),
+            snapshot: new.id.clone(),
+            path: folder.join(&name.into()),
+        };
+        client.call(call).unwrap()
+    };
+    let all = versions("deep/er/changes");
+    assert_eq!((all.snapshots, all.unread), (2, 0));
+    let sizes: Vec<_> = all
+        .versions
+        .iter()
+        .map(|it| (it.entry.size, it.count))
+        .collect();
+    assert_eq!(sizes, [(2, 1), (1, 1)]);
+    let same = versions("stays").versions;
+    assert_eq!((same.len(), same[0].count), (1, 2));
+    assert_eq!((&same[0].since, &same[0].until), (&old.time, &new.time));
+
+    let mut search = |text: &str| -> Matches {
+        let (repository, text) = (named(), text.to_owned());
+        client.call(Call::Search { repository, text }).unwrap()
+    };
+    let found = search("er/CHANG");
+    assert_eq!((found.snapshots, found.unread, found.more), (2, 0, false));
+    let [hit] = found.matches.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!(hit.entry.name, folder.join(&"deep/er/changes".into()));
+    assert_eq!((hit.entry.size, hit.versions, hit.snapshots), (2, 2, 2));
+    assert_eq!((&hit.snapshot, &found.within[0]), (&new.id, new));
+    let same = search(same[0].entry.b3.as_ref().unwrap()).matches;
+    // Two that stayed or went, and the old version of the one that changed.
+    assert_eq!(same.len(), 3);
+    assert_eq!(search(" ").matches, []);
+
+    // Restore one of them to where it was, and another to an archive.
+    write("deep/er/changes", "333");
+    write("comes", "333");
+    let request = |target: &Path, more: serde_json::Value| {
+        let mut request = serde_json::json!({
+            "op": "restore", "repo": "local", "snapshot": new.id, "target": target,
+            "options": {"path": source, "only": [source.join("deep")], "overwrite": "if-changed"},
+        });
+        for (key, value) in more.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    let mut preview = |request| client.call::<RestorePreview>(Call::PreviewRestore { request });
+    let found = preview(request(&source, serde_json::json!({}))).unwrap();
+    let counts = (found.create, found.replace, found.keep, found.delete);
+    assert_eq!((counts, found.bytes, found.parts), ((0, 1, 0, 0), 2, 1));
+    assert!(found.free.is_some_and(|free| free > 0));
+    let archive = dir.path().join("deep.tar");
+    let dump = || serde_json::json!({"op": "dump", "archive": "tar"});
+    let found = preview(request(&archive, dump())).unwrap();
+    assert_eq!((found.create, found.replace), (1, 0));
+    assert!(preview(request(&source, dump())).is_err());
+    assert!(!archive.exists());
+
+    let mut start = |request| {
+        let job: Job = client.call(Call::Start { request }).unwrap();
+        let job = wait(&mut client, job.id);
+        assert_eq!(job.state, State::Succeeded, "{job:?}");
+    };
+    start(request(&source, serde_json::json!({})));
+    start(request(&archive, dump()));
+    let read = |name: &str| fs::read_to_string(source.join(name)).unwrap();
+    assert_eq!(
+        (read("deep/er/changes"), read("comes")),
+        ("22".into(), "333".into())
+    );
+    assert!(archive.metadata().unwrap().len() > 1024);
+
+    // A new snapshot is seen without opening the repository again.
+    let job = backup(&mut client, &source);
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+    assert_eq!(list(&mut client).len(), 3);
+}
+
+/// Make a repository as the app does, and go through its keys. With
+/// XXB_TEST_CREATE it is there, with objects that nobody can delete for a day.
+fn made_and_managed(url: &str, immutable: Option<Immutable>, dir: &Path) {
+    let daemon = Daemon::start(dir);
+    let mut client = daemon.client();
+    subscribe(&mut client);
+    let named = || "made".to_owned();
+    let repository = Repository {
+        name: named(),
+        url: url.into(),
+        cache_dir: Some(dir.join("cache").to_string_lossy().into_owned()),
+        ..Repository::default()
+    };
+    let hidden = |text: &str| Some(Hidden::new(text.into()));
+    let probe = Call::ProbeRepository(repository.clone());
+    assert!(!client.call::<bool>(probe.clone()).unwrap());
+    let create = |name: &str, password: &str, existing: bool| Call::CreateRepository {
+        repository: Repository {
+            name: name.into(),
+            ..repository.clone()
+        },
+        password: hidden(password),
+        immutable: immutable.clone().filter(|_| !existing),
+        existing,
+    };
+    client
+        .call::<Value>(create("made", "correct horse", false))
+        .unwrap();
+    assert!(client.call::<bool>(probe).unwrap());
+    // Neither a second one in the same place nor a wrong password leaves a file.
+    let file = |name: &str| dir.join("config/passwords").join(name);
+    for (password, existing) in [("other", false), ("wrong", true)] {
+        client
+            .call::<Value>(create("again", password, existing))
+            .unwrap_err();
+        assert!(!file("again").exists());
+    }
+    client
+        .call::<Value>(create("again", "correct horse", true))
+        .unwrap();
+    let mode = file("made").metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let about = |client: &mut Client| -> About {
+        let repository = named();
+        client.call(Call::AboutRepository { repository }).unwrap()
+    };
+    let first = about(&mut client);
+    assert_eq!((first.encrypted, first.keys.len()), (true, 1));
+    assert_eq!(first.immutable, immutable);
+    let kit: Hidden = client
+        .call(Call::RecoveryKit {
+            repository: named(),
+        })
+        .unwrap();
+    assert!(kit.expose().contains("AGE-SECRET-KEY-"));
+    let second: String = client
+        .call(Call::AddKey {
+            repository: named(),
+            password: hidden("battery staple"),
+            recipient: None,
+        })
+        .unwrap();
+    assert_eq!(about(&mut client).keys.len(), 2);
+    let mut remove = |key: &str| {
+        let (repository, key) = (named(), key.to_owned());
+        client.call::<Value>(Call::RemoveKey { repository, key })
+    };
+    // The daemon keeps its own way in.
+    assert!(format!("{:?}", remove(&first.keys[0].id)).contains("itself"));
+    // Objects that are locked stay. The server hides them, or refuses.
+    if immutable.is_none() {
+        remove(&second).unwrap();
+        assert_eq!(about(&mut client).keys.len(), 1);
+    }
+    let ended: Vec<Ended> = client
+        .call(Call::Unlock {
+            repository: named(),
+        })
+        .unwrap();
+    assert!(ended.is_empty());
+
+    fs::create_dir(dir.join("source")).unwrap();
+    fs::write(dir.join("source/file"), "content").unwrap();
+    let request = serde_json::json!({
+        "op": "backup", "repo": "made", "sources": [dir.join("source")],
+    });
+    let job = start(&mut client, request).unwrap();
+    assert_eq!(wait(&mut client, job.id).state, State::Succeeded);
+}
+
+#[test]
+fn a_repository_is_made_and_its_keys_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = dir.path().join("made");
+    made_and_managed(url.to_str().unwrap(), None, dir.path());
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/test-s3.sh"]
+fn a_repository_with_locked_objects_is_made_in_s3() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = std::env::var("XXB_TEST_CREATE").unwrap();
+    let lock = Immutable {
+        mode: "governance".into(),
+        days: 1,
+    };
+    made_and_managed(&url, Some(lock), dir.path());
+}
+
+#[test]
+fn settings_and_channels_are_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir(&config).unwrap();
+    let file = config.join("daemon.toml");
+    fs::write(&file, "# for two disks\nconcurrent-jobs = 2 # not more\n").unwrap();
+    let daemon = Daemon::start(dir.path());
+    let mut client = daemon.client();
+    let service: Service = client.call(Call::Settings).unwrap();
+    assert_eq!(service.settings, Settings::default());
+    assert_eq!((service.restart, service.format), (false, 1));
+
+    let settings = Settings {
+        concurrent_jobs: 3,
+        ..Settings::default()
+    };
+    let service: Service = client.call(Call::PutSettings(settings.clone())).unwrap();
+    assert!(!service.restart);
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "# for two disks\nconcurrent-jobs = 3 # not more\n");
+    // This one only counts from the next start.
+    let metrics = Some("127.0.0.1:9187".into());
+    let settings = Settings {
+        metrics,
+        ..settings
+    };
+    let service: Service = client.call(Call::PutSettings(settings.clone())).unwrap();
+    assert!(service.restart);
+    let wrong = Settings {
+        metrics: Some("everywhere".into()),
+        ..settings
+    };
+    let error = client.call::<Value>(Call::PutSettings(wrong)).unwrap_err();
+    assert!(error.to_string().contains("127.0.0.1:9187"), "{error}");
+
+    let phone = Channel {
+        name: "phone".into(),
+        kind: ChannelKind::Ntfy,
+        url: Some(Hidden::new("https://ntfy.example/secret".into())),
+        on: vec![On::Failure],
+        ..Channel::default()
+    };
+    let put = |channel: &Channel| Call::PutChannel(Box::new(channel.clone()));
+    client.call::<Value>(put(&phone)).unwrap();
+    let channels: Channels = client.call(Call::Channels).unwrap();
+    assert_eq!(channels.all, std::slice::from_ref(&phone));
+    let path = config.join("notify.toml");
+    let mode = path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let wrong = Channel {
+        url: Some(Hidden::new("ftp://secret".into())),
+        ..phone.clone()
+    };
+    let error = client.call::<Value>(put(&wrong)).unwrap_err();
+    assert!(!error.to_string().contains("secret"), "{error}");
+    let name = phone.name;
+    client.call::<Value>(Call::RemoveChannel { name }).unwrap();
+    let channels: Channels = client.call(Call::Channels).unwrap();
+    assert!(channels.all.is_empty());
 }

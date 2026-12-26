@@ -8,7 +8,7 @@ xxbackup\-stats \- Show what snapshots take, save and add
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup stats\fR [\fB\-\-by\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fISNAPSHOT\fR] 
+\fBxxbackup stats\fR [\fB\-\-by\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fISNAPSHOT\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -46,7 +46,7 @@ Only snapshots made at TIME or later
 Only snapshots made at TIME or earlier
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
-Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
+Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
@@ -65,6 +65,12 @@ Wait up to TIME (90s, 5m, 2h) for others that use the repository
 .TP
 \fB\-\-limit\-upload\fR \fI<SIZE>\fR
 Send at most SIZE per second to the repository (500K, 2M)
+.TP
+\fB\-\-limit\-download\fR \fI<SIZE>\fR
+Read at most SIZE per second from the repository (500K, 2M)
+.TP
+\fB\-\-requests\fR
+Say at the end how many requests the storage service got, which it may charge for
 .TP
 \fB\-\-json\fR
 Print JSON to stdout: a line per job event, or one document for a list

@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 pub use stream::Stream;
+pub(crate) use stream::{Feeding, Piece};
 use xb_format::snapshot::{
     ByteName, Chunking, Entry, EntryList, EntryType, Extent, Location, NewPart, Repository,
     Snapshot, SnapshotId, SnapshotInfo, SnapshotWriter, Store,
@@ -503,6 +504,8 @@ struct Run<'a, S: Store> {
     fresh: Option<Fresh>,
     /// The entries still have to be put in order, so there are no checkpoints.
     loose: bool,
+    /// Directories above what streams gave.
+    made: HashSet<PathBuf>,
     /// Takes parts to the threads that encode and publish them.
     publisher: Option<mpsc::Sender<Sealed>>,
     /// How many parts can be there at the same time.
@@ -1345,7 +1348,31 @@ pub fn backup<S: Store + Sync>(
         warnings,
         nodes,
         feed: None,
+        also: Vec::new(),
     };
+    carry_out(repo, spec, work, cache, index, reporter, check)
+}
+
+/// Back up the sources, and then what applications give. `trees` says where in
+/// the snapshot that is.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn backup_with<S: Store + Sync>(
+    repo: &Repository<S>,
+    spec: &BackupSpec,
+    scanner: &dyn Scanner,
+    cache: Option<&FilesCache>,
+    trees: Vec<PathBuf>,
+    pieces: Vec<Piece>,
+    index: &mut dyn DedupIndex,
+    reporter: &mut dyn Reporter,
+    check: &mut dyn FnMut() -> job::Result<()>,
+) -> job::Result<Report> {
+    let mut work = Work::fed(Box::new(|run, reporter| run.pieces(pieces, reporter)))?;
+    work.also = trees;
+    if !spec.sources.is_empty() {
+        reporter.report(Event::Phase(Phase::Scanning))?;
+        work.nodes = scan_sources(spec, scanner, &mut work.warnings, reporter)?;
+    }
     carry_out(repo, spec, work, cache, index, reporter, check)
 }
 
@@ -1371,7 +1398,10 @@ struct Work<'a, S: Store> {
     started: Time,
     warnings: Vec<Warning>,
     nodes: Nodes,
+    /// Comes after the files.
     feed: Option<Box<Feed<'a, S>>>,
+    /// Places in the snapshot that what the feed gives has.
+    also: Vec<PathBuf>,
 }
 
 impl<'a, S: Store> Work<'a, S> {
@@ -1381,6 +1411,7 @@ impl<'a, S: Store> Work<'a, S> {
             warnings: Vec::new(),
             nodes: Nodes::new(Sorter::new())?,
             feed: Some(feed),
+            also: Vec::new(),
         })
     }
 }
@@ -1399,6 +1430,7 @@ fn carry_out<S: Store + Sync>(
         warnings,
         nodes,
         feed,
+        also,
     } = work;
     let chunking = repo.config().chunking.clone();
     check_chunking(&chunking)?;
@@ -1407,6 +1439,7 @@ fn carry_out<S: Store + Sync>(
         .sources
         .iter()
         .map(|source| ByteName(source.disk.clone()))
+        .chain(also.iter().map(|tree| ByteName(Path::new("/").join(tree))))
         .collect();
     paths.sort_by(|a, b| a.0.cmp(&b.0));
     paths.dedup();
@@ -1471,6 +1504,7 @@ fn carry_out<S: Store + Sync>(
         group: 0,
         fresh: spec.standalone.then(|| Fresh::new(&nodes)).transpose()?,
         loose: false,
+        made: HashSet::new(),
         publisher: None,
         lanes: 0,
         flights: VecDeque::new(),
@@ -1525,10 +1559,10 @@ fn carry_out<S: Store + Sync>(
                 });
             });
         }
-        let stored = match feed {
-            Some(feed) => feed(&mut run, reporter),
-            None => store(&mut run, nodes.count, &mut planner, &mut pool, reporter),
-        };
+        let mut stored = store(&mut run, nodes.count, &mut planner, &mut pool, reporter);
+        if let Some(feed) = feed {
+            stored = stored.and_then(|()| feed(&mut run, reporter));
+        }
         let outcome = stored
             .and_then(|()| run.finish(reporter))
             .and_then(|()| run.arrange(reporter))

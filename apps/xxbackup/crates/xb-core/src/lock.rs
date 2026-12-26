@@ -314,7 +314,10 @@ impl Lease {
 pub(crate) fn remove_records(store: &dyn Backend, before: SystemTime) -> io::Result<()> {
     for (key, stat) in store.list_stats(PREFIX)? {
         if stat.modified < before {
-            store.delete(&key)?;
+            match store.delete(&key) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                result => result?,
+            }
         }
     }
     Ok(())

@@ -14,9 +14,10 @@ use crate::sqlite;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::io;
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use xb_format::snapshot::{Entry, EntryType, SnapshotId};
@@ -125,6 +126,24 @@ impl Node {
         })
     }
 
+    /// A directory that only leads to what was backed up.
+    fn made(path: &[u8]) -> Self {
+        Self {
+            path: PathBuf::from(OsStr::from_bytes(path)).into(),
+            kind: EntryType::Dir,
+            size: 0,
+            mtime_ns: 0,
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+            user: None,
+            group: None,
+            b3: None,
+            target: None,
+            extra: None,
+        }
+    }
+
     fn bytes(&self) -> &[u8] {
         self.path.0.as_os_str().as_bytes()
     }
@@ -146,6 +165,8 @@ pub fn parse_digest(text: &str) -> io::Result<[u8; 32]> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "this is not a BLAKE3 digest"))?;
     Ok(bytes)
 }
+
+type Each<'a> = dyn FnMut(Node, &[&Summary]) -> Result<ControlFlow<()>> + 'a;
 
 pub struct Catalog {
     db: Connection,
@@ -534,10 +555,70 @@ impl Catalog {
         query: &Query,
         each: &mut dyn FnMut(Found) -> Result<()>,
     ) -> Result<()> {
-        let mut chains: BTreeMap<i64, BTreeMap<i64, &Summary>> = BTreeMap::new();
-        for snapshot in snapshots {
+        self.scan(snapshots, query, &mut |node, inside| {
+            each(Found {
+                host: inside[0].host.clone(),
+                snapshots: inside.iter().map(|snapshot| snapshot.id.clone()).collect(),
+                node,
+            })?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
+    /// As `find`, with all versions of an entry together. Ends after `limit`
+    /// entries, and says whether there are more.
+    pub fn search(
+        &self,
+        snapshots: &[Summary],
+        query: &Query,
+        limit: usize,
+    ) -> Result<(Vec<Hit>, bool)> {
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut contents = HashSet::new();
+        let mut more = false;
+        self.scan(snapshots, query, &mut |node, inside| {
+            let newest = inside[inside.len() - 1];
+            // One file after the other, on one computer after the other.
+            let same = hits.last_mut().filter(|hit| {
+                hit.node.path == node.path
+                    && (&hit.newest.host, &hit.newest.paths) == (&newest.host, &newest.paths)
+            });
+            let target = node.target.as_ref().map(|target| target.0.clone());
+            // Two names of a file have the same content.
+            let kind = (!has_content(node.kind)).then_some(node.kind);
+            let content = (kind, node.b3, target);
+            if let Some(hit) = same {
+                contents.insert(content);
+                hit.versions = contents.len();
+                hit.snapshots += inside.len();
+                if hit.newest.instant() <= newest.instant() {
+                    (hit.newest, hit.node) = (newest.clone(), node);
+                }
+                return Ok(ControlFlow::Continue(()));
+            }
+            if hits.len() == limit {
+                more = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            contents = HashSet::from([content]);
+            hits.push(Hit {
+                node,
+                versions: 1,
+                snapshots: inside.len(),
+                newest: newest.clone(),
+            });
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok((hits, more))
+    }
+
+    /// Call `each` with every version that fits and the snapshots that have it,
+    /// the oldest first. There is at least one.
+    fn scan(&self, snapshots: &[Summary], query: &Query, each: &mut Each<'_>) -> Result<()> {
+        let mut chains: BTreeMap<i64, BTreeMap<i64, usize>> = BTreeMap::new();
+        for (index, snapshot) in snapshots.iter().enumerate() {
             let (chain, position) = self.place(&snapshot.id)?;
-            chains.entry(chain).or_default().insert(position, snapshot);
+            chains.entry(chain).or_default().insert(position, index);
         }
         let mut statement = self
             .db
@@ -553,20 +634,282 @@ impl Catalog {
                 }
                 let (first, last): (i64, i64) =
                     (|| Ok((row.get(12)?, row.get(13)?)))().map_err(failed)?;
-                let mut inside: Vec<_> = members.range(first..=last).map(|(_, s)| *s).collect();
+                let mut inside: Vec<_> = members.range(first..=last).map(|(_, at)| *at).collect();
                 if inside.is_empty() {
                     continue;
                 }
-                inside.sort_by_key(|snapshot| (snapshot.instant(), &snapshot.id));
+                // As in the list, which has the oldest first.
+                inside.sort_unstable();
+                let inside: Vec<_> = inside.into_iter().map(|at| &snapshots[at]).collect();
                 let node = Node::read(row).map_err(failed)?;
-                each(Found {
-                    host: inside[0].host.clone(),
-                    snapshots: inside.iter().map(|snapshot| snapshot.id.clone()).collect(),
-                    node,
-                })?;
+                if each(node, &inside)?.is_break() {
+                    return Ok(());
+                }
             }
         }
         Ok(())
+    }
+
+    /// The versions of a file or link that differ in content, in the order of
+    /// the snapshots, which are sorted and which `sync` has read.
+    pub fn versions(&self, snapshots: &[Summary], path: &Path) -> Result<Vec<Version>> {
+        let mut found = Vec::new();
+        let mut find = self
+            .db
+            .prepare_cached(
+                "SELECT kind, b3, target, extra, first, last, mtime FROM versions
+                 WHERE chain = ?1 AND path = ?2 ORDER BY first",
+            )
+            .map_err(failed)?;
+        for (chain, members) in self.chains(snapshots)? {
+            let mut rows = find
+                .query(params![chain, path.as_os_str().as_bytes()])
+                .map_err(failed)?;
+            while let Some(row) = rows.next().map_err(failed)? {
+                let (kind, inside, mtime_ns) = (|| {
+                    let inside = members.range(row.get::<_, i64>(4)?..=row.get(5)?);
+                    let kind: usize = row.get(0)?;
+                    Ok((kind, inside.map(|(_, index)| *index).min(), row.get(6)?))
+                })()
+                .map_err(failed)?;
+                let Some(snapshot) = inside else { continue };
+                // Two names of a file have the same content.
+                let content: Content = match KINDS.get(kind) {
+                    None | Some(EntryType::Dir) => continue,
+                    Some(EntryType::File | EntryType::Hardlink) => {
+                        (0, row.get(1).map_err(failed)?, None, None)
+                    }
+                    Some(_) => (
+                        kind,
+                        None,
+                        row.get(2).map_err(failed)?,
+                        row.get(3).map_err(failed)?,
+                    ),
+                };
+                found.push((snapshot, content, mtime_ns));
+            }
+        }
+        found.sort();
+        let mut seen = HashSet::new();
+        found.retain(|(_, content, _)| seen.insert(content.clone()));
+        let version = |(snapshot, _, mtime_ns)| Version { snapshot, mtime_ns };
+        Ok(found.into_iter().map(version).collect())
+    }
+
+    /// The names that a directory has in any of these snapshots.
+    pub fn names(&self, snapshots: &[Summary], path: &Path) -> Result<BTreeSet<OsString>> {
+        let mut names = BTreeSet::new();
+        let (below, end) = inside(path);
+        let mut find = self
+            .db
+            .prepare_cached(
+                "SELECT path, first, last FROM versions
+                 WHERE chain = ?1 AND path >= ?2 AND path < ?3 ORDER BY path, first",
+            )
+            .map_err(failed)?;
+        for (chain, members) in self.chains(snapshots)? {
+            let mut from = below.clone();
+            'search: loop {
+                let mut rows = find.query(params![chain, from, end]).map_err(failed)?;
+                while let Some(row) = rows.next().map_err(failed)? {
+                    let (path, first, last): (Vec<u8>, i64, i64) =
+                        (|| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))().map_err(failed)?;
+                    let rest = &path[below.len()..];
+                    if let Some(slash) = rest.iter().position(|&byte| byte == b'/') {
+                        // Go on after all that is in this directory.
+                        from = path[..below.len() + slash].to_vec();
+                        from.push(b'/' + 1);
+                        continue 'search;
+                    }
+                    if !rest.is_empty() && members.range(first..=last).next().is_some() {
+                        names.insert(OsStr::from_bytes(rest).to_owned());
+                    }
+                }
+                break;
+            }
+        }
+        Ok(names)
+    }
+
+    /// Up to `limit` entries that a directory has in a snapshot, in the order of
+    /// their names, from the one after `after` on. What the backup did not
+    /// include but what leads to it is there too.
+    pub fn folder(
+        &self,
+        id: &str,
+        path: &Path,
+        after: Option<&OsStr>,
+        limit: usize,
+    ) -> Result<Vec<Node>> {
+        let (chain, position) = self.place(id)?;
+        let (below, end) = inside(&clean_path(path));
+        let mut statement = self
+            .db
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM versions
+                 WHERE chain = ?1 AND path >= ?3 AND path < ?4 AND first <= ?2 AND last >= ?2
+                 ORDER BY path"
+            ))
+            .map_err(failed)?;
+        // The names from `after` on. Names that start with it come too, so the
+        // order here is that of whole paths, in which `a-b` is before `a/c`.
+        let mut from = below.clone();
+        if let Some(after) = after {
+            from.extend_from_slice(after.as_bytes());
+            from.push(0);
+        }
+        let mut found: Vec<Node> = Vec::new();
+        'search: loop {
+            let mut rows = statement
+                .query(params![chain, position, from, end])
+                .map_err(failed)?;
+            while let Some(row) = rows.next().map_err(failed)? {
+                let bytes = row.get_ref(0).and_then(|it| Ok(it.as_blob()?));
+                let bytes = bytes.map_err(failed)?;
+                let rest = &bytes[below.len()..];
+                if rest.is_empty() {
+                    continue;
+                }
+                let Some(slash) = rest.iter().position(|&byte| byte == b'/') else {
+                    if found.len() == limit {
+                        return Ok(found);
+                    }
+                    found.push(Node::read(row).map_err(failed)?);
+                    continue;
+                };
+                let folder = &bytes[..below.len() + slash];
+                // Go on after all that is in this directory.
+                let mut next = folder.to_vec();
+                next.push(b'/' + 1);
+                let name = &rest[..slash];
+                let known = after.is_some_and(|after| name <= after.as_bytes())
+                    || found.iter().rev().any(|node| node.bytes() == folder);
+                if !known {
+                    if found.len() == limit {
+                        return Ok(found);
+                    }
+                    found.push(Node::made(folder));
+                }
+                from = next;
+                continue 'search;
+            }
+            return Ok(found);
+        }
+    }
+
+    /// One entry of a snapshot.
+    pub fn entry(&self, id: &str, path: &Path) -> Result<Option<Node>> {
+        let (chain, position) = self.place(id)?;
+        self.db
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM versions
+                 WHERE chain = ?1 AND path = ?3 AND first <= ?2 AND last >= ?2"
+            ))
+            .and_then(|mut statement| {
+                let path = clean_path(path);
+                statement
+                    .query_row(
+                        params![chain, position, path.as_os_str().as_bytes()],
+                        Node::read,
+                    )
+                    .optional()
+            })
+            .map_err(failed)
+    }
+
+    /// The names in a directory below which two snapshots differ, or which only
+    /// one of them has.
+    pub fn changed(&self, old: &str, new: &str, path: &Path) -> Result<BTreeSet<OsString>> {
+        let path = clean_path(path);
+        let (below, end) = inside(&path);
+        let mut names = BTreeSet::new();
+        let (old_place, new_place) = (self.place(old)?, self.place(new)?);
+        if old_place.0 != new_place.0 {
+            self.diff(old, new, &path, &mut |difference| {
+                let path = difference.path().as_os_str().as_bytes();
+                if let Some(rest) = path.strip_prefix(&*below) {
+                    let name = rest.split(|&byte| byte == b'/').next().unwrap_or(rest);
+                    names.insert(OsStr::from_bytes(name).to_owned());
+                }
+                Ok(())
+            })?;
+            return Ok(names);
+        }
+        let (a, b) = (old_place.1.min(new_place.1), old_place.1.max(new_place.1));
+        // Versions that one of the two has and the other has not.
+        let mut statement = self
+            .db
+            .prepare_cached(
+                "SELECT path FROM versions WHERE chain = ?1 AND path >= ?4 AND path < ?5
+                 AND ((first <= ?2 AND last >= ?2) <> (first <= ?3 AND last >= ?3))
+                 ORDER BY path",
+            )
+            .map_err(failed)?;
+        let mut from = below.clone();
+        loop {
+            let next: Option<Vec<u8>> = statement
+                .query_row(params![old_place.0, a, b, from, end], |row| row.get(0))
+                .optional()
+                .map_err(failed)?;
+            let Some(path) = next else {
+                return Ok(names);
+            };
+            let rest = &path[below.len()..];
+            let Some(slash) = rest.iter().position(|&byte| byte == b'/') else {
+                if !rest.is_empty() {
+                    names.insert(OsStr::from_bytes(rest).to_owned());
+                }
+                from = path;
+                from.push(0);
+                continue;
+            };
+            names.insert(OsStr::from_bytes(&rest[..slash]).to_owned());
+            from = path[..below.len() + slash].to_vec();
+            from.push(b'/' + 1);
+        }
+    }
+
+    /// All that these snapshots have at `path`: an entry, and the places in the
+    /// list of those that have it like this.
+    pub fn history(&self, snapshots: &[Summary], path: &Path) -> Result<Vec<(Node, Vec<usize>)>> {
+        let path = clean_path(path);
+        let mut found = Vec::new();
+        let mut statement = self
+            .db
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS}, first, last FROM versions
+                 WHERE chain = ?1 AND path = ?2 ORDER BY first"
+            ))
+            .map_err(failed)?;
+        for (chain, members) in self.chains(snapshots)? {
+            let mut rows = statement
+                .query(params![chain, path.as_os_str().as_bytes()])
+                .map_err(failed)?;
+            while let Some(row) = rows.next().map_err(failed)? {
+                let (first, last): (i64, i64) =
+                    (|| Ok((row.get(12)?, row.get(13)?)))().map_err(failed)?;
+                let places: Vec<_> = members.range(first..=last).map(|(_, at)| *at).collect();
+                if !places.is_empty() {
+                    found.push((Node::read(row).map_err(failed)?, places));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether `sync` has read this snapshot.
+    pub fn knows(&self, id: &str) -> bool {
+        self.known.contains_key(id)
+    }
+
+    /// Positions in chains, with the places of the snapshots in the list.
+    fn chains(&self, snapshots: &[Summary]) -> Result<BTreeMap<i64, BTreeMap<i64, usize>>> {
+        let mut chains: BTreeMap<i64, BTreeMap<i64, usize>> = BTreeMap::new();
+        for (index, snapshot) in snapshots.iter().enumerate() {
+            let (chain, position) = self.place(&snapshot.id)?;
+            chains.entry(chain).or_default().insert(position, index);
+        }
+        Ok(chains)
     }
 
     /// Tell what `path` has in `new` that it does not have in `old`, and the
@@ -616,6 +959,27 @@ impl Catalog {
     }
 }
 
+/// Kind, digest, target and the rest.
+type Content = (usize, Option<[u8; 32]>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// A version of a file.
+pub struct Version {
+    /// The first snapshot that has it, as its place in the list.
+    pub snapshot: usize,
+    pub mtime_ns: i64,
+}
+
+/// The first path in a directory, and the first after all in it.
+fn inside(path: &Path) -> (Vec<u8>, Vec<u8>) {
+    let mut below = path.as_os_str().as_bytes().to_vec();
+    if below != b"/" {
+        below.push(b'/');
+    }
+    let mut end = below.clone();
+    *end.last_mut().expect("it has a slash") += 1;
+    (below, end)
+}
+
 /// An absolute path without `.` and double slashes.
 fn clean_path(path: &Path) -> PathBuf {
     Path::new("/").join(path).components().collect()
@@ -637,6 +1001,27 @@ pub struct Query {
 }
 
 impl Query {
+    /// What somebody types to find a file: the digest of its content, a pattern
+    /// with `*` or `?`, or a part of the path that reaches into the name.
+    /// Upper and lower case are the same.
+    pub fn words(text: &str) -> Result<Self> {
+        if let Ok(b3) = parse_digest(text) {
+            return Ok(Self {
+                b3: Some(b3),
+                ..Self::default()
+            });
+        }
+        let pattern = if text.contains(['*', '?']) {
+            text.to_owned()
+        } else {
+            format!("re:{}[^/]*$", regex::escape(text))
+        };
+        Ok(Self {
+            patterns: Patterns::new([(pattern.as_str(), true)])?,
+            ..Self::default()
+        })
+    }
+
     /// Looks at the columns that decide, the cheap ones first.
     fn may_match(&self, row: &Row<'_>) -> rusqlite::Result<bool> {
         let kind = KINDS.get(usize::from(row.get::<_, u16>(1)?));
@@ -686,6 +1071,17 @@ pub struct Found {
     pub node: Node,
 }
 
+/// An entry with all of its versions that fit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// As in the newest snapshot that has it.
+    pub node: Node,
+    /// How many differ in content.
+    pub versions: usize,
+    pub snapshots: usize,
+    pub newest: Summary,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Change {
@@ -707,7 +1103,7 @@ pub struct Difference {
 }
 
 impl Difference {
-    fn new(old: Option<Node>, new: Option<Node>) -> Option<Self> {
+    pub fn new(old: Option<Node>, new: Option<Node>) -> Option<Self> {
         let change = match (&old, &new) {
             (None, None) => return None,
             (None, _) => Change::Added,
@@ -772,32 +1168,136 @@ mod tests {
         Ok(())
     }
 
+    fn summary(day: i64) -> Summary {
+        let time = jiff::Timestamp::from_second(1_700_000_000 + day * 86400).unwrap();
+        Summary {
+            id: format!("day-{day}"),
+            time: time.to_string(),
+            host: "test".into(),
+            user: "someone".into(),
+            paths: vec!["/home".into()],
+            tags: Vec::new(),
+            description: String::new(),
+            parent: None,
+            program: "test".into(),
+            standalone: false,
+            entries: 1_000_000,
+            files: 1_000_000,
+            bytes: 1,
+        }
+    }
+
+    fn file(path: &str, content: &str) -> Node {
+        Node {
+            kind: EntryType::File,
+            b3: Some(*blake3::hash(content.as_bytes()).as_bytes()),
+            size: content.len() as u64,
+            ..Node::made(path.as_bytes())
+        }
+    }
+
+    /// What the snapshot browser of the app asks (GUI-5).
+    #[test]
+    fn a_folder_its_changes_and_the_history_of_a_file() {
+        let mut catalog = Catalog::open(None).unwrap();
+        let days = [
+            vec![
+                file("/home/a-b", "1"),
+                Node::made(b"/home/a"),
+                file("/home/a/deep/x", "1"),
+                file("/home/a/y", "1"),
+                file("/home/gone/z", "1"),
+                file("/home/same/z", "1"),
+            ],
+            vec![
+                file("/home/a-b", "2"),
+                Node::made(b"/home/a"),
+                file("/home/a/deep/x", "2"),
+                file("/home/a/y", "1"),
+                file("/home/new", "1"),
+                file("/home/same/z", "1"),
+            ],
+        ];
+        let snapshots = [summary(0), summary(1)];
+        for (snapshot, nodes) in snapshots.iter().zip(days) {
+            let mut nodes = nodes;
+            nodes.sort_by(|a, b| a.bytes().cmp(b.bytes()));
+            let insert = |each: &mut dyn FnMut(Node) -> io::Result<()>| {
+                nodes.iter().cloned().try_for_each(each)
+            };
+            catalog.insert(snapshot, insert).unwrap();
+        }
+        let folder = |id: &str, path: &str, after: Option<&str>, limit| {
+            let after = after.map(OsStr::new);
+            let found = catalog.folder(id, Path::new(path), after, limit).unwrap();
+            let names = found
+                .iter()
+                .map(|node| node.path.0.to_str().unwrap().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(folder("day-0", "/", None, 9), ["/home"]);
+        let all = ["/home/a", "/home/a-b", "/home/gone", "/home/same"];
+        assert_eq!(folder("day-0", "/home", None, 9), all);
+        assert_eq!(folder("day-0", "/home/", None, 2), all[..2]);
+        // One page after the other gives the same.
+        for (at, after) in ["a", "a-b", "gone", "same"].into_iter().enumerate() {
+            assert_eq!(folder("day-0", "/home", Some(after), 9), all[at + 1..]);
+        }
+        let changed = |old, new, path| {
+            let names = catalog.changed(old, new, Path::new(path)).unwrap();
+            let names = names.into_iter().map(|name| name.into_string().unwrap());
+            names.collect::<Vec<_>>()
+        };
+        for (old, new) in [("day-0", "day-1"), ("day-1", "day-0")] {
+            assert_eq!(changed(old, new, "/home"), ["a", "a-b", "gone", "new"]);
+            assert_eq!(changed(old, new, "/home/a"), ["deep"]);
+            assert_eq!(changed(old, new, "/home/same"), [""; 0]);
+        }
+        let history = catalog.history(&snapshots, Path::new("/home/a-b")).unwrap();
+        let places: Vec<_> = history.iter().map(|(_, places)| places.clone()).collect();
+        assert_eq!(places, [[0], [1]]);
+        let history = catalog.history(&snapshots, Path::new("/home/a/y")).unwrap();
+        assert_eq!(history[0].1, [0, 1]);
+    }
+
+    /// `cargo test --release -p xb-core --lib a_million -- --ignored --nocapture`
+    #[test]
+    #[ignore = "slow; times the snapshot browser with a million files"]
+    fn a_million_files_are_browsed_in_200_ms() {
+        let mut catalog = Catalog::open(None).unwrap();
+        for day in 0..2 {
+            let nodes =
+                |each: &mut dyn FnMut(Node) -> io::Result<()>| tree(1_000_000, day as u32, each);
+            catalog.insert(&summary(day), nodes).unwrap();
+        }
+        for path in [
+            "/",
+            "/home/someone/documents",
+            "/home/someone/documents/00042",
+        ] {
+            let started = Instant::now();
+            let found = catalog
+                .folder("day-1", Path::new(path), None, 1000)
+                .unwrap();
+            let listed = started.elapsed();
+            let names = catalog.changed("day-0", "day-1", Path::new(path)).unwrap();
+            let changed = started.elapsed() - listed;
+            println!(
+                "{path}: {} entries in {listed:?}, {} changed in {changed:?}",
+                found.len(),
+                names.len()
+            );
+            assert!(listed.as_millis() < 200);
+        }
+    }
+
     /// `cargo test --release -p xb-core --lib a_year -- --ignored --nocapture`
     #[test]
     #[ignore = "slow; times a search in 365 snapshots of a million files"]
     fn a_year_of_snapshots_is_searched_in_two_seconds() {
         let mut catalog = Catalog::open(None).unwrap();
         let started = Instant::now();
-        let snapshots: Vec<_> = (0..365)
-            .map(|day| {
-                let time = jiff::Timestamp::from_second(1_700_000_000 + day * 86400).unwrap();
-                Summary {
-                    id: format!("day-{day}"),
-                    time: time.to_string(),
-                    host: "test".into(),
-                    user: "someone".into(),
-                    paths: vec!["/home".into()],
-                    tags: Vec::new(),
-                    description: String::new(),
-                    parent: None,
-                    program: "test".into(),
-                    standalone: false,
-                    entries: 1_000_000,
-                    files: 1_000_000,
-                    bytes: 1,
-                }
-            })
-            .collect();
+        let snapshots: Vec<_> = (0..365).map(summary).collect();
         for (day, snapshot) in (0..).zip(&snapshots) {
             catalog
                 .insert(snapshot, |each| tree(1_000_000, day, each))
@@ -820,6 +1320,18 @@ mod tests {
             let took = started.elapsed().as_millis();
             println!("{count} versions in {took} ms");
             assert!(took < limit);
+        }
+        // What somebody types in the app, the last of which finds nothing.
+        for text in ["*.odt", "report", "e", &"0".repeat(64)] {
+            let query = Query::words(text).unwrap();
+            let started = Instant::now();
+            let (hits, more) = catalog.search(&snapshots, &query, 200).unwrap();
+            println!(
+                "{text}: {} hits, {more}, {:?}",
+                hits.len(),
+                started.elapsed()
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
         }
     }
 }

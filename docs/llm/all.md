@@ -74,7 +74,7 @@ the classic tool is already installed and the job is small, use the classic tool
 |---|---|---|
 | Copy or sync a folder, here or over ssh | `xs -a SRC/ DST/` | `xsend`: it needs someone at the other end |
 | Make a folder identical to another, deleting extras | `xs mirror SRC/ DST/` | `xs --delete`, which has fewer guards |
-| Keep dated backups | `xs backup SRC/ DST/` | `xxbackup`: it isn't finished |
+| Keep dated backups | `xs backup SRC/ DST/` | `xxbackup`: its format can still change |
 | Move files and check the copy first | `xs mv SRC DST/` | |
 | Fetch the same path from many machines | `xs get HOST:PATH... FOLDER` | |
 | Send one small script to many machines and run it | `xon HOSTS --put FILE -- ./FILE` | |
@@ -261,7 +261,7 @@ so that you can find them.
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
 | `xnet` | **1** some pairs of machines failed, or `path` didn't reach the host, **2** wrong command, **68** unknown host, **69** not available on this system, or the other machine not reached, **78** broken `hosts.toml` |
-| `xxbackup` | **1** failed, wrong password or a command not built yet, **3** some files failed |
+| `xxbackup` | **1** failed or wrong password, **3** some files failed, or `plan diff` found changes |
 | `xsh` | The command's own code, 128+N for signal N, 255 when `xsh` itself failed |
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied |
 
@@ -1426,8 +1426,7 @@ More: `man xtop`.
 
 # xxbackup: encrypted backups with snapshots
 
-**It is unfinished.** Its format can still change, and `mount`, `drill` and `plan` only say
-`not yet implemented`. Use [`xs backup`](#xs-copy-and-sync-files-with-rsyncs-command-line) unless someone
+**It is new, and its format can still change.** Use [`xs backup`](#xs-copy-and-sync-files-with-rsyncs-command-line) unless someone
 asks for `xxbackup`, and don't make it the only copy of anything.
 
 - **Like:** restic. A *repository* holds *snapshots*, and equal content is stored once.
@@ -1481,8 +1480,17 @@ $ xxbackup check --repo repo --password-file pw --read-data
 ... entries processed, ...
 ```
 
+`drill` tries a restore: it brings files back to a temporary folder, compares them and deletes them again.
+
+```console
+$ xxbackup drill --repo repo --password-file pw
+...
+Restored the whole snapshot ...
+```
+
 ```sh
 xxbackup backup --repo ssh://me@alpha/srv/backup ~/work     # or sftp://, or s3://BUCKET/PREFIX
+xxbackup mount --repo repo --password-file pw DIR   # Linux: snapshots as folders in an empty DIR, until it is stopped
 ```
 
 Keep a second copy. `replicate` copies the whole repository, and `copy` puts snapshots into another one, which
@@ -1521,6 +1529,7 @@ For S3 it reads `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or a profile. K
 ```sh
 xxbackup daemon add nas --repo sftp://me@nas/backups --password-file ~/.config/xxbackup/nas.password
 xxbackup daemon plans      # when each runs next, or what is wrong with its file
+xxbackup plan validate home.toml   # looks for mistakes, and needs no daemon
 xxbackup daemon run home   # starts it and returns at once
 xxbackup daemon history    # whether it succeeded
 ```
@@ -1532,8 +1541,8 @@ xxbackup daemon history    # whether it succeeded
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Failed: a wrong command or password, damage that `check` found, or a command that isn't built yet |
-| 3 | **Partly done.** `backup` saved a snapshot, but some files couldn't be read. stderr names them. `repair` found data that is lost |
+| 1 | Failed: a wrong command or password, damage that `check` found, or a job that was stopped |
+| 3 | **Partly done.** `backup` saved a snapshot, but some files couldn't be read. stderr names them. `repair` found data that is lost. For `plan diff`: importing would change something |
 
 After exit 3, tell the person which files are missing from the snapshot. Don't call it a complete backup.
 
@@ -1551,6 +1560,7 @@ was stopped.
 | `xxbackup rewrite --exclude X --forget` | Takes files out of old snapshots for good. Without `--forget` the old ones stay too | `-n` |
 | `xxbackup repair snapshots --forget` | Drops damaged snapshots. The new ones lack the files that it calls `lost` | `-n` |
 | `xxbackup key add`, `key remove`, `key passwd` | Changes who can open the backups | None |
+| `xxbackup key rotate`, `key rewrite` | Gives the repository a new key. Whoever only has an old one can't open new backups | None |
 | `xxbackup unlock --remove-all` | Can damage a repository that is in use | None |
 | `init --encryption off` | Everyone who can read the folder can read the backups | None |
 | `init --object-lock compliance` | Nobody can delete the data before its time is over, not even the owner of the account | None |
