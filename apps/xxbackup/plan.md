@@ -2094,7 +2094,7 @@ of client node ids; used later by fleet agents (FLT-2).
 **Done when:** a laptop behind NAT backs up to a home server behind another NAT with no port
 forwarding.
 
-**Status report · 2026-12-25 · Implemented; the test between two networks has not run yet**
+**Status report · 2026-12-26 · Implemented; without a direct way it is too slow for backups**
 
 - `xxbackup serve --listen --allow ID --restrict-to-path DIR` lets in the computers with these IDs, and
   `serve --id` prints that of this one. A repository is `iroh://ID/PATH`, or `iroh://ID@HOST:PORT/PATH` with
@@ -2103,8 +2103,11 @@ forwarding.
   is taken off the list; start the server again.
 - Tested on a Mac: backup, a server that goes away and comes back, restore, append-only, the limit to a folder, and
   a computer that the server does not know ([test](crates/xxbackup/tests/iroh.rs)).
-- **Open:** [`test-iroh.sh`](scripts/test-iroh.sh), which backs up between two container networks with address
-  translation, and measurements over a real line.
+- [`test-iroh.sh`](scripts/test-iroh.sh) backs up between two container networks with address translation, on GitHub.
+  They mostly find no direct way there. The public relays then let through about 55 KB/s, with up to 15 s there and
+  back, so 50 MB took longer than 15 minutes. The client warns of it, and the server tells which way is used.
+- A private relay on the Mac carried 50 MB in 3 to 7 s, and in 15 s with a limit of 4 MB/s.
+- **Open:** a relay of one's own as an option, a direct way through two real routers, and measurements over a real line.
 
 **XS-4 — Replication via xs** · M3 · S · RET-5, xs LIB-5
 RET-5's transfer step uses xs's engine to ssh/iroh targets (parallel, verified-prefix resume).

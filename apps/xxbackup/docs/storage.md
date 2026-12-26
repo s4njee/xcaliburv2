@@ -56,6 +56,10 @@ stays the same. Each computer has a key of its own, and its ID is made of that k
 - **What others see:** the two computers find each other through the servers of [iroh](https://www.iroh.computer), which
   learn their IDs and network addresses. If no direct way through the routers is found, the data goes through a relay of
   theirs. It is encrypted between the two computers, and the repository is encrypted as well.
+- **Speed:** a direct way is as fast as the line. The relays are shared by many and let through little: about 50 KB/s
+  in a test, or 4 GB a day. That is enough to look at snapshots, not to back up. `xxbackup` warns after 15 seconds, and
+  the server prints for each computer whether it is reached directly or through a relay. If it stays with the relay,
+  open a UDP port for the server as below.
 - **Without these servers:** `serve --listen --direct --port 4777` uses none of them. The address is then
   `iroh://ID@HOST:4777/srv/backups/laptop`, and UDP port 4777 of the server has to be reachable.
 

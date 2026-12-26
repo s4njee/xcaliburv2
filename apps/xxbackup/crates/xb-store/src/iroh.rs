@@ -11,6 +11,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::runtime::{Handle, Runtime};
@@ -22,6 +23,8 @@ const SCHEME: &str = "iroh://";
 pub const KEY_VARIABLE: &str = "XXB_COMPUTER_KEY";
 /// Looking up the ID and finding a way through can take a while, but not forever.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long to look for a direct way before saying that there is none.
+const DIRECT: Duration = Duration::from_secs(15);
 /// How long the last words may take.
 const GOODBYE: Duration = Duration::from_secs(3);
 const BUFFER: usize = 256 << 10;
@@ -176,6 +179,7 @@ pub(crate) fn connector(
     };
     // It stays for the next connection.
     let kept = Own::default();
+    let warned = AtomicBool::new(false);
     let connect = move || {
         // All of it, so that it is dropped with this function.
         let kept = &kept;
@@ -210,6 +214,9 @@ pub(crate) fn connector(
                 .await
                 .map_err(|_| io::Error::new(ErrorKind::TimedOut, "the server cannot be reached"))?
         })?;
+        if host.is_none() && !warned.swap(true, Ordering::Relaxed) {
+            runtime.spawn(warn_of_relay(connection.clone()));
+        }
         Ok(Connection {
             input: Box::new(BufReader::with_capacity(
                 BUFFER,
@@ -248,6 +255,24 @@ async fn tell_way(connection: &Link, say: impl Fn(&str)) {
                 _ => format!("{peer} is reached directly"),
             });
         }
+    }
+}
+
+/// The shared relays let so little through that a backup seems to hang.
+async fn warn_of_relay(connection: Link) {
+    if tokio::time::timeout(DIRECT, connection.closed())
+        .await
+        .is_ok()
+    {
+        return;
+    }
+    let relay = |path: iroh::endpoint::Path<'_>| path.is_selected() && path.is_relay();
+    if connection.paths().iter().any(relay) {
+        eprintln!(
+            "xxbackup: found no direct way to the server. The data goes through a shared relay, \
+             which can be as slow as 50 KB/s. Opening a UDP port for the server helps: see \
+             `--port` and `--direct` of `xxbackup serve`"
+        );
     }
 }
 
