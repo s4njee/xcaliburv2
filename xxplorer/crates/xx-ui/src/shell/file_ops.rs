@@ -788,6 +788,27 @@ impl Shell {
             return;
         }
         let keys = window.modifiers();
+        // Windows tells which keys are held during its drags, and GPUI knows of none (WIN-D03).
+        #[cfg(windows)]
+        let (keys, external, ask) = match xx_sys::dropped::held().filter(|_| external) {
+            None => (keys, external, false),
+            Some(held) => {
+                use xx_sys::dropped::Held;
+                // Dragged out of a window and back into the same folder: it stays.
+                let stays = paths.iter().all(|p| p.parent() == Some(&destination));
+                if held == Held::Nothing && stays {
+                    return;
+                }
+                let keys = gpui::Modifiers {
+                    control: matches!(held, Held::Copy | Held::Link),
+                    shift: matches!(held, Held::Move | Held::Link),
+                    ..Default::default()
+                };
+                (keys, held == Held::Nothing, held == Held::Menu)
+            }
+        };
+        #[cfg(not(windows))]
+        let ask = false;
         if makes_alias(keys) {
             if !self.held_by_draft("Making an alias", cx) {
                 self.make_aliases(paths, destination, cx);
@@ -805,6 +826,7 @@ impl Shell {
             return;
         }
         let operation = match (keys.control, keys.shift) {
+            _ if ask => None,
             (true, true) => Some(Transfer::Link),
             (true, false) => Some(Transfer::Copy),
             (false, true) => Some(Transfer::Move),
@@ -828,6 +850,16 @@ impl Shell {
             }
             return;
         }
+        self.show_drop_menu(paths, destination, window, cx);
+    }
+
+    fn show_drop_menu(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.list_focus, cx);
         let mut choices = vec![
             MenuItem::new("drop-copy", "Copy here"),
