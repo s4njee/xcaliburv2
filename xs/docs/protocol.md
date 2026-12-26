@@ -319,6 +319,7 @@ The server's are in its HELLO and the client's in EXTENDED_CONFIG. What both hav
 | 26 | BACKGROUND | `--nice` |
 | 27 | RATE_SCHEDULE | A `--bwlimit` that follows the time of day |
 | 28 | DEDUP | `--dedup` |
+| 29 | IMMUTABLE | `--immutable`: the receiver of a push holds a new file whose name is a BLAKE3 against it |
 
 ### DIR flags
 

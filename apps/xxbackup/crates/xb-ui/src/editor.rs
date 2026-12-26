@@ -3,6 +3,7 @@
 
 use crate::bb::{self, Button, Dot, Rate, Tone};
 use crate::form::{self, FLAGS, Kind, TABS, TEXTS, Tab};
+use crate::keys;
 use crate::link::Model;
 use crate::protect::{self, Grade};
 use crate::say;
@@ -487,11 +488,11 @@ impl Editor {
     fn field(&self, index: usize, p: Palette, cx: &Context<Self>) -> AnyElement {
         let text = &TEXTS[index];
         let input = match (&self.texts[index], &text.kind) {
-            (Input::Line(field), _) => field.clone().into_any_element(),
+            (Input::Line(field), _) => keys::field(field, cx).into_any_element(),
             (Input::Lines(field, stop), _) => div()
                 .track_focus(stop)
                 .font_family(p.mono)
-                .child(field.clone())
+                .child(keys::field(field, cx))
                 .into_any_element(),
             (Input::Choice, Kind::Choice(options)) => {
                 let now = (text.get)(&self.plan);
@@ -939,8 +940,8 @@ impl Editor {
             |id: &'static str, text: &'static str, kind, act: fn(&mut Self, &mut Context<Self>)| {
                 let button = bb::button(id, text, kind, true, p);
                 match kind {
-                    Button::Disabled => button,
-                    _ => bb::activate(button, p, Self::act(cx, act)),
+                    Button::Disabled => button.into_any_element(),
+                    _ => bb::activate(button, p, Self::act(cx, act)).into_any_element(),
                 }
             };
         let foot = row()
@@ -1068,14 +1069,15 @@ impl Render for Editor {
             .child(head)
             .child(self.tabs(p, cx))
             .child(
-                div()
-                    .id("plan-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(20.))
-                    .py(px(18.))
-                    .child(self.body(p, cx)),
+                keys::scroll(
+                    div()
+                        .id("plan-body")
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(20.))
+                        .py(px(18.)),
+                )
+                .child(self.body(p, cx)),
             )
             .child(self.foot(p, cx))
     }

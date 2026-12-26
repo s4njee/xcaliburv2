@@ -34,6 +34,15 @@ fn publish_no_replace(from: &Dir, temp: &str, dir: &Dir, name: &str) -> io::Resu
     from.hard_link(temp, dir, name)
 }
 
+/// `None` for a file that is gone. Computers that wait for the repository write lock records, whose
+/// temporary files get their names while others look.
+fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
 /// Returns how many files went and whether something is left.
 fn clean(dir: &Dir, parent: &str, before: SystemTime) -> io::Result<(u64, bool)> {
     let mut removed = 0;
@@ -52,12 +61,13 @@ fn clean(dir: &Dir, parent: &str, before: SystemTime) -> io::Result<(u64, bool)>
             && name
                 .as_encoded_bytes()
                 .starts_with(PENDING_PREFIX.as_bytes())
-            && entry.metadata()?.modified()?.into_std() < before
+            && let Some(metadata) = if_there(entry.metadata())?
+            && metadata.modified()?.into_std() < before
         {
-            dir.remove_file(&name)?;
-            removed += 1;
+            removed += u64::from(if_there(dir.remove_file(&name))?.is_some());
             continue;
         }
+        // Also when it has just gone, because it is an object now.
         left = true;
     }
     Ok((removed, left))

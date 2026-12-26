@@ -2,11 +2,13 @@
 //! The manifest is Zstandard-compressed independently of the part settings.
 
 mod checkpoint;
+mod cold;
 mod manifest;
 mod publication;
 mod restore_kit;
 
 pub use checkpoint::{Checkpoint, CheckpointId};
+pub use cold::{Archive, Cold, Speed, Thaw};
 pub use manifest::{
     Acl, ByteName, Device, Entries, Entry, EntryList, EntryType, Extent, Location, Stats,
     VerificationAlias, Xattr,
@@ -22,7 +24,7 @@ use std::collections::HashSet;
 use std::io;
 use std::str::FromStr;
 
-const FORMAT: u8 = 1;
+pub const FORMAT: u8 = 1;
 
 /// A fresh 128-bit identifier for a key, lease or prune record.
 pub fn random_id() -> io::Result<String> {

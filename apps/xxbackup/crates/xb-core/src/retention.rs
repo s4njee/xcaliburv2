@@ -2,10 +2,11 @@
 //! `forget`: https://restic.readthedocs.io/en/stable/060_forget.html
 
 use crate::job::{Error, Result, is_default};
-use crate::snapshots::{Filter, Group, GroupBy, Summary};
+use crate::snapshots::{self, Filter, Group, GroupBy, Summary, replaced};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, Zoned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 use xb_format::snapshot::SnapshotId;
@@ -314,15 +315,59 @@ impl Policy {
 
     /// Decide about snapshots that belong together. The result has the oldest
     /// first. Hours, days and so on are those of `zone`.
+    ///
+    /// A prune that was interrupted leaves two versions of a snapshot. They
+    /// count as one, or the second would push out another snapshot, and both
+    /// stay or go.
     pub fn apply(
         &self,
         mut snapshots: Vec<Summary>,
         now: Timestamp,
         zone: &TimeZone,
     ) -> Result<Vec<Decision>> {
-        snapshots.sort_by_cached_key(|snapshot| {
-            std::cmp::Reverse((snapshot.instant(), snapshot.id.clone()))
-        });
+        snapshots::sort(&mut snapshots);
+        let order: HashMap<String, usize> = snapshots
+            .iter()
+            .enumerate()
+            .map(|(at, snapshot)| (snapshot.id.clone(), at))
+            .collect();
+        let replaced = replaced(&snapshots);
+        let (old, single): (Vec<_>, _) = snapshots
+            .into_iter()
+            .partition(|snapshot| replaced.contains_key(&snapshot.id));
+        let mut decisions = self.decide(single, now, zone)?;
+        if old.is_empty() {
+            return Ok(decisions);
+        }
+        let kept: HashMap<String, bool> = decisions
+            .iter()
+            .map(|it| (it.snapshot.id.clone(), it.is_kept()))
+            .collect();
+        for snapshot in old {
+            let mut last = &snapshot.id;
+            while let Some(new) = replaced.get(last) {
+                last = new;
+            }
+            // In doubt it stays.
+            let stays = kept.get(last).copied().unwrap_or(true);
+            let reasons = stays.then(|| format!("until prune, as {last}"));
+            decisions.push(Decision {
+                reasons: reasons.into_iter().collect(),
+                snapshot,
+            });
+        }
+        decisions.sort_by_key(|it| order.get(&it.snapshot.id).copied());
+        Ok(decisions)
+    }
+
+    /// About sorted snapshots.
+    fn decide(
+        &self,
+        mut snapshots: Vec<Summary>,
+        now: Timestamp,
+        zone: &TimeZone,
+    ) -> Result<Vec<Decision>> {
+        snapshots.reverse();
         // A wrong clock must not make all the others look old.
         let newest = snapshots
             .iter()

@@ -57,7 +57,7 @@ jobs:
       - name: libarchive
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Archives
-        run: cargo test --locked --no-fail-fast -p xx-ops --test extract --test windows_archives -- --nocapture --test-threads=2
+        run: cargo test --locked --no-fail-fast -p xx-archive -p xx-ops --lib --test extract --test windows_archives -- --nocapture --test-threads=2
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()
@@ -65,7 +65,7 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start every_kind -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked -p xxplorer --test windows_start an_archive -- --ignored --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4
