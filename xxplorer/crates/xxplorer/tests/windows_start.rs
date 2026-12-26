@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 use xx_sys::windows_app::{Instance, Service};
-use xx_winapi::taskbar;
+use xx_winapi::{taskbar, virtual_files};
 
 struct App(Child);
 
@@ -247,6 +247,63 @@ fn a_file_is_dragged_to_another_window() {
     picture("after the drag");
     assert_eq!(fs::read(to.join(name)).unwrap(), b"text");
     assert_eq!(fs::read(from.join(name)).unwrap(), b"text");
+}
+
+/// WIN-D02: a program that has its files only in memory, such as Outlook, drags them here.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn files_that_are_not_on_disk_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("mail");
+    fs::create_dir(&folder).unwrap();
+    let mut app = with_the_keyboard(&folder);
+    let (is_ready, ready) = std::sync::mpsc::channel();
+    let long = vec![7; 300_000];
+    let taken = thread::scope(|scope| {
+        let drag = scope.spawn(|| {
+            let files: [(&str, Option<&[u8]>); 3] = [
+                ("Invoice \u{2600}.pdf", Some(b"paid")),
+                ("Photos", None),
+                ("Photos\\big.bin", Some(&long)),
+            ];
+            let ready = || is_ready.send(()).unwrap();
+            // Over a corner of the app's window.
+            virtual_files::testing::drag_out_of(&files, &[], (900, 600), ready)
+        });
+        ready.recv().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let point = |x, y| {
+            // SAFETY: it only moves the pointer.
+            unsafe { SetCursorPos(x, y) };
+            thread::sleep(Duration::from_millis(60));
+        };
+        point(940, 640);
+        button(MOUSEEVENTF_LEFTDOWN);
+        for step in 0..=27 {
+            point(940 - step * 16, 640 - step * 6);
+        }
+        picture("during the drop of mail");
+        point(506, 476);
+        button(MOUSEEVENTF_LEFTUP);
+        drag.join().unwrap()
+    });
+    let start = Instant::now();
+    let big = folder.join("Photos/big.bin");
+    while !fs::read(&big).is_ok_and(|read| read == long)
+        && start.elapsed() < Duration::from_secs(15)
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("after the drop of mail");
+    assert!(taken.unwrap(), "nobody took them");
+    assert_eq!(fs::read(big).unwrap(), long);
+    assert_eq!(
+        fs::read(folder.join("Invoice \u{2600}.pdf")).unwrap(),
+        b"paid"
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 fn press(key: u16) {

@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, size_of};
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, SystemTime};
 
@@ -17,7 +17,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 };
 use windows::Win32::System::Com::{
     DVASPECT_CONTENT, FORMATETC, IDataObject, IStream, STATFLAG_NONAME, STATSTG, STGM_CREATE,
-    STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STGMEDIUM, STREAM_SEEK_SET, TYMED_HGLOBAL,
+    STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STGMEDIUM, STGMEDIUM_0, STREAM_SEEK_SET, TYMED_HGLOBAL,
     TYMED_ISTORAGE, TYMED_ISTREAM,
 };
 use windows::Win32::System::Ole::{
@@ -28,7 +28,9 @@ use windows::core::PCWSTR;
 use windows_sys::Win32::System::DataExchange::{
     IsClipboardFormatAvailable, RegisterClipboardFormatW,
 };
-use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 
 use crate::openers::failed;
 
@@ -88,10 +90,10 @@ pub fn with_clipboard<T: Send>(
 }
 
 /// OLE on this thread, until dropped.
-struct Ole;
+pub(crate) struct Ole;
 
 impl Ole {
-    fn start() -> io::Result<Self> {
+    pub(crate) fn start() -> io::Result<Self> {
         // SAFETY: undone by `drop`, on the same thread since this is never sent.
         unsafe { OleInitialize(None) }.map_err(failed)?;
         Ok(Self)
@@ -105,7 +107,7 @@ impl Drop for Ole {
     }
 }
 
-fn format(name: PCWSTR) -> io::Result<u16> {
+pub(crate) fn format(name: PCWSTR) -> io::Result<u16> {
     // SAFETY: the name is a constant that ends with a NUL.
     match unsafe { RegisterClipboardFormatW(name.0) } {
         0 => Err(io::Error::last_os_error()),
@@ -114,7 +116,7 @@ fn format(name: PCWSTR) -> io::Result<u16> {
     }
 }
 
-fn request(format: u16, index: i32, kinds: i32) -> FORMATETC {
+pub(crate) fn request(format: u16, index: i32, kinds: i32) -> FORMATETC {
     FORMATETC {
         cfFormat: format,
         ptd: std::ptr::null_mut(),
@@ -125,12 +127,27 @@ fn request(format: u16, index: i32, kinds: i32) -> FORMATETC {
 }
 
 /// What a program gave, freed when dropped.
-struct Medium(STGMEDIUM);
+pub(crate) struct Medium(STGMEDIUM);
 
 impl Medium {
-    fn get(data: &IDataObject, wanted: &FORMATETC) -> windows::core::Result<Self> {
+    pub(crate) fn get(data: &IDataObject, wanted: &FORMATETC) -> windows::core::Result<Self> {
         // SAFETY: the request is complete and outlives the call.
         unsafe { data.GetData(wanted) }.map(Self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory(&self) -> Option<HGLOBAL> {
+        // SAFETY: the kind is checked first.
+        (self.0.tymed == TYMED_HGLOBAL.0 as u32).then_some(unsafe { self.0.u.hGlobal })
+    }
+
+    /// Look at it, if it came as a block of memory.
+    pub(crate) fn with_bytes<T>(&self, look: impl FnOnce(&[u8]) -> T) -> io::Result<T> {
+        if self.0.tymed != TYMED_HGLOBAL.0 as u32 {
+            return Err(broken());
+        }
+        // SAFETY: the kind was just checked.
+        with_memory(unsafe { self.0.u.hGlobal }, look)
     }
 }
 
@@ -159,20 +176,35 @@ fn with_memory<T>(memory: HGLOBAL, look: impl FnOnce(&[u8]) -> T) -> io::Result<
     }
 }
 
+/// `bytes` as a program gives them.
+pub(crate) fn block(bytes: &[u8]) -> STGMEDIUM {
+    // SAFETY: the memory is new, as long as what is copied to it, and locked meanwhile.
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+        let to = GlobalLock(memory);
+        assert!(!to.is_null());
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast(), bytes.len());
+        GlobalUnlock(memory);
+        STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 {
+                hGlobal: HGLOBAL(memory),
+            },
+            pUnkForRelease: ManuallyDrop::new(None),
+        }
+    }
+}
+
 impl Source {
     /// The files `data` offers. None if it offers none.
-    fn of(data: IDataObject) -> io::Result<Option<Self>> {
+    pub(crate) fn of(data: IDataObject) -> io::Result<Option<Self>> {
         let wanted = request(format(CFSTR_FILEDESCRIPTORW)?, -1, TYMED_HGLOBAL.0);
         // SAFETY: the request is complete and outlives the call.
         if unsafe { data.QueryGetData(&wanted) } != S_OK {
             return Ok(None);
         }
         let medium = Medium::get(&data, &wanted).map_err(failed)?;
-        if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
-            return Err(broken());
-        }
-        // SAFETY: the kind was just checked.
-        let items = with_memory(unsafe { medium.0.u.hGlobal }, describe)??;
+        let items = medium.with_bytes(describe)??;
         Ok((!items.is_empty()).then_some(Self { data, items }))
     }
 
@@ -184,13 +216,7 @@ impl Source {
     pub fn zone(&self) -> Option<u32> {
         let wanted = request(format(CFSTR_ZONEIDENTIFIER).ok()?, -1, TYMED_HGLOBAL.0);
         let medium = Medium::get(&self.data, &wanted).ok()?;
-        if medium.0.tymed != TYMED_HGLOBAL.0 as u32 {
-            return None;
-        }
-        // SAFETY: the kind was just checked.
-        with_memory(unsafe { medium.0.u.hGlobal }, |bytes| number(bytes, 0))
-            .ok()
-            .flatten()
+        medium.with_bytes(|bytes| number(bytes, 0)).ok().flatten()
     }
 
     /// Write the contents of the item at `index` to `out`. `go_on` can stop it between two parts.
@@ -332,21 +358,24 @@ fn time(ticks: u64) -> Option<SystemTime> {
 }
 
 /// Put files on the clipboard as such a program does, for tests here and in other crates.
-#[cfg(feature = "test-clipboard")]
+#[cfg(any(test, feature = "test-clipboard"))]
 pub mod testing {
     use super::*;
-    use std::mem::ManuallyDrop;
     use std::path::Path;
     use windows::Win32::Foundation::{
         DV_E_FORMATETC, DV_E_LINDEX, E_INVALIDARG, E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED,
     };
     use windows::Win32::System::Com::{
-        IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM_0,
+        IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA,
     };
-    use windows::Win32::System::Ole::OleSetClipboard;
-    use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStdEnumFmtEtc};
-    use windows::core::{BOOL, HRESULT, Ref, implement};
-    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+    use windows::Win32::System::Ole::{DROPEFFECT_COPY, IDropSource, OleSetClipboard};
+    use windows::Win32::System::SystemServices::SS_NOTIFY;
+    use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStdEnumFmtEtc, SHDoDragDrop};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW as DispatchMessage, GetMessageW,
+        WINDOW_STYLE, WM_LBUTTONDOWN, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::{BOOL, HRESULT, Ref, implement, w};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
     };
@@ -357,6 +386,73 @@ pub mod testing {
         zone: Option<u32>,
         then: impl FnOnce() -> T + Send,
     ) -> io::Result<T> {
+        let _ole = Ole::start()?;
+        held(&Offered(formats(items, zone)?).into(), then)
+    }
+
+    /// Let `items`, and text in other formats, be dragged out of a small window at `x` and `y`,
+    /// once. It is there when `ready` runs. Returns whether a program took them.
+    pub fn drag_out_of(
+        items: &[(&str, Option<&[u8]>)],
+        texts: &[(PCWSTR, &str)],
+        (x, y): (i32, i32),
+        ready: impl FnOnce(),
+    ) -> io::Result<bool> {
+        let _ole = Ole::start()?;
+        let data = offered(items, texts)?;
+        // Without this style the pointer goes through it.
+        let style = WS_POPUP | WS_VISIBLE | WINDOW_STYLE(SS_NOTIFY.0);
+        // SAFETY: the window lives and ends on this thread, and the messages are this loop's own.
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("Drag this"),
+                style,
+                x,
+                y,
+                80,
+                80,
+                None,
+                None,
+                None,
+                None,
+            )
+            .map_err(failed)?;
+            ready();
+            let mut message = Default::default();
+            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                if message.message == WM_LBUTTONDOWN {
+                    break;
+                }
+                DispatchMessage(&message);
+            }
+            let done = SHDoDragDrop(Some(window), &data, None::<&IDropSource>, DROPEFFECT_COPY);
+            DestroyWindow(window).map_err(failed)?;
+            Ok(done.map_err(failed)?.0 != 0)
+        }
+    }
+
+    /// `items`, and text in other formats.
+    pub(crate) fn offered(
+        items: &[(&str, Option<&[u8]>)],
+        texts: &[(PCWSTR, &str)],
+    ) -> io::Result<IDataObject> {
+        let mut formats = formats(items, None)?;
+        for (name, text) in texts {
+            let wide = text.encode_utf16().chain([0]);
+            formats.push((
+                format(*name)?,
+                -1,
+                wide.flat_map(u16::to_le_bytes).collect(),
+            ));
+        }
+        Ok(Offered(formats).into())
+    }
+
+    type Formats = Vec<(u16, i32, Vec<u8>)>;
+
+    fn formats(items: &[(&str, Option<&[u8]>)], zone: Option<u32>) -> io::Result<Formats> {
         let mut list = (items.len() as u32).to_le_bytes().to_vec();
         for (name, contents) in items {
             let mut item = [0; DESCRIPTOR];
@@ -374,25 +470,24 @@ pub mod testing {
             }
             list.extend(item);
         }
-        let mut offered = Offered(vec![(format(CFSTR_FILEDESCRIPTORW)?, -1, list)]);
+        let mut offered = vec![(format(CFSTR_FILEDESCRIPTORW)?, -1, list)];
         for (index, (_, contents)) in items.iter().enumerate() {
             if let Some(contents) = contents {
                 let kind = format(CFSTR_FILECONTENTS)?;
-                offered.0.push((kind, index as i32, contents.to_vec()));
+                offered.push((kind, index as i32, contents.to_vec()));
             }
         }
         if let Some(zone) = zone {
             let kind = format(CFSTR_ZONEIDENTIFIER)?;
-            offered.0.push((kind, -1, zone.to_le_bytes().to_vec()));
+            offered.push((kind, -1, zone.to_le_bytes().to_vec()));
         }
-        let _ole = Ole::start()?;
-        held(&offered.into(), then)
+        Ok(offered)
     }
 
     /// Each format, with the number of the file it is for, and its bytes. What is long is given as
     /// a stream.
     #[implement(IDataObject)]
-    struct Offered(Vec<(u16, i32, Vec<u8>)>);
+    struct Offered(Formats);
 
     impl Offered {
         fn find(&self, wanted: *const FORMATETC) -> Result<&[u8], HRESULT> {
@@ -508,24 +603,6 @@ pub mod testing {
             });
             OleSetClipboard(None::<&IDataObject>).map_err(failed)?;
             result.map_err(|_| io::Error::other("The test failed"))
-        }
-    }
-
-    fn block(bytes: &[u8]) -> STGMEDIUM {
-        // SAFETY: the memory is new, as long as what is copied to it, and locked meanwhile.
-        unsafe {
-            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
-            let to = GlobalLock(memory);
-            assert!(!to.is_null());
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast(), bytes.len());
-            GlobalUnlock(memory);
-            STGMEDIUM {
-                tymed: TYMED_HGLOBAL.0 as u32,
-                u: STGMEDIUM_0 {
-                    hGlobal: HGLOBAL(memory),
-                },
-                pUnkForRelease: ManuallyDrop::new(None),
-            }
         }
     }
 }

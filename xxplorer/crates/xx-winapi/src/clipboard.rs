@@ -109,8 +109,8 @@ fn effect_format() -> io::Result<u32> {
     }
 }
 
-/// Replace what is on the clipboard with files, for Explorer to paste too.
-pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+/// A list of files as `CF_HDROP` has it. No name may be empty or have a NUL.
+pub(crate) fn drop_list<'a>(names: impl IntoIterator<Item = &'a OsStr>) -> Vec<u8> {
     let header = DROPFILES {
         pFiles: size_of::<DROPFILES>() as u32,
         pt: POINT { x: 0, y: 0 },
@@ -124,14 +124,22 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
     bytes.extend(header.fNC.to_ne_bytes());
     bytes.extend(header.fWide.to_ne_bytes());
     debug_assert_eq!(bytes.len(), size_of::<DROPFILES>());
-    for path in paths {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if wide.is_empty() || wide.contains(&0) || !path.is_absolute() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        bytes.extend(wide.into_iter().chain([0]).flat_map(u16::to_ne_bytes));
+    for name in names {
+        bytes.extend(name.encode_wide().chain([0]).flat_map(u16::to_ne_bytes));
     }
     bytes.extend([0, 0]);
+    bytes
+}
+
+/// Replace what is on the clipboard with files, for Explorer to paste too.
+pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    for path in paths {
+        let has_nul = path.as_os_str().encode_wide().any(|unit| unit == 0);
+        if has_nul || !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    let bytes = drop_list(paths.iter().map(|path| path.as_os_str()));
     let effect = if cut {
         DROPEFFECT_MOVE
     } else {

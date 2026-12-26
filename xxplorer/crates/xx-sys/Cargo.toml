@@ -28,6 +28,7 @@ url.workspace = true
 xx-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 serde = { workspace = true, features = ["derive"] }
 xx-winapi.workspace = true
 # The icons of apps, as files, and pictures on the clipboard.

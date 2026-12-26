@@ -753,6 +753,11 @@ pub(crate) fn open_window_with(
         if let Some(native) = native {
             window.restore_native_window_state(&native);
         }
+        // Files that aren't on disk, and links, can be dropped too (WIN-D02).
+        #[cfg(windows)]
+        if let Err(error) = xx_sys::dropped::accept(window) {
+            eprintln!("xxplorer: only files on disk can be dropped here: {error:#}");
+        }
         cx.new(|cx| build(window, cx))
     })?;
     remember_window(*handle, cx);

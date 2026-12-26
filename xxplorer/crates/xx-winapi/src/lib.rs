@@ -11,6 +11,7 @@ pub mod console;
 pub mod crash;
 pub mod directory;
 pub mod drag_out;
+pub mod drops;
 pub mod eject;
 pub mod errors;
 pub mod file_identity;
