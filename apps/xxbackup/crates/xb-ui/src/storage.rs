@@ -53,7 +53,7 @@ pub(crate) fn backend(url: &str) -> &'static str {
         Some("swift") => "Swift",
         Some("webdav+https" | "webdav+http") => "WebDAV",
         Some("sftp") => "SFTP",
-        Some("ssh") => "xxbackup over SSH",
+        Some("ssh" | "ssh+udp") => "xxbackup over SSH",
         Some("rclone") => "rclone",
         Some(_) => "Other",
     }

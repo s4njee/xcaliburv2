@@ -65,6 +65,23 @@ stays the same. Each computer has a key of its own, and its ID is made of that k
 
 `scripts/test-iroh.sh` tries this between two networks that cannot see each other.
 
+## Long lines
+
+A long line loses some packets, and SSH then never gets fast. For large copies to a server far away, xxbackup can send
+the data over UDP at a rate that it finds out itself, while SSH or iroh stays in charge.
+
+1. On the server, open some UDP ports in the firewall, one for each computer that sends at the same time.
+2. Allow them for `serve`. With SSH this is the line of the computer in `authorized_keys`, which `xxbackup role print`
+   makes: `command="xxbackup serve --append-only --restrict-to-path /srv/backups --udp-ports 47100-47109"`.
+   With iroh add `--udp-ports 47100-47109` to `serve --listen`.
+3. Use `ssh+udp://USER@HOST/PATH` or `iroh+udp://ID@HOST:PORT/PATH` as the address. It is the same repository.
+
+- **If it does not work:** xxbackup says so and sends all data over the connection.
+- **What goes this way:** objects of 1 MiB and more that are stored, encrypted with a key for this one stream. Restores
+  and everything small use the connection.
+- **When not to use it:** it takes what the line has, and yields to others less than SSH does. `--limit-upload` holds
+  it back. If more than 2 % of the packets are lost, it can be slower than SSH.
+
 ## Storage classes and cold storage
 
 `?class=NAME` puts the content of parts, which is nearly all of a repository, in another storage class. Indexes,

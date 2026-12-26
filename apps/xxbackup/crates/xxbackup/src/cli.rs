@@ -5,7 +5,7 @@ use clap::{
     builder::{OsStringValueParser, TypedValueParser},
     value_parser,
 };
-use std::{ffi::OsString, io, path::PathBuf, time::Duration};
+use std::{ffi::OsString, io, ops::RangeInclusive, path::PathBuf, time::Duration};
 use xb_core::apps::App;
 use xb_core::check::Subset;
 use xb_core::fs_snapshot::Provider;
@@ -1033,6 +1033,10 @@ pub struct Serve {
     /// Refuse new data when the repository has SIZE (500G, 2T)
     #[arg(long, value_name = "SIZE", value_parser = size)]
     pub quota: Option<u64>,
+    /// Also take data over UDP on one of these ports (47100-47109), one for each client. Clients ask for it
+    /// with ssh+udp:// or iroh+udp:// in the address
+    #[arg(long, value_name = "FIRST[-LAST]", value_parser = ports, conflicts_with = "read_only")]
+    pub udp_ports: Option<RangeInclusive<u16>>,
     /// Print the ID by which other computers know this one, and end
     #[arg(long, conflicts_with = "listen")]
     pub id: bool,
@@ -1055,6 +1059,14 @@ pub struct Serve {
     /// Use no lookup and no relay of others. The address is iroh://ID@HOST:PORT/PATH then
     #[arg(long, requires = "port")]
     pub direct: bool,
+}
+
+fn ports(text: &str) -> Result<RangeInclusive<u16>, String> {
+    let (first, last) = text.split_once('-').unwrap_or((text, text));
+    match (first.parse(), last.parse()) {
+        (Ok(first), Ok(last)) if 0 < first && first <= last => Ok(first..=last),
+        _ => Err("this is not a port or a range such as 47100-47109".into()),
+    }
 }
 
 fn duration(text: &str) -> Result<Duration, String> {

@@ -29,6 +29,7 @@ russh-sftp.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
 xb-format.workspace = true
+xs-blast.workspace = true
 xs-helper = { workspace = true, optional = true }
 xs-wire.workspace = true
 

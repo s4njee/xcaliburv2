@@ -1060,6 +1060,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '*--restrict-to-path=[Serve only repositories in DIR. Can be given several times]:DIR:_files -/' \
 '--quota=[Refuse new data when the repository has SIZE (500G, 2T)]:SIZE:_default' \
+'(--read-only)--udp-ports=[Also take data over UDP on one of these ports (47100-47109), one for each client. Clients ask for it with ssh+udp\:// or iroh+udp\:// in the address]:FIRST[-LAST]:_default' \
 '*--allow=[Let the computer with this ID in. Can be given several times]:ID:_default' \
 '--port=[The UDP port to listen on, if not any]:PORT:_default' \
 '--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
