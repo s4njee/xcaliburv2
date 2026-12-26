@@ -289,9 +289,13 @@ fn the_rate_and_the_workers_follow_the_keys() {
         assert_eq!(lab.metric("workers"), Some(4.0));
         terminal.press("]");
         lab.wait_for(&terminal, "workers_allowed", |allowed| allowed == 2.0);
+        // Held meanwhile: without a limit the rest is copied before anyone can ask.
+        terminal.press(" ");
+        lab.wait_for(&terminal, "paused", |paused| paused == 1.0);
         terminal.press("[0");
         // The other end of a pull keeps to its --bwlimit.
         lab.wait_for(&terminal, "limit_bytes_per_second", |rate| rate == if pull { own } else { 0.0 });
+        terminal.press(" ");
         let (code, rest) = terminal.end();
         assert_eq!(code, 0, "{rest}");
         lab.assert_copied();
