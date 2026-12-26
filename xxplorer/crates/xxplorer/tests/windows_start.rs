@@ -636,7 +636,15 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     answer("before-restart");
     expect("another folder", &[line(&left, 4, Some("before-restart"))]);
     press_with_ctrl(b'Q'.into());
-    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    let start = Instant::now();
+    let ended = until("it quits", 20, || {
+        let ended = app.0.try_wait().unwrap();
+        if ended.is_none() && start.elapsed() > Duration::from_secs(12) {
+            println!("still there: {:?}", windows_of(app.0.id()));
+            picture("changes not quit");
+        }
+        ended
+    });
     assert!(ended.success(), "{ended}");
     drop(app);
     let mut app = with_the_keyboard_and_pipe(&left, key);
