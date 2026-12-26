@@ -513,7 +513,7 @@ fn press_with_ctrl(key: u16) {
     press_with(&[VK_CONTROL], key);
 }
 
-/// Types small letters, `-` and `.` into the box that just opened, and presses Enter.
+/// Types small letters, spaces, `-` and `.` into the box that just opened, and presses Enter.
 fn answer(text: &str) {
     thread::sleep(Duration::from_millis(700));
     for letter in text.bytes() {
@@ -580,8 +580,15 @@ fn files_are_changed_and_undone_with_the_keyboard() {
 
     let mut app = with_the_keyboard_and_pipe(&left, key);
     expect("the folder", &[line(&left, 2, None)]);
-    press(VK_F3);
+    // F3 is Search here, as in Explorer, so the palette splits the window.
+    let split = || {
+        press_with_ctrl(b'K'.into());
+        answer("split view");
+        thread::sleep(Duration::from_millis(700));
+    };
+    split();
     press_with_ctrl(VK_F3);
+    thread::sleep(Duration::from_millis(300));
     open(&[&right]);
     expect("two panes", &[line(&right, 0, None), line(&left, 2, None)]);
     press_with_ctrl(VK_F3);
@@ -594,7 +601,7 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     assert_eq!(fs::read(right.join("a-copy.txt")).unwrap(), b"copied");
     picture("changes copied");
 
-    press(VK_F3);
+    split();
     expect("one pane", &[line(&left, 2, Some("a-copy.txt"))]);
     press_with(&[VK_CONTROL, VK_SHIFT], b'N'.into());
     answer("added-folder");
