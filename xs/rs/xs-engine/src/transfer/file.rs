@@ -240,7 +240,7 @@ pub(super) struct InFile {
     pub(super) delta: bool,
     /// The file started as a clone of the basis, so a block that stays where it was is there.
     pub(super) cloned: bool,
-    pub(super) delta_sum: [u64; 2],
+    pub(super) delta_sum: xs_wire::algorithms::Sum,
     /// A basis block or temp write failed; the attempt drains but never publishes.
     pub(super) ok: bool,
     /// Its row in the progress display while it arrives.

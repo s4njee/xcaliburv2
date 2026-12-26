@@ -662,7 +662,7 @@ fn send_part(
         let digest = ChecksumSuite::from_features(features).whole_file;
         for entry in entries.iter_mut().filter(|entry| entry.meta.kind == T_REG) {
             match scan::file_sum(&entry.path, digest) {
-                Ok(sum) => entry.meta.sum = sum,
+                Ok(sum) => entry.meta.sum = Some(Box::new(sum)),
                 Err(error) => crate::errors::report(
                     crate::errors::PARTIAL,
                     &format!("source checksum read failed on \"{}\": {}", entry.path.display(), crate::errors::describe(&error)),
@@ -1024,6 +1024,9 @@ fn send_large(
     };
     if !prefix.is_empty() {
         opts.resumed(rel, prefix.size);
+        // As rsync counts it: the file is transferred, and this much of it was there.
+        crate::progress::sent(prefix.size.max(0) as u64);
+        crate::progress::stats().matched_bytes.fetch_add(prefix.size.max(0) as u64, Ordering::Relaxed);
     }
     // OPT-B1: a local copy's receiver takes the file from where it is. It is opened here first,
     // so that one that cannot be read is reported as any other.
@@ -1213,7 +1216,7 @@ fn send_delta(
         }
         Err(error) => {
             crate::errors::open_failed(&entry.path, Some(rel), &error);
-            (0, 2u8, [0u64; 2])
+            (0, 2u8, Default::default())
         }
     };
     flush_data(s, block, compress)?;
@@ -1503,7 +1506,8 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
             .dest_entries
             .get(previous as usize)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad NEED index"))?;
-        let prefix = if s.resume { ResumePrefix::get(&mut d).map_err(decode_err)? } else { ResumePrefix::default() };
+        let digest = ChecksumSuite::from_features(s.features).resume_prefix;
+        let prefix = if s.resume { ResumePrefix::get(&mut d, digest).map_err(decode_err)? } else { ResumePrefix::default() };
         let candidate = if s.delta {
             let value = d.byte().map_err(decode_err)?;
             if value > 1 {

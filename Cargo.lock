@@ -15689,6 +15689,7 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "x-docs",
+ "x-hosts",
  "x-sockets",
  "x-term",
 ]
