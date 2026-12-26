@@ -24,7 +24,7 @@ pub use macos::{
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{list_smb_shares, mount_nfs, mount_smb, remount, unmount_gvfs};
+pub use windows::{list_smb_shares, mount_nfs, mount_smb, remount, share_at, unmount_gvfs};
 
 #[cfg(target_os = "linux")]
 use std::cell::RefCell;
