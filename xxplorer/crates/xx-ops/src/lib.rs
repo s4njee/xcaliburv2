@@ -4,7 +4,6 @@
 mod acl;
 #[cfg(unix)]
 mod admin;
-#[cfg(unix)]
 #[cfg(feature = "archives")]
 pub mod archive;
 #[cfg(unix)]
@@ -109,8 +108,6 @@ pub use tree::without_companions;
 #[cfg(unix)]
 pub use undo::{AclReport, ConversionUndo, EditBatch, TrashSnapshot, UndoHistory};
 
-#[cfg(windows)]
-pub use windows::archive;
 #[cfg(windows)]
 pub use windows::{
     permissions::{

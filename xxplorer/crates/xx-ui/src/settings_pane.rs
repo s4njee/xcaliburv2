@@ -5918,7 +5918,10 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     } else if xx_ops::archive::seven_zip_installed() {
         "For encrypted 7z and Deflate64 zips."
     } else {
-        "7-Zip isn't installed (the 7zip package)."
+        crate::words::on_linux(
+            "7-Zip isn't installed (the 7zip package).",
+            "7-Zip isn't installed.",
+        )
     }
 }
 

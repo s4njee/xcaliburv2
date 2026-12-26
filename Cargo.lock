@@ -6154,6 +6154,9 @@ name = "libbz2-rs-sys"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5314d1d545fce0307c770d791adf20d997e0b63b64e1ffeed8a920e290eabe4"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "libc"
@@ -6242,6 +6245,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
  "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "libc",
  "pkg-config",
  "vcpkg",
 ]
@@ -16269,7 +16284,9 @@ dependencies = [
 name = "xx-archive"
 version = "0.0.1"
 dependencies = [
+ "libbz2-rs-sys",
  "libc",
+ "libz-sys",
  "lzma-sys",
  "tempfile",
  "zstd-sys",

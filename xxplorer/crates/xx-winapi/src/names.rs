@@ -8,7 +8,8 @@ use std::ptr::null;
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, WIN32_FIND_DATAW,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, SetFileAttributesW,
+    WIN32_FIND_DATAW,
 };
 
 /// The name the item at `path` has in its folder: "Notes" for "notes", and the long name for a
@@ -42,6 +43,20 @@ pub fn on_disk(path: &Path) -> io::Result<OsString> {
     let name = &found.cFileName;
     let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
     Ok(OsString::from_wide(&name[..end]))
+}
+
+/// Set the attributes of the item at `path`, which may be a long one.
+pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    let mut wide = verbatim(path);
+    if wide.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    wide.push(0);
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    if unsafe { SetFileAttributesW(wide.as_ptr(), attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `path` in the form that isn't cut off at 260 characters or changed on the way (a name may end

@@ -57,6 +57,34 @@ pub fn validate_new_name(name: &OsStr) -> Result<(), NameError> {
     Ok(())
 }
 
+/// `name` as Windows takes it: what no name may have is written as `_`. For names that come from
+/// elsewhere, such as an archive.
+pub fn usable_name(name: &OsStr) -> Result<OsString, NameError> {
+    let mut units: Vec<u16> = (name.encode_wide())
+        .map(|unit| {
+            if forbidden(unit) {
+                u16::from(b'_')
+            } else {
+                unit
+            }
+        })
+        .collect();
+    if matches!(units.as_slice(), [46] | [46, 46]) {
+        return Err(NameError::DotComponent);
+    }
+    for unit in units.iter_mut().rev() {
+        if !matches!(unit, 32 | 46) {
+            break;
+        }
+        *unit = u16::from(b'_');
+    }
+    if reserved_device(&units) {
+        units.insert(0, u16::from(b'_'));
+    }
+    let name = OsString::from_wide(&units);
+    validate_new_name(&name).map(|()| name)
+}
+
 fn forbidden(unit: u16) -> bool {
     unit < 32 || b"<>:\"/\\|?*".iter().any(|&ascii| u16::from(ascii) == unit)
 }
@@ -264,6 +292,27 @@ pub fn display_folder(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_from_elsewhere_is_made_usable() {
+        let usable = |name: &str| usable_name(OsStr::new(name)).map(|n| n.into_string().unwrap());
+        for (name, expected) in [
+            ("notes.txt", "notes.txt"),
+            ("a:b", "a_b"),
+            ("a.txt::$DATA", "a.txt__$DATA"),
+            ("nul.tar.gz", "_nul.tar.gz"),
+            ("COM\u{b9}", "_COM\u{b9}"),
+            ("end. .", "end___"),
+            ("...", "___"),
+            (" . ", "___"),
+        ] {
+            assert_eq!(usable(name).unwrap(), expected, "{name}");
+        }
+        assert_eq!(usable(".."), Err(NameError::DotComponent));
+        assert_eq!(usable(&"x".repeat(256)), Err(NameError::TooLong));
+        // The mark in front makes this one too long.
+        assert!(usable(&format!("nul.{}", "x".repeat(251))).is_err());
+    }
 
     #[test]
     fn ordinary_paths_name_the_same_item() {

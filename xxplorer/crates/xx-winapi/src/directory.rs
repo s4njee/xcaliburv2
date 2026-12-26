@@ -5,6 +5,7 @@
 //! name or authorize traversal through an ancestor of the drive/share/volume root.
 
 pub mod attributes;
+pub mod content;
 pub mod copy;
 pub mod delete;
 pub mod disk_usage;
