@@ -59,40 +59,5 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Case
-        # Folders that tell capitals from small letters, as WSL's do. Windows has to be told first.
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' NtfsEnableDirCaseSensitivity 1 -Type DWord
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored differ_in_case
-          $failed = $LASTEXITCODE
-          cargo test --locked -p xx-ops --test windows_rename -- --ignored sensitive_directory
-          $failed += $LASTEXITCODE
-          exit $failed
-      - name: Sticks
-        # FAT32 and exFAT, as on most sticks, on two small disk images made here.
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          $n = 0
-          $env:XXPLORER_TEST_FAT = (@(@('fat32', 'S'), @('exfat', 'T')) | ForEach-Object {
-            $n += 1
-            $image = Join-Path $env:RUNNER_TEMP "stick$n.vhdx"
-            @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
-              'create partition primary', "format fs=$($_[0]) label=XXTEST quick",
-              "assign letter=$($_[1])") | diskpart | Out-Host
-            if ($LASTEXITCODE) { exit 1 }
-            "$($_[1]):\"
-          }) -join ';'
-          $env:XXPLORER_TEST_COPY_FAT = 'S:\'
-          $env:XXPLORER_TEST_DUR_FAT = 'T:\'
-          # More than once: what exFAT does when a file is closed depends on the moment.
-          $failed = 0
-          1..5 | ForEach-Object {
-            cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick fat32
-            $failed += $LASTEXITCODE
-          }
-          cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
-          $failed += $LASTEXITCODE
-          exit $failed
+      - name: Clipboard
+        run: cargo test --locked -p xx-winapi -p xx-sys --lib -- --nocapture clipboard

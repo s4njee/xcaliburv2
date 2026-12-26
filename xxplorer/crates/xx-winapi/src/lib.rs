@@ -37,6 +37,7 @@ pub mod taskbar;
 #[cfg(feature = "test-cloud")]
 pub mod test_cloud;
 pub mod ui_preferences;
+pub mod virtual_files;
 pub mod volumes;
 pub mod wake;
 pub mod window_chrome;
