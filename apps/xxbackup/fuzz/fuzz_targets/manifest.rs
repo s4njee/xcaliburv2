@@ -7,6 +7,7 @@ use libfuzzer_sys::fuzz_target;
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let mut snapshot = BASE.snapshot.clone();
     let id = snapshot.snapshot_id.as_str();
     let key = format!("snapshots/{id}/manifest.jsonl.zst");

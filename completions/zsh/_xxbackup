@@ -362,6 +362,9 @@ expedited\:"Within minutes, or an hour for Azure. Deep Archive does not have it"
 ;;
 (export)
 _arguments "${_arguments_options[@]}" : \
+'()--to-tape=[Write a new repository with the snapshot as one tar to the tape in DEVICE, behind what is there (Linux; use /dev/nst0 and not /dev/st0, which rewinds)]:DEVICE:_files' \
+'--label=[The label of the tar on the tape, if not the repository and the snapshot]:TEXT:_default' \
+'--catalog=[Keep the list of tapes in FILE \[tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup\]]:FILE:_files' \
 '--encryption=[How a new repository is encrypted]:HOW:((age\:"Encrypt with age and open with a password"
 off\:"Anyone who can read the repository can read the backups"))' \
 '--compression=[How the parts of a new repository are compressed]:HOW:((auto\:"Compress unless the content does not get smaller"
@@ -381,6 +384,8 @@ off\:""))' \
 '--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
 '--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
 '--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--overwrite-tape[Write from the start of the tape. Everything on it is lost]' \
+'--no-verify[Do not read the tape back]' \
 '--standalone[Store every file whole, so that tar alone unpacks each part. This is always so]' \
 '--no-lock[Do not lock the repository that is read, for one that cannot be written to]' \
 '--requests[Say at the end how many requests the storage service got, which it may charge for]' \
@@ -392,7 +397,28 @@ off\:""))' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':snapshot -- A snapshot ID, how it starts, or latest:_default' \
-':destination -- The repository that gets the snapshot. It is created if it is not there:_files -/' \
+'::destination -- The repository that gets the snapshot. It is created if it is not there:_files -/' \
+&& ret=0
+;;
+(tapes)
+_arguments "${_arguments_options[@]}" : \
+'--catalog=[Read the list in FILE \[tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup\]]:FILE:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
+'--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
+'--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
+'--cache-dir=[Keep caches in DIR \[environment\: XXB_CACHE_DIR\]]:DIR:_files -/' \
+'--retry-lock=[Wait up to TIME (90s, 5m, 2h) for others that use the repository]:TIME:_default' \
+'--limit-upload=[Send at most SIZE per second to the repository (500K, 2M)]:SIZE:_default' \
+'--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
+'--requests[Say at the end how many requests the storage service got, which it may charge for]' \
+'--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
+'-q[Suppress human-readable progress and summaries]' \
+'--quiet[Suppress human-readable progress and summaries]' \
+'*-v[Show job phases (-vv also shows individual entries)]' \
+'*--verbose[Show job phases (-vv also shows individual entries)]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (plan)
@@ -1539,6 +1565,7 @@ _xxbackup_commands() {
 'dump:Write a file or directory from a snapshot to standard output' \
 'restore:Restore a snapshot or selected paths' \
 'export:Copy a snapshot into another repository, for tar alone' \
+'tapes:List the snapshots that this computer has written to tapes' \
 'plan:Check, import, export or compare the daemon'\''s backup plans' \
 'rewrite:Take files out of snapshots, such as a password that was saved by accident' \
 'copy:Copy snapshots into another repository, which keeps its own keys' \
@@ -1861,6 +1888,11 @@ _xxbackup__subcmd__snapshots_commands() {
 _xxbackup__subcmd__stats_commands() {
     local commands; commands=()
     _describe -t commands 'xxbackup stats commands' commands "$@"
+}
+(( $+functions[_xxbackup__subcmd__tapes_commands] )) ||
+_xxbackup__subcmd__tapes_commands() {
+    local commands; commands=()
+    _describe -t commands 'xxbackup tapes commands' commands "$@"
 }
 (( $+functions[_xxbackup__subcmd__unlock_commands] )) ||
 _xxbackup__subcmd__unlock_commands() {

@@ -8,7 +8,7 @@ xxbackup\-backup \- Back up files and directories
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup backup\fR [\fB\-\-files\-from\fR] [\fB\-\-files\-from\-raw\fR] [\fB\-\-stdin\fR] [\fB\-\-stdin\-from\-command\fR] [\fB\-\-stdin\-filename\fR] [\fB\-\-app\fR] [\fB\-\-sign\fR] [\fB\-e\fR|\fB\-\-exclude\fR] [\fB\-\-iexclude\fR] [\fB\-\-exclude\-file\fR] [\fB\-\-exclude\-caches\fR] [\fB\-\-exclude\-if\-present\fR] [\fB\-\-exclude\-larger\-than\fR] [\fB\-\-exclude\-preset\fR] [\fB\-x\fR|\fB\-\-one\-file\-system\fR] [\fB\-\-numeric\-ids\fR] [\fB\-\-fs\-snapshot\fR] [\fB\-\-run\-before\fR] [\fB\-\-run\-after\fR] [\fB\-\-run\-on\-error\fR] [\fB\-\-hook\-timeout\fR] [\fB\-\-read\-special\fR] [\fB\-\-standalone\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-description\fR] [\fB\-\-parent\fR] [\fB\-\-group\-by\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-time\fR] [\fB\-\-files\-cache\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-threads\fR] [\fB\-\-cache\-dir\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIPATH\fR] 
+\fBxxbackup backup\fR [\fB\-\-files\-from\fR] [\fB\-\-files\-from\-raw\fR] [\fB\-\-stdin\fR] [\fB\-\-stdin\-from\-command\fR] [\fB\-\-stdin\-filename\fR] [\fB\-\-app\fR] [\fB\-\-sign\fR] [\fB\-e\fR|\fB\-\-exclude\fR] [\fB\-\-iexclude\fR] [\fB\-\-exclude\-file\fR] [\fB\-\-exclude\-caches\fR] [\fB\-\-exclude\-if\-present\fR] [\fB\-\-exclude\-larger\-than\fR] [\fB\-\-exclude\-preset\fR] [\fB\-x\fR|\fB\-\-one\-file\-system\fR] [\fB\-\-numeric\-ids\fR] [\fB\-\-fs\-snapshot\fR] [\fB\-\-run\-before\fR] [\fB\-\-run\-after\fR] [\fB\-\-run\-on\-error\fR] [\fB\-\-hook\-timeout\fR] [\fB\-\-read\-special\fR] [\fB\-\-standalone\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-description\fR] [\fB\-\-parent\fR] [\fB\-\-group\-by\fR] [\fB\-\-repo\fR] [\fB\-\-time\fR] [\fB\-\-files\-cache\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-threads\fR] [\fB\-\-identity\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIPATH\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -104,29 +104,29 @@ What snapshots share to follow each other: host, paths, tags
 \fB\-\-repo\fR \fI<REPO>\fR
 Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]
 .TP
-\fB\-\-password\-file\fR \fI<FILE>\fR
-Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
-.TP
 \fB\-\-time\fR \fI<TIME>\fR
 The time in the snapshot, if not now
 .TP
 \fB\-\-files\-cache\fR \fI<MODE>\fR [default: ctime,size,inode]
 How to see that a file did not change: ctime,size,inode, mtime,size,inode, size, or off to read all
 .TP
+\fB\-\-password\-file\fR \fI<FILE>\fR
+Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
+.TP
 \fB\-\-password\-command\fR \fI<COMMAND>\fR
 Read the password from COMMAND\*(Aqs stdout
-.TP
-\fB\-\-identity\fR \fI<FILE>\fR
-Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]
 .TP
 \fB\-\-threads\fR \fI<N>\fR
 Threads that read files [default: one per processor]
 .TP
-\fB\-\-cache\-dir\fR \fI<DIR>\fR
-Keep caches in DIR [environment: XXB_CACHE_DIR]
+\fB\-\-identity\fR \fI<FILE>\fR
+Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]
 .TP
 \fB\-n\fR, \fB\-\-dry\-run\fR
 Show what a backup would do and store nothing
+.TP
+\fB\-\-cache\-dir\fR \fI<DIR>\fR
+Keep caches in DIR [environment: XXB_CACHE_DIR]
 .TP
 \fB\-\-retry\-lock\fR \fI<TIME>\fR
 Wait up to TIME (90s, 5m, 2h) for others that use the repository

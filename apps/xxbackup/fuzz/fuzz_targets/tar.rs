@@ -16,6 +16,7 @@ use xb_store::Backend;
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let store: Arc<dyn Backend> = Arc::new(Memory::default());
     let repo = Repository::init(store, config()).unwrap();
     let imported = import_tar(

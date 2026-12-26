@@ -31,10 +31,11 @@ use crate::select::{Excludes, Selection};
 use crate::signing;
 use crate::snapshots::{self, Filter, GroupBy, Summary};
 use crate::stdin::Input;
+use crate::tape;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use xb_format::snapshot::Snapshot;
 use xb_store::Backend;
@@ -677,6 +678,44 @@ pub fn start_copy(
         }
         Ok(())
     })
+}
+
+/// Copy one snapshot to a tape, whole and for `tar -x` alone. What is written about it comes once the
+/// job has ended well.
+pub fn start_tape(
+    request: Request,
+    from: (Access, Repository),
+    filter: Filter,
+    copy: tape::Copy,
+    drive: tape::Drive,
+) -> Result<(JobHandle, Arc<OnceLock<tape::Entry>>)> {
+    let Request::Export { snapshot, .. } = &request else {
+        return Err(Error::invalid_request("this request is not an export"));
+    };
+    let name = snapshot.clone();
+    let written = Arc::new(OnceLock::new());
+    let result = Arc::clone(&written);
+    let job = job::start(request, move |_, ctx| {
+        let (access, repo) = &from;
+        let lease = access.lock_to_read(repo, ctx)?;
+        let mut known = snapshots::list(repo, access.caches(repo).ok().as_ref())?;
+        known.retain(|snapshot| filter.matches(snapshot));
+        let id = snapshots::resolve(&known, &name)?.id.parse()?;
+        let snapshot = repo
+            .snapshot(&id)?
+            .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+        let spec = copied(&snapshot, true);
+        let original = tape::Original {
+            repo,
+            snapshot: &snapshot,
+            spec: &spec,
+        };
+        let mut check = || lease.as_ref().map_or(Ok(()), Lease::check);
+        let entry = tape::export(original, &copy, drive, ctx, &mut check)?;
+        let _ = result.set(entry);
+        Ok(())
+    })?;
+    Ok((job, written))
 }
 
 fn copy_one(

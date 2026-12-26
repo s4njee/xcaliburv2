@@ -10,7 +10,8 @@ memory, or a write outside the allowed directory is a failure.
 ./fuzz.sh repro part artifacts/part/crash-…
 ```
 
-It needs the pinned toolchain only; `cargo fuzz` is not required. The setup is that of `xc/fuzz`.
+It needs the pinned toolchain only; `cargo fuzz` is not required. The setup is that of `xc/fuzz`. On Linux
+leaks are failures too, and with `llvm-symbolizer` the reports name functions.
 
 | Target | What it reads |
 |---|---|
@@ -33,6 +34,7 @@ server. When xxbackup learns to read something new, add an example there.
 `sandbox-exec` stops writes anywhere else, on Linux `bwrap` does. In CI the runner is thrown away.
 
 **CI.** `.github/workflows/xxbackup-nightly.yml` runs each target for a minute when xxbackup changes, and
-for an hour every night. The nightly run keeps the inputs it found for later runs. Add a test with each fix.
+for an hour every night. The nightly run keeps the inputs it found for later runs. When it fails or runs out of time,
+it opens an issue or adds to the open one. Add a test with each fix.
 
 **Not covered:** decryption, which age and `xc/fuzz` test, the desktop app's messages (DMN-2), and SQLite caches.

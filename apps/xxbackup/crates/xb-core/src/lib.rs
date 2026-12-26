@@ -41,6 +41,7 @@ pub mod snapshots;
 mod sqlite;
 pub mod stats;
 pub mod stdin;
+pub mod tape;
 pub mod thaw;
 pub mod view;
 

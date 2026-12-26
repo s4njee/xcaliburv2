@@ -37,6 +37,13 @@ work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/xxbackup-fuzz.XXXXXX")" && pwd -P)
 trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir -p corpus artifacts "$work/tmp"
 export XXB_FUZZ_WORK="$work" HOME="$work" TMPDIR="$work/tmp"
+if [ "$(uname)" = Linux ]; then
+  # With this program of LLVM the reports have names of functions instead of addresses.
+  for name in llvm-symbolizer llvm-symbolizer-{22..18}; do
+    ! command -v "$name" >/dev/null || break
+  done
+  export ASAN_SYMBOLIZER_PATH=${ASAN_SYMBOLIZER_PATH:-$(command -v "$name" || true)}
+fi
 run=()
 if [ "$(uname)" = Darwin ]; then
   profile="(version 1)(allow default)(deny network*)(deny file-write*)
