@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::publish::{NOTE, finish, publish_complete};
 use crate::tree::Dir;
@@ -21,12 +22,33 @@ fn name(path: &Path) -> io::Result<&OsStr> {
         .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
+/// [`finish`], once nobody else holds the stage's note: a program that is just being started can
+/// do so for a moment. The note is needed for the empty file that has the name, so while it is
+/// held the stage must be left alone.
+fn finish_unlocked(folder: &Dir, stage: &OsStr) -> io::Result<Option<OsString>> {
+    let start = Instant::now();
+    loop {
+        match finish(folder, stage) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if start.elapsed() > Duration::from_secs(2) {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        "Another program is still using the unfinished file. Try again in a moment",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Renames `staged`, whose folder is in the folder of `path`. Returns where the file is, which is
 /// another name if an earlier run was cut off as it took that one.
 pub(super) fn rename(staged: &Path, path: &Path) -> io::Result<PathBuf> {
     let folder = folder(path)?;
     let stage = name(staged.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    if let Some(name) = finish(&folder, stage)? {
+    if let Some(name) = finish_unlocked(&folder, stage)? {
         folder.sync()?;
         return Ok(path.with_file_name(name));
     }
@@ -61,7 +83,7 @@ pub(super) fn copy(
     let folder = folder(path)?;
     let stage_name = copy_stage(id);
     // An earlier run may have been cut off at any point.
-    if let Some(name) = finish(&folder, &stage_name)? {
+    if let Some(name) = finish_unlocked(&folder, &stage_name)? {
         folder.sync()?;
         return Ok(path.with_file_name(name));
     }
@@ -198,7 +220,11 @@ mod tests {
         let place = Place::new();
         place.copy(crash).unwrap_err();
         assert_eq!(fs::read(place.path()).unwrap(), b"");
-        // Another test starting a program can hold a copy of the note's lock for a moment.
+        // While another program holds the note, it stays for the next try.
+        let held = hold(&place.0.path().join("share/.xxpart-download-7"));
+        assert_eq!(place.copy(0).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(place.path()).unwrap(), b"");
+        drop(held);
         until_unlocked(|| place.copy(0));
         assert_eq!(fs::read(place.path()).unwrap(), b"complete");
         assert_eq!(place.there(), ["film.mp4"]);
@@ -210,18 +236,36 @@ mod tests {
         fs::rename(place.staged(), stage.join("payload")).unwrap();
         let again = |on| with(on, || rename(&stage.join("payload"), &place.path()));
         again(crash).unwrap_err();
+        let held = hold(&stage);
+        assert_eq!(again(0).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(held);
         until_unlocked(|| again(0));
         assert_eq!(fs::read(place.path()).unwrap(), b"complete");
         assert_eq!(place.there(), ["film.mp4"]);
     }
 
+    // Another test starting a program can hold a copy of the note's lock for a moment, and on a
+    // busy machine that can take a while.
     fn until_unlocked(run: impl Fn() -> io::Result<PathBuf>) {
-        for _ in 0..200 {
-            if run().is_ok() {
-                return;
+        for _ in 0..10 {
+            match run() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                done => return drop(done.unwrap()),
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("{:?}", run());
+    }
+
+    fn hold(stage: &Path) -> File {
+        let note = File::open(stage.join(NOTE)).unwrap();
+        for _ in 0..2000 {
+            if rustix::fs::flock(&note, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .is_ok()
+            {
+                return note;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the note stays locked");
     }
 }
