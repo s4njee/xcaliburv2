@@ -55,7 +55,15 @@ fn tree(root: &Path) -> PathBuf {
     fs::write(t.join("hello.txt"), b"hello\n").unwrap();
     fs::write(t.join("sub/ünïcödé — 日本語.txt"), b"unicode\n").unwrap();
     fs::write(t.join("sub/deeper/data.bin"), vec![7u8; 300_000]).unwrap();
-    symlink("../hello.txt", t.join("sub/link")).unwrap();
+    symlink(
+        if cfg!(windows) {
+            r"..\hello.txt"
+        } else {
+            "../hello.txt"
+        },
+        t.join("sub/link"),
+    )
+    .unwrap();
     t
 }
 
@@ -79,8 +87,18 @@ fn check_tree(out: &Path, what: &str) {
 }
 
 fn run(cmd: &mut Command) -> bool {
-    cmd.output().is_ok_and(|o| o.status.success())
+    let Ok(output) = cmd.output() else {
+        return false;
+    };
+    if !output.status.success() {
+        let program = cmd.get_program().display();
+        println!("{program}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    output.status.success()
 }
+
+/// What compresses a tar that has to be read from its start. Not every Windows has Zstandard.
+const STREAMED: &str = if cfg!(windows) { "-z" } else { "--zstd" };
 
 #[test]
 fn every_common_format_extracts_the_same_tree() {
@@ -166,7 +184,12 @@ fn every_common_format_extracts_the_same_tree() {
         );
         if cfg!(windows) {
             let link = out.join("tree/sub/link");
-            assert!(fs::symlink_metadata(link).is_err(), "{name}: no link");
+            // 7-Zip on Windows stores what is in a link as a file's contents.
+            let made = fs::symlink_metadata(link).ok();
+            assert!(
+                made.is_none_or(|m| name.ends_with(".7z") && m.is_file()),
+                "{name}: no link"
+            );
         } else if !name.ends_with(".iso") {
             assert_eq!(
                 fs::read_link(out.join("tree/sub/link")).unwrap(),
@@ -1271,7 +1294,7 @@ fn only_the_selected_members_are_extracted() {
     let zst = f.path().join("t.tar.zst");
     assert!(run(bsdtar()
         .current_dir(&src)
-        .args(["-c", "--zstd", "-f"])
+        .args(["-c", STREAMED, "-f"])
         .arg(&zst)
         .arg("tree")));
     let mut archives = vec![(zst, None)];
@@ -1329,7 +1352,7 @@ fn a_resumed_extract_selected_keeps_its_selection() {
     let archive = f.path().join("t.tar.zst");
     assert!(run(bsdtar()
         .current_dir(f.path().join("src"))
-        .args(["-c", "--zstd", "-f"])
+        .args(["-c", STREAMED, "-f"])
         .arg(&archive)
         .arg("tree")));
     let jobs = f.path().join("jobs");
