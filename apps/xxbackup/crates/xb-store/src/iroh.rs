@@ -5,6 +5,7 @@
 
 use crate::serve::{Connection, ServeOptions, serve};
 use crate::ssh::Target;
+use futures_util::StreamExt;
 use iroh::endpoint::{Connection as Link, ConnectionError, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
@@ -21,6 +22,8 @@ const SCHEME: &str = "iroh://";
 pub const KEY_VARIABLE: &str = "XXB_COMPUTER_KEY";
 /// Looking up the ID and finding a way through can take a while, but not forever.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long the last words may take.
+const GOODBYE: Duration = Duration::from_secs(3);
 const BUFFER: usize = 256 << 10;
 
 fn other(error: impl std::fmt::Display) -> io::Error {
@@ -117,11 +120,30 @@ fn closed(reason: Option<&ConnectionError>, error: impl std::fmt::Display) -> io
     }
 }
 
+/// Whether the other end is done, as [`Own`] says.
+fn said_goodbye(reason: Option<&ConnectionError>) -> bool {
+    matches!(reason, Some(ConnectionError::ApplicationClosed(close)) if close.error_code == 0u32.into())
+}
+
+/// The endpoint of a client. Without a goodbye the server takes it for lost, and only after a while.
+#[derive(Default)]
+struct Own(OnceLock<Endpoint>);
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        if let (Some(own), Ok(runtime)) = (self.0.take(), runtime()) {
+            let _ = runtime.block_on(async { tokio::time::timeout(GOODBYE, own.close()).await });
+        }
+    }
+}
+
 impl Read for Waiting<RecvStream> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.runtime.block_on(self.stream.read(buffer));
-        read.map(|read| read.unwrap_or(0))
-            .map_err(|error| self.failed(error))
+        match self.runtime.block_on(self.stream.read(buffer)) {
+            Ok(read) => Ok(read.unwrap_or(0)),
+            Err(_) if said_goodbye(self.connection.close_reason().as_ref()) => Ok(0),
+            Err(error) => Err(self.failed(error)),
+        }
     }
 }
 
@@ -153,14 +175,16 @@ pub(crate) fn connector(
         (None, None) => (id(&target.host)?, None),
     };
     // It stays for the next connection.
-    let own: OnceLock<Endpoint> = OnceLock::new();
+    let kept = Own::default();
     let connect = move || {
+        // All of it, so that it is dropped with this function.
+        let kept = &kept;
         let runtime = runtime()?;
-        let own = match own.get() {
+        let own = match kept.0.get() {
             Some(own) => own.clone(),
             None => {
                 let made = runtime.block_on(endpoint(host.is_some(), 0))?;
-                own.get_or_init(|| made).clone()
+                kept.0.get_or_init(|| made).clone()
             }
         };
         let mut to = EndpointAddr::from(peer);
@@ -209,6 +233,24 @@ pub(crate) fn connector(
     Ok((target.root, connect))
 }
 
+/// Tell whether the data goes directly or through a relay, which is slower, and when that changes.
+async fn tell_way(connection: &Link, say: impl Fn(&str)) {
+    let mut before = None;
+    let mut ways = connection.paths_stream();
+    while let Some(paths) = ways.next().await {
+        let relay = paths.iter().find(|path| path.is_selected());
+        let relay = relay.map(|path| path.is_relay());
+        if relay.is_some() && relay != before {
+            before = relay;
+            let peer = connection.remote_id();
+            say(&match relay {
+                Some(true) => format!("{peer} is reached through a relay"),
+                _ => format!("{peer} is reached directly"),
+            });
+        }
+    }
+}
+
 /// Who may connect to a server, and where it listens.
 #[derive(Clone, Debug, Default)]
 pub struct ListenOptions {
@@ -254,6 +296,10 @@ pub fn listen(
                     return;
                 };
                 say(&format!("{peer} is connected"));
+                let way = {
+                    let (say, connection) = (Arc::clone(&say), connection.clone());
+                    tokio::spawn(async move { tell_way(&connection, |way| say(way)).await })
+                };
                 let handle = Handle::current();
                 let stream = connection.clone();
                 let served = tokio::task::spawn_blocking(move || {
@@ -276,6 +322,7 @@ pub fn listen(
                     served
                 });
                 let served = served.await;
+                way.abort();
                 // The client closes it once it has read the end.
                 let _ = tokio::time::timeout(Duration::from_secs(10), connection.closed()).await;
                 match served {

@@ -14,7 +14,12 @@ fi
 program=$(CDPATH='' cd -- "$(dirname -- "$program")" && pwd)/$(basename -- "$program")
 fail() {
     echo "FAILED: $*" >&2
-    docker logs "$home" 2>&1 | tail -n 20 >&2 || true
+    # Whether something still goes through tells slow from stuck.
+    for name in "$home" "$away"; do
+        docker exec "$name" sh -c 'grep eth0 /proc/net/dev; sleep 5; grep eth0 /proc/net/dev' >&2 || true
+    done
+    docker exec "$home" du -s /backups >&2 || true
+    docker logs -t "$home" 2>&1 | tail -n 60 >&2 || true
     exit 1
 }
 docker build -q -t xxbackup-iroh - >/dev/null <<'DOCKER'
@@ -35,7 +40,7 @@ begin() { # NAME SCRIPT
     docker run -d --rm --init --name "$1" --network "$1" -v "$program:/usr/local/bin/xxbackup:ro" \
         xxbackup-iroh sh -c "$2" >/dev/null
 }
-begin "$away" 'exec sleep 900'
+begin "$away" 'exec sleep 3000'
 on_laptop() { docker exec "$away" "$@"; }
 laptop=$(on_laptop xxbackup serve --id)
 begin "$home" "mkdir -p /backups && exec xxbackup serve --listen --append-only --restrict-to-path /backups --allow $laptop"
@@ -47,7 +52,10 @@ echo "The laptop cannot reach $address"
 
 on_laptop sh -c "umask 077; echo 'correct horse' > /root/password; mkdir /data
     head -c 50000000 /dev/urandom > /data/large; echo small > /data/small"
-backup() { on_laptop xxbackup --repo "iroh://$server/backups/laptop" --password-file /root/password "$@"; }
+backup() {
+    on_laptop timeout 300 xxbackup --repo "iroh://$server/backups/laptop$round" --password-file /root/password "$@"
+}
+round=1
 # The lookup needs a moment to know a new server.
 tries=0
 until backup init -q; do
@@ -55,10 +63,17 @@ until backup init -q; do
     [ "$tries" -lt 6 ] || fail "the server cannot be reached"
     sleep 5
 done
-begun=$(date +%s)
-backup backup /data || fail "no backup"
-echo "50 MB went over within $(($(date +%s) - begun)) s"
-backup restore latest:/data --target /back -q || fail "no restore"
-on_laptop sh -c 'cmp /data/large /back/large && cmp /data/small /back/small' || fail "the files differ"
-backup check -q || fail "the repository is damaged"
+# Which way the data takes differs from one time to the next.
+while :; do
+    begun=$(date +%s)
+    backup backup /data || fail "no backup in round $round"
+    echo "50 MB went over within $(($(date +%s) - begun)) s"
+    backup restore latest:/data --target "/back$round" -q || fail "no restore in round $round"
+    on_laptop sh -c "cmp /data/large /back$round/large && cmp /data/small /back$round/small" || fail "the files differ"
+    backup check -q || fail "the repository is damaged"
+    [ "$round" -lt 5 ] || break
+    round=$((round + 1))
+    backup init -q || fail "no repository in round $round"
+done
+docker logs -t "$home" 2>&1 | tail -n 60
 echo "A server behind another router passed."
