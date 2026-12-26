@@ -39,10 +39,10 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Shared flags to cancel and pause one job. Clones refer to the same flags.
@@ -209,7 +209,55 @@ pub fn read_interruptibly<R: io::Read + AsRawFd>(inner: R) -> impl io::Read {
 #[doc(hidden)]
 pub fn stdin() -> io::Result<impl io::Read> {
     let fd = io::stdin().as_fd().try_clone_to_owned()?;
-    Ok(read_interruptibly(std::fs::File::from(fd)))
+    let ahead = std::mem::take(&mut *ahead());
+    Ok(io::Cursor::new(ahead).chain(read_interruptibly(std::fs::File::from(fd))))
+}
+
+/// What [`look_at_stdin`] has read, for the next [`stdin`].
+static AHEAD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn ahead() -> MutexGuard<'static, Vec<u8>> {
+    AHEAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Let `look` read the start of stdin. The next [`stdin`] reads the same again, and so does the next
+/// look; anything else that reads the descriptor misses it.
+#[doc(hidden)]
+pub fn look_at_stdin<T>(look: impl FnOnce(&mut dyn io::Read) -> T) -> io::Result<T> {
+    let seen = std::mem::take(&mut *ahead());
+    let mut input = Remembering {
+        inner: stdin()?,
+        seen,
+        at: 0,
+    };
+    let result = look(&mut input);
+    *ahead() = input.seen;
+    Ok(result)
+}
+
+struct Remembering<R> {
+    inner: R,
+    seen: Vec<u8>,
+    at: usize,
+}
+
+impl<R: io::Read> io::Read for Remembering<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // A pipe can give a few bytes at a time, and the first read has to tell what the input is.
+        let enough = if self.at == 0 { buf.len().min(64) } else { 1 };
+        while self.seen.len() - self.at < enough {
+            let start = self.seen.len();
+            let read = self.inner.read(buf)?;
+            self.seen.extend_from_slice(&buf[..read]);
+            if self.seen.len() == start {
+                break;
+            }
+        }
+        let read = buf.len().min(self.seen.len() - self.at);
+        buf[..read].copy_from_slice(&self.seen[self.at..][..read]);
+        self.at += read;
+        Ok(read)
+    }
 }
 
 /// The error an operation returns when its job was cancelled.
@@ -246,6 +294,36 @@ pub fn is_cancelled(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_gives_back_what_it_read() {
+        /// Three bytes at a time, as a pipe may.
+        struct Slow<'a>(&'a [u8]);
+        impl Read for Slow<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let len = buf.len().min(3);
+                self.0.read(&mut buf[..len])
+            }
+        }
+        let all: Vec<u8> = (0..200).collect();
+        let mut input = Remembering {
+            inner: Slow(&all),
+            seen: Vec::new(),
+            at: 0,
+        };
+        let mut first = [0; 100];
+        assert!(input.read(&mut first).unwrap() >= 64);
+        // The next look starts over, and reads less than is there.
+        input.at = 0;
+        assert_eq!(input.read(&mut first[..10]).unwrap(), 10);
+        assert_eq!(first[..10], all[..10]);
+        assert!(all.starts_with(&input.seen) && input.seen.len() >= 64);
+        input.at = 0;
+        let mut again = Vec::new();
+        input.read_to_end(&mut again).unwrap();
+        assert_eq!(again, all);
+        assert_eq!(input.seen, all);
+    }
 
     #[test]
     fn tokens_are_per_scope_and_restored() {

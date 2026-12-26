@@ -13,7 +13,18 @@ const XCT: &str = env!("CARGO_BIN_EXE_xct");
 const NAMES: [&str; 3] = ["--file", "-C", "folder"];
 
 fn run(program: &str, folder: &Path, args: &[&OsStr], input: &[u8]) -> Output {
+    run_in(program, folder, args, input, None)
+}
+
+fn run_in(
+    program: &str,
+    folder: &Path,
+    args: &[&OsStr],
+    input: &[u8],
+    temporary: Option<&Path>,
+) -> Output {
     let mut child = Command::new(program)
+        .envs(temporary.map(|folder| ("TMPDIR", folder)))
         .current_dir(folder)
         .env("XDG_CACHE_HOME", folder.join("../cache"))
         .env("XDG_CONFIG_HOME", folder.join("../config"))
@@ -243,9 +254,15 @@ fn xs_pack_and_unpack() {
 #[test]
 fn xc_packs_a_list_and_encrypts_on_the_way() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+    // xc's sandbox leaves the folder for temporary files in reach, where people don't keep their keys.
+    let own = temp.path().join("tmp");
+    fs::create_dir(&own).unwrap();
+    let root = &temp.path().join("home");
     source(root);
     let src = root.join("src");
+    let run = |program, folder: &Path, args: &[&OsStr], input: &[u8]| {
+        run_in(program, folder, args, input, Some(&own))
+    };
     run(XC, &src, &args(&[&["key", "new", "backup"]]), b"");
     let list = b"--file\0-C\0folder\0folder/plain\0folder/--directory\0folder/empty\0";
     for encrypt in [&[][..], &["--encrypt", "age", "-r", "backup"]] {
@@ -260,8 +277,13 @@ fn xc_packs_a_list_and_encrypts_on_the_way() {
             !encrypt.is_empty()
         );
         let unpack = args(&[&["extract", "-", "--directory", "../out"]]);
-        run(XC, &src, &unpack, &piped);
-        check(&root.join("out"), None);
-        fs::remove_dir_all(root.join("out")).unwrap();
+        for key in [&[][..], &["--identity", "backup"]] {
+            if encrypt.is_empty() && !key.is_empty() {
+                continue;
+            }
+            run(XC, &src, &[&unpack[..], &args(&[key])].concat(), &piped);
+            check(&root.join("out"), None);
+            fs::remove_dir_all(root.join("out")).unwrap();
+        }
     }
 }

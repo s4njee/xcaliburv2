@@ -68,7 +68,22 @@ step_docs() {
 
 step_build() { cargo build --locked "${packages[@]}" --all-targets; }
 
-step_test() { tests --no-fail-fast "${packages[@]}"; }
+# With nextest where it is installed: it is quicker and says which tests are slow (nextest.toml).
+step_test() {
+    if ! cargo nextest --version >/dev/null 2>&1; then
+        tests --no-fail-fast "${packages[@]}"
+        return
+    fi
+    local status=0 report=${CARGO_TARGET_DIR:-target}/nextest/default/junit.xml
+    rm -f -- "$report"
+    env -u CI -u GITHUB_ACTIONS cargo nextest run --locked --config-file xc/nextest.toml "${packages[@]}" || status=$?
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$report" ]; then
+        python3 -I xc/scripts/slow-tests.py "$report" >>"$GITHUB_STEP_SUMMARY" || status=1
+    fi
+    # nextest has no doc tests.
+    tests --doc -p xc-core || status=1
+    return "$status"
+}
 
 # Stock tools read the manifests that xc exports.
 step_exports() { XC_REQUIRE_MANIFEST_EXPORT_TOOLS=1 tests -p xc-cli --test manifest_export; }
