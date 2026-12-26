@@ -59,8 +59,8 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Fonts
-        run: ls /c/Windows/Fonts | tr '\n' ' '
+      - name: Text
+        run: cargo test --locked -p gpui-pre-windows --lib direct_write
       - name: App
         if: success() || failure()
         env:
