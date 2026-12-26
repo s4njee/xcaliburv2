@@ -91,6 +91,29 @@ fn every_tool_runs_by_its_link_and_by_name() {
 }
 
 #[test]
+fn a_reader_that_stops_early_is_no_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["--install-links", "bin"][..],
+        &["--help"],
+        &["--version"],
+        &["--help-llm"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(EXE)
+            .args(args)
+            .current_dir(dir.path())
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+    }
+    assert!(dir.path().join("bin/xtop").is_symlink());
+}
+
+#[test]
 fn xs_copies_locally_through_the_one_binary() {
     // A local copy runs this executable again as its --server peer: XCALIBUR_TOOL keeps it xs.
     let dir = tempfile::tempdir().unwrap();

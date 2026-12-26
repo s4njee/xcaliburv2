@@ -1,6 +1,7 @@
 //! `xcalibur`: the suite's command-line tools in one binary (`docs/portable.md`).
 
 use std::ffi::OsString;
+use std::io::{ErrorKind, Write as _};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
@@ -26,26 +27,32 @@ fn main() -> ExitCode {
             ExitCode::from(126)
         }
         Plan::InstallLinks { dir, force } => install(&dir, force),
-        Plan::Help => {
-            print!("{}", xcalibur::help());
-            ExitCode::SUCCESS
-        }
+        Plan::Help => say(&xcalibur::help()),
         Plan::HelpLlm => {
             let page = include_str!("../../../../docs/llm/xcalibur.md");
             ExitCode::from(x_term::llm::print(page) as u8)
         }
-        Plan::Version => {
-            println!(
-                "xcalibur {} ({})",
-                env!("CARGO_PKG_VERSION"),
-                xcalibur::TOOLS.join(", ")
-            );
-            ExitCode::SUCCESS
-        }
+        Plan::Version => say(&format!(
+            "xcalibur {} ({})\n",
+            env!("CARGO_PKG_VERSION"),
+            xcalibur::TOOLS.join(", ")
+        )),
         Plan::Usage(message) => {
             eprintln!("xcalibur: {message}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Prints `text`. A reader that has seen enough, such as `head`, is no failure.
+fn say(text: &str) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            eprintln!("xcalibur: {e}");
+            ExitCode::from(1)
+        }
+        _ => ExitCode::SUCCESS,
     }
 }
 
@@ -86,22 +93,20 @@ fn install(dir: &std::path::Path, force: bool) -> ExitCode {
     match xcalibur::install_links(dir, &exe, force) {
         Ok(links) => {
             let mut skipped = false;
+            let mut made = String::new();
             for (tool, link) in links {
                 match link {
-                    Link::Made => println!("{tool}: linked"),
-                    Link::Kept => println!("{tool}: already linked"),
-                    Link::Replaced => println!("{tool}: replaced"),
+                    Link::Made => made += &format!("{tool}: linked\n"),
+                    Link::Kept => made += &format!("{tool}: already linked\n"),
+                    Link::Replaced => made += &format!("{tool}: replaced\n"),
                     Link::Skipped(why) => {
                         skipped = true;
                         eprintln!("xcalibur: {tool}: skipped: {why}");
                     }
                 }
             }
-            if skipped {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            }
+            let said = say(&made);
+            if skipped { ExitCode::from(1) } else { said }
         }
         Err(e) => {
             eprintln!("xcalibur: {}: {e}", dir.display());
