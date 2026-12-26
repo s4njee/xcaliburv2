@@ -118,7 +118,6 @@ fn remember(path: &Path, entry: &Entry) -> io::Result<()> {
 /// A drive with the tape at the place where the snapshot goes.
 pub struct Drive {
     tape: Tape,
-    file: u32,
     options: Options,
 }
 
@@ -141,12 +140,7 @@ impl Drive {
         if !options.overwrite {
             tape.go_to_end().map_err(failed)?;
         }
-        let file = tape.file_number().map_err(failed)?;
-        Ok(Self {
-            tape,
-            file,
-            options,
-        })
+        Ok(Self { tape, options })
     }
 }
 
@@ -446,11 +440,7 @@ pub(crate) fn export(
     ctx: &mut JobContext,
     check: &mut dyn FnMut() -> Result<()>,
 ) -> Result<Entry> {
-    let Drive {
-        mut tape,
-        file,
-        options,
-    } = drive;
+    let Drive { mut tape, options } = drive;
     let snapshot = from.snapshot;
     let repo_id = &from.repo.config().repo_id;
     let label = options.label.clone().unwrap_or_else(|| {
@@ -479,12 +469,15 @@ pub(crate) fn export(
             ctx.report(Event::Warning(Warning {
                 path: None,
                 message: format!(
-                    "file {file} on the tape in {name} is not complete. Do not use it"
+                    "the last file on the tape in {name} is not complete. Do not use it"
                 ),
             }))?;
             return Err(error);
         }
     };
+    // At the end of the data Linux knows the file but not the block, and xc wants both. They are exact
+    // behind the filemark of this file.
+    let file = tape.file_number().map_err(failed)?.saturating_sub(1);
     if options.verify {
         ctx.report(Event::Phase(Phase::Verifying))?;
         let failed = |error| Error::io(error, "read back from", &options.device);
