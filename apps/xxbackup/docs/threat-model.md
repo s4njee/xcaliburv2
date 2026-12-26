@@ -53,6 +53,7 @@ helps against that.
 | The recovery kit opens the repository with stock tools when the password or xxbackup is gone. | SEC-2, FMT-6 | [doomsday](../scripts/doomsday.sh) |
 | With Object Lock, nobody deletes what a restore needs before its time, also with all credentials. | STO-3 | `locked_objects_stay_in_s3` in [backend](../crates/xb-store/tests/backend.rs), run by `scripts/test-s3.sh` |
 | `xxbackup role print backup` gives a computer credentials that add and read, and cannot delete, replace or forget. | SEC-5, STO-5 | `a_served_repository_only_grows_for_an_append_only_client` in [local](../crates/xxbackup/tests/local.rs), and each role against S3 and OpenSSH in [test-s3.sh](../scripts/test-s3.sh) and [test-ssh.sh](../scripts/test-ssh.sh) |
+| A server that listens lets in only computers whose keys it was told, and only to the folders it was told. | XS-3 | `a_known_computer_backs_up_and_restores_without_ssh` in [iroh](../crates/xxbackup/tests/iroh.rs) |
 | A server refuses a part whose bytes do not match its name. | STO-5 | `a_part_with_another_name_than_its_digest_is_refused` in [serve](../crates/xb-store/tests/serve.rs) |
 
 ### Attacking the computer that restores

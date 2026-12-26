@@ -369,9 +369,15 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
 }
 
 fn serve(args: cli::Serve) -> Result<ExitCode> {
-    if io::stdin().is_terminal() {
+    let failed = |error| Error::io(error, "serve", Path::new("the client"));
+    if args.id {
+        println!("{}", xb_core::computer_id().map_err(failed)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !args.listen && io::stdin().is_terminal() {
         return Err(Error::invalid_request(
-            "A client starts this through ssh. Use --repo ssh://USER@HOST/PATH on the other computer",
+            "A client starts this through ssh. Use --repo ssh://USER@HOST/PATH on the other computer, \
+             or --listen here",
         ));
     }
     let options = xb_core::ServeOptions {
@@ -380,12 +386,21 @@ fn serve(args: cli::Serve) -> Result<ExitCode> {
         restrict: args.restrict_to_path,
         quota: args.quota,
     };
+    if args.listen {
+        let listening = xb_core::ListenOptions {
+            allow: args.allow,
+            port: args.port,
+            alone: args.direct,
+        };
+        xb_core::listen(&listening, &options, |line| eprintln!("{line}")).map_err(failed)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     // Rust's stdout looks for line ends in everything.
     let served = io::stdout()
         .as_fd()
         .try_clone_to_owned()
         .and_then(|output| xb_core::serve(io::stdin().lock(), File::from(output), &options));
-    served.map_err(|error| Error::io(error, "serve", Path::new("the client")))?;
+    served.map_err(failed)?;
     Ok(ExitCode::SUCCESS)
 }
 

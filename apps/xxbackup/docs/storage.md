@@ -14,6 +14,7 @@ service keep them. A backup by the daemon needs them in the environment of `xxba
 | `webdav+https://HOST/PATH` | `XXB_WEBDAV_USER` and `XXB_WEBDAV_PASSWORD`, or `XXB_WEBDAV_TOKEN` | Refused |
 | `sftp://USER@HOST/PATH` | SSH | Refused |
 | `ssh://USER@HOST/PATH` | SSH, with xxbackup on the server | Refused |
+| `iroh://ID/PATH` | The key of this computer, with xxbackup on the server | Refused |
 | `rclone://REMOTE/PATH` | rclone's config | A look first |
 
 - **Two writers at once:** no object of a repository may replace another. Where storage cannot refuse that, xxbackup
@@ -30,6 +31,35 @@ service keep them. A backup by the daemon needs them in the environment of `xxba
   absolute, as in `rclone://nas//srv/backups`. xxbackup starts it as a server that only this computer can reach, with a
   new password, and ends it after the command. `XXB_RCLONE` names another program. The remote has to be able to
   move or copy files.
+
+## A server behind a router
+
+A computer at home can keep the backups of others that are elsewhere, without ssh, an open port or an address that
+stays the same. Each computer has a key of its own, and its ID is made of that key.
+
+1. On the computer that is to be backed up, `xxbackup serve --id` prints its ID.
+2. On the server, let this ID in, and only to one folder:
+
+   ```
+   xxbackup serve --listen --append-only --restrict-to-path /srv/backups --allow ID-OF-THE-LAPTOP
+   ```
+
+   It prints the server's own ID and runs until you end it. Let your system start it, for example with a systemd
+   service of a user who owns `/srv/backups`.
+3. Back up to `iroh://ID-OF-THE-SERVER/srv/backups/laptop`.
+
+- **Rights:** all computers that one server lets in have the same rights and the same `--quota`. Start another server
+  with another key, user and folder for others. Without `--allow` and `--restrict-to-path` it does not start.
+- **Keys:** the key is in `~/.config/xxbackup/computer.key`, for root in `/etc/xxbackup/computer.key`, or where
+  `XXB_COMPUTER_KEY` says. Only its owner can read it. Whoever has it can connect as this computer. A server without its
+  key gets a new ID, so keep a copy.
+- **What others see:** the two computers find each other through the servers of [iroh](https://www.iroh.computer), which
+  learn their IDs and network addresses. If no direct way through the routers is found, the data goes through a relay of
+  theirs. It is encrypted between the two computers, and the repository is encrypted as well.
+- **Without these servers:** `serve --listen --direct --port 4777` uses none of them. The address is then
+  `iroh://ID@HOST:4777/srv/backups/laptop`, and UDP port 4777 of the server has to be reachable.
+
+`scripts/test-iroh.sh` tries this between two networks that cannot see each other.
 
 ## Storage classes and cold storage
 

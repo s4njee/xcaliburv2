@@ -386,6 +386,7 @@ xb-proto = { path = "apps/xxbackup/crates/xb-proto" }
 xb-store = { path = "apps/xxbackup/crates/xb-store" }
 xb-ui = { path = "apps/xxbackup/crates/xb-ui" }
 xs-download = { path = "xs/rs/xs-download" }
+xs-helper = { path = "xs/rs/xs-helper" }
 xs-scan = { path = "xs/rs/xs-scan" }
 xs-wire = { path = "xs/rs/xs-wire" }
 xt-core = { path = "apps/xxtract/crates/xt-core" }

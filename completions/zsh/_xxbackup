@@ -15,7 +15,7 @@ _xxbackup() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -54,7 +54,7 @@ off\:""))' \
 '--object-lock=[Make S3 refuse to delete what a restore needs. The bucket must have Object Lock]:MODE:((governance\:"People with a special permission can still delete"
 compliance\:"Nobody can delete, not even the owner of the account"))' \
 '--retain=[For how many days after an upload, or after the last \`prune\` for what is still in use (30d)]:DAYS:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -99,7 +99,7 @@ _arguments "${_arguments_options[@]}" : \
 '--time=[The time in the snapshot, if not now]:TIME:_default' \
 '--files-cache=[How to see that a file did not change\: ctime,size,inode, mtime,size,inode, size, or off to read all]:MODE:_default' \
 '--threads=[Threads that read files \[default\: one per processor\]]:N:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -137,7 +137,7 @@ _arguments "${_arguments_options[@]}" : \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
 '--latest=[Only the N newest of each group]:N:_default' \
 '--group-by=[Show groups that share host, paths or tags]:FIELDS:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -165,7 +165,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -203,7 +203,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -231,7 +231,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -260,7 +260,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -292,7 +292,7 @@ zip\:"Needs room for the files in the directory for temporary files"
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -335,7 +335,7 @@ expedited\:"Within minutes, or an hour for Azure. Deep Archive does not have it"
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -373,7 +373,7 @@ off\:""))' \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -397,7 +397,7 @@ off\:""))' \
 ;;
 (plan)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -426,7 +426,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (validate)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -448,7 +448,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (import)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -471,7 +471,7 @@ _arguments "${_arguments_options[@]}" : \
 (export)
 _arguments "${_arguments_options[@]}" : \
 '--to=[Write a file for each plan into this folder. Existing files stay as they are]:DIR:_files -/' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -493,7 +493,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (diff)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -530,7 +530,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -565,7 +565,7 @@ off\:""))' \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -589,7 +589,7 @@ off\:""))' \
 (replicate)
 _arguments "${_arguments_options[@]}" : \
 '(-n --dry-run)--every=[Go on until interrupted, and look for new snapshots after each TIME (30s, 10m, 1h)]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -618,7 +618,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--tag=[Add tags]:TAG:_default' \
 '--description=[Add a description]:TEXT:_default' \
 '--time=[The time in the snapshot, if not now]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -641,7 +641,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '(--read-data)--read-data-subset=[Read only some parts\: share N of M (1/7), or a random percentage (5%)]:N/M|P%:_default' \
 '(--storage)--signatures=[Also require that a public key in FILE has signed each snapshot]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -674,7 +674,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -724,7 +724,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -751,7 +751,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--max-unused=[Pack parts again when more than this share of all data is of no use (or unlimited). Snapshots that used such a part get new IDs]:P%:_default' \
 '--grace=[Delete data this long after a prune found it to be of no use. 0s deletes at once]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -773,7 +773,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (repair)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -801,7 +801,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (index)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -824,7 +824,7 @@ _arguments "${_arguments_options[@]}" : \
 (snapshots)
 _arguments "${_arguments_options[@]}" : \
 '--sign=[Repair the snapshots that the key in FILE has signed, and not the others]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -852,7 +852,7 @@ esac
 ;;
 (key)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -880,7 +880,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (list)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -902,7 +902,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '*--recipient=[Let the owner of this public key in, instead of adding a password]:AGE1...:_default' \
 '(--recipient)--new-password-file=[Read the new password from the one line of FILE]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -922,7 +922,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -944,7 +944,7 @@ _arguments "${_arguments_options[@]}" : \
 (passwd)
 _arguments "${_arguments_options[@]}" : \
 '--new-password-file=[Read the new password from the one line of FILE]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -967,7 +967,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--recipient=[Let the owner of this public key in, instead of the password]:AGE1...:_default' \
 '--new-password-file=[Take the new password from the one line of FILE, instead of the one there is]:FILE:_files' \
 '--sign=[With --rewrite, sign the snapshots again that the key in FILE has signed]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -990,7 +990,7 @@ _arguments "${_arguments_options[@]}" : \
 (rewrite)
 _arguments "${_arguments_options[@]}" : \
 '--sign=[Sign the snapshots again that the key in FILE has signed]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1012,7 +1012,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (export)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1033,7 +1033,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (signing)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1060,7 +1060,9 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '*--restrict-to-path=[Serve only repositories in DIR. Can be given several times]:DIR:_files -/' \
 '--quota=[Refuse new data when the repository has SIZE (500G, 2T)]:SIZE:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'*--allow=[Let the computer with this ID in. Can be given several times]:ID:_default' \
+'--port=[The UDP port to listen on, if not any]:PORT:_default' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1070,6 +1072,9 @@ _arguments "${_arguments_options[@]}" : \
 '--limit-download=[Read at most SIZE per second from the repository (500K, 2M)]:SIZE:_default' \
 '--append-only[Delete nothing, and let no snapshot be forgotten]' \
 '(--append-only --quota)--read-only[Change nothing. Clients need --no-lock]' \
+'(--listen)--id[Print the ID by which other computers know this one, and end]' \
+'--listen[Wait for computers that connect by the ID of this one, also through routers and without ssh. Their address is iroh\://ID/PATH]' \
+'--direct[Use no lookup and no relay of others. The address is iroh\://ID@HOST\:PORT/PATH then]' \
 '--requests[Say at the end how many requests the storage service got, which it may charge for]' \
 '--json[Print JSON to stdout\: a line per job event, or one document for a list]' \
 '-q[Suppress human-readable progress and summaries]' \
@@ -1082,7 +1087,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (role)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1111,7 +1116,7 @@ _arguments "${_arguments_options[@]}" : \
             (print)
 _arguments "${_arguments_options[@]}" : \
 '--ssh-key=[The public key of the client, for ssh\://]:FILE:_files' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1146,7 +1151,7 @@ snapshot\:"Also shows how the repository grew"))' \
 '*--path=[Only snapshots of this path]:PATH:_files' \
 '--after=[Only snapshots made at TIME or later]:TIME:_default' \
 '--before=[Only snapshots made at TIME or earlier]:TIME:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1167,7 +1172,7 @@ snapshot\:"Also shows how the repository grew"))' \
 ;;
 (daemon)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1196,7 +1201,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (status)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1216,7 +1221,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (repositories)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1236,7 +1241,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (add)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1257,7 +1262,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1278,7 +1283,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (backup)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1301,7 +1306,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (plans)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1321,7 +1326,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (run)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1343,7 +1348,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (drill)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1365,7 +1370,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (notify)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1386,7 +1391,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (jobs)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1407,7 +1412,7 @@ _arguments "${_arguments_options[@]}" : \
 (history)
 _arguments "${_arguments_options[@]}" : \
 '--limit=[No more than this]:N:_default' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1428,7 +1433,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (watch)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1449,7 +1454,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (cancel)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1474,7 +1479,7 @@ esac
 ;;
 (unlock)
 _arguments "${_arguments_options[@]}" : \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \
@@ -1496,7 +1501,7 @@ _arguments "${_arguments_options[@]}" : \
 (fake-job)
 _arguments "${_arguments_options[@]}" : \
 '--outcome=[Simulated job outcome]:STATUS:(success partial failed cancelled)' \
-'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH or ssh\://USER@HOST/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
+'--repo=[Repository\: a directory, s3\://BUCKET/PREFIX, azure\://ACCOUNT/CONTAINER/PREFIX, gs\://BUCKET/PREFIX, b2\://BUCKET/PREFIX?id=ID, swift\://CONTAINER/PREFIX, webdav+https\://HOST/PATH, rclone\://REMOTE/PATH, sftp\://USER@HOST/PATH, ssh\://USER@HOST/PATH or iroh\://ID/PATH with xxbackup there \[environment\: XXB_REPO\]]:REPO:_files' \
 '--password-file=[Read the password from the one line of FILE \[environment\: XXB_PASSWORD_FILE\]]:FILE:_files' \
 '--password-command=[Read the password from COMMAND'\''s stdout]:COMMAND:_default' \
 '--identity=[Open the repository with the age identities or recovery key in FILE \[environment\: XXB_IDENTITY_FILE\]]:FILE:_files' \

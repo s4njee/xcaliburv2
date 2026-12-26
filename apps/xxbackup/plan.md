@@ -1662,7 +1662,7 @@ storage checks on upload (BLAKE3 of part = name), Prometheus metrics.
 **Done when:** an append-only client cannot delete or overwrite (tests); a part whose bytes do
 not hash to its name is rejected.
 
-**Status report · 2026-12-24 · Implemented over ssh; iroh, HTTPS and metrics are open**
+**Status report · 2026-12-25 · Implemented over ssh and iroh (XS-3); HTTPS and metrics are open**
 
 - `xxbackup serve` ([server](crates/xb-store/src/serve/server.rs)) takes `--append-only`,
   `--read-only`, `--restrict-to-path DIR` and `--quota SIZE`. A line in `authorized_keys` with
@@ -1673,7 +1673,7 @@ not hash to its name is rejected.
 - The server compares every upload with its digest, and a part with its name.
 - [`test-ssh.sh`](scripts/test-ssh.sh) runs backups and each role through OpenSSH, with a server on
   Linux arm64 and a client on a Mac.
-- **Open:** iroh (XS-3), HTTPS and Prometheus metrics. A quota counts what is there when the
+- **Open:** HTTPS and Prometheus metrics. A quota counts what is there when the
   first upload of a connection comes, so clients at the same time can pass it together.
   An upload that a lost connection cut off can leave a file until prune.
 
@@ -2090,6 +2090,18 @@ Reach a `serve` instance by node id through NATs (relay then direct UDP, QUIC/TL
 of client node ids; used later by fleet agents (FLT-2).
 **Done when:** a laptop behind NAT backs up to a home server behind another NAT with no port
 forwarding.
+
+**Status report · 2026-12-25 · Implemented; the test between two networks has not run yet**
+
+- `xxbackup serve --listen --allow ID --restrict-to-path DIR` lets in the computers with these IDs, and
+  `serve --id` prints that of this one. A repository is `iroh://ID/PATH`, or `iroh://ID@HOST:PORT/PATH` with
+  `--direct`, which uses no lookup and no relay ([iroh](crates/xb-store/src/iroh.rs), over `xs_helper::session`).
+- All computers that a server lets in have the same rights. The program ends no connection of its own when a computer
+  is taken off the list; start the server again.
+- Tested on a Mac: backup, a server that goes away and comes back, restore, append-only, the limit to a folder, and
+  a computer that the server does not know ([test](crates/xxbackup/tests/iroh.rs)).
+- **Open:** [`test-iroh.sh`](scripts/test-iroh.sh), which backs up between two container networks with address
+  translation, and measurements over a real line.
 
 **XS-4 — Replication via xs** · M3 · S · RET-5, xs LIB-5
 RET-5's transfer step uses xs's engine to ssh/iroh targets (parallel, verified-prefix resume).
@@ -2583,8 +2595,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 ## 11. Milestones
 
 Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
-is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M3 are in `main`, except XS-3 and
-XS-4, which wait for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
+is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M4 are in `main`, except XS-3, which is
+implemented, and XS-4, which waits for LIB-5 of xs. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2758,4 +2770,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
 | 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
 | 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
+| 2026-12-25 | XS-3: the protocol of `serve` goes through one QUIC stream, with a protocol name of its own. The lookup and the relays are those that iroh comes with, and `--direct` does without them. A server that listens needs `--allow` and `--restrict-to-path`, because no ssh account limits what it can touch. |
 | 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |
