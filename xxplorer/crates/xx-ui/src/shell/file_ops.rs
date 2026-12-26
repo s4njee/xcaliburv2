@@ -813,8 +813,7 @@ impl Shell {
                 external: held == Held::Nothing,
                 ask: held == Held::Menu,
             };
-            // The other program waits until this returns. What the window is told while a job
-            // starts within its call would be lost.
+            // The other program waits until this returns.
             cx.spawn_in(window, async move |this, cx| {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.drop_on_disk(paths, destination, by, window, cx)
