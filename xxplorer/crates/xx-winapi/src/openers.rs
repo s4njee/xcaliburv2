@@ -16,7 +16,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     ASSOC_FILTER_RECOMMENDED, ASSOCF, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME,
-    AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers, SHDefExtractIconW, SHLoadIndirectString,
+    ASSOCSTR_SHELLEXTENSION, AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers,
+    SHDefExtractIconW, SHLoadIndirectString,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::{PCWSTR, PWSTR};
@@ -158,17 +159,35 @@ pub fn for_file(file: &Path) -> Vec<App> {
     list.join().ok().and_then(Result::ok).unwrap_or_default()
 }
 
+/// The program inside the Shell that does `interface` for files with this one's extension.
+pub(crate) fn shell_extension(file: &Path, interface: &str) -> Option<OsString> {
+    let extension = wide(&extension(file)?);
+    ask(
+        ASSOCSTR_SHELLEXTENSION,
+        &extension,
+        &wide(interface.as_ref()),
+    )
+}
+
 fn registered(what: ASSOCSTR, extension: &[u16]) -> Option<OsString> {
+    ask(what, extension, &[0])
+}
+
+fn ask(what: ASSOCSTR, extension: &[u16], extra: &[u16]) -> Option<OsString> {
     let _apartment = own_apartment();
     let mut text = [0; 1024];
     let mut length = text.len() as u32;
-    // SAFETY: the name is NUL-terminated, and `length` is the buffer's.
+    let extra = match extra {
+        [0] => PCWSTR::null(),
+        extra => PCWSTR(extra.as_ptr()),
+    };
+    // SAFETY: the names are NUL-terminated, and `length` is the buffer's.
     unsafe {
         AssocQueryStringW(
             ASSOCF(0),
             what,
             PCWSTR(extension.as_ptr()),
-            PCWSTR::null(),
+            extra,
             Some(PWSTR(text.as_mut_ptr())),
             &mut length,
         )
