@@ -641,6 +641,69 @@ fn a_copy_stopped_anywhere_goes_on() -> Result {
     )
 }
 
+/// T-NAME-01 for jobs (WIN-C01): halves of characters, which no text can hold, in the names of the
+/// folder that is copied, what is in it and where it goes. The journal and Undo keep them.
+#[test]
+fn names_that_are_no_text_survive_a_stop_and_undo() -> Result {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let odd = |half: u16, rest: &str| {
+        let units: Vec<u16> = [half].into_iter().chain(rest.encode_utf16()).collect();
+        OsString::from_wide(&units)
+    };
+    for operation in [Transfer::Copy, Transfer::Move] {
+        for at in 0.. {
+            let fixture = Fixture::new(None)?;
+            let source = fixture.from.join(odd(0xd800, " folder"));
+            let inner = odd(0xdc00, ".txt");
+            fs::create_dir(&source)?;
+            fs::write(source.join(&inner), b"inner")?;
+            // The same but for the half: one mustn't become the other.
+            fs::write(source.join(odd(0xdc01, ".txt")), b"other")?;
+            let to = fixture.to.join(odd(0xdbff, ""));
+            fs::create_dir(&to)?;
+            let target = to.join(source.file_name().unwrap());
+            let whole = |folder: &Path| -> Result {
+                assert_eq!(fs::read(folder.join(&inner))?, b"inner");
+                assert_eq!(fs::read(folder.join(odd(0xdc01, ".txt")))?, b"other");
+                assert_eq!(fs::read_dir(folder)?.count(), 2);
+                Ok(())
+            };
+            let sources = std::slice::from_ref(&source);
+            let mut job = Job::create(&fixture.jobs, sources, &to, operation, |_| Ok(()))?;
+            let mut left = at;
+            let stopped = job.run(|_| {
+                if left == 0 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                left -= 1;
+                Ok(())
+            });
+            let (path, ended) = (job.path().to_owned(), stopped.is_ok());
+            drop(job);
+            if !ended {
+                let pending = pending_jobs(&fixture.jobs);
+                assert_eq!(pending.len(), 1, "{operation:?} stopped at {at}");
+                assert_eq!(pending[0].destination, to);
+            }
+            done(&mut Job::open(&path)?)?;
+            whole(&target)?;
+            assert_eq!(source.try_exists()?, operation == Transfer::Copy);
+
+            // As after a restart.
+            let undone = xx_ops::UndoHistory::new(fixture.jobs.clone()).undo(&Trash)?;
+            assert_eq!(undone, Some(1), "{operation:?} stopped at {at}");
+            whole(&source)?;
+            assert!(!target.try_exists()?);
+            if ended {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_copy_stopped_anywhere_can_be_given_up() -> Result {
     stop_everywhere(
