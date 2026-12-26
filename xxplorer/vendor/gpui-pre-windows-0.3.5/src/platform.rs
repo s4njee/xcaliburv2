@@ -531,7 +531,7 @@ impl Platform for WindowsPlatform {
 
     fn quit(&self) {
         self.foreground_executor()
-            .spawn(async { unsafe { PostQuitMessage(0) } })
+            .spawn(async { eprintln!("DIAG PostQuitMessage"); unsafe { PostQuitMessage(0) } })
             .detach();
     }
 
@@ -1147,7 +1147,8 @@ impl WindowsPlatformInner {
                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                     // if we don't we might not for example process window quit events
                     let mut msg = MSG::default();
-                    let process_message = |msg: &_| {
+                    let process_message = |msg: &MSG| {
+                        if msg.message == WM_QUIT { eprintln!("DIAG the quit message was taken here"); }
                         if translate_accelerator(msg).is_none() {
                             _ = unsafe { TranslateMessage(msg) };
                             unsafe { DispatchMessageW(msg) };
@@ -1642,6 +1643,24 @@ mod tests {
     use gpui::ClipboardItem;
 
     use super::encode_restart_arguments;
+
+    #[test]
+    fn diag_who_takes_the_quit_message() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        for kind in [PM_QS_PAINT, PM_QS_INPUT, PM_QS_POSTMESSAGE] {
+            unsafe {
+                let mut msg = MSG::default();
+                _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                PostQuitMessage(3);
+                let mut msg = MSG::default();
+                let got = PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE | kind).as_bool();
+                println!("DIAG {kind:?}: {got}, quit {}", msg.message == WM_QUIT);
+                let mut msg = MSG::default();
+                let left = PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool();
+                println!("DIAG left after it: {left}, quit {}", msg.message == WM_QUIT);
+            }
+        }
+    }
 
     #[test]
     fn test_encode_restart_arguments() {

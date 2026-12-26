@@ -59,6 +59,8 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
+      - name: Diag
+        run: cargo test --locked -p gpui-pre-windows --lib diag -- --nocapture
       - name: App
         if: success() || failure()
         env:
