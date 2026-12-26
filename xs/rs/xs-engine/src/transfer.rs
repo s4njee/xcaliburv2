@@ -24,6 +24,10 @@ pub(crate) fn unrelated_destination(dest: &str) -> String {
 /// rsync's code for a connection that ended before the transfer did (`RERR_STREAMIO`).
 pub(crate) const CONNECTION_CLOSED: i32 = 12;
 
+/// How long to wait for the far end's reason once it has stopped listening. Normally it comes, or the
+/// connection ends, at once; this is for a peer that does neither.
+pub(crate) const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether a read failed because the far end went away, rather than on what it sent.
 pub(crate) fn lost_connection(error: &io::Error) -> bool {
     matches!(
@@ -47,7 +51,7 @@ pub(crate) fn connection_closed(side: &str) -> i32 {
     CONNECTION_CLOSED
 }
 
-fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
+pub(crate) fn msg_code(frame: &Frame) -> io::Result<Option<i32>> {
     if crate::errors::say_record(&frame.payload)? {
         return Ok(None);
     }

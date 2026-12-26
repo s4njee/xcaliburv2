@@ -380,6 +380,8 @@ pub struct IoControl {
     done: AtomicBool,
     /// A worker failed and told the peer: the reader stops waiting for it.
     stop: AtomicBool,
+    /// The peer stopped listening: until then the reader still waits for its reason.
+    stop_at: OnceLock<Instant>,
 }
 
 impl Default for IoControl {
@@ -417,6 +419,7 @@ impl IoControl {
             timed_out: AtomicBool::new(false),
             done: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            stop_at: OnceLock::new(),
         }
     }
 
@@ -426,8 +429,19 @@ impl IoControl {
         self.stop.store(true, Ordering::Relaxed);
     }
 
+    /// As [`IoControl::request_stop`], after `wait`: the peer stopped listening, and the reason it
+    /// gave may still be on its way. The first call counts.
+    pub fn request_stop_after(&self, wait: Duration) {
+        let _ = self.stop_at.set(Instant::now() + wait);
+    }
+
     pub fn stop_requested(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        self.stop.load(Ordering::Relaxed) || self.gave_up()
+    }
+
+    /// The wait of [`IoControl::request_stop_after`] is over.
+    pub fn gave_up(&self) -> bool {
+        self.stop_at.get().is_some_and(|at| Instant::now() >= *at)
     }
 
     /// `Conn::configure`: the rate, the idle deadline and whether this side sends heartbeats.
