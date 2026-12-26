@@ -721,9 +721,8 @@ fn unpack(args: &[OsString]) -> Result<i32, Failure> {
     let stopper = Stopper::new();
     let mut display = display(&cli, "unpack");
     let mut bytes = 0;
-    // From a pipe xc makes no dry run, and it opens no key: its sandbox is shut by then. Such an
-    // archive is brought here first.
-    let brought = if spec.remote && (cli.options.dry_run || format(&spec.path).is_ok_and(|(_, age)| age)) {
+    // From a pipe xc makes no dry run: the archive is brought here first.
+    let brought = if spec.remote && cli.options.dry_run {
         let name = Path::new(OsStr::from_bytes(&spec.path)).file_name().unwrap_or_default();
         let mut suffix = OsString::from("-");
         suffix.push(name);
