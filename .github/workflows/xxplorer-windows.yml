@@ -161,6 +161,9 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
+          cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
           $failed += $LASTEXITCODE
           # A Linux server beside this machine: Windows never uses a saved password for its own shares.
