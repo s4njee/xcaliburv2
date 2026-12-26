@@ -126,6 +126,9 @@ pub mod timemachine;
 pub mod udisks;
 #[cfg(target_os = "macos")]
 pub mod user_notifications;
+#[cfg(windows)]
+#[path = "user_notifications_windows.rs"]
+pub mod user_notifications;
 pub mod wake;
 #[cfg(windows)]
 pub use xx_winapi::drag_out;

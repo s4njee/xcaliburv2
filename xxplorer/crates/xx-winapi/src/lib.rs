@@ -36,6 +36,8 @@ pub mod shortcut;
 pub mod taskbar;
 #[cfg(feature = "test-cloud")]
 pub mod test_cloud;
+pub mod thumbnails;
+pub mod toasts;
 pub mod ui_preferences;
 pub mod virtual_files;
 pub mod volumes;

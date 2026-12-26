@@ -94,6 +94,7 @@ impl Dir {
         // If a name cannot be safely restored, do not recycle it under this backend.
         validate_new_name(name).map_err(invalid_name)?;
         self.0.check_recycle_support(name)?;
+        self.0.recycle_stage_fits(name)?;
         let stamp = self.0.inspect_batch_rename(name)?;
         if stamp.reparse_tag.is_some() {
             return Err(io::Error::new(

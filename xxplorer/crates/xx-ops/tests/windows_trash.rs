@@ -98,7 +98,7 @@ fn a_collision_does_not_overwrite_and_can_be_resolved_before_retry() -> io::Resu
 }
 
 #[test]
-fn stale_source_and_unsupported_name_fail_before_the_shell_gets_the_item() -> io::Result<()> {
+fn a_stale_source_fails_before_the_shell_gets_the_item() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path();
     let dir = Dir::open_absolute(path)?;
@@ -112,9 +112,26 @@ fn stale_source_and_unsupported_name_fail_before_the_shell_gets_the_item() -> io
     assert_eq!(fs::read(path.join("named.txt"))?, b"new data");
     assert_eq!(fs::read(path.join("old.txt"))?, b"original payload");
     assert_eq!(fs::read_dir(path)?.count(), 2);
-    item(path, "%TEMP%.txt")?;
-    assert!(dir.prepare_trash("%TEMP%.txt".as_ref()).is_err());
-    assert_eq!(fs::read(path.join("%TEMP%.txt"))?, b"original payload");
+    Ok(())
+}
+
+/// Percent signs are in names from the web, and could be taken for a variable.
+#[test]
+fn names_with_percent_signs_are_recycled_as_they_are() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("100% %TEMP%");
+    fs::create_dir(&folder)?;
+    let dir = Dir::open_absolute(&folder)?;
+    for name in ["%TEMP%.txt", "%TEMP%", "50% off.pdf", "my%20file.%PATH%"] {
+        item(&folder, name)?;
+        let mut undo = Trash
+            .recycle(dir.prepare_trash(name.as_ref())?)
+            .map_err(io::Error::other)?;
+        assert_eq!(fs::read_dir(&folder)?.count(), 0, "{name}");
+        Trash.undo_recycle(&mut undo)?;
+        assert_eq!(fs::read(folder.join(name))?, b"original payload", "{name}");
+        fs::remove_file(folder.join(name))?;
+    }
     Ok(())
 }
 

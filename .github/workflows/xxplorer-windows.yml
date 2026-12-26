@@ -59,5 +59,5 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Clipboard
-        run: cargo test --locked -p xx-winapi -p xx-sys --lib -- --nocapture clipboard
+      - name: Thumbnails
+        run: cargo test --locked --no-fail-fast -p xx-winapi -p xx-thumb --lib -- --nocapture thumb helper cache

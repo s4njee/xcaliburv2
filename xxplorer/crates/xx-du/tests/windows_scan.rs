@@ -344,3 +344,17 @@ fn a_replaced_directory_is_not_enumerated_and_opaque_entries_are_not_opened() {
     assert_eq!(tree.errors.len(), 2);
     assert!(!tree.info.complete);
 }
+
+#[test]
+fn what_has_a_very_long_path_is_counted() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let deep = (0..4).fold(root.clone(), |at, _| at.join("l".repeat(100)));
+    fs::create_dir_all(&deep)?;
+    fs::write(deep.join("large.bin"), vec![7; 1_000_000])?;
+    let tree = scanned(tmp.path(), false);
+    let file = tree.find(&deep.join("large.bin")).unwrap();
+    assert_eq!(tree.own_size(file, SizeMode::Apparent), 1_000_000);
+    assert!(tree.size(ROOT, SizeMode::Apparent) >= 1_000_000);
+    Ok(())
+}
