@@ -628,6 +628,8 @@ impl Stage {
             let lifted = OsStr::new("item-only");
             let folder = self.directory.open(item)?;
             folder.rename(&only, &self.directory, lifted)?;
+            // A share keeps the name of a folder that is still open somewhere.
+            drop(folder);
             self.directory.remove_empty(item)?;
             self.directory.rename(lifted, &self.directory, item)?;
             desired = only;
@@ -1651,6 +1653,8 @@ fn extract_impl(
     )?;
     // On a Mac, this is what makes all of it safe.
     root.sync()?;
+    // Moving it away needs it closed on a share.
+    drop(root);
     if format.filters.iter().any(|f| f == "gzip") {
         report(Progress::Note("verifying the gzip checksum".into()))?;
         verify_gzip(&mut file, control)?;
