@@ -204,7 +204,7 @@ fn write_tar<W: Write>(
         top.set_entry_type(EntryType::Directory);
         tar.append_data(&mut top, format!("{folder}/"), io::empty())
     };
-    let mut failed = begin(&mut tar).err();
+    let mut failed = begin(&mut tar).err().map(|error| again(&error));
     for member in members {
         let written = match &failed {
             Some(error) => Err(again(error)),
@@ -212,6 +212,7 @@ fn write_tar<W: Write>(
                 let path = format!("{folder}/{}", member.name);
                 let mut header = header(member.size, 0o600);
                 tar.append_data(&mut header, path, member.data)
+                    .map_err(|error| again(&error))
             }
         };
         if let (Err(error), None) = (&written, &failed) {
@@ -223,12 +224,17 @@ fn write_tar<W: Write>(
     if let Some(error) = failed {
         return Err(error);
     }
-    let hashing = tar.into_inner()?;
+    let hashing = tar.into_inner().map_err(|error| again(&error))?;
     Ok((hashing.output, hashing.bytes, hashing.hasher.finalize()))
 }
 
+/// The disk of the computer can be full too, so say which one it is.
 fn again(error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), error.to_string())
+    let message = match error.kind() {
+        ErrorKind::StorageFull => "the tape is full".into(),
+        _ => error.to_string(),
+    };
+    io::Error::new(error.kind(), message)
 }
 
 /// A repository whose parts go to a tape. All else waits in a folder.
@@ -448,14 +454,7 @@ pub(crate) fn export(
         format!("xxbackup {short} {}", snapshot.snapshot_id.as_str())
     });
     let name = options.device.display().to_string();
-    let failed = |error: io::Error| match error.kind() {
-        ErrorKind::StorageFull => Error::io(
-            io::Error::new(error.kind(), "the tape is full"),
-            "write to",
-            &options.device,
-        ),
-        _ => Error::io(error, "write to", &options.device),
-    };
+    let failed = |error: io::Error| Error::io(again(&error), "write to", &options.device);
     let written = (|| {
         let output = tape.writer(RECORD).map_err(failed)?;
         let (output, bytes, b3) = write_copy(from, copy, &label, output, ctx, check)?;
@@ -687,9 +686,7 @@ mod tests {
         for room in [100, 1 << 20, 30 << 20] {
             let error = write(&lab, Short(room)).map(drop).unwrap_err();
             assert!(
-                error
-                    .to_string()
-                    .contains(&io::Error::from(ErrorKind::StorageFull).to_string()),
+                error.to_string().contains("the tape is full"),
                 "{room}: {error}"
             );
         }

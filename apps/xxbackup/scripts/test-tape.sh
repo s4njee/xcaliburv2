@@ -93,7 +93,8 @@ bring_back 0 small
 bring_back 1 changed
 mt -f "$tape" rewind
 tar -b 512 -tvf "$tape" 2>/dev/null | head -n 1 | grep "first copy" || fail "the label is not there"
-grep -q "correct horse" "$lab/tape.img" && fail "a password is on the tape"
+as_root grep -q "first copy" "$lab/tape.img" || fail "the file of the tape cannot be searched"
+as_root grep -qE "correct horse|on the tape" "$lab/tape.img" && fail "a password is on the tape"
 
 # The third and fourth do not fit any more. What was there stays.
 full=0
