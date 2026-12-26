@@ -313,8 +313,16 @@ impl Transfer {
             }
         };
         // --stop-at ends the whole program.
-        if cli.server || cli.help || cli.version || cli.install.is_some() || cli.watch || cli.stop_at.is_some() {
-            eprintln!("xs: --server, --help, --version, --install, --watch, --stop-at and --stop-after are for the xs program");
+        if cli.server
+            || cli.help
+            || cli.version
+            || cli.install.is_some()
+            || cli.watch
+            || cli.stop_at.is_some()
+            || cli.tui
+            || cli.metrics.is_some()
+        {
+            eprintln!("xs: --server, --help, --version, --install, --watch, --stop-at, --stop-after, --tui and --metrics are for the xs program");
             return 1;
         }
         if let Some(content) = &self.files {

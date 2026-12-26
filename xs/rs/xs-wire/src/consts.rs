@@ -260,6 +260,9 @@ pub mod feature {
     /// server's HELLO answer ends with its word (a var) and its `--version` line (a str); the
     /// client sends its word in EXTENDED_CONFIG. Each side uses the bits both words have.
     pub const EXTENDED: u64 = 1 << 62;
+    /// xs only: `-c`, resume prefixes and DELTA_END use BLAKE3, not XXH3-128
+    /// (`--checksum-choice=blake3`). A client offers it only when asked to.
+    pub const BLAKE3: u64 = 1 << 63;
 }
 
 /// The second word of feature bits (`feature::EXTENDED`).

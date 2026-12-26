@@ -76,6 +76,7 @@ struct Meta {
     size: u64,
     etag: String,
     link: Vec<u8>,
+    /// An XXH3-128, low and high.
     sum: Option<[u64; 2]>,
 }
 
@@ -162,6 +163,11 @@ fn parse_mtime(text: &str) -> Option<(i64, u32)> {
     let digits: String = fraction.chars().take_while(char::is_ascii_digit).take(9).collect();
     let nanos = if digits.is_empty() { 0 } else { format!("{digits:0<9}").parse().ok()? };
     Some((secs, nanos))
+}
+
+/// `-c`'s digest of a file, which is always XXH3-128 here: FEATURES has no BLAKE3.
+fn two_words(entry: &EntryMeta) -> [u64; 2] {
+    entry.sum.as_deref().map_or([0, 0], |sum| [sum[0], sum[1]])
 }
 
 fn encode_index(entries: &BTreeMap<String, Meta>) -> Vec<u8> {
@@ -1079,7 +1085,7 @@ impl UpReader<'_, '_> {
                     let same = file.is_some_and(|meta| {
                         meta.size == size
                             && if opts.checksum {
-                                meta.sum == Some(entry.sum)
+                                meta.sum == Some(two_words(entry))
                             } else {
                                 opts.size_only || (!opts.ignore_times && same_secs(opts, meta.mtime, entry.attrs.mtime))
                             }
@@ -1221,7 +1227,7 @@ impl UpReader<'_, '_> {
                     let job = {
                         let (dir, entry) = self.entry(id, idx)?;
                         let mut meta = Meta::from_attrs(T_REG, &attrs, bytes.len() as u64);
-                        meta.sum = up.opts.checksum.then_some(entry.sum);
+                        meta.sum = up.opts.checksum.then(|| two_words(entry));
                         self.finish_job(dir, idx, entry, meta, |rel, key, meta, event| Job::Put {
                             rel,
                             key,
@@ -1300,7 +1306,7 @@ impl UpReader<'_, '_> {
                 let key = self.single.clone().unwrap_or_else(|| up.listing.key(&path));
                 // The metadata the source listed; END's, if they differ, go to the index.
                 let mut meta = Meta::from_attrs(T_REG, &dir.entries[idx as usize].attrs, total);
-                meta.sum = up.opts.checksum.then_some(dir.entries[idx as usize].sum);
+                meta.sum = up.opts.checksum.then(|| two_words(&dir.entries[idx as usize]));
                 Arc::new(Multi { key, rel: path, headers: meta.headers(), state: Mutex::new(MultiState::default()) })
             });
             self.large.insert((id, idx), Large { total, part, parts: HashMap::new(), multi, received: 0 });
@@ -1361,7 +1367,7 @@ impl UpReader<'_, '_> {
         let job = {
             let (dir, entry) = self.entry(id, idx)?;
             let mut meta = Meta::from_attrs(T_REG, attrs, total);
-            meta.sum = up.opts.checksum.then_some(entry.sum);
+            meta.sum = up.opts.checksum.then(|| two_words(entry));
             match large.multi.clone() {
                 None => {
                     let body = large.parts.remove(&0).map(|(body, _)| body).unwrap_or_default();
@@ -2257,7 +2263,7 @@ fn dir_frame(
             output_source: Vec::new(),
             // Each has a listing of its own with -R and --files-from.
             selected: item.meta.kind == T_DIR,
-            sum: item.meta.sum.unwrap_or_default(),
+            sum: item.meta.sum.map(|[low, high]| Box::new([low, high, 0, 0])),
         };
         crate::progress::seen_entry(&entry);
         // FEATURES carries no filter source, so the key is only the output's source path.

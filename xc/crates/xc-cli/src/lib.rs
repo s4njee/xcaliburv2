@@ -2088,7 +2088,10 @@ fn run(cli: Cli) -> Result<()> {
                 mode,
             )?;
             let input = archive.clone();
-            let _keys = age.install(&password, &input, !no_input)?;
+            let keys = age.install(&password, &input, !no_input)?;
+            if keys.is_some() && !no_sandbox && input == Path::new("-") {
+                age_args::unlock_stdin()?;
+            }
             let mut created = None;
             let result = password.access(&input, !no_input, || {
                 if !no_sandbox {

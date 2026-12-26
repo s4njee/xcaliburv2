@@ -324,7 +324,7 @@ pub(super) fn open_infile(
         chunks: Default::default(),
         delta,
         cloned,
-        delta_sum: [0, 0],
+        delta_sum: Default::default(),
         ok: true,
         slot: crate::progress::FileSlot::claim(&scan::join_rel(&dir.rel, &entry.name), total),
     })
@@ -563,6 +563,8 @@ pub(super) fn process_data(
                     Entry::Vacant(vacant) => {
                         if prefix.size > 0 {
                             added_bytes += prefix.size as u64;
+                            // What was here is not sent.
+                            crate::progress::stats().matched_bytes.fetch_add(prefix.size as u64, Ordering::Relaxed);
                         }
                         let restore =
                             if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
@@ -683,7 +685,7 @@ pub(super) fn process_data(
                 }
                 crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_REG);
                 ids.apply(&mut attrs, opts);
-                let mut delta_sum = [0u64; 2];
+                let mut delta_sum = xs_wire::algorithms::Sum::default();
                 if is_delta {
                     delta_sum = ChecksumSuite::from_features(features).delta.digest.get(&mut d).map_err(decode_err)?;
                 }
@@ -700,6 +702,8 @@ pub(super) fn process_data(
                     Entry::Vacant(vacant) => {
                         if prefix.size > 0 {
                             added_bytes += prefix.size as u64;
+                            // What was here is not sent.
+                            crate::progress::stats().matched_bytes.fetch_add(prefix.size as u64, Ordering::Relaxed);
                         }
                         let restore =
                             if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };

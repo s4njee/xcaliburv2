@@ -22,7 +22,7 @@ _xs() {
 '*--only=[copy only these paths inside the source, in their places]:PATH,...:_default' \
 '*-B+[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
 '*--block-size=[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
-'*--checksum-choice=[xxh128, xxh3 or auto, which all mean what xs uses]:NAME:_default' \
+'*--checksum-choice=[blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto]:NAME:_default' \
 '*--port=[the port of the remote ssh server]:PORT:_default' \
 '*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
 '*--stop-after=[stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there]:MINUTES:_default' \
@@ -35,6 +35,7 @@ _xs() {
 '*--snapshot-dest=[after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time]::NAME:_default' \
 '*--then=[after a copy without errors, run COMMAND on the computer that received it]:COMMAND:_default' \
 '*--then-if-changed=[as --then, if the copy changed files]:COMMAND:_default' \
+'*--metrics=[answer http\://ADDRESS\:PORT/metrics with how far the copy is, for Prometheus]:[ADDRESS:]PORT:_default' \
 '*--usermap=[give files of some owners to others]:FROM:TO,...:_default' \
 '*--groupmap=[give files of some groups to others]:FROM:TO,...:_default' \
 '*-M+[give --fake-super or --super to the other end only]:OPTION:_default' \
@@ -96,6 +97,7 @@ _xs() {
 '--delete-missing-args[as --ignore-missing-args, and delete it at the destination]' \
 '--no-implied-dirs[with -R, leave the folders on the way to a source as they are at the destination]' \
 '--notify[say on the desktop when the run has ended, or run COMMAND]' \
+'--tui[show the copy on the whole terminal, with keys to hold it and to change its rate and the number of its workers]' \
 '--allow-sleep[let this computer sleep during a long copy]' \
 '--nice[give way to other programs, at the processors and the disks of both ends]' \
 '--remote-sudo[run the other end as root, where sudo needs no password for it]' \

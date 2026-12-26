@@ -1,0 +1,11 @@
+{
+    "name": "xc",
+    "build": { "dockerfile": "Dockerfile", "context": "../.." },
+    "remoteUser": "ubuntu",
+    // Builds stay out of the checkout, whose target/ can be another system's.
+    "mounts": [
+        "source=xc-dev-target,target=/home/ubuntu/target,type=volume",
+        "source=xc-dev-registry,target=/home/ubuntu/.cargo/registry,type=volume"
+    ],
+    "customizations": { "vscode": { "extensions": ["rust-lang.rust-analyzer"] } }
+}

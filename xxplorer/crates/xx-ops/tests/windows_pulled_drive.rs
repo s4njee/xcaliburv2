@@ -1,0 +1,194 @@
+//! WIN-CI02: a drive that goes away during a copy or a move, to it and from it. The drives are
+//! disk images made for the test, detached while a file is half copied. The job must stop, a retry
+//! without the drive must fail and write nothing, and a retry with the drive back must leave every
+//! file whole. `XXPLORER_TEST_PULL` is `P:\=image` for each, with `;` between them, and needs an
+//! administrator.
+#![cfg(windows)]
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use xx_ops::{Job, JobProgress, Transfer, pending_jobs};
+
+const FILES: usize = 10;
+const FILE_SIZE: usize = 6 << 20;
+
+struct Drive {
+    root: PathBuf,
+    image: String,
+}
+
+impl Drive {
+    fn diskpart(&self, action: &str) {
+        let script = tempfile::NamedTempFile::new().unwrap();
+        let lines = format!("select vdisk file=\"{}\"\r\n{action} vdisk\r\n", self.image);
+        fs::write(script.path(), lines).unwrap();
+        let ran = Command::new("diskpart")
+            .arg("/s")
+            .arg(script.path())
+            .output();
+        let ran = ran.unwrap();
+        assert!(ran.status.success(), "{action}: {ran:?}");
+    }
+
+    fn plug_in(&self) {
+        self.diskpart("attach");
+        let started = Instant::now();
+        while fs::read_dir(&self.root).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(30), "not back");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// As near to pulling the cable as a disk image gets: gone at once, open files or not.
+    fn pull(&self) {
+        self.diskpart("detach");
+        assert!(fs::read_dir(&self.root).is_err(), "still there");
+    }
+}
+
+/// Files that differ in every block, so a block missing or repeated shows.
+fn fill(folder: &Path) {
+    fs::create_dir_all(folder.join("inner")).unwrap();
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for n in 0..FILES {
+        let mut data = Vec::with_capacity(FILE_SIZE);
+        while data.len() < FILE_SIZE {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            data.extend_from_slice(&state.to_le_bytes());
+        }
+        let place = match n % 3 {
+            0 => folder.join("inner"),
+            _ => folder.to_owned(),
+        };
+        fs::write(place.join(format!("file {n}.bin")), data).unwrap();
+    }
+}
+
+/// Every file under `root`, by its path inside, with its bytes.
+fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(!name.starts_with(".xxpart"), "a stage was left: {path:?}");
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let inside = path.strip_prefix(root).unwrap().to_owned();
+                found.push((inside, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Run the job, pulling `drive` at the first report that `when` picks; then retry while it is
+/// out, and again once it is back.
+fn pulled(
+    drive: &Drive,
+    (source, into, jobs): (&Path, &Path, &Path),
+    operation: Transfer,
+    when: impl Fn(&JobProgress) -> bool,
+) {
+    let mut out = false;
+    let sources = [source.to_owned()];
+    let mut job = Job::create(jobs, &sources, into, operation, |_| Ok(())).unwrap();
+    let outcome = job.run(|progress| -> io::Result<()> {
+        if !out && when(&progress) {
+            drive.pull();
+            out = true;
+        }
+        Ok(())
+    });
+    assert!(out, "the job ended before the drive was pulled");
+    match &outcome {
+        Ok(outcome) => {
+            assert!(!outcome.errors.is_empty(), "no error: {outcome:?}");
+            println!("  {:#}", outcome.errors[0].error);
+        }
+        Err(error) => println!("  stopped: {error:#}"),
+    }
+    drop(job);
+
+    let pending = pending_jobs(jobs);
+    assert_eq!(pending.len(), 1, "the job isn't kept to retry");
+    match Job::open(&pending[0].journal).and_then(|mut job| job.run(|_| Ok(()))) {
+        Ok(outcome) => {
+            assert!(!outcome.errors.is_empty(), "no error: {outcome:?}");
+            println!("  without the drive: {:#}", outcome.errors[0].error);
+        }
+        Err(error) => println!("  without the drive: {error:#}"),
+    }
+
+    drive.plug_in();
+    let pending = pending_jobs(jobs);
+    assert_eq!(pending.len(), 1, "the job isn't kept to retry");
+    let mut job = Job::open(&pending[0].journal).unwrap();
+    let outcome = job.run(|_| Ok(())).unwrap();
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert!(pending_jobs(jobs).is_empty());
+}
+
+/// Each drive, copy and move, to the drive and from it, for one moment to pull it.
+fn everywhere(when: impl Fn(&JobProgress) -> bool) {
+    let given = std::env::var("XXPLORER_TEST_PULL").expect("XXPLORER_TEST_PULL names the drives");
+    for given in given.split(';') {
+        let (root, image) = given.split_once('=').unwrap();
+        let drive = Drive {
+            root: root.into(),
+            image: image.into(),
+        };
+        for operation in [Transfer::Copy, Transfer::Move] {
+            for to_it in [true, false] {
+                println!("{root} {operation:?}, to the drive: {to_it}");
+                let here = tempfile::tempdir().unwrap();
+                let there = tempfile::tempdir_in(root).unwrap();
+                let (from, to) = match to_it {
+                    true => (here.path(), there.path()),
+                    false => (there.path(), here.path()),
+                };
+                let (source, into) = (from.join("photos"), to.join("copies"));
+                fill(&source);
+                fs::create_dir(&into).unwrap();
+                let expected = tree(&source);
+                let jobs = tempfile::tempdir().unwrap();
+                let places = (source.as_path(), into.as_path(), jobs.path());
+                pulled(&drive, places, operation, &when);
+                assert_eq!(tree(&into.join("photos")), expected);
+                assert_eq!(tree(&into).len(), FILES, "an extra file was left");
+                match operation {
+                    Transfer::Copy => assert_eq!(tree(&source), expected),
+                    _ => assert!(!source.exists(), "the original was left"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs disk images to detach, and an administrator"]
+fn a_drive_pulled_in_the_middle_of_a_file() {
+    let half = (FILES * FILE_SIZE / 2) as u64;
+    everywhere(|progress| matches!(progress, JobProgress::Copying { bytes, .. } if *bytes > half));
+}
+
+#[test]
+#[ignore = "needs disk images to detach, and an administrator"]
+fn a_drive_pulled_once_everything_is_copied() {
+    everywhere(|progress| matches!(progress, JobProgress::Ready { .. }));
+}
+
+#[test]
+#[ignore = "needs disk images to detach, and an administrator"]
+fn a_drive_pulled_as_the_copy_gets_its_name() {
+    everywhere(|progress| matches!(progress, JobProgress::Published { .. }));
+}

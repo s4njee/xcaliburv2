@@ -17,7 +17,7 @@
 | `xsum` | **1** something differs, *or* it couldn't check, **2** wrong command |
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
-| `xnet` | **2** wrong command, **69** not available on this system |
+| `xnet` | **1** some pairs of machines failed, or `path` didn't reach the host, **2** wrong command, **68** unknown host, **69** not available on this system, or the other machine not reached, **78** broken `hosts.toml` |
 | `xxbackup` | **1** failed or wrong password, **3** some files failed, or `plan diff` found changes |
 | `xsh` | The command's own code, 128+N for signal N, 255 when `xsh` itself failed |
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied |
