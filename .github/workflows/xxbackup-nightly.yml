@@ -14,9 +14,6 @@ on:
         description: Only the real servers and file systems in containers
         type: boolean
         default: false
-      leaks:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -99,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-tape.sh]
+        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh, test-tape.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
@@ -114,15 +111,3 @@ jobs:
           sudo apt-get install -y --no-install-recommends tgt open-iscsi mt-st
           modinfo st >/dev/null || sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}
-
-  # Temporary: which leak was it (run 51935366948)?
-  leaks:
-    if: ${{ inputs.leaks }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tgt open-iscsi mt-st
-          bash apps/xxbackup/fuzz/tape-probe.sh

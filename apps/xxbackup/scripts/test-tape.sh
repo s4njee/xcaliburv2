@@ -1,8 +1,11 @@
 #!/bin/sh
-# Write snapshots to a tape and bring them back with GNU tar (STO-9). The drive is imitated by tgt, an iSCSI
-# target on this computer, behind the tape driver of the Linux kernel. So this never touches a real drive.
-# It needs Linux with root, and the packages tgt, open-iscsi and mt-st. XXBACKUP_LINUX is the program to
-# test, or this builds one.
+# Write snapshots to a tape and bring them back with GNU tar (STO-9). Two imitated drives stand behind the tape
+# driver of the Linux kernel, and this never touches a real one:
+#   - tgt, an iSCSI target on this computer, keeps what is written. But when the kernel skips to the end of the
+#     tape, tgt does not say how many files there were, so the number of the file is wrong afterwards.
+#   - scsi_debug of the kernel counts files as real drives do, but keeps only a few bytes of each record.
+# It needs Linux 6.15 or later with root, and the packages tgt, open-iscsi and mt-st. XXBACKUP_LINUX is the
+# program to test, or this builds one.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 [ "$(uname -s)" = Linux ] || { echo "this needs Linux" >&2; exit 1; }
@@ -25,6 +28,7 @@ clean() {
     as_root iscsiadm -m node -T "$name" -p 127.0.0.1 --logout >/dev/null 2>&1 || true
     as_root iscsiadm -m node -T "$name" -p 127.0.0.1 -o delete >/dev/null 2>&1 || true
     as_root tgtadm --lld iscsi --mode target --op delete --force --tid "$tid" >/dev/null 2>&1 || true
+    as_root modprobe -r scsi_debug >/dev/null 2>&1 || true
     as_root rm -rf "$lab"
 }
 trap clean 0
@@ -39,15 +43,18 @@ target --mode logicalunit --op new --tid "$tid" --lun 1 --device-type tape --bst
 target --mode target --op bind --tid "$tid" --initiator-address 127.0.0.1
 as_root iscsiadm -m discovery -t sendtargets -p 127.0.0.1 >/dev/null
 as_root iscsiadm -m node -T "$name" -p 127.0.0.1 --login >/dev/null
-tape=
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    tape=$(find /dev -maxdepth 1 -name 'nst[0-9]' | head -n 1)
-    [ -z "$tape" ] || break
-    sleep 1
-done
-[ -n "$tape" ] || fail "there is no drive"
-as_root chown "$(id -u)" "$tape"
-mt -f "$tape" status
+wait_for() { # DEVICE
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ ! -c "$1" ] || { sleep 1; as_root chown "$(id -u)" "$1"; return; }
+        sleep 1
+    done
+    fail "there is no drive $1"
+}
+tape=/dev/nst0
+wait_for "$tape"
+as_root modprobe scsi_debug ptype=1
+counting=/dev/nst1
+wait_for "$counting"
 
 echo "correct horse" > "$lab/password"
 echo "on the tape" > "$lab/tape-password"
@@ -59,12 +66,12 @@ echo small > "$lab/data/deep/small"
 "$program" init -q
 "$program" backup -q "$lab/data"
 to_tape() {
-    "$program" export latest --to-tape "$tape" --catalog "$catalog" --dest-password-file "$lab/tape-password" "$@"
+    "$program" export latest --to-tape "${drive:-$tape}" --catalog "$catalog" --dest-password-file "$lab/tape-password" "$@"
 }
-to_tape --label "first copy" || fail "no copy on the tape"
+to_tape --label "first copy" --overwrite-tape || fail "no copy on the tape"
 echo changed > "$lab/data/deep/small"
 "$program" backup -q "$lab/data"
-to_tape || fail "no second copy on the tape"
+to_tape --no-verify || fail "no second copy on the tape"
 "$program" tapes --catalog "$catalog"
 "$program" tapes --catalog "$catalog" --json | grep -q '"verified": *true' || fail "the tape was not read back"
 
@@ -90,16 +97,27 @@ grep -q "correct horse" "$lab/tape.img" && fail "a password is on the tape"
 
 # The third and fourth do not fit any more. What was there stays.
 full=0
-for _ in 3 4; do to_tape 2> "$lab/full" || { full=1; break; }; done
+for _ in 3 4; do to_tape --no-verify 2> "$lab/full" || { full=1; break; }; done
 cat "$lab/full"
 [ "$full" = 1 ] || fail "150 MB took 160"
 grep -q "tape is full" "$lab/full" || fail "nobody said that the tape is full"
 grep -q "is not complete" "$lab/full" || fail "nobody said which file is of no use"
 bring_back 0 small
 
-to_tape --overwrite-tape --no-verify --label again || fail "cannot start over"
+to_tape --overwrite-tape --label again || fail "cannot start over"
 bring_back 0 changed
 mt -f "$tape" rewind
 mt -f "$tape" fsf 1
 [ "$(dd if="$tape" bs=256k count=1 2>/dev/null | wc -c)" = 0 ] || fail "something is left behind the new copy"
+
+# The other drive. Copies go behind each other, and the list has the right numbers.
+drive=$counting
+catalog=$lab/counted.jsonl
+for _ in 0 1 2; do to_tape --no-verify || fail "no copy on the drive that counts"; done
+[ "$(sed 's/.*"file":\([0-9]*\).*/\1/' "$catalog" | tr '\n' ' ')" = "0 1 2 " ] || { cat "$catalog"; fail "wrong numbers"; }
+# It has lost what was written, and reading back finds that out.
+to_tape 2> "$lab/lost" && fail "nobody saw that the tape is bad"
+cat "$lab/lost"
+grep -q "file 3 on the tape .* does not have what was written" "$lab/lost" || fail "another error than expected"
+[ "$(wc -l < "$catalog")" -eq 3 ] || fail "a bad copy is in the list"
 echo "Tapes passed."

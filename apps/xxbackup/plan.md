@@ -1736,9 +1736,9 @@ catalog entry; restore from tape with stock `tar`.
   password of its own ([tape](crates/xb-core/src/tape.rs), over `stream::tape` of xc). Parts go to the drive as they
   are made. It goes behind the last file unless `--overwrite-tape` is given, and is read back.
 - The catalog is `tapes.jsonl` on the computer with the drive, and `xxbackup tapes` shows it.
-- [`test-tape.sh`](scripts/test-tape.sh) uses the `st` driver of the kernel with a drive of `tgt` over iSCSI instead of
-  `mhvtl`, which would need a kernel module built from source. GNU tar restores two files of one tape. The test
-  fills the tape too.
+- [`test-tape.sh`](scripts/test-tape.sh) uses the `st` driver of the kernel with a drive of `tgt` over iSCSI and one of
+  `scsi_debug` instead of `mhvtl`, which would need a kernel module built from source. GNU tar restores two files of
+  one tape. The test fills the tape too, and finds a tape that lost its contents.
 - **Open:** a real drive, more than one tape for a copy, and a way to keep the drive running if parts come slowly.
 
 ### Epic SEC — Security and cryptography
