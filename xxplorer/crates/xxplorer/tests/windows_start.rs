@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_ESCAPE, VK_F11, VK_SPACE,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_CONTROL, VK_ESCAPE, VK_F11, VK_RETURN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
@@ -339,31 +339,23 @@ fn files_to_look_at(folder: &Path) {
     assert!(packed.unwrap().success());
 }
 
-/// WIN-V03, as `m5-preview-tour.sh` and `rich-previews.sh` do it on Linux: Quick Look opens and
-/// closes on every kind of file, and the inspector shows them. What they look like is in the
-/// pictures.
-#[test]
-#[ignore = "opens windows and types"]
-fn every_kind_of_file_is_previewed() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
-    let folder = root.join("previews");
-    fs::create_dir(&folder).unwrap();
-    files_to_look_at(&folder);
+/// The app at `folder`, in the screen's corner and with the keyboard.
+fn with_the_keyboard(folder: &Path) -> App {
+    let name = folder.file_name().unwrap().to_str().unwrap();
     let key = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_nanos() as u64;
-    let mut app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+    let app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
         .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
         .stdout(Stdio::null())
-        .arg(&folder)
+        .arg(folder)
         .spawn()
         .unwrap());
     let process = app.0.id();
     let window = until("The window", 40, || {
         (windows_of(process).into_iter())
-            .find(|(_, title)| title.starts_with("previews"))
+            .find(|(_, title)| title.starts_with(name))
             .map(|(window, _)| window)
     });
     // SAFETY: plain calls with this app's window.
@@ -380,6 +372,21 @@ fn every_kind_of_file_is_previewed() {
         // SAFETY: no arguments.
         (unsafe { GetForegroundWindow() } == window).then_some(())
     });
+    app
+}
+
+/// WIN-V03, as `m5-preview-tour.sh` and `rich-previews.sh` do it on Linux: Quick Look opens and
+/// closes on every kind of file, and the inspector shows them. What they look like is in the
+/// pictures.
+#[test]
+#[ignore = "opens windows and types"]
+fn every_kind_of_file_is_previewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("previews");
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&folder);
+    let mut app = with_the_keyboard(&folder);
     // The sidebar's lower corner: Quick Look darkens what is behind it.
     let behind = || brightness(20, 690);
     let clear = behind();
@@ -413,6 +420,71 @@ fn every_kind_of_file_is_previewed() {
     }
     assert!(app.0.try_wait().unwrap().is_none());
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+fn press_with_ctrl(key: u16) {
+    let ctrl = |flags| {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_CONTROL,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one input of the size given.
+        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        assert_eq!(sent, 1);
+    };
+    ctrl(0);
+    press(key);
+    ctrl(KEYEVENTF_KEYUP);
+}
+
+/// WIN-A05: Extract Here with the keyboard, and Undo.
+#[test]
+#[ignore = "opens windows and types"]
+fn an_archive_is_extracted_and_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("archives"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&made);
+    fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
+    let mut app = with_the_keyboard(&folder);
+    press(b'H'.into());
+    thread::sleep(Duration::from_millis(1300));
+    press_with_ctrl(b'K'.into());
+    thread::sleep(Duration::from_millis(500));
+    for letter in "EXTRACT HERE".bytes() {
+        press(letter.into());
+    }
+    thread::sleep(Duration::from_millis(500));
+    picture("extract palette");
+    press(VK_RETURN);
+    let out = folder.join("hello");
+    let there = || out.join("rust.rs").exists().then_some(());
+    let start = Instant::now();
+    while there().is_none() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("extracted");
+    let notes = fs::read(out.join("notes.md")).unwrap();
+    assert_eq!(notes, fs::read(made.join("notes.md")).unwrap());
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+    press_with_ctrl(b'Z'.into());
+    let start = Instant::now();
+    while out.exists() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("extraction undone");
+    assert!(!out.exists(), "Undo takes the folder back");
+    assert!(folder.join("hello.zip").exists());
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).

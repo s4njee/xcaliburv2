@@ -284,21 +284,24 @@ fn powershell(script: &str) -> String {
 #[test]
 fn explorer_reads_our_zip_and_we_read_its_own() {
     let f = tempfile::tempdir().unwrap();
-    let source = f.path().join("Sömmar 日本");
+    // Explorer has no use for a short name such as `RUNNER~1`.
+    let root = xx_core::paths::canonicalize(f.path()).unwrap();
+    let source = root.join("Sömmar 日本");
     fs::create_dir_all(source.join("deep")).unwrap();
     fs::write(source.join("deep/håll.txt"), b"hello").unwrap();
     fs::write(source.join("big.bin"), vec![7; 300_000]).unwrap();
-    let ours = f.path().join("ours.zip");
+    let ours = root.join("ours.zip");
     let control = JobControl::default();
     let sources = [source.clone()];
     archive::compress(&sources, &ours, Format::Zip, &control, quiet).unwrap();
 
     // CopyHere returns before it is done. 0x14: no dialogs, yes to all.
     let copy = |from: &Path, to: &Path, last: &str| {
-        powershell(&format!(
+        let said = powershell(&format!(
             "$ErrorActionPreference = 'Stop'
              $shell = New-Object -ComObject Shell.Application
              $from = {from}
+             @($from | ForEach-Object {{ if ($_.Path) {{ $_.Path }} else {{ $_ }} }})
              $shell.NameSpace('{to}').CopyHere($from, 0x14)
              $end = (Get-Date).AddSeconds(40)
              while (-not ({last}) -and (Get-Date) -lt $end) {{ Start-Sleep -Milliseconds 200 }}
@@ -309,9 +312,10 @@ fn explorer_reads_our_zip_and_we_read_its_own() {
                 format!("'{}'", from.display())
             },
             to = to.display(),
-        ))
+        ));
+        println!("{said}");
     };
-    let theirs = f.path().join("expanded");
+    let theirs = root.join("expanded");
     fs::create_dir(&theirs).unwrap();
     copy(
         &ours,
@@ -325,7 +329,7 @@ fn explorer_reads_our_zip_and_we_read_its_own() {
     assert_eq!(fs::read(expanded.join("deep/håll.txt")).unwrap(), b"hello");
     assert_eq!(fs::read(expanded.join("big.bin")).unwrap(), [7; 300_000]);
 
-    let made = f.path().join("theirs.zip");
+    let made = root.join("theirs.zip");
     // An empty zip is a folder to Explorer.
     fs::write(&made, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
     copy(
@@ -333,7 +337,7 @@ fn explorer_reads_our_zip_and_we_read_its_own() {
         &made,
         &format!("(Get-Item '{}').Length -gt 200", made.display()),
     );
-    let out = f.path().join("read");
+    let out = root.join("read");
     archive::extract(&made, &out, &control, quiet).unwrap();
     let read = out.join("Sömmar 日本");
     assert_eq!(fs::read(read.join("deep/håll.txt")).unwrap(), b"hello");

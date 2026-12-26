@@ -406,6 +406,7 @@ impl Reader {
                 kind,
                 size: (archive_entry_size_is_set(e) != 0)
                     .then(|| archive_entry_size(e).max(0) as u64),
+                #[allow(clippy::useless_conversion, reason = "`mode_t` has 16 bits elsewhere")]
                 perm: u32::from(archive_entry_perm(e)) & 0o7777,
                 mtime: (archive_entry_mtime_is_set(e) != 0).then(|| archive_entry_mtime(e) as i64),
                 link: if kind == Kind::Hardlink { hard } else { sym },

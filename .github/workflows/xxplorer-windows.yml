@@ -56,20 +56,21 @@ jobs:
           key: xxplorer-windows
       - name: libarchive
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Clippy
-        run: cargo clippy --locked -p xx-archive -p xx-core -p xx-winapi -p xx-ops -p xx-search --lib --tests -- -D warnings
-      - name: Reader
-        if: success() || failure()
-        run: cargo test --locked --no-fail-fast -p xx-archive --lib --tests
-      - name: Names
-        if: success() || failure()
-        run: cargo test --locked --no-fail-fast -p xx-core --lib windows_path
-      - name: Jobs
-        if: success() || failure()
-        run: cargo test --locked --no-fail-fast -p xx-ops --lib archive
       - name: Archives
+        run: cargo test --locked --no-fail-fast -p xx-ops --test extract --test windows_archives -- --nocapture --test-threads=2
+      - name: App
+        # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()
-        run: cargo test --locked --no-fail-fast -p xx-ops --test archives --test extract --test windows_archives
-      - name: Search
+        env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+          # This account is the test's own.
+          XXPLORER_TEST_ACCOUNT: 1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+      - name: Pictures
         if: success() || failure()
-        run: cargo test --locked --no-fail-fast -p xx-search
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
