@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -223,6 +223,8 @@ struct Sending<'a> {
     /// A send that failed only because the writer thread had stopped: the receiver went
     /// away, usually after a fatal message of its own that says why. Said only if none came.
     held: Mutex<Option<String>>,
+    /// The receiver stopped listening; the reader waits for its reason.
+    lost: AtomicBool,
     control: Arc<IoControl>,
     /// `--relative` and `--files-from`: the directories and entries chosen up front.
     selection: Option<&'a scan::Selection>,
@@ -448,8 +450,16 @@ impl Sending<'_> {
         let peer_gone =
             matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe);
         if stopped_writer(error) || peer_gone {
-            self.held.lock().unwrap().get_or_insert_with(|| error.to_string());
-        } else {
+            if !stopped_writer(error) {
+                self.held.lock().unwrap().get_or_insert_with(|| error.to_string());
+            }
+            self.lost.store(true, Ordering::Relaxed);
+            self.abort();
+            // Not at once: the reader would then miss the reason, which may be in the pipe already.
+            self.control.request_stop_after(super::LAST_WORD);
+            return;
+        }
+        {
             let mut failed = self.failed.lock().unwrap();
             if !*failed {
                 *failed = true;
@@ -1718,6 +1728,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         twins: (opts.extended & xs_wire::consts::extended::DEDUP != 0).then(twin::Sent::default),
         failed: Mutex::new(false),
         held: Mutex::new(None),
+        lost: AtomicBool::new(false),
         control,
         selection: root.selection.as_ref(),
         next_dir: AtomicU32::new(0),
@@ -1853,7 +1864,10 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
             }
             // A worker's failure has been sent already; this read only stopped for it.
             Err(_) if s.has_failed() => return Ok(2),
-            Err(error) if !s.opts.am_server && super::lost_connection(&error) => {
+            Err(error)
+                if !s.opts.am_server
+                    && (super::lost_connection(&error) || s.lost.load(Ordering::Relaxed) && s.control.stop_requested()) =>
+            {
                 if !s.report_held() {
                     return Ok(super::connection_closed("sender"));
                 }
@@ -1940,6 +1954,8 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
         match action {
             Ok(Some(code)) => return Ok(if s.has_failed() { 2 } else { code }),
             Ok(None) => {}
+            // What was asked for before the receiver stopped can no longer be done.
+            Err(_) if s.lost.load(Ordering::Relaxed) => {}
             Err(error) => {
                 s.fail(&error);
                 return Ok(2);
