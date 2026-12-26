@@ -30,8 +30,8 @@ env:
 jobs:
   fuzz:
     runs-on: ubuntu-24.04
-    # Seven targets on four processors: twice an hour, and the build.
-    timeout-minutes: 180
+    # Ten targets on four processors: three times an hour, and the build.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
@@ -88,14 +88,15 @@ jobs:
           path: xc/fuzz/corpus
           key: xc-fuzz-corpus-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() || cancelled()
         with:
           name: failing-inputs
           path: xc/fuzz/artifacts
           if-no-files-found: ignore
   report:
     needs: fuzz
-    if: failure() && github.event_name == 'schedule'
+    # A job that runs out of time counts as cancelled, not as failed.
+    if: always() && needs.fuzz.result != 'success' && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     permissions:
       issues: write
