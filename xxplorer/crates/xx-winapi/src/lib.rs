@@ -25,6 +25,7 @@ pub mod openers;
 pub mod owner;
 pub mod processes;
 pub mod quick_access;
+pub mod refusal;
 mod restart_manager;
 pub mod send_to;
 pub mod shares;

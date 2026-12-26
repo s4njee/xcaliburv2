@@ -316,7 +316,7 @@ impl Shell {
                     xx_core::access::Reason::Mode {
                         on_the_way: false,
                         ..
-                    }
+                    } | xx_core::access::Reason::Windows { .. }
                 ) =>
             {
                 d.headline()

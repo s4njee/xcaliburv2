@@ -2952,9 +2952,11 @@ fn open_now(path: &Path) -> bool {
     }
 }
 
-/// Whether a job error is about permissions (the card then offers Why?, the doctor).
+/// Whether the doctor can explain a job error (the card then offers Why?).
 fn refused(error: &JobError) -> bool {
-    admin::refused(&error.error)
+    (error.error.chain())
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(xx_core::access::can_explain)
 }
 
 /// What the doctor checks for a failed item, most likely cause first: writing where it goes,
