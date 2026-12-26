@@ -332,14 +332,20 @@ fn time(ticks: u64) -> Option<SystemTime> {
 }
 
 /// Put files on the clipboard as such a program does, for tests here and in other crates.
-#[doc(hidden)]
+#[cfg(feature = "test-clipboard")]
 pub mod testing {
     use super::*;
     use std::mem::ManuallyDrop;
     use std::path::Path;
-    use windows::Win32::System::Com::STGMEDIUM_0;
+    use windows::Win32::Foundation::{
+        DV_E_FORMATETC, DV_E_LINDEX, E_INVALIDARG, E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED,
+    };
+    use windows::Win32::System::Com::{
+        IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM_0,
+    };
     use windows::Win32::System::Ole::OleSetClipboard;
-    use windows::Win32::UI::Shell::SHCreateDataObject;
+    use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStdEnumFmtEtc};
+    use windows::core::{BOOL, HRESULT, Ref, implement};
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
@@ -368,27 +374,107 @@ pub mod testing {
             }
             list.extend(item);
         }
+        let mut offered = Offered(vec![(format(CFSTR_FILEDESCRIPTORW)?, -1, list)]);
+        for (index, (_, contents)) in items.iter().enumerate() {
+            if let Some(contents) = contents {
+                let kind = format(CFSTR_FILECONTENTS)?;
+                offered.0.push((kind, index as i32, contents.to_vec()));
+            }
+        }
+        if let Some(zone) = zone {
+            let kind = format(CFSTR_ZONEIDENTIFIER)?;
+            offered.0.push((kind, -1, zone.to_le_bytes().to_vec()));
+        }
         let _ole = Ole::start()?;
-        // SAFETY: OLE has started here, and each block goes to the object, which frees it.
-        unsafe {
-            let made = || -> windows::core::Result<IDataObject> {
-                let data: IDataObject = SHCreateDataObject(None, None, None::<&IDataObject>)?;
-                let put = |name, index, bytes: &[u8]| {
-                    let kind = request(format(name).unwrap(), index, TYMED_HGLOBAL.0);
-                    data.SetData(&kind, &block(bytes), true)
-                };
-                put(CFSTR_FILEDESCRIPTORW, -1, &list)?;
-                for (index, (_, contents)) in items.iter().enumerate() {
-                    if let Some(contents) = contents {
-                        put(CFSTR_FILECONTENTS, index as i32, contents)?;
-                    }
+        held(&offered.into(), then)
+    }
+
+    /// Each format, with the number of the file it is for, and its bytes. What is long is given as
+    /// a stream.
+    #[implement(IDataObject)]
+    struct Offered(Vec<(u16, i32, Vec<u8>)>);
+
+    impl Offered {
+        fn find(&self, wanted: *const FORMATETC) -> Result<&[u8], HRESULT> {
+            // SAFETY: COM passes a request that lives through the call.
+            let wanted = unsafe { wanted.as_ref() }.ok_or(E_INVALIDARG)?;
+            let mut of_format = (self.0.iter())
+                .filter(|(format, ..)| *format == wanted.cfFormat)
+                .peekable();
+            of_format.peek().ok_or(DV_E_FORMATETC)?;
+            of_format
+                .find(|(_, index, _)| *index == wanted.lindex)
+                .map(|(.., bytes)| &bytes[..])
+                .ok_or(DV_E_LINDEX)
+        }
+    }
+
+    #[allow(non_snake_case)]
+    impl IDataObject_Impl for Offered_Impl {
+        fn GetData(&self, wanted: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            let bytes = self.find(wanted)?;
+            if bytes.len() < 100_000 {
+                return Ok(block(bytes));
+            }
+            // SAFETY: the stream copies the bytes.
+            let stream = unsafe { SHCreateMemStream(Some(bytes)) };
+            Ok(STGMEDIUM {
+                tymed: TYMED_ISTREAM.0 as u32,
+                u: STGMEDIUM_0 {
+                    pstm: ManuallyDrop::new(stream),
+                },
+                pUnkForRelease: ManuallyDrop::new(None),
+            })
+        }
+
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn QueryGetData(&self, wanted: *const FORMATETC) -> HRESULT {
+            self.find(wanted).err().unwrap_or(S_OK)
+        }
+
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            E_NOTIMPL
+        }
+
+        fn SetData(
+            &self,
+            _: *const FORMATETC,
+            _: *const STGMEDIUM,
+            _: BOOL,
+        ) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EnumFormatEtc(&self, _: u32) -> windows::core::Result<IEnumFORMATETC> {
+            let mut formats: Vec<FORMATETC> = Vec::new();
+            for (format, ..) in &self.0 {
+                if formats.iter().all(|known| known.cfFormat != *format) {
+                    let kinds = TYMED_HGLOBAL.0 | TYMED_ISTREAM.0;
+                    formats.push(request(*format, -1, kinds));
                 }
-                if let Some(zone) = zone {
-                    put(CFSTR_ZONEIDENTIFIER, -1, &zone.to_le_bytes())?;
-                }
-                Ok(data)
-            };
-            held(&made().map_err(failed)?, then)
+            }
+            // SAFETY: the list is copied.
+            unsafe { SHCreateStdEnumFmtEtc(&formats) }
+        }
+
+        fn DAdvise(
+            &self,
+            _: *const FORMATETC,
+            _: u32,
+            _: Ref<IAdviseSink>,
+        ) -> windows::core::Result<u32> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
+        }
+
+        fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+            Err(OLE_E_ADVISENOTSUPPORTED.into())
         }
     }
 
