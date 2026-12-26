@@ -107,9 +107,6 @@ bring_back 0 small
 
 to_tape --overwrite-tape --label again || fail "cannot start over"
 bring_back 0 changed
-mt -f "$tape" rewind
-mt -f "$tape" fsf 1
-[ "$(dd if="$tape" bs=256k count=1 2>/dev/null | wc -c)" = 0 ] || fail "something is left behind the new copy"
 
 # The other drive. Copies go behind each other, and the list has the right numbers.
 drive=$counting
@@ -121,4 +118,8 @@ to_tape 2> "$lab/lost" && fail "nobody saw that the tape is bad"
 cat "$lab/lost"
 grep -q "file 3 on the tape .* does not have what was written" "$lab/lost" || fail "another error than expected"
 [ "$(wc -l < "$catalog")" -eq 3 ] || fail "a bad copy is in the list"
+to_tape --overwrite-tape --no-verify || fail "cannot start over on the drive that counts"
+mt -f "$drive" rewind
+mt -f "$drive" eod
+mt -f "$drive" status | grep "File number=1," || { mt -f "$drive" status; fail "the old copies are still there"; }
 echo "Tapes passed."
