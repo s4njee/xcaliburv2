@@ -47,10 +47,12 @@ jobs:
       - name: Quick
         shell: pwsh
         run: |
+          'class P { static void Main() { System.Windows.Forms.Application.Run(new System.Windows.Forms.Form()); } }' > p.cs
+          & C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe -nologo -target:winexe -out:p.exe p.cs
           foreach ($v in '0.0.9', '0.1.0') {
             $f = "$env:RUNNER_TEMP/f$v"; New-Item -ItemType Directory $f | Out-Null
-            Copy-Item C:/Windows/System32/charmap.exe $f/xxplorer.exe
-            Copy-Item C:/Windows/System32/charmap.exe $f/xxplorer-thumbnailer.exe
+            Copy-Item p.exe $f/xxplorer.exe
+            Copy-Item p.exe $f/xxplorer-thumbnailer.exe
             'a' > $f/LICENSE-APACHE.txt; 'b' > $f/LICENSE-MIT.txt; 'c' > $f/THIRD-PARTY-NOTICES.txt
             Copy-Item (Get-ChildItem -Recurse -Filter *.ico | Select-Object -First 1).FullName $f/xxplorer.ico
             & "$env:WIX/bin/candle.exe" -nologo -arch x64 "-dVersion=$v" "-dFiles=$f" -out "$f/x.wixobj" xxplorer/packaging/windows/xxplorer.wxs
@@ -73,13 +75,16 @@ jobs:
           New-LocalUser ordinary -Password $secret | Out-Null; Add-LocalGroupMember Users ordinary -ErrorAction Ignore
           $who = [pscredential]::new("$env:COMPUTERNAME\ordinary", $secret)
           New-Item -ItemType Directory C:\try | Out-Null; Copy-Item "$env:RUNNER_TEMP\0.1.0.msi" C:\try\x.msi; icacls C:\try /grant 'ordinary:(OI)(CI)M' | Out-Null
+          # Windows Server keeps this from ordinary accounts; Windows 11 doesn't.
+          New-Item 'HKLM:\Software\Policies\Microsoft\Windows\Installer' -Force | Out-Null
+          Set-ItemProperty 'HKLM:\Software\Policies\Microsoft\Windows\Installer' DisableMSI 0 -Type DWord
           Set-Content C:\try\t.ps1 @'
           "admin: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
           $p = Start-Process msiexec -ArgumentList '/i C:\try\x.msi /qn /l*v C:\try\i.log' -Wait -PassThru
           "install: $($p.ExitCode)"
-          Get-ChildItem "$env:LOCALAPPDATA\Programs\xxplorer" | ForEach-Object { "file: $($_.FullName)" }
+          Get-ChildItem "$([Environment]::GetFolderPath('LocalApplicationData'))\Programs\xxplorer" | ForEach-Object { "file: $($_.FullName)" }
           $p = Start-Process msiexec -ArgumentList '/x C:\try\x.msi /qn' -Wait -PassThru
-          "remove: $($p.ExitCode), left: $(Test-Path "$env:LOCALAPPDATA\Programs\xxplorer")"
+          "remove: $($p.ExitCode), left: $(Test-Path "$([Environment]::GetFolderPath('LocalApplicationData'))\Programs\xxplorer")"
           '@
           $p = Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "C:\try\t.ps1 *> C:\try\out.txt"' -Credential $who -LoadUserProfile -WorkingDirectory C:\try -Wait -PassThru
           Get-Content C:\try\out.txt; Get-Content C:\try\i.log -Tail 25 -ErrorAction Ignore
