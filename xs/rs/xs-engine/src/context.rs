@@ -56,6 +56,8 @@ pub(crate) struct Context {
     pub stats: crate::progress::Stats,
     /// The progress display (`progress`).
     pub progress: crate::progress::State,
+    /// What the run can be told while it copies (`live`).
+    pub live: crate::live::Live,
     /// Messages: `None` for the process's stdout and stderr.
     pub sink: Option<Sink>,
     /// A server running over a single authenticated stream sends diagnostics as xs frames.
@@ -94,6 +96,7 @@ impl Context {
             ssh: crate::transport::State::new(),
             stats: crate::progress::Stats::new(),
             progress: crate::progress::State::new(),
+            live: crate::live::Live::new(),
             sink,
             peer_diagnostics: None,
             records: Default::default(),

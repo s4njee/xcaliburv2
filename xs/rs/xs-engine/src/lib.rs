@@ -54,9 +54,11 @@ pub mod inbox;
 mod job_display;
 mod journal;
 mod listing;
+mod live;
 mod logfile;
 mod many;
 mod memory;
+mod metrics;
 mod mv;
 mod output;
 mod parallel;
@@ -83,6 +85,7 @@ mod sparse;
 mod transfer;
 mod transport;
 mod trash;
+mod tui;
 mod watch;
 mod xattr;
 
@@ -2593,6 +2596,20 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     progress::begin();
+    if let Some(why) = tui::unusable().filter(|_| cli.tui) {
+        progress::stderr_line(&format!("xs: {why}"));
+        return Ok(1);
+    }
+    if let Some(address) = cli.metrics {
+        match metrics::serve(address) {
+            Ok(at) if address.port() == 0 => progress::eprint(&format!("xs: the counts are at http://{at}/metrics")),
+            Ok(_) => {}
+            Err(error) => {
+                progress::stderr_line(&format!("xs: --metrics: {address}: {}", errors::describe(&error)));
+                return Ok(10);
+            }
+        }
+    }
     if progress_on && cli.progress_mode == progress::Mode::Json {
         // XDO-02: `start` and `done` however the run ends, a connection that never opened included.
         progress::want_json(cli.options.dry_run);
@@ -2966,12 +2983,15 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     // A push's bar follows what the receiver acknowledges as written.
     progress::stats().acknowledged.store(push && features & feature::PROGRESS_ACK != 0, std::sync::atomic::Ordering::Relaxed);
+    let ceiling = if cli.options.rates.is_some() { control.rate_limit() } else { cli.options.bwlimit };
+    context::with(|context| context.live.attach(&control, !push, ceiling));
     if progress_on {
         progress::start(progress::Settings {
             mode: cli.progress_mode,
             pushing: push,
             compress: cli.options.compress,
             dry_run: cli.options.dry_run,
+            full_screen: cli.full_screen_title(),
         });
     }
     cli.options.all_types = features & feature::ALL_TYPES != 0;
@@ -3389,6 +3409,10 @@ usage: xs [options] SRC... DEST
                             received it; --then-if-changed only if the copy changed files
       --notify[=COMMAND]    say on the desktop when the run has ended, or run COMMAND with
                             $XS_EXIT, $XS_SUMMARY and $XS_DEST
+      --tui                 show the copy on the whole terminal, with keys to hold it and to
+                            change its rate and the number of its workers
+      --metrics=[ADDRESS:]PORT  answer http://ADDRESS:PORT/metrics with how far the copy is, for
+                            Prometheus; only to this computer without an ADDRESS
       --allow-sleep         let this computer sleep during a long copy
       --nice                give way to other programs, at the processors and the disks of
                             both ends
@@ -3524,6 +3548,8 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "then", "COMMAND", "after a copy without errors, run COMMAND on the computer that received it"),
     x_docs::Opt::value(None, "then-if-changed", "COMMAND", "as --then, if the copy changed files"),
     x_docs::Opt::flag(None, "notify", "say on the desktop when the run has ended, or run COMMAND"),
+    x_docs::Opt::flag(None, "tui", "show the copy on the whole terminal, with keys to hold it and to change its rate and the number of its workers"),
+    x_docs::Opt::value(None, "metrics", "[ADDRESS:]PORT", "answer http://ADDRESS:PORT/metrics with how far the copy is, for Prometheus"),
     x_docs::Opt::flag(None, "allow-sleep", "let this computer sleep during a long copy"),
     x_docs::Opt::flag(None, "nice", "give way to other programs, at the processors and the disks of both ends"),
     x_docs::Opt::flag(None, "remote-sudo", "run the other end as root, where sudo needs no password for it"),

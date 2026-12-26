@@ -22,6 +22,7 @@ use crate::compression::CompressionLink;
 use crate::delta::{DeltaSignature, DELTA_THRESHOLD};
 use crate::ffi;
 use crate::idmap;
+use crate::live::Doing;
 use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, msg_kind, rec, Attrs, Options, T_DIR, T_REG};
@@ -1375,6 +1376,9 @@ enum SendJob {
     Read(ReadTask),
 }
 
+/// How long a worker that is held back (`live`) waits before it looks again.
+pub(super) const HELD_BACK: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// A sending worker, as the C++ pool's: walks directories and reads what NEEDs ask for until
 /// DATA_END is out or the transfer stops. Half prefer walking (`scan_workers`), but reads come
 /// first for everyone once 64 are queued (`q1_soft_limit`).
@@ -1383,13 +1387,21 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
     NEXT_DATA_LANE.with(|cell| cell.set(worker));
     let mut block = Vec::new();
     let mut contents = Vec::new();
+    let context = crate::context::current();
+    let live = &context.live;
     loop {
         let mut idle = false;
+        let mut held = false;
         let job = {
             let mut state = s.work.lock().unwrap();
             loop {
                 if state.aborted {
                     return;
+                }
+                // Waits outside the lock, and not for a wake that is meant for one that works.
+                if live.holds_back(worker) && !state.ended {
+                    held = true;
+                    break None;
                 }
                 let walk_first = prefers_walk && state.tasks.len() < 64;
                 let walk = |state: &mut WorkState| state.next_walk();
@@ -1413,17 +1425,27 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
                     idle = true;
                     break None;
                 }
+                live.is_at(worker, Doing::Waiting);
                 state = s.work_changed.wait(state).unwrap();
             }
         };
-        if idle {
+        if idle || held {
+            if held {
+                live.is_at(worker, Doing::Held);
+            }
             if let Err(error) = flush_data(s, &mut block, s.compress) {
                 s.fail(&error);
                 return;
             }
+            if held {
+                // This worker may have been woken for work it now leaves to the others.
+                s.work_changed.notify_one();
+                std::thread::sleep(HELD_BACK);
+            }
             continue;
         }
         let Some(job) = job else {
+            live.is_at(worker, Doing::Waiting);
             // No more reads: put this worker's partial block on the wire before the
             // last worker sends DATA_END, so DATA never follows the end marker.
             if let Err(error) = flush_data(s, &mut block, s.compress) {
@@ -1445,6 +1467,7 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
             }
             return;
         };
+        live.is_at(worker, if matches!(job, SendJob::Walk(_)) { Doing::Listing } else { Doing::Reading });
         let result = match job {
             SendJob::Walk(walk) => walk.run(s).and_then(|()| s.walked()),
             SendJob::Read(task) => {
@@ -1708,6 +1731,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let jobs = crate::parallel::sender_jobs(opts.jobs);
     s.work.lock().unwrap().workers = jobs;
     link.set_workers(jobs);
+    crate::context::with(|context| context.live.set_workers(jobs));
     s.push_walks(QueuedWalk::Task(WalkTask {
         parent_plus1: 0,
         pidx: 0,
@@ -1729,6 +1753,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
             crate::context::spawn_scoped(scope, move || send_worker(s, prefers_walk, worker));
         }
         let code = read_replies(s, input, keepalive, local_output);
+        crate::context::with(|context| context.live.end());
         // Whatever ended it, the walk and the workers stop now; frames already queued still go out.
         s.abort();
         s.tx.close();
