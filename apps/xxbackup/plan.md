@@ -1611,6 +1611,9 @@ custom endpoints, path-style.
   8 MiB chunks. Reads fetch a window that grows while the reading is sequential.
 - [`test-s3.sh`](scripts/test-s3.sh) runs the conformance suite and a whole backup and restore
   against a server in a container. The suite also passes in memory with 30% of the calls failing.
+- A server can refuse an object that is there before it has read the new one, and close the connection. The
+  client then sees only a broken connection. So after each failed attempt `put_once` looks whether the object is
+  there (found on 2026-12-26 by `test-s3.sh` on GitHub, [test](crates/xb-store/tests/refused.rs)).
 - **Decision:** the test server is Versity Gateway. MinIO's repository is archived and
   its images are gone from the registries.
 - **Open:** checksum headers, a CI job for the script, and a manual run on AWS, which needs an
