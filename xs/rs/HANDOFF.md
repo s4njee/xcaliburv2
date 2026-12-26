@@ -61,7 +61,7 @@ configuration frames are done too. Build on it.
 | 1 | client | HELLO (1) | magic `XSYNC\x01`, `var` version (4), role byte `R`/`S`, `var` features, 32 option bytes then 7 `svar` options (`common.h:73-78`), `var` count + filter rules, `var` count + paths (`:2978-3018`) |
 | 2 | server | HELLO (1) | magic, `var` version, `var` negotiated features (`:3336-3342`); a refused version gets a fatal `F_MSG` naming both (`:3234`) |
 | 3 | client | config frames | each only when its feature was negotiated, in this order: IO_CONFIG, COMPRESS_CONFIG, XATTR_CONFIG, ACL_CONFIG, CHOWN_CONFIG, SPARSE_CONFIG, LINKDEST_CONFIG, RELATIVE_CONFIG, FILES_CONFIG (+ FILES_DATA/END), FILTER_CONFIG, DELETE_CONFIG, PRUNE_CONFIG, OUTPUT_CONFIG (`:3096-3160` / `:3343-3486`). With only CORE negotiated, none are sent |
-| 4 | receiver | F_DEST (10) | `str` machine id (`host:dev:ino` of `/`), `str` path, `var` dev, `var` ino: an overlap guard (`:2697`) |
+| 4 | receiver | F_DEST (10) | `str` machine id (`host:dev:ino` of `/`), `str` path, `var` dev, `var` ino: an overlap guard (`:2697`). A receiving server since 2026-12-26 sends it straight after its HELLO, before step 3, unless the configuration can change it |
 | 5 | sender | F_DIR (2) | one per directory, **parent before child**: `var` id, `var` parent+1, `var` index in parent, `u8` flags (`DF_*`), then the entries, zstd-packed when `DF_ZSTD` (`:1210-1295`; entry fields from `put_file_attrs`, `:114`; the receiver's parser, `:2018-2134`, refuses names containing `/`, `..` or NUL, `:2075`) |
 | 6 | sender | F_IDMAP (9) | only with `PF_IDMAP` |
 | 7 | receiver | F_NEED (3) | per directory: `var` id, `var` count, then delta-coded indices of the entries it wants (`:2200-2246`); optional fields only with RESUME/DELTA |
