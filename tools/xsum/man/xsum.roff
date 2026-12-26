@@ -28,5 +28,8 @@ the manifest before verifying the tree.
 \fBXCAL_XSUM_REMOTE_BIN\fR names the xsum executable to run over SSH.
 \fBRAYON_NUM_THREADS\fR can override the default number of hashing threads.
 .SH EXIT STATUS
-0 indicates success, 1 a comparison difference or runtime error, and 2
-invalid command-line usage.
+0 indicates success, 1 a difference or a signature that does not match, and 2 invalid
+command-line usage. A higher code means that xsum could not find out, and the message says why:
+3 an output file exists already, 20 interrupted, 65 a damaged manifest, key or signature,
+66 a file or tree does not exist, 69 another machine did not answer, 74 a read or write failed,
+75 try again, 77 permission denied.

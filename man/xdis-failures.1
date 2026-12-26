@@ -8,7 +8,7 @@ xdis\-failures \- List the files that failed, with their xxh3, kept for processi
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxdis failures\fR [\fB\-\-config\fR] [\fB\-\-job\fR] [\fB\-\-db\fR] [\fB\-\-tsv\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxdis failures\fR [\fB\-\-config\fR] [\fB\-\-job\fR] [\fB\-\-db\fR] [\fB\-\-tsv\fR] [\fB\-\-json\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -34,6 +34,9 @@ May also be specified with the \fBXCAL_XDIS_DB\fR environment variable.
 .TP
 \fB\-\-tsv\fR
 Tab\-separated, one file a line: job, xxh3, size, mtime_ns, failed_at, run, path, error
+.TP
+\fB\-\-json\fR
+Print them as one JSON document
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Debug detail in the run log (logs/RUN.log beside the ledger)

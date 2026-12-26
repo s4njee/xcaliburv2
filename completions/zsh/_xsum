@@ -51,6 +51,7 @@ _arguments "${_arguments_options[@]}" : \
 '--progress=[Job status on stderr]:PROGRESS:(auto always never json)' \
 '--color=[When to use color in the live display]:COLOR:_default' \
 '--quick[Trust matching file size and modification time]' \
+'--json[Print the differences as one JSON document]' \
 '-q[Suppress successful check output]' \
 '--quiet[Suppress successful check output]' \
 '-v[Report verification and comparison counts]' \

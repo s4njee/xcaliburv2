@@ -11,6 +11,7 @@ joins them into one MKV per file.
 - **Changes:** new files in the output folder. It never changes a source.
 - **Needs:** Linux or WSL2 on every machine, ssh with a key, its encoding tools, and [`xq`](xq.md) for the queue.
 - **Can wait for input:** `setup`, `names` and `compare --save` ask questions. `monitor` needs a terminal.
+- **Don't use it when** nobody asked for it by name.
 
 ## Most common commands
 

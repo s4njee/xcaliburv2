@@ -10,6 +10,10 @@ macro_rules! eprintln {
     };
 }
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod acls;
 mod after;
 pub mod api;

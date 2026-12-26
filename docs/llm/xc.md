@@ -1,12 +1,13 @@
 # xc: create, read and change archives
 
-Use it for tar (plain, gzip, bzip2, xz, zstd), ZIP and 7z archives, and to read RAR. Use `tar` when a
-script already depends on tar's options, and [`xs backup`](xs.md) for repeated backups of a folder.
+Use it for tar (plain, gzip, bzip2, xz, zstd), ZIP and 7z archives, and to read RAR. For repeated backups of a
+folder use [`xs backup`](xs.md).
 
 - **Like:** tar, zip and 7z in one, but with subcommands. `tar -xf` is `xc extract`.
 - **Changes:** files here. Nothing on other machines.
 - **Needs:** nothing for the formats above. To *create* RAR it needs RARLAB's `rar`.
 - **Can wait for input:** only on a terminal, for a password or an existing file. Without one it fails.
+- **Don't use it when** a script depends on `tar`'s options.
 
 ## Most common commands
 

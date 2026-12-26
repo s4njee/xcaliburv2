@@ -7,6 +7,7 @@ never make it the only way into a machine.
 - **Changes:** whatever the command changes on the other machine.
 - **Needs:** `xsh` on both, and the two paired. The other machine runs `xshd`, which needs Linux.
 - **Can wait for input:** `xsh HOST` alone is a login shell, for a person. Always give it a command.
+- **Don't use it when** `ssh` works and nobody asked for `xsh`.
 
 ## Most common commands
 

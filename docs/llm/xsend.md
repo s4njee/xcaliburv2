@@ -7,6 +7,7 @@ nobody at the other end.
 - **Changes:** makes new files on the other machine, in `~/Downloads/xsend/`. It never replaces one.
 - **Needs:** `xrecv` running at the other end, and a person there, unless the two are paired and it already listens.
 - **Can wait:** `xrecv` waits for a sender. `xsend --pair` asks for a PIN.
+- **Don't use it when** you have `ssh` to the other machine. Use [xs](xs.md).
 
 ## Once, with a code
 

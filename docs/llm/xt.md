@@ -7,11 +7,12 @@ later use [xq](xq.md).
 - **Changes:** whatever the command changes. `--detach` saves a timer for the account.
 - **Needs:** nothing. `--detach` needs systemd on Linux; on macOS it uses LaunchAgents.
 - **Can wait:** yes, it stays in the foreground until the time has come. See the next section.
+- **Don't use it when** it should run every day for years. Use `cron` or a systemd timer.
 
 ## How not to get stuck
 
-- **Never run `xt` without arguments.** That is a stopwatch for a person.
-- **A time with a command blocks your shell until then.** `xt 30h -- COMMAND` waits 30 hours. Add `--detach`,
+- **`xt` without arguments** is a stopwatch for a person. Without a terminal it exits 2.
+- **A time with a command blocks your shell until then.** `xt 9h -- COMMAND` waits 9 hours. Add `--detach`,
   or use `xq --at`.
 - **`xt every` never ends by itself.** Always add `--count N` or `--until TIME`. Even `--exit-on-success` needs
   one of them, for the case that nothing succeeds.
@@ -43,8 +44,7 @@ See what a time means before you use it:
 ```console
 $ xt --dry-run 02:00 -- make
 xt: ...02:00: "make"
-$ xt 2099-01-01 -- true # exits 3
-xt: fires in ...
+$ xt 30h -- true # exits 3
 xt: timer is more than 24 hours away; continue? Pass --yes to confirm.
 ```
 

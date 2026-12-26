@@ -8,8 +8,9 @@ publishes it, and a run that was stopped goes on later.
 - **Needs:** the tools that the job names. For other machines, `~/.config/xcalibur/xdis.toml` and ssh without a password.
   Without settings it uses this machine alone.
 - **Can wait for input:** no. Without a terminal, `xdis clean` needs `--yes`.
+- **Don't use it when** it is a handful of files.
 
-For a handful of files use [xd](xd.md) or a loop. [`xdis2`](xdis2.md) will replace the video part, but it isn't finished.
+For those use [xd](xd.md) or a loop. [`xdis2`](xdis2.md) will replace the video part, but it isn't finished.
 
 ## A command on every file
 
@@ -75,14 +76,14 @@ xdis ladder --spec ladder.toml --output ~/streams film.mkv
 ## What you need to know
 
 - **A second run of the same command exits 0 although files failed the first time.** It leaves them alone and says
-  `1 files failed before`. Use `xdis failures` to decide whether everything worked.
+  `1 files failed before`. Use `xdis status --json` to decide whether everything worked.
 - Don't start a second run over the same input while one works.
 - **It never replaces a file in the output folder.** `--in-place` replaces the originals and keeps no backup.
 - `match` compares names without regard to case, in all subfolders. The output keeps the subfolders.
 - `xdis doctor` shows what each machine is missing. It exits 0 even then, so read its output.
 - A machine with other versions of the tools isn't used when there is no terminal to ask on. The output says so, and gives
   the ID for `--accept-mismatch ID`.
-- `xdis view` needs a terminal. Use `xdis status`.
+- `xdis view` needs a terminal. Use `xdis status --json`.
 
 ## Reading the result
 
@@ -94,8 +95,15 @@ xdis ladder --spec ladder.toml --output ~/streams film.mkv
 | 3 | No usable machine |
 | 20 | Interrupted. The same command goes on |
 
-`xdis failures --tsv` prints one failure per line: job, hash, size, time, when, run, path, error. `--progress=json` reports a
-run as it goes, on stderr.
+`xdis runs`, `xdis status` and `xdis failures` take `--json`. `status` has `state`, `running`, `units` with a count for each
+state, and `failures` with a `path` and an `error` for each:
+
+```console
+$ xdis status --json 2>/dev/null | grep -o '"state":"[a-z]*"'
+"state":"completed"
+```
+
+`xdis failures` lists those of every run. `--progress=json` reports a run as it goes, on stderr.
 
 ## Ask first
 

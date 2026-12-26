@@ -1,3 +1,7 @@
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(println)]
+extern crate x_term;
+
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::net::SocketAddr;

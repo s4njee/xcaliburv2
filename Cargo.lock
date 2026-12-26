@@ -15966,6 +15966,7 @@ dependencies = [
  "rand 0.10.5",
  "rayon",
  "rustix 1.1.6",
+ "serde_json",
  "shake",
  "slh-dsa",
  "tempfile",

@@ -7,6 +7,7 @@ asks for `xxbackup`, and don't make it the only copy of anything.
 - **Changes:** the repository, and the folder that you restore into. Never the files it backs up.
 - **Needs:** nothing for a folder, S3 or SFTP. For `ssh://`, `xxbackup` on the other machine too.
 - **Can wait for input:** only on a terminal, for a password. Without one it fails.
+- **Don't use it when** it would be the only copy.
 
 ## Most common commands
 

@@ -7,6 +7,7 @@ differences, use [xs](xs.md).
 - **Changes:** nothing, except for the files that `keygen` and `sign` write.
 - **Needs:** nothing. To compare with another machine, `xsum` there too.
 - **Can wait for input:** only with `-c -`, which reads the list from stdin.
+- **Don't use it when** you check one file against a published SHA-256. Use `sha256sum`, or `shasum -a 256` on macOS.
 
 ## Most common commands
 
@@ -46,8 +47,8 @@ xsum --algo sha256 -r dir > dir.sha256    # another hash
 
 ## What you need to know
 
-- **Exit 1 means "different" and also "couldn't check".** An error has a line on stderr that starts with `xsum:`.
-  Differences are on stdout. Look at stderr before you say that two trees differ.
+- **Exit 1 means "different". 65 and above mean that `xsum` couldn't find out**, and stderr says why. Versions before
+  2026-12-26 exit with 1 for both: there, a line that starts with `xsum:` is an error.
 - **`--root` is needed almost always.** Names in a list are relative to the folder that was hashed. Without
   `--root`, `xsum -c` looks in the current folder, and reports everything as missing.
 - **Options go after the subcommand:** `xsum diff -v a b`. In `xsum -v diff a b`, `diff` is taken for a file
@@ -82,14 +83,21 @@ $ xsum -c project.b3 --root project --public-key my.key.pub --signature project.
 | Code | Meaning |
 |---|---|
 | 0 | The same, or every file is OK |
-| 1 | Something differs, or there was an error (a line with `xsum:`) |
+| 1 | Something differs, or a signature doesn't match |
 | 2 | Wrong command |
+| 3 | An output file exists already |
+| 20 | Interrupted |
+| 65 | A damaged list, key or signature |
+| 66 | A file or folder doesn't exist |
+| 69, 74, 75, 77 | Other machine not reached, read error, try again, no permission |
 
 `diff` prints `CHANGED`, `ONLY LEFT` and `ONLY RIGHT`, and nothing if the trees match. `-c` prints `OK`,
 `CHANGED`, `MISSING` and `EXTRA`; `-q` leaves out `OK`.
 
 ```console
-$ xsum diff project nowhere # exits 1
+$ xsum diff --json project copy # exits 1
+{"differences":[{"change":"changed","path":"README.md"},...],"same":false}
+$ xsum diff project nowhere # exits 66
 xsum: open directory "nowhere": No such file or directory (os error 2)
 ```
 

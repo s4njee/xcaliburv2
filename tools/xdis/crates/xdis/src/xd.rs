@@ -463,6 +463,16 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         crate::cpus::limit_to_cores(n as usize)?;
     }
     let fd = fd_program(&config);
+    if xa.exec.is_none() && matches!(&xa.fd_args[..], [arg] if arg == "--version" || arg == "-V") {
+        // fd's answer alone would look like fd itself.
+        let found = Command::new(&fd).arg("--version").output();
+        let found = found.map_or_else(
+            |e| format!("not found ({e})"),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        );
+        let text = format!("xd {}\nfinds files with {}: {found}\n", env!("CARGO_PKG_VERSION"), fd.display());
+        return Ok(x_term::out::print(&text) as u8);
+    }
     let Some(template) = xa.exec.clone().filter(|_| !xa.batch && !xa.local_only) else {
         // Plain fd: no -x, -X (E13.7), or --xd-local-only.
         let mut cmd = Command::new(&fd);

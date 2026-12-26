@@ -21,6 +21,8 @@ that starts with a dash, and use JSON output where a tool has it.
 | `xc` | `xc list`, `xc info`, `xc cat`, `xc grep`, `xc diff`, `xc test`, `xc verify`, any `--dry-run` |
 | `xq` | `xq list`, `xq show`, `xq log`, `xq wait`, `xq grep`, `xq stats` |
 | `xt` | `xt ls`, `xt log ID`, `--dry-run` |
+| `xtop` | `xtop --json` |
+| `xnet` | `xnet --json`, without `--names` |
 | `xsum` | `xsum -r`, `xsum -c`, `xsum diff` between local folders |
 | `xdis` | `xdis runs`, `xdis status`, `xdis failures`, `xdis plan`, `xdis report` |
 | `xon` | `xon --dry-run` |
@@ -101,5 +103,7 @@ so that you can find them.
 - `xq` saves a job's whole environment in its database, and `-e NAME=VALUE` always. For a secret, use
   `--env-pass NAME` or `--env-file FILE`. A command's arguments are saved and shown in the list.
 - `xt --detach` saves the environment and the arguments with the timer.
+- `xxbackup` reads its password from the file in `XXB_PASSWORD_FILE` or `--password-file`, never from an argument.
+- `xsend` prints a code. Whoever has it gets the item, so give it only to the person who should.
 - Arguments of any command are visible in the process list. Don't put a key in one.
 - Don't print private keys: `xc key export`, the file from `xsum keygen --out`, `xq show --env --reveal`.

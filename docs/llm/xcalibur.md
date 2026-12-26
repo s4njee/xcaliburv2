@@ -6,6 +6,7 @@ they are installed one by one, so read their own pages.
 - **Like:** busybox.
 - **Changes:** what the tool inside changes. `--install-links` makes links in a folder.
 - **Can wait for input:** as the tool inside.
+- **Don't use it when** the tool is installed by itself.
 
 ## Use it
 

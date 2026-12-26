@@ -36,7 +36,7 @@ SKILL_DESCRIPTION = (
     "xc and xct (tar, ZIP and 7z archives), xq (queue commands and run them in the background), xt (run at a "
     "time, repeat, watch files), xon (one command on several machines), xd and xdis (batches of files, images "
     "and video over several machines), xsum (hashes, manifests, compare trees), xdu (disk usage), xsend and "
-    "xrecv, xsh, xv, xtop, xxbackup, xxplorer. Use it when the user names one of these tools or xcalibur, when "
+    "xrecv, xsh, xv, xtop, xnet (traffic, link speed), xxbackup, xxplorer. Use it when the user names one of these tools or xcalibur, when "
     "a script calls one, or when they are installed (`command -v xs xc xq xon`) and the task is to sync or back "
     "up folders, make or unpack an archive, queue or schedule a long job, or run something on other machines. "
     "Not for writing code that only mentions such a task, nor where the user asks for another tool by name."
@@ -44,7 +44,7 @@ SKILL_DESCRIPTION = (
 INDEX_WORDS, PAGE_WORDS = 1000, 1200
 
 # The order of the combined file; other pages follow by name.
-ORDER = ["index", "which-tool", "safety", "results"]
+ORDER = ["index", "which-tool", "safety", "results", "no-terminal", "recipes", "coming-from", "hosts"]
 
 # Tools that a page may name, beside those with a page in man/, and where their options are written down.
 OPTION_SOURCES = {

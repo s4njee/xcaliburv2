@@ -637,3 +637,23 @@ fn help_llm_prints_the_page_and_names_the_index() {
     assert!(page.starts_with("# xt: "), "{page}");
     assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
 }
+
+/// Without a terminal nobody could answer a question or press `q` (LLM-G1).
+#[test]
+fn nothing_waits_for_a_person_who_is_not_there() {
+    let bare = run(&[]);
+    assert_eq!(bare.status.code(), Some(2), "{bare:?}");
+    assert!(String::from_utf8_lossy(&bare.stderr).contains("the stopwatch needs a terminal"));
+    for args in [
+        &["30h", "--", "true"][..],
+        &["25h"],
+        &["--detach", "30h", "--", "true"],
+    ] {
+        let long = run(args);
+        assert_eq!(long.status.code(), Some(3), "{args:?}: {long:?}");
+        assert!(
+            String::from_utf8_lossy(&long.stderr).contains("--yes"),
+            "{long:?}"
+        );
+    }
+}
