@@ -145,6 +145,8 @@ jobs:
       - name: Network
         if: success() || failure()
         run: cargo test --locked -p xx-winapi --lib -- --ignored wake
+      - name: Notices
+        run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
       - name: Share
         # A network share of this machine, through the same tests as the sticks.
         if: success() || failure()
