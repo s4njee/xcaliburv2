@@ -268,6 +268,10 @@ fn a_folder_is_copied_whole_and_undo_recycles_the_copy() -> Result {
     })?;
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert_eq!((entered, outcome.completed), (8, 1));
+    assert!(
+        !outcome.cached_writes,
+        "a drive of this computer confirms it"
+    );
     assert!(bytes >= 300_014);
     whole(&fixture.album())?;
     whole(&fixture.to.join("Album"))?;
