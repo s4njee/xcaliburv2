@@ -33,7 +33,8 @@ delete nothing. In CI the runner is thrown away.
 
 **CI.** `.github/workflows/xs-fuzz.yml` runs each target for a minute when `xs/rs` changes, and for two
 hours every week. The weekly run keeps the inputs it found for the later runs. Failing inputs are attached
-to the run; add a unit test with the fix.
+to the run; add a unit test with the fix. When the weekly run fails or runs out of time, it opens an issue,
+or adds to the open one.
 
 **Not covered:** the browse server's request loop, two-host relays, change journals, destination
 indexes from another connection, device files and `--remove-source-files`.

@@ -16,7 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use xs_wire::algorithms::ChecksumSuite;
 use xs_wire::io_control::IoControl;
@@ -437,6 +437,30 @@ impl Read for Peer {
     }
 }
 
+/// Waits, when dropped, for the threads that a session started. `std::thread::scope` returns when
+/// their work is done, before the system has ended them. LeakSanitizer finds what a live thread
+/// holds by the thread's number, and after about four million threads Linux gives numbers out
+/// again: it then looked at an older thread and called the new one's memory a leak.
+struct ThreadsEnd(usize);
+
+fn threads() -> usize {
+    // Only Linux needs this: LeakSanitizer does not run on a Mac.
+    fs::read_dir("/proc/self/task").map_or(0, Iterator::count)
+}
+
+fn threads_end() -> ThreadsEnd {
+    ThreadsEnd(threads())
+}
+
+impl Drop for ThreadsEnd {
+    fn drop(&mut self) {
+        let start = Instant::now();
+        while threads() > self.0 && start.elapsed() < Duration::from_secs(1) {
+            std::thread::yield_now();
+        }
+    }
+}
+
 /// A receiver in a new destination, against a sender that sends the input.
 pub fn receiver(input: &[u8]) {
     let Some((mut setup, rest)) = Setup::read(input) else { return };
@@ -444,6 +468,7 @@ pub fn receiver(input: &[u8]) {
     setup.opts = options(setup.features, u16::from_le_bytes(input[8..HEADER].try_into().unwrap()));
     let root = tempfile::tempdir_in(work()).unwrap();
     make_destination(root.path());
+    let _threads = threads_end();
     let _run = quiet();
     let (frames, tail) = split_frames(rest);
     let mut sealer = Sealer::new(setup.features);
@@ -490,6 +515,7 @@ pub fn sender(input: &[u8]) {
     let Some((mut setup, rest)) = Setup::read(input) else { return };
     setup.features &= SESSION;
     setup.opts = options(setup.features, u16::from_le_bytes(input[8..HEADER].try_into().unwrap()));
+    let _threads = threads_end();
     let _run = quiet();
     let (frames, tail) = split_frames(rest);
     let mut stream = vec![(unknown_destination(), None)];
