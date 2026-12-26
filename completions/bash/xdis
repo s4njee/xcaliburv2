@@ -203,7 +203,7 @@ _xdis() {
 
     case "${cmd}" in
         xdis)
-            opts="-v -h -V --config --db --verbose --help --version run runs status view failures doctor clean probe scenes plan split av1 video queue ladder report worker help"
+            opts="-v -h -V --config --db --verbose --help-llm --help --version run runs status view failures doctor clean probe scenes plan split av1 video queue ladder report worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -387,7 +387,7 @@ _xdis() {
             return 0
             ;;
         xdis__subcmd__failures)
-            opts="-v -h --job --tsv --config --db --verbose --help"
+            opts="-v -h --job --tsv --json --config --db --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1255,7 +1255,7 @@ _xdis() {
             return 0
             ;;
         xdis__subcmd__runs)
-            opts="-v -h --config --db --verbose --help"
+            opts="-v -h --json --config --db --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1365,7 +1365,7 @@ _xdis() {
             return 0
             ;;
         xdis__subcmd__status)
-            opts="-v -h --config --db --verbose --help"
+            opts="-v -h --json --config --db --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

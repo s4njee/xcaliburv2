@@ -5,7 +5,7 @@ use clap::{
     builder::{OsStringValueParser, TypedValueParser},
     value_parser,
 };
-use std::{ffi::OsString, io, path::PathBuf, time::Duration};
+use std::{ffi::OsString, io, ops::RangeInclusive, path::PathBuf, time::Duration};
 use xb_core::apps::App;
 use xb_core::check::Subset;
 use xb_core::fs_snapshot::Provider;
@@ -15,7 +15,7 @@ use xb_core::snapshots::GroupBy;
 
 #[derive(Args)]
 pub struct Options {
-    /// Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
+    /// Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]
     #[arg(long, global = true, value_name = "REPO", value_hint = ValueHint::AnyPath)]
     pub repo: Option<PathBuf>,
     /// Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
@@ -1018,7 +1018,7 @@ pub enum RoleName {
     Auditor,
 }
 
-// Started by ssh for a client, so there is nobody to read or type here
+// Without --listen it is started by ssh for a client, so there is nobody to read or type here
 #[derive(Args)]
 pub struct Serve {
     /// Delete nothing, and let no snapshot be forgotten
@@ -1033,6 +1033,40 @@ pub struct Serve {
     /// Refuse new data when the repository has SIZE (500G, 2T)
     #[arg(long, value_name = "SIZE", value_parser = size)]
     pub quota: Option<u64>,
+    /// Also take data over UDP on one of these ports (47100-47109), one for each client. Clients ask for it
+    /// with ssh+udp:// or iroh+udp:// in the address
+    #[arg(long, value_name = "FIRST[-LAST]", value_parser = ports, conflicts_with = "read_only")]
+    pub udp_ports: Option<RangeInclusive<u16>>,
+    /// Print the ID by which other computers know this one, and end
+    #[arg(long, conflicts_with = "listen")]
+    pub id: bool,
+    /// Wait for computers that connect by the ID of this one, also through routers and without ssh. Their
+    /// address is iroh://ID/PATH
+    #[arg(long, requires_all = ["allow", "restrict_to_path"])]
+    pub listen: bool,
+    /// Let the computer with this ID in. Can be given several times
+    #[arg(long, value_name = "ID", requires = "listen")]
+    pub allow: Vec<String>,
+    /// The UDP port to listen on, if not any
+    #[arg(
+        long,
+        value_name = "PORT",
+        requires = "listen",
+        default_value_t = 0,
+        hide_default_value = true
+    )]
+    pub port: u16,
+    /// Use no lookup and no relay of others. The address is iroh://ID@HOST:PORT/PATH then
+    #[arg(long, requires = "port")]
+    pub direct: bool,
+}
+
+fn ports(text: &str) -> Result<RangeInclusive<u16>, String> {
+    let (first, last) = text.split_once('-').unwrap_or((text, text));
+    match (first.parse(), last.parse()) {
+        (Ok(first), Ok(last)) if 0 < first && first <= last => Ok(first..=last),
+        _ => Err("this is not a port or a range such as 47100-47109".into()),
+    }
 }
 
 fn duration(text: &str) -> Result<Duration, String> {

@@ -4,7 +4,7 @@
 
 use std::io;
 
-use xs_wire::algorithms::ChecksumSuite;
+use xs_wire::algorithms::{ChecksumSuite, Sum};
 use xs_wire::{Decoder, Encoder};
 
 use crate::rsync_options::Topic;
@@ -294,8 +294,8 @@ pub struct EntryMeta {
     pub output_source: Vec<u8>,
     /// Whether a selected directory must be descended into (`IF_SELECTED_CHILD`).
     pub selected: bool,
-    /// With `-c`, a regular file's XXH3-128 (low, high), sent after its size.
-    pub sum: [u64; 2],
+    /// With `-c`, a regular file's digest, sent after its size. Boxed, as few runs have them.
+    pub sum: Option<Box<Sum>>,
 }
 
 /// A file's flags: only those that are kept, whatever the other side sent.
@@ -362,7 +362,7 @@ pub fn put_entry(e: &mut Encoder, entry: &EntryMeta, source: &[u8], opts: &Optio
         T_REG => {
             e.var(entry.size.max(0) as u64);
             if opts.checksum {
-                ChecksumSuite::from_features(features).whole_file.put(e, entry.sum);
+                ChecksumSuite::from_features(features).whole_file.put(e, entry.sum.as_deref().copied().unwrap_or_default());
             }
         }
         T_DIR => {
@@ -424,12 +424,12 @@ pub fn get_entry(d: &mut Decoder<'_>, opts: &Options, features: u64) -> Res<Entr
     let mut link = Vec::new();
     let mut rdev = 0u64;
     let mut selected = false;
-    let mut sum = [0u64; 2];
+    let mut sum = None;
     match kind {
         T_REG => {
             size = i64::try_from(d.var().map_err(decode_err)?).map_err(|_| io_err("file size"))?;
             if opts.checksum {
-                sum = ChecksumSuite::from_features(features).whole_file.get(d).map_err(decode_err)?;
+                sum = Some(Box::new(ChecksumSuite::from_features(features).whole_file.get(d).map_err(decode_err)?));
             }
         }
         T_DIR => {
@@ -752,6 +752,8 @@ pub struct Options {
     pub fsync: bool,
     pub preallocate: bool,
     pub am_server: bool,
+    /// The server named its destination with its HELLO, a round trip before the usual place.
+    pub dest_told: bool,
     pub pushing: bool,
     pub local_peer: bool,
     pub(crate) receiver_namespace: Option<crate::source_guard::ReceiverNamespace>,
@@ -764,7 +766,9 @@ pub struct Options {
     pub auto_compress: bool,
     /// `-u/--update`: keep a destination file that is newer than the source.
     pub update: bool,
-    /// `-c/--checksum`: compare regular files by an XXH3-128 of their contents.
+    /// `--checksum-choice=blake3`: `feature::BLAKE3`, which the peer must have.
+    pub blake3: bool,
+    /// `-c/--checksum`: compare regular files by a digest of their contents.
     pub checksum: bool,
     /// `--size-only`: a file of the same size is up to date.
     pub size_only: bool,
@@ -958,12 +962,14 @@ impl Default for Options {
             fsync: false,
             preallocate: false,
             am_server: false,
+            dest_told: false,
             pushing: false,
             local_peer: false,
             receiver_namespace: None,
             object_store: false,
             auto_compress: true,
             update: false,
+            blake3: false,
             checksum: false,
             size_only: false,
             max_size: 0,
@@ -1317,7 +1323,7 @@ mod tests {
             // A sender leaves this empty: the path given to put_entry is sent.
             output_source: Vec::new(),
             selected: false,
-            sum: [0; 2],
+            sum: None,
         };
         let opts = Options { owner: true, group: true, ..Options::default() };
         let features = feature::CORE | feature::HLINK | feature::OUTPUT;

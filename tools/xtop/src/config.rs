@@ -320,6 +320,8 @@ pub enum Command {
     Remote(Config, Remote),
     Sample(Config, SampleKind),
     Diagnose(Config),
+    /// One reading as JSON.
+    Json(Config),
     Help,
     /// The page for language models, docs/llm/xtop.md.
     HelpLlm,
@@ -361,6 +363,7 @@ impl Config {
         let mut layout_override = None;
         let mut list_themes = false;
         let mut diagnose = false;
+        let mut json = false;
         let mut preferences = true;
         let mut btop_theme = None;
         let mut remote = None;
@@ -376,6 +379,7 @@ impl Config {
                 "--fixture" => config.fixture = true,
                 "--debug" => config.debug = true,
                 "--diagnose" => diagnose = true,
+                "--json" => json = true,
                 "--no-preferences" => preferences = false,
                 "--filter" => {
                     let filter = args.next().ok_or("--filter requires a text")?;
@@ -499,6 +503,12 @@ impl Config {
                 return Err("--diagnose reads this machine; run it on the other one".into());
             }
             return Ok(Command::Diagnose(config));
+        }
+        if json {
+            if remote.is_some() {
+                return Err("--json reads this machine; run it on the other one".into());
+            }
+            return Ok(Command::Json(config));
         }
         if let Some(kind) = sample {
             return Ok(Command::Sample(config, kind));
@@ -753,7 +763,7 @@ fn parse_color(value: &str) -> Result<ColorMode, String> {
     }
 }
 
-pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --diagnose     Say what xtop can read here and what that costs, then exit\n  --debug        Show in the footer what each part of a sample costs\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout NAME  auto, compact, processes, or a saved layout (default: auto)\n  --filter TEXT  Start with this process filter, as after /\n  --no-preferences  Leave out what was saved from within xtop\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  --help-llm     Print how to use xtop, written for a language model\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
+pub const HELP: &str = "xtop — compact terminal resource monitor\n\nUsage: xtop [OPTIONS]\n\n  --interval SEC Sampling interval: 0.5, 1, 2, or 5 (default: 1)\n  --interface IF Network interface (default: automatic selection)\n  --host HOST    Watch another machine, over ssh or xsh\n  --hosts WHICH  Show a panel for each machine: all, or names and @groups\n                 from hosts.toml, as in apollo,@gpu\n  --sample WHAT  Write samples for another xtop to stdout until stdin ends:\n                 full, or host for the machine's totals\n  --fixture      Display deterministic sample data instead of live metrics\n  --json         Print one reading as JSON, then exit; --filter chooses processes\n  --diagnose     Say what xtop can read here and what that costs, then exit\n  --debug        Show in the footer what each part of a sample costs\n  --btop-theme PATH  Import a btop .theme file\n  --theme NAME   Initial theme (default: xtop, or YAML preference)\n  --config PATH  Settings/theme YAML (default: ~/.config/xcalibur/xtop.yaml, or\n                 ~/.config/xtop/config.yaml while only that exists)\n  --list-themes  List bundled and configured themes\n  --layout NAME  auto, compact, processes, or a saved layout (default: auto)\n  --filter TEXT  Start with this process filter, as after /\n  --no-preferences  Leave out what was saved from within xtop\n  --color MODE   auto, rgb, indexed, or never (default: auto)\n  --ascii        Use ASCII borders, meters, and graphs\n  --no-mouse     Keep the terminal's normal mouse behavior\n  -h, --help     Show this help\n  --help-llm     Print how to use xtop, written for a language model\n  -V, --version  Show version\n\nUse t / T to cycle themes, q or Ctrl+C to quit, ? for keys,\narrows/j/k to select, and Enter for detail.\n";
 
 #[cfg(test)]
 mod default_path_tests {
@@ -794,6 +804,11 @@ mod default_path_tests {
             None,
             "fixture",
             "Display deterministic sample data instead of live metrics",
+        ),
+        x_docs::Opt::flag(
+            None,
+            "json",
+            "Print one reading as JSON, then exit; --filter chooses processes",
         ),
         x_docs::Opt::flag(
             None,

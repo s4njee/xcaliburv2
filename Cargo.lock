@@ -15127,6 +15127,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "http",
+ "iroh",
  "jiff 0.2.46",
  "md-5 0.10.6",
  "opendal",
@@ -15141,6 +15142,8 @@ dependencies = [
  "tokio",
  "url",
  "xb-format",
+ "xs-blast",
+ "xs-helper",
  "xs-wire",
  "zstd 0.13.6",
 ]
@@ -15286,6 +15289,7 @@ name = "xcalibur"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "x-term",
  "xc-cli",
  "xdis",
  "xdu",
@@ -15689,6 +15693,7 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "x-docs",
+ "x-hosts",
  "x-sockets",
  "x-term",
 ]
@@ -15942,6 +15947,7 @@ dependencies = [
  "x-config",
  "x-hosts",
  "x-link",
+ "x-term",
  "xs-engine",
  "xs-wire",
  "zeroize",
@@ -15961,6 +15967,7 @@ dependencies = [
  "rand 0.10.5",
  "rayon",
  "rustix 1.1.6",
+ "serde_json",
  "shake",
  "slh-dsa",
  "tempfile",

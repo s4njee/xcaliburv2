@@ -1,6 +1,8 @@
 //! Headless backup, restore and repository jobs for xxbackup.
 
 use xb_format as _;
+#[cfg(feature = "iroh")]
+pub use xb_store::iroh::{ListenOptions, computer_id, listen};
 pub use xb_store::serve::{ServeOptions, serve};
 
 pub mod apps;

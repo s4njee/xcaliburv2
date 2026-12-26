@@ -2088,7 +2088,10 @@ fn run(cli: Cli) -> Result<()> {
                 mode,
             )?;
             let input = archive.clone();
-            let _keys = age.install(&password, &input, !no_input)?;
+            let keys = age.install(&password, &input, !no_input)?;
+            if keys.is_some() && !no_sandbox && input == Path::new("-") {
+                age_args::unlock_stdin()?;
+            }
             let mut created = None;
             let result = password.access(&input, !no_input, || {
                 if !no_sandbox {
@@ -2585,6 +2588,11 @@ mod docs {
 
 /// `xct`: the whole program, as the `xct` binary and the `xcalibur` multicall binary run it.
 pub fn xct_main() -> ! {
+    if x_term::llm::asked() {
+        std::process::exit(x_term::llm::print(include_str!(
+            "../../../../docs/llm/xct.md"
+        )));
+    }
     let code = match xct::run(std::env::args_os().skip(1).collect()) {
         Ok(code) => code,
         Err(error) if xct::is_archive_output_broken_pipe(&error) => {

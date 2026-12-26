@@ -254,7 +254,18 @@ impl Bucket {
 #[derive(Debug)]
 pub struct RateLimiter {
     bucket: Mutex<Bucket>,
+    /// Held: only what keeps the connection alive goes through ([`RateLimiter::hold`]).
+    held: AtomicBool,
+    /// How often it was held, to tell a time with a hold in it from one without.
+    holds: AtomicU64,
+    /// When the last bytes went through a hold, and how long until the next do.
+    held_last: AtomicU64,
+    held_every: AtomicU64,
 }
+
+/// What goes through a held limiter at a time, and how often without a `--timeout`.
+const HELD_BYTES: usize = 512;
+const HELD_EVERY: u64 = 5_000_000_000;
 
 impl Default for RateLimiter {
     fn default() -> Self {
@@ -264,7 +275,36 @@ impl Default for RateLimiter {
 
 impl RateLimiter {
     pub fn new() -> Self {
-        Self { bucket: Mutex::new(Bucket { rate: 0, capacity: 1.0, tokens: 1.0, last: now_ns() }) }
+        Self {
+            bucket: Mutex::new(Bucket { rate: 0, capacity: 1.0, tokens: 1.0, last: now_ns() }),
+            held: AtomicBool::new(false),
+            holds: AtomicU64::new(0),
+            held_last: AtomicU64::new(0),
+            held_every: AtomicU64::new(HELD_EVERY),
+        }
+    }
+
+    /// Hold everything back, or let it go on at the rate from before. While it is held a few bytes
+    /// still go out now and then, so that neither the other end nor a router on the way takes the
+    /// connection for dead.
+    pub fn hold(&self, held: bool) {
+        if held {
+            self.held_last.store(now_ns(), Ordering::Relaxed);
+            self.holds.fetch_add(1, Ordering::Relaxed);
+        } else {
+            // The time it was held is no credit.
+            self.bucket.lock().unwrap_or_else(|poison| poison.into_inner()).last = now_ns();
+        }
+        self.held.store(held, Ordering::Relaxed);
+    }
+
+    pub fn held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Changes whenever a hold begins.
+    pub fn holds(&self) -> u64 {
+        self.holds.load(Ordering::Relaxed)
     }
 
     pub fn configure(&self, bytes_per_second: u64) {
@@ -284,24 +324,37 @@ impl RateLimiter {
     pub fn acquire(&self, wanted: usize) -> usize {
         let mut waited = false;
         loop {
-            let delay;
-            {
-                let mut bucket = self.bucket.lock().unwrap_or_else(|poison| poison.into_inner());
-                if bucket.rate == 0 {
-                    return wanted;
-                }
-                bucket.refill(now_ns(), waited);
-                let n = wanted.min(bucket.capacity as usize);
-                if bucket.tokens >= n as f64 {
-                    bucket.tokens -= n as f64;
-                    return n;
-                }
-                delay = ((n as f64 - bucket.tokens) * 1e6 / bucket.rate as f64).ceil();
+            match self.grant(wanted, waited) {
+                Ok(count) => return count,
+                Err(delay) => std::thread::sleep(delay),
             }
-            let micros = delay.clamp(1.0, 50_000.0) as u64;
-            std::thread::sleep(Duration::from_micros(micros));
             waited = true;
         }
+    }
+
+    /// Up to `wanted` bytes now, or how long to wait before asking again.
+    fn grant(&self, wanted: usize, waited: bool) -> Result<usize, Duration> {
+        if self.held() {
+            let (last, now) = (self.held_last.load(Ordering::Relaxed), now_ns());
+            if now.saturating_sub(last) >= self.held_every.load(Ordering::Relaxed)
+                && self.held_last.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+            {
+                return Ok(wanted.min(HELD_BYTES));
+            }
+            return Err(Duration::from_millis(50));
+        }
+        let mut bucket = self.bucket.lock().unwrap_or_else(|poison| poison.into_inner());
+        if bucket.rate == 0 {
+            return Ok(wanted);
+        }
+        bucket.refill(now_ns(), waited);
+        let n = wanted.min(bucket.capacity as usize);
+        if bucket.tokens >= n as f64 {
+            bucket.tokens -= n as f64;
+            return Ok(n);
+        }
+        let micros = ((n as f64 - bucket.tokens) * 1e6 / bucket.rate as f64).ceil().clamp(1.0, 50_000.0);
+        Err(Duration::from_micros(micros as u64))
     }
 }
 
@@ -309,6 +362,9 @@ impl RateLimiter {
 #[derive(Debug)]
 pub struct IoControl {
     limiter: Arc<RateLimiter>,
+    /// Paces what this end reads, and so what the other end can send: only for the client's own
+    /// controls ([`IoControl::reads`]).
+    reads: Arc<RateLimiter>,
     /// What the rate follows, and what to add to this computer's clock for the client's time of day.
     schedule: Mutex<Option<(Schedule, i64)>>,
     timeout_ns: AtomicU64,
@@ -334,19 +390,20 @@ impl Default for IoControl {
 
 impl IoControl {
     pub fn new() -> Self {
-        Self::with_limiter(Arc::new(RateLimiter::new()))
+        Self::with_limiters(Arc::default(), Arc::default())
     }
 
     /// A data writer shares the transfer's bandwidth budget, while its I/O
     /// activity and keepalives remain independent of the control writer.
     pub fn data_lane(&self) -> Self {
-        Self::with_limiter(self.limiter.clone())
+        Self::with_limiters(self.limiter.clone(), self.reads.clone())
     }
 
-    fn with_limiter(limiter: Arc<RateLimiter>) -> Self {
+    fn with_limiters(limiter: Arc<RateLimiter>, reads: Arc<RateLimiter>) -> Self {
         let now = now_ns();
         Self {
             limiter,
+            reads,
             schedule: Mutex::new(None),
             timeout_ns: AtomicU64::new(0),
             timeout_seconds: AtomicU64::new(0),
@@ -378,6 +435,7 @@ impl IoControl {
         self.limiter.configure(rate);
         let idle = u64::from(seconds) * 1_000_000_000;
         self.timeout_ns.store(idle, Ordering::Relaxed);
+        self.limiter.held_every.store(if seconds == 0 { HELD_EVERY } else { (idle / 4).min(HELD_EVERY) }, Ordering::Relaxed);
         self.timeout_seconds.store(u64::from(seconds), Ordering::Relaxed);
         let beat = if seconds == 0 { 10_000_000_000 } else { (idle / 3).clamp(100_000_000, 10_000_000_000) };
         self.heartbeat_ns.store(beat, Ordering::Relaxed);
@@ -398,6 +456,31 @@ impl IoControl {
             let rate = schedule.rate_at((now + offset).rem_euclid(DAY) as u32);
             if rate != self.limiter.rate() {
                 self.limiter.configure(rate);
+            }
+        }
+    }
+
+    /// Send at `rate` from now on, whatever `--bwlimit` said.
+    pub fn set_rate(&self, rate: u64) {
+        *self.schedule.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+        self.limiter.configure(rate);
+    }
+
+    /// The limiter of what this end reads.
+    pub fn reads(&self) -> &RateLimiter {
+        &self.reads
+    }
+
+    /// `count` bytes were read: wait as long as [`IoControl::reads`] asks before the next.
+    pub fn pace_read(&self, count: usize) {
+        let (mut left, mut waited) = (count, false);
+        while left > 0 && !self.stop_requested() {
+            match self.reads.grant(left, waited) {
+                Ok(granted) => left -= granted,
+                Err(delay) => {
+                    std::thread::sleep(delay);
+                    waited = true;
+                }
             }
         }
     }
@@ -537,6 +620,9 @@ impl<R: Read> Read for ActivityReader<R> {
         self.control.reading.store(false, Ordering::Relaxed);
         let count = result?;
         if count != 0 {
+            self.control.touch_activity();
+            self.control.pace_read(count);
+            // Waiting here was this end's choice, not silence from the other.
             self.control.touch_activity();
         }
         Ok(count)
@@ -701,6 +787,57 @@ mod tests {
         assert!(!valid_keepalive(&Frame::new(frame_type::DONE, vec![]), true));
         assert!(negotiated(feature::CORE | feature::IO_CONTROL));
         assert!(!negotiated(feature::CORE));
+    }
+
+    #[test]
+    fn a_held_limiter_lets_only_a_little_through_and_gives_no_credit_for_the_wait() {
+        let control = IoControl::new();
+        control.configure(0, 1, true);
+        let limiter = control.limiter();
+        let before = limiter.holds();
+        limiter.hold(true);
+        assert_ne!(limiter.holds(), before);
+        let started = Instant::now();
+        // A quarter of the timeout of a second.
+        assert_eq!(limiter.acquire(1 << 20), HELD_BYTES);
+        assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
+        limiter.hold(false);
+        assert_eq!(limiter.acquire(1 << 20), 1 << 20);
+        control.set_rate(1 << 20);
+        limiter.hold(true);
+        std::thread::sleep(Duration::from_millis(300));
+        limiter.hold(false);
+        let bucket = limiter.bucket.lock().unwrap();
+        assert!(now_ns() - bucket.last < 250_000_000);
+        assert!(bucket.tokens <= bucket.capacity);
+    }
+
+    #[test]
+    fn a_rate_set_by_hand_ends_the_schedule() {
+        let control = IoControl::new();
+        control.follow(Schedule::parse("0-24:1M").unwrap(), 0);
+        assert_eq!(control.rate_limit(), 1 << 20);
+        control.set_rate(4096);
+        control.follow_at(unix_now());
+        assert_eq!(control.rate_limit(), 4096);
+    }
+
+    #[test]
+    fn paced_reads_take_their_time_and_stop_with_the_transfer() {
+        let control = Arc::new(IoControl::new());
+        control.reads().configure(200_000);
+        let started = Instant::now();
+        control.pace_read(60_000);
+        assert!(started.elapsed() >= Duration::from_millis(150), "{:?}", started.elapsed());
+        control.reads().hold(true);
+        let held = std::thread::spawn({
+            let control = control.clone();
+            move || control.pace_read(1 << 20)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!held.is_finished());
+        control.request_stop();
+        held.join().unwrap();
     }
 
     #[test]

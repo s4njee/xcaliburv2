@@ -80,6 +80,15 @@ Keep a second copy of the repository somewhere else. The copy has the same passw
 xxbackup replicate ssh://server/srv/backup/repo
 .fi
 .PP
+Back up to a computer at home from anywhere, without ssh and without an open port. The first and the last
+command run on the computer to back up, and the second at home.
+.PP
+.nf
+xxbackup serve \-\-id
+xxbackup serve \-\-listen \-\-append\-only \-\-restrict\-to\-path /srv/backups \-\-allow ID\-OF\-CLIENT
+xxbackup \-\-repo iroh://ID\-OF\-SERVER/srv/backups/laptop init
+.fi
+.PP
 Take a file out of all snapshots and delete its data now.
 .PP
 .nf

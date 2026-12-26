@@ -4,7 +4,7 @@ complete -c xs -l explain -d 'say whether the copy would send this file, and why
 complete -c xs -l skip -d 'leave out a named set: junk, caches, build or your own; `list` shows them' -r
 complete -c xs -l only -d 'copy only these paths inside the source, in their places' -r
 complete -c xs -s B -l block-size -d 'compare changed files in blocks of SIZE, 1K to 256K' -r
-complete -c xs -l checksum-choice -d 'xxh128, xxh3 or auto, which all mean what xs uses' -r
+complete -c xs -l checksum-choice -d 'blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto' -r
 complete -c xs -l port -d 'the port of the remote ssh server' -r
 complete -c xs -l contimeout -d 'give up connecting over ssh after this long' -r
 complete -c xs -l stop-after -d 'stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there' -r
@@ -17,6 +17,7 @@ complete -c xs -l older-than -d 'copy only files last changed before WHEN' -r
 complete -c xs -l snapshot-dest -d 'after a copy without errors, take a snapshot of the ZFS dataset that received it, called NAME and the time' -r
 complete -c xs -l then -d 'after a copy without errors, run COMMAND on the computer that received it' -r
 complete -c xs -l then-if-changed -d 'as --then, if the copy changed files' -r
+complete -c xs -l metrics -d 'answer http://ADDRESS:PORT/metrics with how far the copy is, for Prometheus' -r
 complete -c xs -l usermap -d 'give files of some owners to others' -r
 complete -c xs -l groupmap -d 'give files of some groups to others' -r
 complete -c xs -s M -l remote-option -d 'give --fake-super or --super to the other end only' -r
@@ -64,6 +65,7 @@ complete -c xs -l ignore-missing-args -d 'go on without a source that is not the
 complete -c xs -l delete-missing-args -d 'as --ignore-missing-args, and delete it at the destination'
 complete -c xs -l no-implied-dirs -d 'with -R, leave the folders on the way to a source as they are at the destination'
 complete -c xs -l notify -d 'say on the desktop when the run has ended, or run COMMAND'
+complete -c xs -l tui -d 'show the copy on the whole terminal, with keys to hold it and to change its rate and the number of its workers'
 complete -c xs -l allow-sleep -d 'let this computer sleep during a long copy'
 complete -c xs -l nice -d 'give way to other programs, at the processors and the disks of both ends'
 complete -c xs -l remote-sudo -d 'run the other end as root, where sudo needs no password for it'

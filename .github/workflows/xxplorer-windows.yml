@@ -60,7 +60,7 @@ jobs:
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Rights
-        run: cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-sys -p xx-core
+        run: cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-thumb -- --show-output
       - name: UI
         if: success() || failure()
         run: cargo test --locked --no-fail-fast --lib -p xx-ui

@@ -100,3 +100,75 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     }
     assert_eq!(volume(first).unwrap().name(), "Other name");
 }
+
+/// `XXPLORER_TEST_RAW` names a drive that isn't formatted, `W:\`, on a disk image.
+#[test]
+#[ignore = "needs a disk image that isn't formatted"]
+fn a_drive_that_cannot_be_read_is_listed_and_ejected() {
+    let root = std::env::var("XXPLORER_TEST_RAW").expect("XXPLORER_TEST_RAW names it");
+    let find = || (current_volumes().into_iter()).find(|volume| volume.id == root);
+    let volume = find().unwrap();
+    assert!(volume.can_eject && !volume.locked, "{volume:?}");
+    assert_eq!(volume.mount_point, None);
+    let why = xx_sys::drives::unreadable(&volume).unwrap();
+    assert!(why.contains("isn't formatted"), "{why}");
+    xx_sys::drives::eject(volume.block.as_ref().unwrap(), None).unwrap();
+    assert!(find().is_none());
+}
+
+/// `XXPLORER_TEST_LOCKED` names a drive that BitLocker has locked, `X:\`, on a disk image, and
+/// `XXPLORER_TEST_LOCKED_KEY` has its password, made for the test.
+#[test]
+#[ignore = "needs a disk image locked with BitLocker"]
+fn a_locked_drive_is_listed_explained_and_opens_once_it_is_unlocked() {
+    use xx_core::access::{Need, Reason, WindowsReason, diagnose};
+    let root = std::env::var("XXPLORER_TEST_LOCKED").expect("XXPLORER_TEST_LOCKED names it");
+    let find = || (current_volumes().into_iter()).find(|volume| volume.id == root);
+    let volume = find().unwrap();
+    assert!(volume.locked && volume.can_eject, "{volume:?}");
+    assert_eq!(volume.mount_point, None);
+    assert_eq!(xx_sys::drives::unreadable(&volume), None);
+    let found = diagnose(Path::new(&root), Need::List);
+    let Reason::Windows { why, .. } = &found.reason else {
+        panic!("{found:?}");
+    };
+    assert_eq!(*why, WindowsReason::LockedDrive);
+    assert!(!wait_for_change(Duration::from_secs(1)));
+
+    // Windows' own window asks for the password.
+    xx_sys::drives::ask_to_unlock(volume.block.as_ref().unwrap()).unwrap();
+    let asks = || {
+        let list = Command::new("tasklist.exe")
+            .args(["/fi", "imagename eq bdeunlock.exe", "/v"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&list.stdout).into_owned()
+    };
+    let start = Instant::now();
+    while !asks().contains("BitLocker") {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", asks());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let closed = Command::new("taskkill.exe")
+        .args(["/f", "/im", "bdeunlock.exe"])
+        .status();
+    assert!(closed.unwrap().success());
+
+    let unlock = "Unlock-BitLocker -MountPoint $env:XXPLORER_TEST_LOCKED.TrimEnd('\\') -Password \
+        (ConvertTo-SecureString $env:XXPLORER_TEST_LOCKED_KEY -AsPlainText -Force)";
+    let mut child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", unlock])
+        // A newer PowerShell above this one leaves its own modules here.
+        .env_remove("PSModulePath")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The app waits like this, over and over.
+    assert!(wait_for_change(Duration::from_secs(60)));
+    assert!(child.wait().unwrap().success());
+    let volume = find().unwrap();
+    assert!(!volume.locked, "{volume:?}");
+    assert_eq!(volume.mount_point.as_deref(), Some(Path::new(&root)));
+    assert_eq!(volume.name(), "XXLOCKED");
+    xx_sys::drives::eject(volume.block.as_ref().unwrap(), None).unwrap();
+}

@@ -11,6 +11,8 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **Encrypted archives from a pipe.** `xc extract -` opens an age archive with a key that xc keeps. On macOS, and
+  on Linux with Landlock, the sandbox had shut the key out before xc read it.
 - **Hardware keys.** `xc key new`, `protect` and `import` take `--plugin FILE` to encrypt a private key to
   a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
   themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See

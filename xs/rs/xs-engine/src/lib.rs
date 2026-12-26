@@ -10,9 +10,14 @@ macro_rules! eprintln {
     };
 }
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod acls;
 mod after;
 pub mod api;
+mod archive;
 mod awake;
 mod background;
 mod backup;
@@ -53,9 +58,11 @@ pub mod inbox;
 mod job_display;
 mod journal;
 mod listing;
+mod live;
 mod logfile;
 mod many;
 mod memory;
+mod metrics;
 mod mv;
 mod output;
 mod parallel;
@@ -82,6 +89,7 @@ mod sparse;
 mod transfer;
 mod transport;
 mod trash;
+mod tui;
 mod watch;
 mod xattr;
 
@@ -496,7 +504,8 @@ const SUPPORTED: u64 = feature::CORE
     | feature::REMOVE_SOURCE
     | feature::DIR_PARTS
     | feature::DELETE_GUARD
-    | feature::EXTENDED;
+    | feature::EXTENDED
+    | feature::BLAKE3;
 
 /// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
 /// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
@@ -536,6 +545,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     // Asked only by a client copying between two hosts (relay.rs), of the receiving one.
     features &= !(feature::DIRECT_RELAY | feature::TOTALS);
+    if !options.blake3 {
+        features &= !feature::BLAKE3;
+    }
     if !options.compress {
         features &= !feature::COMPRESS_POLICY;
     }
@@ -693,6 +705,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     } else if last != 1 || !objects[0] {
         return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
     }
+    if cli.options.blake3 {
+        return Err("--checksum-choice=blake3 does not work with an s3:// address: the checksums there are xxh128".into());
+    }
     if cli.options.immutable {
         return Err("--immutable does not work with an s3:// address: nothing there checks what arrives".into());
     }
@@ -704,9 +719,6 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     }
     if cli.options.files_from_set && !cli.options.relative && objects[0] {
         return Err("--no-relative does not work with --files-from and a copy from s3://".into());
-    }
-    if cli.watch || cli.watch_child {
-        return Err("--watch does not work with an s3:// address yet".into());
     }
     if cli.options.journal {
         // The journal's mark is kept by the receiver, which a bucket cannot do yet.
@@ -854,6 +866,15 @@ fn options_from_flags(flags: &[bool; 32], ints: &[i64; 7]) -> Options {
         ..Options::default()
     }
 }
+
+/// Features whose setup comes before the destination's name, or is answered.
+const DEST_AFTER_CONFIG: u64 = feature::LIST
+    | feature::JOURNAL
+    | feature::DEST_INDEX
+    | feature::FILES_FROM
+    | feature::LINK_DEST
+    | feature::DIRECT_TCP
+    | feature::DIRECT_RELAY;
 
 fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     let mut d = Decoder::new(payload);
@@ -1179,6 +1200,17 @@ fn server<R: Read, W: Write + Send + 'static>(
         answer.var(server_extended(server_options.local_peer, sandbox_root.is_some())).str(version_line());
     }
     xs_wire::write_frame(&mut writer, frame_type::HELLO, &answer.bytes)?;
+    // The sender lists nothing before it knows the destination. It is told now if nothing in the
+    // configuration can change that or is answered: a round trip less. Older clients read on
+    // until this frame and find it as well.
+    if hello.role == b'R' && sandbox_root.is_none() && !server_options.object_store && features & DEST_AFTER_CONFIG == 0 {
+        let path =
+            std::path::PathBuf::from(OsString::from_vec(cli::expand_home(hello.paths.first().map_or(b".", Vec::as_slice))));
+        if let Ok(identity) = source_guard::destination_payload(&path, None) {
+            xs_wire::write_frame(&mut writer, frame_type::DEST, &identity)?;
+            hello.options.dest_told = true;
+        }
+    }
     writer.flush()?;
     control.note_write(true);
     if let Err((code, text)) = read_configuration(&mut input, &mut writer, &mut hello.options, features, hello.role, &control) {
@@ -2201,7 +2233,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         (cli.options.no_implied_dirs && cli.options.relative, extended::NO_IMPLIED_DIRS, "--no-implied-dirs"),
         (push && cli.options.super_user.is_some(), extended::SUPER | extended::NO_SUPER, "--super"),
     ];
-    if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
+    let blake3 = cli.options.blake3 && peer.features & feature::BLAKE3 == 0;
+    let missing = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0).map(|(_, _, what)| *what);
+    if let Some(what) = missing.or(blake3.then_some("--checksum-choice=blake3")) {
         eprintln!("xs: the xs at the other end does not know {what}: install this version there too (xs --install HOST)");
         peer.stop();
         return Ok(Err(4));
@@ -2586,6 +2620,20 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
         }
     }
     progress::begin();
+    if let Some(why) = tui::unusable().filter(|_| cli.tui) {
+        progress::stderr_line(&format!("xs: {why}"));
+        return Ok(1);
+    }
+    if let Some(address) = cli.metrics {
+        match metrics::serve(address) {
+            Ok(at) if address.port() == 0 => progress::eprint(&format!("xs: the counts are at http://{at}/metrics")),
+            Ok(_) => {}
+            Err(error) => {
+                progress::stderr_line(&format!("xs: --metrics: {address}: {}", errors::describe(&error)));
+                return Ok(10);
+            }
+        }
+    }
     if progress_on && cli.progress_mode == progress::Mode::Json {
         // XDO-02: `start` and `done` however the run ends, a connection that never opened included.
         progress::want_json(cli.options.dry_run);
@@ -2959,12 +3007,15 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     // A push's bar follows what the receiver acknowledges as written.
     progress::stats().acknowledged.store(push && features & feature::PROGRESS_ACK != 0, std::sync::atomic::Ordering::Relaxed);
+    let ceiling = if cli.options.rates.is_some() { control.rate_limit() } else { cli.options.bwlimit };
+    context::with(|context| context.live.attach(&control, !push, ceiling));
     if progress_on {
         progress::start(progress::Settings {
             mode: cli.progress_mode,
             pushing: push,
             compress: cli.options.compress,
             dry_run: cli.options.dry_run,
+            full_screen: cli.full_screen_title(),
         });
     }
     cli.options.all_types = features & feature::ALL_TYPES != 0;
@@ -3069,6 +3120,8 @@ pub fn main() {
         Some("diff") => Some(diff::run),
         Some("get") => Some(many::run),
         Some("place") => Some(places::run),
+        Some("pack") => Some(archive::run_pack),
+        Some("unpack") => Some(archive::run_unpack),
         _ => None,
     };
     if let Some(run) = run {
@@ -3313,6 +3366,8 @@ usage: xs [options] SRC... DEST
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
        xs get [options] HOST:PATH... FOLDER (xs get --help)
+       xs pack [options] SRC... [HOST:]ARCHIVE (xs pack --help)
+       xs unpack [options] [HOST:]ARCHIVE FOLDER (xs unpack --help)
        xs place add NAME PLACE | list | remove NAME
        xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
@@ -3352,7 +3407,8 @@ usage: xs [options] SRC... DEST
       --immutable           for files that never change once they are written: skip each name
                             that is in DST, whatever its time or size, and check a new file
                             whose name is 64 hex digits against them, its BLAKE3
-      --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
+      --checksum-choice=NAME  blake3, for -c, --partial and rebuilt files, which stands up to
+                            files made to collide; or xxh128 (the default), xxh3, auto
   -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
       --port=PORT           the port of the remote ssh server
       --contimeout=SECONDS  give up connecting over ssh after this long
@@ -3377,6 +3433,10 @@ usage: xs [options] SRC... DEST
                             received it; --then-if-changed only if the copy changed files
       --notify[=COMMAND]    say on the desktop when the run has ended, or run COMMAND with
                             $XS_EXIT, $XS_SUMMARY and $XS_DEST
+      --tui                 show the copy on the whole terminal, with keys to hold it and to
+                            change its rate and the number of its workers
+      --metrics=[ADDRESS:]PORT  answer http://ADDRESS:PORT/metrics with how far the copy is, for
+                            Prometheus; only to this computer without an ADDRESS
       --allow-sleep         let this computer sleep during a long copy
       --nice                give way to other programs, at the processors and the disks of
                             both ends
@@ -3493,7 +3553,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "dedup", "send large files (over 512K) with the same contents once, and make the others from it there"),
     x_docs::Opt::flag(None, "immutable", "skip names that are there, and check a new file named after its BLAKE3 against it"),
     x_docs::Opt::flag(None, "detect-renames", "do not send large files (over 1M) again that were only moved in the source"),
-    x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
+    x_docs::Opt::value(None, "checksum-choice", "NAME", "blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto"),
     x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
     x_docs::Opt::flag(Some('6'), "ipv6", "connect over IPv6 only (ssh)"),
     x_docs::Opt::value(None, "port", "PORT", "the port of the remote ssh server"),
@@ -3512,6 +3572,8 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(None, "then", "COMMAND", "after a copy without errors, run COMMAND on the computer that received it"),
     x_docs::Opt::value(None, "then-if-changed", "COMMAND", "as --then, if the copy changed files"),
     x_docs::Opt::flag(None, "notify", "say on the desktop when the run has ended, or run COMMAND"),
+    x_docs::Opt::flag(None, "tui", "show the copy on the whole terminal, with keys to hold it and to change its rate and the number of its workers"),
+    x_docs::Opt::value(None, "metrics", "[ADDRESS:]PORT", "answer http://ADDRESS:PORT/metrics with how far the copy is, for Prometheus"),
     x_docs::Opt::flag(None, "allow-sleep", "let this computer sleep during a long copy"),
     x_docs::Opt::flag(None, "nice", "give way to other programs, at the processors and the disks of both ends"),
     x_docs::Opt::flag(None, "remote-sudo", "run the other end as root, where sudo needs no password for it"),
@@ -3666,7 +3728,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs pack [options] SRC... [HOST:]ARCHIVE\n       xs unpack [options] [HOST:]ARCHIVE FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );
@@ -3767,6 +3829,47 @@ mod worker_tests {
         assert_eq!(flags[27], 1, "the partial option is the 28th HELLO byte");
         let cli = cli::parse(["-a", "--whole-file", "src", "dst"].iter().map(OsString::from).collect()).unwrap();
         assert_eq!(client_advertised(&cli.options, cli.verbose, b'R') & feature::RESUME, 0);
+    }
+
+    /// OPT-L3: a push waits for the destination's name, so it comes with the greeting, before the
+    /// client has sent its configuration, unless that could change it.
+    #[test]
+    fn a_receiving_server_names_its_destination_at_once() {
+        #[derive(Clone, Default)]
+        struct Wire(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Wire {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let dest = tempfile::tempdir().unwrap();
+        let kinds = |args: &[&str], role: u8| {
+            let cli = cli::parse(args.iter().map(OsString::from).collect()).unwrap();
+            let features = client_advertised(&cli.options, cli.verbose, role);
+            let mut hello = Vec::new();
+            let paths = [dest.path().as_os_str().to_owned()];
+            xs_wire::write_frame(&mut hello, frame_type::HELLO, &client_hello(&cli, role, &paths, features)).unwrap();
+            let wire = Wire::default();
+            // The input ends after the greeting, so the server gives up while it reads the rest.
+            let mut input = WireInput::new(&hello[..], 8 << 10, true);
+            let _ =
+                server(&mut input, BufWriter::new(wire.clone()), &Options::default(), Arc::new(IoControl::new()), false, None);
+            let sent = wire.0.lock().unwrap().clone();
+            let mut sent = &sent[..];
+            let mut kinds = Vec::new();
+            while let Ok(Some(frame)) = xs_wire::frame::read_frame_with_limit(&mut sent, 1 << 20) {
+                kinds.push(frame.kind);
+            }
+            kinds
+        };
+        assert!(kinds(&["-a", "src", "h:dst"], b'R').starts_with(&[frame_type::HELLO, frame_type::DEST]));
+        assert!(kinds(&["-a", "--delete", "-z", "src", "h:dst"], b'R').starts_with(&[frame_type::HELLO, frame_type::DEST]));
+        assert!(!kinds(&["-a", "--link-dest=../old", "src", "h:dst"], b'R').contains(&frame_type::DEST));
+        assert!(!kinds(&["-a", "h:src", "dst"], b'S').contains(&frame_type::DEST));
     }
 
     #[test]

@@ -27,6 +27,7 @@ _xtop() {
 '*--filter=[Start with this process filter, as after /]:TEXT:_default' \
 '*--color=[auto, rgb, indexed, or never (default\: auto)]:MODE:_default' \
 '--fixture[Display deterministic sample data instead of live metrics]' \
+'--json[Print one reading as JSON, then exit; --filter chooses processes]' \
 '--diagnose[Say what xtop can read here and what that costs, then exit]' \
 '--debug[Show in the footer what each part of a sample costs]' \
 '--list-themes[List bundled and configured themes]' \

@@ -23,6 +23,7 @@ the classic tool is already installed and the job is small, use the classic tool
 |---|---|---|
 | Create, list, test or extract an archive | `xc` | `xct`, unless you need tar's exact options |
 | Run an existing script that calls GNU tar | `tar` | `xct`: it is a preview |
+| Put a folder into an archive on another machine, or unpack one from there | `xs pack SRC HOST:FILE.tar.zst`, `xs unpack HOST:FILE.tar.zst FOLDER` | `xc create - \| ssh`, which leaves a cut archive when the connection drops |
 | Read one file from an archive | `xc cat ARCHIVE MEMBER` | Extracting everything |
 | Compress a single file | `xc compress FILE` | `xc create`, which wraps it in an archive |
 | Back up a folder that changes, again and again | `xs backup` | A new archive each time |
@@ -50,8 +51,8 @@ the classic tool is already installed and the job is small, use the classic tool
 | Run a command when files change | `xt on DIR --count 1 -- COMMAND` | |
 | Keep a server running | `xq start NAME -- COMMAND` | `xq COMMAND`: it holds up the queue |
 
-Three ways to hang on `xt`: with no arguments it is a stopwatch, `xt 30h -- COMMAND` waits 30 hours without a
-word, and `xt on DIR` waits for a change. Add `--detach` for a long wait, and `--count` to a repeat.
+Two ways to hang on `xt`: `xt 9h -- COMMAND` holds your shell for 9 hours, and `xt on DIR` waits for a change. Add
+`--detach` for a long wait, and `--count` to a repeat. [Without a terminal](no-terminal.md) lists the others.
 
 ## Use other machines
 
@@ -72,5 +73,8 @@ word, and `xt on DIR` waits for a change. Add `--detach` for a long wait, and `-
 | Task | Use | Not |
 |---|---|---|
 | Find what fills a disk | `du`, or `xdu -o FILE DIR` for a scan as JSON | `xdu DIR`: it needs a terminal |
-| Find what uses the processor or memory | `ps`, `top -b` on Linux, `top -l 1` on macOS | `xtop`: it needs a terminal |
+| Find what uses the processor or memory | `xtop --json`, or `ps` | `xtop` without `--json`: it needs a terminal |
+| Find which program uses the network | `xnet --json` | |
+| Measure how fast the link to a machine is | `xnet test HOST` | Copying a file: the disks count too |
+| Find where packets get lost | `xnet path HOST` on Linux, otherwise `traceroute` | |
 | Search the output of queued jobs | `xq grep PATTERN` | |

@@ -253,6 +253,16 @@ fn next(server: &mut Server) -> xs_wire::Frame {
     read_frame(&mut server.output).unwrap().expect("a frame from xs")
 }
 
+/// The next frame after the destination's name, which may come with the greeting.
+fn after_name(server: &mut Server) -> xs_wire::Frame {
+    let frame = next(server);
+    if frame.kind == frame_type::DEST {
+        next(server)
+    } else {
+        frame
+    }
+}
+
 fn send_io(server: &mut Server) {
     let frame = Config::Io { bwlimit: 0, timeout: 1 }.encode();
     write_frame(&mut server.input, frame.kind, &frame.payload).unwrap();
@@ -319,7 +329,7 @@ fn the_rust_server_refuses_a_malformed_io_configuration_before_creating_the_dest
         }
     }
     // It must be refused before the destination appears.
-    let frame = next(&mut server);
+    let frame = after_name(&mut server);
     assert_eq!(frame.kind, frame_type::MSG);
     let message = Message::decode(&frame.payload).unwrap();
     assert_eq!(message.code, 2);

@@ -24,7 +24,7 @@ xt
 
 - Use `x-time` syntax such as `25m`, `tomorrow 09:00`, or
   `2026-12-25T09:00-06:00`. A time of day alone selects its next occurrence.
-  A date more than 24 hours away requires confirmation or `--yes`.
+  A time more than 24 hours away requires confirmation or `--yes`.
 - Durations include sleep by default. Use `--awake` to count awake time
   only. An absolute timer missed during sleep or a forward clock step runs
   late unless `--skip-missed` is set.

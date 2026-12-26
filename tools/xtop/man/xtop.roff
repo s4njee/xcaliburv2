@@ -11,6 +11,12 @@ a panel for each machine. They run
 .B xtop \-\-sample
 there over ssh, or over xsh for a host with \fBtransport = "xsh"\fR in hosts.toml. A machine paired
 with xsh that has no xtop still shows its totals. Process actions work only on this machine.
+.PP
+.B \-\-json
+needs no terminal. It prints one reading of this machine: totals, file systems, GPUs, and the 20 processes that use
+the most CPU and the 20 that use the most memory, or all that fit
+.BR \-\-filter .
+A value that could not be read is null.
 .SH KEYS
 .TP
 .BR t ", " T

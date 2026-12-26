@@ -8,26 +8,26 @@
 |---|---|
 | `xs` | rsync's: **1** wrong command, **23** some files failed, **24** some files vanished, **25** a guard refused, **15** the other machine has another build, **20** interrupted. Downloads and disk images: **1** failed, **2** wrong command, **3** unsafe disk |
 | `xc` | **1** failed, **2** wrong command, **3** not found, **4** not an archive or not supported, **5** damaged, **6** already exists or refused, **7** a warning with `--strict`, **8** unknown signer, **9** signer not allowed for this name, **10** bad signature, **130** interrupted |
-| `xct` | GNU tar's: **1** something differs, **2** failed |
+| `xct` | GNU tar's: **1** something differs, or a file changed while it was read, **2** failed, 64 unknown option |
 | `xq` | **1** some jobs couldn't be changed or didn't succeed, **2** wrong command, **3** refused, **66** no such job, **69** no daemon, **78** broken settings or a folder path that is too long. When it waits for one job, that job's own code, **128**+N for signal N, **124** for a timeout |
 | `xt` | The command's own code. Otherwise **1** failed, **2** wrong command, **3** a time over 24 hours away without `-y`, **20** interrupted, **124** stopped by `-k` |
 | `xon` | The highest code of all machines, **2** wrong command, **20** interrupted |
-| `xd` | **1** a command failed, **2** wrong command, **20** interrupted |
+| `xd` | **1** a command failed, or a listed file doesn't exist, **2** wrong command, **20** interrupted |
 | `xdis` | **1** some files failed, **2** wrong command or settings, **3** no usable machine, **20** interrupted: the same command resumes |
-| `xsum` | **1** something differs, *or* it couldn't check, **2** wrong command |
+| `xsum` | **1** something differs, or a signature doesn't match, **2** wrong command. It couldn't check: **3** output exists, **20** interrupted, **65** damaged list or key, **66** no such file, **69** other machine not reached, **74** read or write failed, **75** try again, **77** no permission |
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
-| `xnet` | **2** wrong command, **69** not available on this system |
+| `xnet` | **1** some pairs of machines failed, or `path` didn't reach the host, **2** wrong command, **68** unknown host, **69** not available on this system, or the other machine not reached, **78** broken `hosts.toml` |
 | `xxbackup` | **1** failed or wrong password, **3** some files failed, or `plan diff` found changes |
 | `xsh` | The command's own code, 128+N for signal N, 255 when `xsh` itself failed |
-| `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied |
+| `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied, 6 no common video format, 7 connection lost, 10 the other machine couldn't capture |
+| `xcalibur` | The tool's own code. Otherwise 1 a link was skipped, 2 wrong command, 126 the tool didn't start |
 
 Four that are easy to misread:
 
-- **`xsum` exits 1 for a difference and for an error.** An error prints a line that starts with `xsum:`
-  on stderr. A difference is listed on stdout.
 - **`xq COMMAND` exits 0 when the job is queued.** It says nothing about the job itself. Use `xq -w COMMAND`
   or `xq wait JOB`.
+- **`xdis run` exits 0 on a rerun although files failed before.** It leaves them alone. `xdis status --json` counts them.
 - **`xs diff`, `xc diff`, `xc grep` and `xc find` exit 1 for an ordinary answer:** there are differences, or
   nothing matched.
 - **`xs FOLDER DEST` without `-a` or `-r` copies nothing and exits 0.**
@@ -44,7 +44,8 @@ machine's name.
 ## Two kinds of JSON
 
 **`--json` gives the answer** as one document on stdout. These have it: most `xc` subcommands,
-`xq list`, `xq show`, `xq hosts`, `xq stats`, `xs diff`, `xdis plan`, `xdis report`, `xnet`.
+`xq list`, `xq show`, `xq hosts`, `xq stats`, `xs diff`, `xsum diff`, `xdis runs`, `xdis status`, `xdis failures`,
+`xdis plan`, `xdis report`, `xnet`, `xtop`.
 `xdu -o -` prints a scan in ncdu's JSON.
 
 **`--progress=json` reports how a job went**, as one JSON object per line on stderr. These have it: `xs`,

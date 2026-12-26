@@ -7,6 +7,7 @@ another. For a time limit alone use `timeout` or `xt -k`. For one command on man
 - **Changes:** whatever the command changes. The queue belongs to the whole account.
 - **Needs:** nothing. The first command starts a background service, the daemon.
 - **Can wait for input:** never. A job has no terminal.
+- **Don't use it when** the command ends within seconds. Run it.
 
 ## Queued is not finished
 

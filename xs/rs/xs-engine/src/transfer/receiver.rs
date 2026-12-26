@@ -17,6 +17,7 @@ use xs_wire::{Decoder, Encoder, OutputEvent};
 
 use crate::ffi;
 use crate::idmap;
+use crate::live::Doing;
 use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, Attrs, Options};
@@ -714,6 +715,7 @@ fn data_reader(r: &Receiving, lane: usize, input: DataIn, keepalive: bool) {
         let result = match protocol::read_checked(&mut input, keepalive, r.features) {
             Ok(None) => return,
             Ok(Some(mut frame)) if frame.kind == frame_type::DATA => {
+                r.control.pace_read(frame.payload.len());
                 r.queue_frame(lane, std::mem::take(&mut frame.payload));
                 Ok(())
             }
@@ -741,11 +743,22 @@ fn stopped(r: &Receiving, error: io::Error) -> io::Result<(i32, bool)> {
 }
 
 /// A receiving worker: half of them prefer listings, the rest files (`scan_workers`).
-fn receive_worker(r: &Receiving, prefers_dirs: bool) {
+fn receive_worker(r: &Receiving, prefers_dirs: bool, worker: usize) {
+    let context = crate::context::current();
+    let live = &context.live;
     loop {
         let job = {
             let mut lanes = r.lanes.lock().unwrap();
             loop {
+                if live.holds_back(worker) && !lanes.closed {
+                    drop(lanes);
+                    live.is_at(worker, Doing::Held);
+                    // This worker may have been woken for work it now leaves to the others.
+                    r.work.notify_one();
+                    std::thread::sleep(super::sender::HELD_BACK);
+                    lanes = r.lanes.lock().unwrap();
+                    continue;
+                }
                 let dirs_first = prefers_dirs && lanes.write_bytes < r.sizes.writes_first;
                 // A frame of tiny files grows many times over when it is taken apart, so what
                 // is waiting to be written goes first once that fills the queue.
@@ -772,9 +785,11 @@ fn receive_worker(r: &Receiving, prefers_dirs: bool) {
                 if lanes.closed {
                     return;
                 }
+                live.is_at(worker, Doing::Waiting);
                 lanes = r.work.wait(lanes).unwrap();
             }
         };
+        live.is_at(worker, if matches!(job, Job::Generate(_)) { Doing::Listing } else { Doing::Writing });
         let mut listed = 0;
         let (result, charge) = match job {
             Job::Generate(dir) => {
@@ -918,8 +933,10 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     }
     let journal_notes = begin.notes;
     let index = want_index.then(|| index::DestIndex::load(begin.index.as_deref()));
-    let identity = crate::source_guard::destination_payload(&dest_path, opts.receiver_namespace.as_ref())?;
-    output.send(frame_type::DEST, &identity)?;
+    if !opts.dest_told {
+        let identity = crate::source_guard::destination_payload(&dest_path, opts.receiver_namespace.as_ref())?;
+        output.send(frame_type::DEST, &identity)?;
+    }
     // A removable destination gets what --fsync gives every disk, minus a sync per file:
     // ranges written out as they arrive, so progress follows the device, and one check of
     // the whole filesystem at the end, so a write error the kernel meets after `write`
@@ -993,12 +1010,13 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
         r.notice(format!("journal: {text}"));
     }
     let jobs = crate::parallel::effective_jobs(opts.jobs);
+    crate::context::with(|context| context.live.set_workers(jobs));
     let received = std::thread::scope(|scope| {
         let r = &r;
         for worker in 0..jobs {
             // Half of them, at least one, prefer listings (`pool.scan_workers`).
             let prefers_dirs = worker < (jobs / 2).max(1);
-            crate::context::spawn_scoped(scope, move || receive_worker(r, prefers_dirs));
+            crate::context::spawn_scoped(scope, move || receive_worker(r, prefers_dirs, worker));
         }
         let readers: Vec<_> = data_in
             .into_iter()
@@ -1006,6 +1024,7 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
             .map(|(index, file)| crate::context::spawn_scoped(scope, move || data_reader(r, index + 1, file, keepalive)))
             .collect();
         let received = receive(r, &mut output, input, keepalive, readers).or_else(|error| stopped(r, error));
+        crate::context::with(|context| context.live.end());
         r.close();
         received
     });

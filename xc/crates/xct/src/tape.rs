@@ -7,54 +7,30 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use xc_core::codec::Filter;
+use xc_core::stream::tape as device;
 use xc_core::tarball::{IndexedMember, PaxOptions, index_stream};
 
-unsafe extern "C" {
-    fn xc_is_tape_device(fd: libc::c_int) -> libc::c_int;
-    fn xc_tape_start_file(fd: libc::c_int) -> libc::c_int;
-    fn xc_tape_seek_file(fd: libc::c_int, file: libc::c_int) -> libc::c_int;
-    fn xc_tape_block_size(fd: libc::c_int) -> libc::c_int;
-    fn xc_tape_backspace_records(fd: libc::c_int, count: libc::c_int) -> libc::c_int;
-}
-
+/// Without the `tape` feature no file is a tape device.
 pub(super) fn is_device(file: &File) -> bool {
-    // SAFETY: the C shim uses the target's mtio header and file stays open.
-    unsafe { xc_is_tape_device(file.as_raw_fd()) != 0 }
+    cfg!(feature = "tape") && device::is_device(file)
 }
 
-pub(super) fn close(file: File) -> io::Result<()> {
-    // SAFETY: consume the owner before close, so this descriptor is closed
-    // once. Linux relinquishes the descriptor even when close reports EINTR.
-    if unsafe { libc::close(file.into_raw_fd()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
+pub(super) use device::close;
 
 #[derive(Clone, Copy)]
-struct TapeFile(libc::c_int);
+struct TapeFile(i32);
 
 impl TapeFile {
     fn current(file: &File) -> io::Result<Self> {
-        // SAFETY: the tape descriptor stays open for the duration of ioctl.
-        let number = unsafe { xc_tape_start_file(file.as_raw_fd()) };
-        if number < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self(number))
+        device::file_start(file).map(Self)
     }
 
     fn position(self, file: &File) -> io::Result<()> {
         xc_core::check_interrupt()?;
-        // SAFETY: the tape descriptor stays open for both ioctls.
-        if unsafe { xc_tape_seek_file(file.as_raw_fd(), self.0) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        device::seek_file(file, self.0)
     }
 }
 
@@ -151,31 +127,21 @@ fn backspace(
     physical_records: u64,
     physical_bytes: u64,
 ) -> Result<()> {
-    let fd = file.as_raw_fd();
-    // SAFETY: both ioctls act on the still-owned tape descriptor.
-    let fixed = unsafe { xc_tape_block_size(fd) };
-    if fixed < 0 {
-        return Err(io::Error::last_os_error()).context("reading the tape block size");
-    }
+    let fixed = device::block_size(file).context("reading the tape block size")?;
     let count = if fixed == 0 {
         physical_records
     } else {
-        let fixed = fixed as u64;
+        let fixed = u64::from(fixed);
         ensure!(
             physical_bytes.is_multiple_of(fixed) && (record_size as u64).is_multiple_of(fixed),
             "blocking factor does not match the tape's fixed block size"
         );
         physical_bytes / fixed
     };
-    let count = libc::c_int::try_from(count).context("tape backspace count overflow")?;
+    let count = i32::try_from(count).context("tape backspace count overflow")?;
     xc_core::check_interrupt()?;
-    // Do not retry a failed backspace. A driver may have moved by part
-    // of the requested count even when it reports a failure.
-    if unsafe { xc_tape_backspace_records(fd, count) } < 0 {
-        return Err(io::Error::last_os_error())
-            .context("backspacing to the tape archive's rewrite record");
-    }
-    Ok(())
+    device::backspace_records(file, count)
+        .context("backspacing to the tape archive's rewrite record")
 }
 
 pub(super) struct EditPoint {
@@ -351,7 +317,7 @@ impl EditPoint {
         let (origin, prefix, physical_records, physical_bytes) = match self.location {
             EditLocation::TapeFile { start, .. } => {
                 start
-                    .position(&writer.file)
+                    .position(&writer.records.file)
                     .context("returning to the start of the staged tape archive")?;
                 return Ok((writer, 0));
             }
@@ -362,7 +328,12 @@ impl EditPoint {
                 physical_bytes,
             } => (origin, prefix, physical_records, physical_bytes),
         };
-        backspace(&writer.file, record_size, physical_records, physical_bytes)?;
+        backspace(
+            &writer.records.file,
+            record_size,
+            physical_records,
+            physical_bytes,
+        )?;
         writer.write_all(&prefix)?;
         Ok((writer, origin))
     }
@@ -384,11 +355,8 @@ impl EditPoint {
 }
 
 pub(super) struct Writer {
-    file: File,
-    record: Vec<u8>,
+    records: device::RecordWriter<File>,
     size: usize,
-    written: u64,
-    failed: bool,
     verification: Option<io::Result<TapeFile>>,
 }
 
@@ -413,49 +381,20 @@ impl Writer {
     pub fn new(file: File, record_size: usize, verify: bool) -> io::Result<Self> {
         let verification = verify.then(|| TapeFile::current(&file));
         Ok(Self {
-            file,
-            record: buffer(record_size)?,
+            records: device::RecordWriter::new(file, record_size)?,
             size: record_size,
-            written: 0,
-            failed: false,
             verification,
         })
     }
 
-    fn send_record(&mut self) -> io::Result<()> {
-        if self.failed {
-            return Err(io::Error::other("tape write already failed"));
-        }
-        let written = loop {
-            xc_core::check_interrupt()?;
-            match self.file.write(&self.record) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                result => break result,
-            }
-        }
-        .inspect_err(|_| self.failed = true)?;
-        if written != self.record.len() {
-            self.failed = true;
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "short tape record write",
-            ));
-        }
-        self.written += written as u64;
-        self.record.clear();
-        Ok(())
-    }
-
     pub fn finish(mut self, padding: Padding) -> io::Result<Written> {
-        if !self.record.is_empty() {
+        let pending = self.records.pending();
+        if pending != 0 {
             match padding {
-                Padding::None => self.send_record()?,
-                Padding::Zeros => {
-                    self.record.resize(self.size, 0);
-                    self.send_record()?;
-                }
+                Padding::None => self.records.send()?,
+                Padding::Zeros => self.records.pad()?,
                 Padding::ZstdFrame => {
-                    let mut rest = self.size - self.record.len();
+                    let mut rest = self.size - pending;
                     if rest < 8 {
                         rest += self.size;
                     }
@@ -464,8 +403,8 @@ impl Writer {
             }
         }
         Ok(Written {
-            file: self.file,
-            bytes: self.written,
+            file: self.records.file,
+            bytes: self.records.written,
             verification: self.verification,
         })
     }
@@ -473,20 +412,11 @@ impl Writer {
 
 impl Write for Writer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.failed {
-            return Err(io::Error::other("tape write already failed"));
-        }
-        let size = data.len().min(self.size - self.record.len());
-        self.record.extend_from_slice(&data[..size]);
-        if self.record.len() == self.size {
-            self.send_record()?;
-        }
-        Ok(size)
+        self.records.write(data)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // Codec flushes are not tape record boundaries.
-        Ok(())
+        self.records.flush()
     }
 }
 

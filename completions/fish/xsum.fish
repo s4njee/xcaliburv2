@@ -63,6 +63,7 @@ never\t''
 json\t''"
 complete -c xsum -n "__fish_xsum_using_subcommand diff" -l color -d 'When to use color in the live display' -r
 complete -c xsum -n "__fish_xsum_using_subcommand diff" -l quick -d 'Trust matching file size and modification time'
+complete -c xsum -n "__fish_xsum_using_subcommand diff" -l json -d 'Print the differences as one JSON document'
 complete -c xsum -n "__fish_xsum_using_subcommand diff" -s q -l quiet -d 'Suppress successful check output'
 complete -c xsum -n "__fish_xsum_using_subcommand diff" -s v -l verbose -d 'Report verification and comparison counts'
 complete -c xsum -n "__fish_xsum_using_subcommand diff" -s h -l help -d 'Print help'
