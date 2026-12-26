@@ -504,7 +504,8 @@ mod tests {
             let mut members = Vec::new();
             let result = extract(&tool, &archive, out.path(), password, &|| false, |event| {
                 if let ToolEvent::Member(name) = event {
-                    members.push(name);
+                    // On a Mac, 7-Zip writes an umlaut as a letter and its dots.
+                    members.push(name.replace("u\u{308}", "\u{fc}"));
                 }
             });
             let text = std::fs::read_to_string(out.path().join(name)).ok();
