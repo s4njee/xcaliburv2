@@ -109,5 +109,7 @@ pub(crate) fn post(mut notice: Notice, reveal: Vec<PathBuf>, undo: Option<Undo>,
         }
     }
     notices.pending.insert(id.clone(), Pending { reveal, undo });
-    xx_sys::user_notifications::post(&id, &notice);
+    // On Windows the call lets other events in, which the windows can't take during an update.
+    cx.spawn(async move |_| xx_sys::user_notifications::post(&id, &notice))
+        .detach();
 }
