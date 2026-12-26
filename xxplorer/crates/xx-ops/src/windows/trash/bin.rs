@@ -70,8 +70,8 @@ impl BinItem {
     }
 }
 
-/// Items go to the bin from a hidden folder made beside them, which Windows then takes for the
-/// place they came from.
+/// Until 2026-12-25 items went to the bin from a hidden folder made beside them, which Windows then
+/// took for the place they came from.
 fn without_stage(folder: PathBuf) -> PathBuf {
     let stage = (folder.file_name().and_then(OsStr::to_str))
         .and_then(|name| name.strip_prefix(".xxpart-trash-put-"))

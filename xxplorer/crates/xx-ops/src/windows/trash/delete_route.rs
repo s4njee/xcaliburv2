@@ -97,12 +97,10 @@ impl Dir {
                     .get_ref()
                     .and_then(|err| err.downcast_ref::<RecycleRefused>())
                     .copied();
-                let Some(reason) =
-                    reason.filter(|_| failure.staged.is_none() && !failure.check_recycle_bin)
-                else {
+                let Some(reason) = reason.filter(|_| !failure.check_recycle_bin) else {
                     return Err(io::Error::new(failure.source.kind(), failure));
                 };
-                // A possible/staged recycle handoff must not be confused with a
+                // A possible recycle handoff must not be confused with a
                 // refusal. Reopen the pinned parent, verify the original full ID
                 // and metadata after rollback, then capture a new local delete stamp.
                 let parent = source.parent.open()?;
@@ -136,24 +134,17 @@ mod tests {
         fs::write(&path, b"retained")?;
         let dir = Dir::open_absolute(temp.path())?;
         let source = dir.prepare_trash(name)?;
-        for (error, staged, check_recycle_bin) in [
-            (io::Error::from_raw_os_error(32), None, false),
-            (io::Error::from_raw_os_error(5), None, false),
+        for (error, check_recycle_bin) in [
+            (io::Error::from_raw_os_error(32), false),
+            (io::Error::from_raw_os_error(5), false),
             (
                 io::Error::new(io::ErrorKind::Unsupported, RecycleRefused::TooLarge),
-                Some(path.clone()),
-                false,
-            ),
-            (
-                io::Error::new(io::ErrorKind::Unsupported, RecycleRefused::TooLarge),
-                None,
                 true,
             ),
         ] {
             assert!(
                 dir.route_recycle(source.clone(), |_| Err(TrashFailure {
                     source: error,
-                    staged,
                     check_recycle_bin,
                 }))
                 .is_err()
@@ -165,7 +156,6 @@ mod tests {
         assert!(
             dir.route_recycle(source, |_| Err(TrashFailure {
                 source: io::Error::new(io::ErrorKind::Unsupported, RecycleRefused::TooLarge),
-                staged: None,
                 check_recycle_bin: false,
             }))
             .is_err()

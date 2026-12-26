@@ -19,7 +19,7 @@ fn shell_put(path: &Path, name: &OsStr) -> io::Result<(Recycled, std::path::Path
     let dir = Directory::open_verbatim(Path::new(&native))?;
     let observed = dir.inspect_rename(name)?;
     Ok((
-        dir.recycle_staged(name, observed)?,
+        dir.recycle_checked(name, observed)?,
         dir.recycle_display_folder()?,
     ))
 }
