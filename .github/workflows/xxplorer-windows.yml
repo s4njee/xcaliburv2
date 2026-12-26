@@ -65,3 +65,6 @@ jobs:
             "$($_[1]):\=$image"
           }) -join ';'
           cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture
+      - name: Others
+        if: success() || failure()
+        run: cargo test --locked -p xx-ops

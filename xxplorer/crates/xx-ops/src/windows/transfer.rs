@@ -648,7 +648,8 @@ impl Job {
             .chain([self.plan.target.identity.volume_serial])
             .collect();
         let _reservation = Reservation::acquire(volumes, || report(JobProgress::Queued))?;
-        let target = self.plan.target.open()?;
+        let target = (self.plan.target.open())
+            .map_err(|error| Blame::default().name(error.into(), &[&self.plan.folder()]))?;
         self.check_space(&target)?;
         let size = |job: &Self, index: usize| {
             let item = &job.plan.items[index];

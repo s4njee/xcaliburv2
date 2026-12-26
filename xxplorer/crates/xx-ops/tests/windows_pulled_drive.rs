@@ -124,13 +124,15 @@ fn pulled(
 
     let pending = pending_jobs(jobs);
     assert_eq!(pending.len(), 1, "the job isn't kept to retry");
-    match Job::open(&pending[0].journal).and_then(|mut job| job.run(|_| Ok(()))) {
+    let said = match Job::open(&pending[0].journal).and_then(|mut job| job.run(|_| Ok(()))) {
         Ok(outcome) => {
             assert!(!outcome.errors.is_empty(), "no error: {outcome:?}");
-            println!("  without the drive: {:#}", outcome.errors[0].error);
+            format!("{:#}", outcome.errors[0].error)
         }
-        Err(error) => println!("  without the drive: {error:#}"),
-    }
+        Err(error) => format!("{error:#}"),
+    };
+    println!("  without the drive: {said}");
+    assert!(said.contains("isn't connected"), "{said}");
 
     drive.plug_in();
     let pending = pending_jobs(jobs);
