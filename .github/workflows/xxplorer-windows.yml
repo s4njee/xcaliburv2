@@ -141,7 +141,17 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
           $env:XXPLORER_TEST_EJECT_IMAGE = $image
-          cargo test --locked -p xx-sys --test windows_eject -- --ignored
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored volumes
+          $failed = $LASTEXITCODE
+          # One that isn't formatted.
+          $image = Join-Path $env:RUNNER_TEMP 'raw.vhdx'
+          @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+            'create partition primary', 'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_RAW = 'W:\'
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored read
+          $failed += $LASTEXITCODE
+          exit $failed
       - name: Network
         if: success() || failure()
         run: cargo test --locked -p xx-winapi --lib -- --ignored wake

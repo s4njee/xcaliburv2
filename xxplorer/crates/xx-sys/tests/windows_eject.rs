@@ -100,3 +100,18 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     }
     assert_eq!(volume(first).unwrap().name(), "Other name");
 }
+
+/// `XXPLORER_TEST_RAW` names a drive that isn't formatted, `W:\`, on a disk image.
+#[test]
+#[ignore = "needs a disk image that isn't formatted"]
+fn a_drive_that_cannot_be_read_is_listed_and_ejected() {
+    let root = std::env::var("XXPLORER_TEST_RAW").expect("XXPLORER_TEST_RAW names it");
+    let find = || (current_volumes().into_iter()).find(|volume| volume.id == root);
+    let volume = find().unwrap();
+    assert!(volume.can_eject && !volume.locked, "{volume:?}");
+    assert_eq!(volume.mount_point, None);
+    let why = xx_sys::drives::unreadable(&volume).unwrap();
+    assert!(why.contains("isn't formatted"), "{why}");
+    xx_sys::drives::eject(volume.block.as_ref().unwrap(), None).unwrap();
+    assert!(find().is_none());
+}

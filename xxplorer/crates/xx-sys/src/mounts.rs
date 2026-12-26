@@ -764,13 +764,18 @@ pub use crate::drives::wait_for_change;
 #[cfg(windows)]
 pub fn current_volumes() -> Vec<Volume> {
     use xx_winapi::eject::{Bus, hardware};
-    use xx_winapi::volumes::{DriveKind, drive_letters};
+    use xx_winapi::volumes::{Closed, DriveKind, drive_letters};
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-    (drive_letters().into_iter())
+    let drives = drive_letters();
+    let locked = (drives.iter())
+        .filter(|drive| drive.closed == Some(Closed::Locked))
+        .fold(0, |mask, drive| mask | letter_bit(drive.letter));
+    LOCKED.store(locked, std::sync::atomic::Ordering::Relaxed);
+    (drives.into_iter())
         .filter_map(|drive| {
             let network = drive.kind == DriveKind::Remote;
             // An empty card reader or disc drive has nothing to open.
-            if !network && drive.volume.is_none() {
+            if !network && drive.volume.is_none() && drive.closed.is_none() {
                 return None;
             }
             let root = format!("{}:\\", drive.letter);
@@ -817,7 +822,12 @@ pub fn current_volumes() -> Vec<Volume> {
             volume.can_unmount = network;
             volume.image = bus == Some(Bus::Image);
             volume.can_eject = hardware.is_some() && (volume.removable || volume.image);
-            if volume.can_eject {
+            // As Linux and the Mac list a drive that isn't mounted.
+            volume.locked = drive.closed == Some(Closed::Locked);
+            if drive.closed.is_some() {
+                volume.mount_point = None;
+            }
+            if volume.can_eject || volume.locked {
                 volume.block = Some(format!("{}:", drive.letter));
                 volume.drive = hardware.map(|hardware| hardware.id);
             }
@@ -842,7 +852,18 @@ pub use xx_winapi::volumes::root_of;
 pub(crate) static CHANGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Wait until a drive letter comes or goes, or `timeout` passes. Returns whether one did.
+/// The letters of the drives that were locked when they were last listed, a bit each. Unlocking
+/// one changes no letter.
+#[cfg(windows)]
+static LOCKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(windows)]
+fn letter_bit(letter: char) -> u32 {
+    1 << (letter as u32 - 'A' as u32)
+}
+
+/// Wait until a drive letter comes or goes, a locked drive is unlocked, or `timeout` passes.
+/// Returns whether that happened.
 #[cfg(windows)]
 pub fn wait_for_change(timeout: std::time::Duration) -> bool {
     use std::time::{Duration, Instant};
@@ -854,7 +875,13 @@ pub fn wait_for_change(timeout: std::time::Duration) -> bool {
         }
         std::thread::sleep(left.min(Duration::from_millis(700)));
         let changed = CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed);
-        if changed || xx_winapi::volumes::letters() != before {
+        let locked = LOCKED.load(std::sync::atomic::Ordering::Relaxed);
+        let unlocked = || {
+            ('A'..='Z')
+                .filter(|&letter| locked & letter_bit(letter) != 0)
+                .any(|letter| !xx_winapi::volumes::is_locked(letter))
+        };
+        if changed || xx_winapi::volumes::letters() != before || unlocked() {
             return true;
         }
     }
