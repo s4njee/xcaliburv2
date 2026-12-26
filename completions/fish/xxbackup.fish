@@ -49,6 +49,7 @@ complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "mount" -d 'Show s
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "dump" -d 'Write a file or directory from a snapshot to standard output'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "restore" -d 'Restore a snapshot or selected paths'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "export" -d 'Copy a snapshot into another repository, for tar alone'
+complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "tapes" -d 'List the snapshots that this computer has written to tapes'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "plan" -d 'Check, import, export or compare the daemon\'s backup plans'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "rewrite" -d 'Take files out of snapshots, such as a password that was saved by accident'
 complete -c xxbackup -n "__fish_xxbackup_needs_command" -f -a "copy" -d 'Copy snapshots into another repository, which keeps its own keys'
@@ -299,6 +300,9 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -l json -d 'P
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand restore" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l to-tape -d 'Write a new repository with the snapshot as one tar to the tape in DEVICE, behind what is there (Linux; use /dev/nst0 and not /dev/st0, which rewinds)' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l label -d 'The label of the tar on the tape, if not the repository and the snapshot' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l catalog -d 'Keep the list of tapes in FILE [tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l encryption -d 'How a new repository is encrypted' -r -f -a "age\t'Encrypt with age and open with a password'
 off\t'Anyone who can read the repository can read the backups'"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l compression -d 'How the parts of a new repository are compressed' -r -f -a "auto\t'Compress unless the content does not get smaller'
@@ -318,6 +322,8 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l cache-dir -
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l limit-download -d 'Read at most SIZE per second from the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l overwrite-tape -d 'Write from the start of the tape. Everything on it is lost'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l no-verify -d 'Do not read the tape back'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l standalone -d 'Store every file whole, so that tar alone unpacks each part. This is always so'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l no-lock -d 'Do not lock the repository that is read, for one that cannot be written to'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l requests -d 'Say at the end how many requests the storage service got, which it may charge for'
@@ -325,6 +331,20 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -l json -d 'Pr
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s q -l quiet -d 'Suppress human-readable progress and summaries'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand export" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l catalog -d 'Read the list in FILE [tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l password-command -d 'Read the password from COMMAND\'s stdout' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l identity -d 'Open the repository with the age identities or recovery key in FILE [environment: XXB_IDENTITY_FILE]' -r -F
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l cache-dir -d 'Keep caches in DIR [environment: XXB_CACHE_DIR]' -r -f -a "(__fish_complete_directories)"
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l retry-lock -d 'Wait up to TIME (90s, 5m, 2h) for others that use the repository' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l limit-upload -d 'Send at most SIZE per second to the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l limit-download -d 'Read at most SIZE per second from the repository (500K, 2M)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l requests -d 'Say at the end how many requests the storage service got, which it may charge for'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -l json -d 'Print JSON to stdout: a line per job event, or one document for a list'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -s q -l quiet -d 'Suppress human-readable progress and summaries'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -s v -l verbose -d 'Show job phases (-vv also shows individual entries)'
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand tapes" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan; and not __fish_seen_subcommand_from validate import export diff" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan; and not __fish_seen_subcommand_from validate import export diff" -l password-file -d 'Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]' -r -F
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand plan; and not __fish_seen_subcommand_from validate import export diff" -l password-command -d 'Read the password from COMMAND\'s stdout' -r

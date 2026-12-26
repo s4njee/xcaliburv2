@@ -8,7 +8,7 @@ xxbackup\-export \- Copy a snapshot into another repository, for tar alone
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup export\fR [\fB\-\-standalone\fR] [\fB\-\-encryption\fR] [\fB\-\-compression\fR] [\fB\-\-dest\-password\-file\fR] [\fB\-\-no\-lock\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fISNAPSHOT\fR> <\fIDEST\fR> 
+\fBxxbackup export\fR [\fB\-\-to\-tape\fR] [\fB\-\-label\fR] [\fB\-\-overwrite\-tape\fR] [\fB\-\-no\-verify\fR] [\fB\-\-catalog\fR] [\fB\-\-standalone\fR] [\fB\-\-encryption\fR] [\fB\-\-compression\fR] [\fB\-\-dest\-password\-file\fR] [\fB\-\-no\-lock\fR] [\fB\-\-host\fR] [\fB\-\-tag\fR] [\fB\-\-path\fR] [\fB\-\-after\fR] [\fB\-\-before\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fISNAPSHOT\fR> [\fIDEST\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -16,6 +16,21 @@ Copy a snapshot into another repository, for tar alone
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-to\-tape\fR \fI<DEVICE>\fR
+Write a new repository with the snapshot as one tar to the tape in DEVICE, behind what is there (Linux; use /dev/nst0 and not /dev/st0, which rewinds)
+.TP
+\fB\-\-label\fR \fI<TEXT>\fR
+The label of the tar on the tape, if not the repository and the snapshot
+.TP
+\fB\-\-overwrite\-tape\fR
+Write from the start of the tape. Everything on it is lost
+.TP
+\fB\-\-no\-verify\fR
+Do not read the tape back
+.TP
+\fB\-\-catalog\fR \fI<FILE>\fR
+Keep the list of tapes in FILE [tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup]
 .TP
 \fB\-\-standalone\fR
 Store every file whole, so that tar alone unpacks each part. This is always so
@@ -111,7 +126,7 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 <\fISNAPSHOT\fR>
 A snapshot ID, how it starts, or latest
 .TP
-<\fIDEST\fR>
+[\fIDEST\fR]
 The repository that gets the snapshot. It is created if it is not there
 .SH "SEE ALSO"
 .BR xxbackup (1)

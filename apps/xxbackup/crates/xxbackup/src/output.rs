@@ -10,7 +10,7 @@ use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
 use xb_core::stats::{Stats, Totals};
-use xb_core::{drill, rekey, repair, replicate, rewrite};
+use xb_core::{drill, rekey, repair, replicate, rewrite, tape};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -183,6 +183,40 @@ pub fn snapshots(
     }
     let noun = if count == 1 { "snapshot" } else { "snapshots" };
     let _ = writeln!(text, "{count} {noun}");
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
+/// What is on which tape, oldest first.
+pub fn tapes(entries: &[tape::Entry], as_json: bool) -> io::Result<()> {
+    if as_json {
+        return json(&entries);
+    }
+    let titles = [
+        "Written",
+        "File",
+        "Size",
+        "Read back",
+        "Host",
+        "Made",
+        "Label",
+    ];
+    let mut rows = vec![titles.map(str::to_owned).to_vec()];
+    rows.extend(entries.iter().map(|entry| {
+        vec![
+            clean(&entry.time),
+            entry.file.to_string(),
+            size(entry.bytes),
+            if entry.verified { "yes" } else { "no" }.to_owned(),
+            clean(&entry.host),
+            clean(&entry.made),
+            clean(&entry.label),
+        ]
+    }));
+    let mut text = String::new();
+    if !entries.is_empty() {
+        table(&rows, &mut text);
+    }
+    let _ = writeln!(text, "{}", count(entries.len() as u64, "snapshot"));
     io::stdout().lock().write_all(text.as_bytes())
 }
 

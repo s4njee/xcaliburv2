@@ -1730,6 +1730,17 @@ reports the expected wait.
 catalog entry; restore from tape with stock `tar`.
 **Done when:** export and restore work against `mhvtl` in CI.
 
+**Status report · 2026-12-26 · Implemented, tested with an imitated drive**
+
+- `export SNAPSHOT --to-tape /dev/nst0` writes one tar with a volume label and a standalone repository that has a
+  password of its own ([tape](crates/xb-core/src/tape.rs), over `stream::tape` of xc). Parts go to the drive as they
+  are made. It goes behind the last file unless `--overwrite-tape` is given, and is read back.
+- The catalog is `tapes.jsonl` on the computer with the drive, and `xxbackup tapes` shows it.
+- [`test-tape.sh`](scripts/test-tape.sh) uses the `st` driver of the kernel with a drive of `tgt` over iSCSI and one of
+  `scsi_debug` instead of `mhvtl`, which would need a kernel module built from source. GNU tar restores two files of
+  one tape. The test fills the tape too, and finds a tape that lost its contents.
+- **Open:** a real drive, more than one tape for a copy, and a way to keep the drive running if parts come slowly.
+
 ### Epic SEC — Security and cryptography
 
 **SEC-1 — Encrypted repositories** · M2 · M · FMT-3
@@ -2623,7 +2634,7 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 ## 11. Milestones
 
 Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
-is left are the signatures and lists of SEC-9 and STO-9. SEC-8 and XS-5 are implemented. M1 to M4 are in `main`.
+is left are the signatures and lists of SEC-9. SEC-8, STO-9 and XS-5 are implemented. M1 to M4 are in `main`.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2800,4 +2811,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | XS-3: the protocol of `serve` goes through one QUIC stream, with a protocol name of its own. The lookup and the relays are those that iroh comes with, and `--direct` does without them. A server that listens needs `--allow` and `--restrict-to-path`, because no ssh account limits what it can touch. |
 | 2026-12-25 | XS-4: `replicate` keeps xxbackup's own protocol and does not call `xs --immutable`, which would go past the rules of `serve` and saves nothing, as finished parts are not sent again either way. |
 | 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |
+| 2026-12-26 | STO-9: a tape gets a whole standalone repository in one tar, and not the plain files, so what leaves the house stays encrypted and can be checked. The catalog is a local file, because the format of the repository has no place for it. |
 | 2026-12-26 | XS-5: the address asks for UDP (`ssh+udp://`), so plans, the service and the app need no new setting. The server has to allow it with `--udp-ports`. Only the data of large objects goes that way, so no request depends on it, and a failure costs time but no copy. |

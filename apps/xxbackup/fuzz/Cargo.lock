@@ -4423,6 +4423,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "xb-format",
  "xb-store",
