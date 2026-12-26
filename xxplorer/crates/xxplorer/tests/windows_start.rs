@@ -16,8 +16,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
-    IsWindowVisible, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow,
+    SetWindowPos, WM_CLOSE,
 };
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
@@ -772,6 +773,144 @@ fn tabs_panes_and_windows_come_back() {
     let saved = saved.load().unwrap();
     let tabs: Vec<_> = saved[0].tabs.iter().map(|tab| &tab.left).collect();
     assert!(tabs.contains(&&a) && tabs.contains(&&b), "{saved:?}");
+}
+
+/// A window of Explorer's own, closed at the end.
+struct Explorer(HWND);
+
+impl Explorer {
+    fn open(folder: &Path) -> Self {
+        unsafe extern "system" fn add(window: HWND, found: LPARAM) -> BOOL {
+            // SAFETY: `found` is the list below, which outlives EnumWindows.
+            unsafe { (*(found as *mut Vec<HWND>)).push(window) };
+            1
+        }
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        // It hands the folder to the one that runs, and always ends with 1.
+        Command::new("explorer").arg(folder).status().unwrap();
+        let window = until("Explorer's window", 60, || {
+            let mut all: Vec<HWND> = Vec::new();
+            // SAFETY: `add` gets the list while it is alive, and the buffers are as long as said.
+            unsafe {
+                EnumWindows(Some(add), &raw mut all as LPARAM);
+                all.into_iter().find(|&window| {
+                    let (mut class, mut title) = ([0; 100], [0; 200]);
+                    let class_length = GetClassNameW(window, class.as_mut_ptr(), 100) as usize;
+                    let length = GetWindowTextW(window, title.as_mut_ptr(), 200) as usize;
+                    String::from_utf16_lossy(&class[..class_length]) == "CabinetWClass"
+                        && String::from_utf16_lossy(&title[..length]).starts_with(name)
+                })
+            }
+        });
+        thread::sleep(Duration::from_secs(3));
+        Self(window)
+    }
+}
+
+impl Drop for Explorer {
+    fn drop(&mut self) {
+        // SAFETY: it asks the window to close.
+        unsafe { PostMessageW(self.0, WM_CLOSE, 0, 0) };
+    }
+}
+
+/// Bring a window to the front and click below its files.
+fn front(window: HWND) {
+    // SAFETY: plain calls with a window that is open.
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
+        thread::sleep(Duration::from_millis(700));
+        SetCursorPos(500, 600);
+    }
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("In front", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
+    thread::sleep(Duration::from_millis(500));
+}
+
+/// WIN-D01 and WIN-D03 with Explorer itself: files are copied, cut and pasted both ways.
+#[test]
+#[ignore = "opens windows and types"]
+fn files_go_to_explorer_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [ours, theirs, copied, cut] = ["ours", "theirs", "copied", "cut"].map(|n| root.join(n));
+    for folder in [&ours, &theirs, &copied, &cut] {
+        fs::create_dir(folder).unwrap();
+    }
+    let (kept, moved) = ("d\u{e9}j\u{e0} vu.txt", "\u{65e5}\u{672c}.txt");
+    fs::write(ours.join(kept), "kept").unwrap();
+    fs::write(ours.join(moved), "moved").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&ours, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let explorer = Explorer::open(&theirs);
+    let there = |what: &str, folder: &Path, names: &[&str]| {
+        let mut names = names.to_vec();
+        names.sort_unstable();
+        let start = Instant::now();
+        loop {
+            let mut found: Vec<_> = (fs::read_dir(folder).unwrap())
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            found.sort_unstable();
+            if found == names {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {found:?}, not {names:?}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    front(own);
+    windows.open(&[Path::new("--select"), &ours.join(kept)]);
+    windows.expect("one to copy", &[shown(&ours, 2, Some(kept))]);
+    press_with_ctrl(b'C'.into());
+    thread::sleep(Duration::from_millis(500));
+    front(explorer.0);
+    picture("explorer");
+    press_with_ctrl(b'V'.into());
+    there("copied to Explorer", &theirs, &[kept]);
+    assert_eq!(fs::read(theirs.join(kept)).unwrap(), b"kept");
+    there("still here", &ours, &[kept, moved]);
+
+    front(own);
+    windows.open(&[Path::new("--select"), &ours.join(moved)]);
+    windows.expect("one to cut", &[shown(&ours, 2, Some(moved))]);
+    press_with_ctrl(b'X'.into());
+    thread::sleep(Duration::from_millis(500));
+    front(explorer.0);
+    press_with_ctrl(b'V'.into());
+    there("moved to Explorer", &theirs, &[kept, moved]);
+    there("no longer here", &ours, &[kept]);
+    assert_eq!(fs::read(theirs.join(moved)).unwrap(), b"moved");
+
+    // Back, all of them at once.
+    thread::sleep(Duration::from_secs(1));
+    for (key, to) in [(b'C', &copied), (b'X', &cut)] {
+        front(explorer.0);
+        press_with_ctrl(b'A'.into());
+        thread::sleep(Duration::from_millis(300));
+        press_with_ctrl(key.into());
+        thread::sleep(Duration::from_millis(700));
+        front(own);
+        windows.open(&[to]);
+        windows.expect("where they go", &[shown(to, 0, None)]);
+        press_with_ctrl(b'V'.into());
+        there("pasted from Explorer", to, &[kept, moved]);
+        assert_eq!(fs::read(to.join(moved)).unwrap(), b"moved");
+        let left: &[&str] = if key == b'C' { &[kept, moved] } else { &[] };
+        there("left in Explorer", &theirs, left);
+    }
+    picture("back from explorer");
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// `m7-search.sh` on Windows (WIN-CI03).
