@@ -4,8 +4,11 @@
 //! GPUI takes only files on disk. [`accept`] puts a target in front of a window's own that shows it
 //! a stand-in path for such files, and a link as its text. Where the stand-in is dropped and
 //! wanted, the files are asked for.
+//!
+//! The target also keeps the keys that are held, which GPUI doesn't hand on ([`held`]), and shows
+//! at the pointer what they do.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,10 +19,12 @@ use windows::Win32::System::Com::{
     STGMEDIUM, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
-    RegisterDragDrop, RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+    IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop,
 };
-use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::System::SystemServices::{
+    MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS,
+};
 use windows::Win32::UI::Shell::{
     CFSTR_FILEDESCRIPTORW, CFSTR_INETURLW, IDataObjectAsyncCapability,
 };
@@ -42,6 +47,48 @@ pub struct Receiver {
     pub wanted: fn(&Path) -> Option<Take>,
 }
 
+/// What a drop does by the keys and the button that are held, as in Explorer (WIN-D03), and by
+/// what the program that the drag comes from allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// No key: whoever takes the drop decides.
+    Nothing,
+    Copy,
+    Move,
+    Link,
+    /// The right button: the user chooses from a menu.
+    Menu,
+}
+
+/// `MK_ALT` of the Windows headers, which the crate doesn't have.
+const MK_ALT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0x20);
+
+thread_local! {
+    static HELD: Cell<Option<Held>> = const { Cell::new(None) };
+}
+
+/// While a drop on one of this thread's windows is handled, what it does.
+pub fn held() -> Option<Held> {
+    HELD.get()
+}
+
+fn meaning(keys: MODIFIERKEYS_FLAGS, right: bool, allowed: DROPEFFECT) -> Held {
+    let down = |key: MODIFIERKEYS_FLAGS| keys.0 & key.0 != 0;
+    let allows = |effect: DROPEFFECT| allowed.0 & effect.0 != 0;
+    let (control, shift) = (down(MK_CONTROL), down(MK_SHIFT));
+    if right && allows(DROPEFFECT_MOVE) {
+        Held::Menu
+    } else if (down(MK_ALT) || control && shift) && allows(DROPEFFECT_LINK) {
+        Held::Link
+    } else if shift && !control && allows(DROPEFFECT_MOVE) {
+        Held::Move
+    } else if control || shift {
+        Held::Copy
+    } else {
+        Held::Nothing
+    }
+}
+
 /// Take such drops on `window` too, which has a target already. Call it on the window's thread.
 pub fn accept(window: isize, receiver: Receiver) -> io::Result<()> {
     let window = HWND(window as *mut _);
@@ -58,6 +105,7 @@ pub fn accept(window: isize, receiver: Receiver) -> io::Result<()> {
             inner: inner.clone(),
             receiver,
             stand_in: RefCell::default(),
+            right: Cell::new(false),
         }
         .into();
         RegisterDragDrop(window, &target)
@@ -74,6 +122,28 @@ struct Target {
     receiver: Receiver,
     /// What the window was shown for the files of the drag that is over it.
     stand_in: RefCell<Option<PathBuf>>,
+    /// Whether it is dragged with the right button, which is up again when it is dropped.
+    right: Cell<bool>,
+}
+
+impl Target {
+    /// Show what the keys do, where the window takes the drag at all.
+    ///
+    /// # Safety
+    /// `effect` is null or lives through the call.
+    unsafe fn show(&self, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, effect: *mut DROPEFFECT) {
+        let shown = match meaning(keys, self.right.get(), allowed) {
+            Held::Move => DROPEFFECT_MOVE,
+            Held::Link => DROPEFFECT_LINK,
+            Held::Nothing | Held::Copy | Held::Menu => return,
+        };
+        // SAFETY: as the caller says.
+        if let Some(effect) = unsafe { effect.as_mut() }
+            && *effect != DROPEFFECT_NONE
+        {
+            *effect = shown;
+        }
+    }
 }
 
 /// What a drag has instead of files on disk.
@@ -140,9 +210,10 @@ impl IDropTarget_Impl for Target_Impl {
     ) -> Result<()> {
         let data = data.ok()?;
         self.stand_in.take();
+        self.right.set(keys.0 & MK_RBUTTON.0 != 0);
         // SAFETY: COM passes an effect that lives through the call.
-        let copies = unsafe { effect.as_ref() }
-            .is_some_and(|allowed| allowed.0 & DROPEFFECT_COPY.0 != DROPEFFECT_NONE.0);
+        let allowed = unsafe { effect.as_ref() }.map_or(DROPEFFECT_NONE, |allowed| *allowed);
+        let copies = allowed.0 & DROPEFFECT_COPY.0 != 0;
         let shown = match copies.then(|| offer(data)).flatten() {
             None => None,
             Some(Offer::Link(link)) => Some(drop_list([OsStr::new(&link)])),
@@ -162,7 +233,11 @@ impl IDropTarget_Impl for Target_Impl {
             None => data.clone(),
         };
         // SAFETY: these are the arguments COM passed, and an object that lives through the call.
-        unsafe { self.inner.DragEnter(&data, keys, *at, effect) }
+        unsafe {
+            self.inner.DragEnter(&data, keys, *at, effect)?;
+            self.show(keys, allowed, effect);
+        }
+        Ok(())
     }
 
     fn DragOver(
@@ -172,7 +247,12 @@ impl IDropTarget_Impl for Target_Impl {
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         // SAFETY: these are the arguments COM passed.
-        unsafe { self.inner.DragOver(keys, *at, effect) }
+        unsafe {
+            let allowed = effect.as_ref().map_or(DROPEFFECT_NONE, |allowed| *allowed);
+            self.inner.DragOver(keys, *at, effect)?;
+            self.show(keys, allowed, effect);
+        }
+        Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
@@ -190,8 +270,14 @@ impl IDropTarget_Impl for Target_Impl {
     ) -> Result<()> {
         let data = data.ok()?;
         let stand_in = self.stand_in.take();
+        // SAFETY: COM passes an effect that lives through the call.
+        let allowed = unsafe { effect.as_ref() }.map_or(DROPEFFECT_NONE, |allowed| *allowed);
+        HELD.set(Some(meaning(keys, self.right.get(), allowed)));
+        // The window says that it copied, whatever was held. Told of a move, the program would
+        // delete the files, which are moved by a job of ours.
         // SAFETY: these are the arguments COM passed.
         let done = unsafe { self.inner.Drop(data, keys, *at, effect) };
+        HELD.set(None);
         if let Some(take) = stand_in.and_then(|path| (self.receiver.wanted)(&path)) {
             receive(data, take);
         }
@@ -332,6 +418,7 @@ mod tests {
     struct Window;
 
     static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static DROPPED_WITH: Mutex<Option<Held>> = Mutex::new(None);
     static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static GOT: Mutex<Vec<(OsString, Vec<u8>)>> = Mutex::new(Vec::new());
     static WANTED: Mutex<bool> = Mutex::new(true);
@@ -365,7 +452,13 @@ mod tests {
             Ok(())
         }
 
-        fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
+        fn DragOver(
+            &self,
+            _: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            effect: *mut DROPEFFECT,
+        ) -> Result<()> {
+            unsafe { *effect = DROPEFFECT_COPY };
             Ok(())
         }
 
@@ -379,8 +472,10 @@ mod tests {
             _: Ref<IDataObject>,
             _: MODIFIERKEYS_FLAGS,
             _: &POINTL,
-            _: *mut DROPEFFECT,
+            effect: *mut DROPEFFECT,
         ) -> Result<()> {
+            unsafe { *effect = DROPEFFECT_COPY };
+            *DROPPED_WITH.lock().unwrap() = held();
             *DROPPED.lock().unwrap() = std::mem::take(&mut *SHOWN.lock().unwrap());
             Ok(())
         }
@@ -406,6 +501,25 @@ mod tests {
 
     /// Runs `test` with what drags over and drops on a window, as OLE does.
     fn with_window(test: impl FnOnce(&dyn Fn(&IDataObject, bool))) {
+        with_target(|target| {
+            test(&|data, drop| {
+                let (keys, at) = (MODIFIERKEYS_FLAGS(1), POINTL::default());
+                let mut effect = DROPEFFECT_COPY;
+                // SAFETY: the effect lives through the calls.
+                unsafe {
+                    target.DragEnter(data, keys, at, &mut effect).unwrap();
+                    target.DragOver(keys, at, &mut effect).unwrap();
+                    if drop {
+                        target.Drop(data, keys, at, &mut effect).unwrap();
+                    } else {
+                        target.DragLeave().unwrap();
+                    }
+                }
+            });
+        });
+    }
+
+    fn with_target(test: impl FnOnce(&IDropTarget)) {
         let _one = ONE.lock().unwrap();
         let _ole = Ole::start().unwrap();
         // SAFETY: the window and its targets live and end on this thread.
@@ -436,17 +550,7 @@ mod tests {
             let raw = GetPropW(window, w!("OleDropTargetInterface")).0;
             let target = IDropTarget::from_raw_borrowed(&raw).unwrap().clone();
             assert_ne!(target, own);
-            test(&|data, drop| {
-                let (keys, at) = (MODIFIERKEYS_FLAGS(1), POINTL::default());
-                let mut effect = DROPEFFECT_COPY;
-                target.DragEnter(data, keys, at, &mut effect).unwrap();
-                target.DragOver(keys, at, &mut effect).unwrap();
-                if drop {
-                    target.Drop(data, keys, at, &mut effect).unwrap();
-                } else {
-                    target.DragLeave().unwrap();
-                }
-            });
+            test(&target);
             drop(target);
             RevokeDragDrop(window).unwrap();
             DestroyWindow(window).unwrap();
@@ -487,6 +591,71 @@ mod tests {
             drag(&mail, true);
             *WANTED.lock().unwrap() = true;
             assert!(GOT.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn the_keys_say_what_a_drop_does() {
+        const LEFT: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(1);
+        const ALL: DROPEFFECT =
+            DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "").unwrap();
+        with_target(|target| {
+            let data = crate::drag_out::data(&[&file]).unwrap();
+            for (button, keys, allowed, shown, does) in [
+                (LEFT, 0, ALL, DROPEFFECT_COPY, Held::Nothing),
+                (LEFT, MK_CONTROL.0, ALL, DROPEFFECT_COPY, Held::Copy),
+                (LEFT, MK_SHIFT.0, ALL, DROPEFFECT_MOVE, Held::Move),
+                (LEFT, MK_ALT.0, ALL, DROPEFFECT_LINK, Held::Link),
+                (
+                    LEFT,
+                    MK_CONTROL.0 | MK_SHIFT.0,
+                    ALL,
+                    DROPEFFECT_LINK,
+                    Held::Link,
+                ),
+                (MK_RBUTTON, 0, ALL, DROPEFFECT_COPY, Held::Menu),
+                // A program that wants to keep its files.
+                (
+                    LEFT,
+                    MK_SHIFT.0,
+                    DROPEFFECT_COPY,
+                    DROPEFFECT_COPY,
+                    Held::Copy,
+                ),
+                (
+                    LEFT,
+                    MK_ALT.0,
+                    DROPEFFECT_COPY,
+                    DROPEFFECT_COPY,
+                    Held::Nothing,
+                ),
+                (
+                    MK_RBUTTON,
+                    0,
+                    DROPEFFECT_COPY,
+                    DROPEFFECT_COPY,
+                    Held::Nothing,
+                ),
+            ] {
+                let (keys, at) = (MODIFIERKEYS_FLAGS(keys), POINTL::default());
+                let mut effect = allowed;
+                // SAFETY: the effect lives through the calls.
+                unsafe {
+                    target.DragEnter(&data, button, at, &mut effect).unwrap();
+                    effect = allowed;
+                    target.DragOver(button | keys, at, &mut effect).unwrap();
+                    assert_eq!(effect, shown, "{does:?}");
+                    effect = allowed;
+                    target.Drop(&data, keys, at, &mut effect).unwrap();
+                }
+                // Never a move, after which the program would delete them itself.
+                assert_eq!(effect, DROPEFFECT_COPY);
+                assert_eq!(DROPPED_WITH.lock().unwrap().take(), Some(does));
+                assert_eq!(held(), None);
+            }
         });
     }
 

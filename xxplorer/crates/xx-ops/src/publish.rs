@@ -82,7 +82,7 @@ pub fn finish_publications(directory: &File) -> io::Result<usize> {
 }
 
 /// Finishes one stage's publication, and says which name its file has now. `None` when there was
-/// nothing to finish.
+/// nothing to finish, and `WouldBlock` when another program holds the note: it may be at work on it.
 pub(crate) fn finish(directory: &Dir, stage_name: &OsStr) -> io::Result<Option<OsString>> {
     if !matches!(directory.stamp(stage_name)?, Some(stamp) if stamp.kind == Kind::Directory) {
         return Ok(None);
@@ -92,8 +92,10 @@ pub(crate) fn finish(directory: &Dir, stage_name: &OsStr) -> io::Result<Option<O
         return Ok(None);
     }
     let note = stage.open_file(OsStr::new(NOTE))?;
-    if flock(&note, FlockOperation::NonBlockingLockExclusive).is_err() {
-        return Ok(None);
+    match flock(&note, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(err) if err == rustix::io::Errno::WOULDBLOCK => return Err(err.into()),
+        Err(_) => return Ok(None),
     }
     let mut text = Vec::new();
     (&note).take(4096).read_to_end(&mut text)?;
