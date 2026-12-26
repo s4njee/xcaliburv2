@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh]
+        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies

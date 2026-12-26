@@ -13,6 +13,7 @@ macro_rules! eprintln {
 mod acls;
 mod after;
 pub mod api;
+mod archive;
 mod awake;
 mod background;
 mod backup;
@@ -496,7 +497,8 @@ const SUPPORTED: u64 = feature::CORE
     | feature::REMOVE_SOURCE
     | feature::DIR_PARTS
     | feature::DELETE_GUARD
-    | feature::EXTENDED;
+    | feature::EXTENDED
+    | feature::BLAKE3;
 
 /// Whether the peer must hear the destination layout options (`feature::LAYOUT`): a receiving
 /// peer each of them, a sending one `--append`, whose prefix it trusts or checks.
@@ -536,6 +538,9 @@ fn client_advertised(options: &Options, verbose: i64, role: u8) -> u64 {
     }
     // Asked only by a client copying between two hosts (relay.rs), of the receiving one.
     features &= !(feature::DIRECT_RELAY | feature::TOTALS);
+    if !options.blake3 {
+        features &= !feature::BLAKE3;
+    }
     if !options.compress {
         features &= !feature::COMPRESS_POLICY;
     }
@@ -693,6 +698,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     } else if last != 1 || !objects[0] {
         return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
     }
+    if cli.options.blake3 {
+        return Err("--checksum-choice=blake3 does not work with an s3:// address: the checksums there are xxh128".into());
+    }
     if cli.options.immutable {
         return Err("--immutable does not work with an s3:// address: nothing there checks what arrives".into());
     }
@@ -704,9 +712,6 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
     }
     if cli.options.files_from_set && !cli.options.relative && objects[0] {
         return Err("--no-relative does not work with --files-from and a copy from s3://".into());
-    }
-    if cli.watch || cli.watch_child {
-        return Err("--watch does not work with an s3:// address yet".into());
     }
     if cli.options.journal {
         // The journal's mark is kept by the receiver, which a bucket cannot do yet.
@@ -2201,7 +2206,9 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         (cli.options.no_implied_dirs && cli.options.relative, extended::NO_IMPLIED_DIRS, "--no-implied-dirs"),
         (push && cli.options.super_user.is_some(), extended::SUPER | extended::NO_SUPER, "--super"),
     ];
-    if let Some((_, _, what)) = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0) {
+    let blake3 = cli.options.blake3 && peer.features & feature::BLAKE3 == 0;
+    let missing = needs.iter().find(|(wanted, bit, _)| *wanted && peer.extended & bit == 0).map(|(_, _, what)| *what);
+    if let Some(what) = missing.or(blake3.then_some("--checksum-choice=blake3")) {
         eprintln!("xs: the xs at the other end does not know {what}: install this version there too (xs --install HOST)");
         peer.stop();
         return Ok(Err(4));
@@ -3069,6 +3076,8 @@ pub fn main() {
         Some("diff") => Some(diff::run),
         Some("get") => Some(many::run),
         Some("place") => Some(places::run),
+        Some("pack") => Some(archive::run_pack),
+        Some("unpack") => Some(archive::run_unpack),
         _ => None,
     };
     if let Some(run) = run {
@@ -3313,6 +3322,8 @@ usage: xs [options] SRC... DEST
        xs undo DST (xs undo --help)
        xs diff [options] A B (xs diff --help)
        xs get [options] HOST:PATH... FOLDER (xs get --help)
+       xs pack [options] SRC... [HOST:]ARCHIVE (xs pack --help)
+       xs unpack [options] [HOST:]ARCHIVE FOLDER (xs unpack --help)
        xs place add NAME PLACE | list | remove NAME
        xs help examples | xs help OPTION
        xs [download options] HTTP_URL... [DEST]
@@ -3352,7 +3363,8 @@ usage: xs [options] SRC... DEST
       --immutable           for files that never change once they are written: skip each name
                             that is in DST, whatever its time or size, and check a new file
                             whose name is 64 hex digits against them, its BLAKE3
-      --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
+      --checksum-choice=NAME  blake3, for -c, --partial and rebuilt files, which stands up to
+                            files made to collide; or xxh128 (the default), xxh3, auto
   -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
       --port=PORT           the port of the remote ssh server
       --contimeout=SECONDS  give up connecting over ssh after this long
@@ -3493,7 +3505,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "dedup", "send large files (over 512K) with the same contents once, and make the others from it there"),
     x_docs::Opt::flag(None, "immutable", "skip names that are there, and check a new file named after its BLAKE3 against it"),
     x_docs::Opt::flag(None, "detect-renames", "do not send large files (over 1M) again that were only moved in the source"),
-    x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
+    x_docs::Opt::value(None, "checksum-choice", "NAME", "blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto"),
     x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
     x_docs::Opt::flag(Some('6'), "ipv6", "connect over IPv6 only (ssh)"),
     x_docs::Opt::value(None, "port", "PORT", "the port of the remote ssh server"),
@@ -3666,7 +3678,7 @@ mod docs_tests {
         let cmd = x_docs::command(
             "xs",
             "copy files like rsync, faster, over ssh",
-            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
+            "xs [options] SRC... DEST\n       xs mirror [options] SRC/ DST/\n       xs backup [options] SRC... DST\n       xs mv [options] SRC... DST\n       xs import [options] SRC... DST\n       xs trash list|restore|empty DST\n       xs undo DST\n       xs diff [options] A B\n       xs get [options] HOST:PATH... FOLDER\n       xs pack [options] SRC... [HOST:]ARCHIVE\n       xs unpack [options] [HOST:]ARCHIVE FOLDER\n       xs place add|list|remove\n       xs help examples|OPTION\n       xs [download options] HTTP_URL... [DEST]\n       xs --download --input-file=LIST [DEST]\n       xs --write-devices IMAGE /dev/DISK\n       xs /dev/DISK BACKUP.img.zst\n       xs --server",
             &all,
             Some("SRC... DEST"),
         );

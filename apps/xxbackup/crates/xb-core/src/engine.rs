@@ -26,7 +26,7 @@ use crate::repository::{self, Caches, Limits, Repository};
 use crate::restore::{self, RestoreOptions};
 use crate::retention;
 use crate::rewrite;
-use crate::scan::{InterimScanner, ScanOptions};
+use crate::scan::{DiskScanner, ScanOptions};
 use crate::select::{Excludes, Selection};
 use crate::signing;
 use crate::snapshots::{self, Filter, GroupBy, Summary};
@@ -927,7 +927,7 @@ fn run_backup(
         backup::backup(
             &repo,
             &spec,
-            &InterimScanner,
+            &DiskScanner,
             files.as_ref(),
             &mut index,
             ctx,
@@ -950,7 +950,7 @@ fn run_backup(
             let report = backup::backup_with(
                 &repo,
                 &spec,
-                &InterimScanner,
+                &DiskScanner,
                 files.as_ref(),
                 plan.trees,
                 plan.pieces,

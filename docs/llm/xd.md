@@ -47,8 +47,6 @@ main.rs
   or under an absolute path, stays there. Other files that it needs aren't there.
 - **`fd` skips hidden files and what `.gitignore` lists.** Add `-H` and `-I` to include them.
 - **A list needs a NUL after each path.** Write it with `find -print0`. Paths are relative to the current folder.
-- **`gzip FILE` refuses with "has 1 other links"**, because `xd` holds a second link to each file while it runs. So does
-  any program that looks at the number of links. Use `gzip -c`, or `gzip -f`.
 - `-X` runs one command with all files. `fd` does that, on this machine only.
 - Output comes in the order in which commands end, not in the order of the files.
 - An interrupted run goes on when you repeat the same command in the same folder. `--xd-fresh` starts over.

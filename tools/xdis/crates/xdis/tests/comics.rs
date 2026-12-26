@@ -1947,6 +1947,41 @@ fn a_failing_command_fails_only_its_file() {
     assert!(env.lib().join("sub/f1.up").exists());
 }
 
+/// "Original retained" must be true, also for a command that writes into its input.
+#[test]
+fn a_command_cannot_harm_its_input() {
+    for (end, code) in [
+        ("; exit 1", 1),
+        ("; kill -9 $$", 1),
+        ("; echo result > \"$2\"", 0),
+    ] {
+        let env = Env::new();
+        std::fs::create_dir_all(env.lib()).unwrap();
+        let file = env.lib().join("a.txt");
+        std::fs::write(&file, "original\n").unwrap();
+        let job = env.path().join("job.toml");
+        let text = format!(
+            "kind = \"command\"\nmatch = [\"*.txt\"]\noutput_extension = \"up\"\n\
+             command = [\"sh\", \"-c\", '''printf half > \"$1\"{end}''', \"sh\", \"{{input}}\", \"{{output}}\"]\n"
+        );
+        std::fs::write(&job, text).unwrap();
+        let args = [
+            "run",
+            "command",
+            "--job",
+            job.to_str().unwrap(),
+            "library",
+            "--in-place",
+        ];
+        let out = env.xdis(&args, &[]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(code), "{err}");
+        assert_eq!(err.contains("Original retained."), code == 1, "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n", "{end}");
+        assert_eq!(env.lib().join("a.up").exists(), code == 0, "{err}");
+    }
+}
+
 #[test]
 fn a_command_job_runs_on_ssh_workers_too() {
     let Some(env) = remote_env() else { return };
@@ -2216,6 +2251,21 @@ fn xd_on_this_machine_is_fd() {
     let theirs = fd_x(&env.lib(), &["-e", "txt"]);
     let ours = xd(&env, &env.lib(), &["-e", "txt"], &[]);
     assert_eq!(lines(&ours.stdout), lines(&theirs.stdout));
+}
+
+/// LLM-G13: `gzip` refuses a file that has a second hard link.
+#[test]
+fn xd_on_this_machine_adds_no_link_to_the_file() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.lib()).unwrap();
+    std::fs::write(env.lib().join("a.txt"), "alpha\n").unwrap();
+    let list = env.path().join("list");
+    std::fs::write(&list, "a.txt\0").unwrap();
+    let args = ["--xd-files", list.to_str().unwrap(), "-x", "gzip", "{}"];
+    let out = xd(&env, &env.lib(), &args, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let left = tree(&env.lib());
+    assert_eq!(left.keys().collect::<Vec<_>>(), [Path::new("a.txt.gz")]);
 }
 
 #[test]

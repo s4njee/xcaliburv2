@@ -4,7 +4,7 @@ complete -c xs -l explain -d 'say whether the copy would send this file, and why
 complete -c xs -l skip -d 'leave out a named set: junk, caches, build or your own; `list` shows them' -r
 complete -c xs -l only -d 'copy only these paths inside the source, in their places' -r
 complete -c xs -s B -l block-size -d 'compare changed files in blocks of SIZE, 1K to 256K' -r
-complete -c xs -l checksum-choice -d 'xxh128, xxh3 or auto, which all mean what xs uses' -r
+complete -c xs -l checksum-choice -d 'blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto' -r
 complete -c xs -l port -d 'the port of the remote ssh server' -r
 complete -c xs -l contimeout -d 'give up connecting over ssh after this long' -r
 complete -c xs -l stop-after -d 'stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there' -r

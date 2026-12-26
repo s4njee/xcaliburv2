@@ -22,7 +22,7 @@ _xs() {
 '*--only=[copy only these paths inside the source, in their places]:PATH,...:_default' \
 '*-B+[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
 '*--block-size=[compare changed files in blocks of SIZE, 1K to 256K]:SIZE:_default' \
-'*--checksum-choice=[xxh128, xxh3 or auto, which all mean what xs uses]:NAME:_default' \
+'*--checksum-choice=[blake3, which stands up to files made to collide, or xxh128 (the default), xxh3 or auto]:NAME:_default' \
 '*--port=[the port of the remote ssh server]:PORT:_default' \
 '*--contimeout=[give up connecting over ssh after this long]:SECONDS:_default' \
 '*--stop-after=[stop the copy after so long, as Ctrl-C does (exit 30); the same command goes on from there]:MINUTES:_default' \

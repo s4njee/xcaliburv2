@@ -24,7 +24,8 @@ use crate::rsync_options::Topic;
 use crate::{cli, direct, errors, output, progress, protocol, Peer, WireInput};
 
 /// Bits that only one end of a transfer acts on, so the two servers may differ in them:
-/// asked of the receiver (or the sender, for `--copy-devices`) as a push or pull asks.
+/// asked of the receiver (or the sender, for `--copy-devices`, `-k` and `--copy-unsafe-links`) as a
+/// push or pull asks.
 const ONE_SIDED: u64 = feature::PROGRESS_ACK
     | feature::SPARSE
     | feature::FSYNC
@@ -32,6 +33,12 @@ const ONE_SIDED: u64 = feature::PROGRESS_ACK
     | feature::WRITE_DEVICES
     | feature::COPY_DEVICES
     | feature::DEST_INDEX
+    | feature::COPY_DIRLINKS
+    | feature::COPY_UNSAFE_LINKS
+    | feature::KEEP_DIRLINKS
+    | feature::LAYOUT
+    | feature::LINK_DEST
+    | feature::DELETE_GUARD
     | feature::DRY_RUN
     | feature::DIRECT_TCP
     | feature::DIRECT_RELAY

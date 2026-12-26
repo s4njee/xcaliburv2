@@ -9,6 +9,8 @@ its own `--help`, and `man xs` lists the options.
 | make one folder the same as another | [`xs mirror SRC/ DST/`](#mirror) |
 | keep a dated backup | [`xs backup SRC... DST`](#backup) |
 | move files | [`xs mv SRC... DST`](#move) |
+| put a folder into one archive, here or on another computer | [`xs pack SRC... [HOST:]ARCHIVE`](#pack-and-unpack) |
+| unpack one | [`xs unpack [HOST:]ARCHIVE FOLDER`](#pack-and-unpack) |
 | empty a camera or phone into folders by date | [`xs import SRC... DST`](#import) |
 | keep what a copy replaces or deletes | [`--trash`](#trash), then [`xs trash`](#look-in-the-trash) |
 | take back the last copy | [`xs undo DST`](#undo) |
@@ -29,7 +31,7 @@ xs -a photos  backup/      # makes backup/photos/
 xs -a photos/ backup/      # copies what is in photos into backup/
 ```
 
-`mirror`, `backup`, `mv`, `trash` and `undo` are commands only as the first word. To copy a folder
+`mirror`, `backup`, `mv`, `pack`, `unpack`, `trash` and `undo` are commands only as the first word. To copy a folder
 that has one of those names, write it as `./backup`.
 
 ## Copy
@@ -115,6 +117,35 @@ with `--exclude`, `--max-size` and the like stay too.
   finds it, and the source stays. `xs mv -c` replaces it.
 - It works to or from another computer, not between two others, and both need this version of xs.
 - `xs undo` does not take back a move, because the source is gone. Move the files back instead.
+
+## Pack and unpack
+
+```sh
+xs pack --gitignore project nas:backups/project.tar.zst
+xs unpack nas:backups/project.tar.zst restored/
+xs pack --encrypt-to=me project nas:backups/project.tar.zst.age
+```
+
+`pack` puts folders and files into one archive, which suits many small files and disks that are slow
+with them. The other computer needs only ssh and a shell. This one needs `xc`, the suite's archiver,
+beside `xs` or on the `PATH`.
+
+- The archive's name says its format: `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`,
+  `.tar.lz4`, `.zip` or `.7z`. A tar also keeps owners, hard links and extended attributes.
+- `project` packs the folder and `project/` what is in it, as in a copy. `--exclude`, `--gitignore`,
+  `--max-size`, `-x` and the like choose what goes in, and `-n` names it without writing anything.
+- An archive that is there stays, unless you add `--overwrite`. The new one gets its name only once
+  it is complete, also when the connection is lost.
+- `--encrypt-to=KEY` encrypts the archive before it leaves this computer, to a key that
+  `xc key new NAME` made or to a public key. `unpack` finds your own key by itself.
+- `unpack` changes nothing when a file is there already, unless you add `--overwrite`,
+  `--skip-existing` or `--keep-newer`. After an error, Ctrl-C or a lost connection it takes away what
+  it had written.
+- The exit code is 25 when something was in the way and 23 when a file could not be read. The archive
+  then has the others.
+
+Both commands work from this computer: they pack what is here, and unpack to here. For a folder that
+changes, use [`xs backup`](#backup), which stores only what changed.
 
 ## Import
 

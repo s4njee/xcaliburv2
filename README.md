@@ -93,7 +93,7 @@ xcalibur keeps the command lines people already know and replaces what is undern
 | **`xs --write-devices`** | Safe disk-image writing with on-the-fly decompression and verification, built into xs | `dd`, Etcher | Next |
 | **`xrm`** | Delete to the freedesktop trash, with undo | `trash-cli` | Later |
 | **xxdu** | Disk-usage treemap app, sibling of `xdu` | Filelight, WinDirStat | With xxplorer |
-| [**`xnet`**](tools/xnet/) | Network traffic by process, link speed tests, and hop latency | `nethogs`, `iperf3`, `mtr` | P2 · scaffold in tree |
+| [**`xnet`**](tools/xnet/) | Network traffic by process, link speed tests, and hop latency | `nethogs`, `iperf3`, `mtr` | P2 · traffic, link tests and paths |
 
 Install the timer and watcher with `cargo install --path tools/xt --locked`.
 

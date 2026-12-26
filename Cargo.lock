@@ -15039,6 +15039,7 @@ dependencies = [
  "xb-format",
  "xb-store",
  "xc-core",
+ "xs-scan",
  "zeroize",
  "zstd 0.13.6",
 ]
@@ -15674,6 +15675,7 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "x-docs",
+ "x-hosts",
  "x-sockets",
  "x-term",
 ]

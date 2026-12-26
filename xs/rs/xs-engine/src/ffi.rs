@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use xs_wire::algorithms::{Checksum64, FileDigest};
+use xs_wire::algorithms::{Checksum64, FileDigest, Sum};
 
 #[repr(C)]
 struct Timespec {
@@ -353,9 +353,40 @@ fn xxh3_64_seeded(bytes: &[u8], seed: u64) -> u64 {
     unsafe { XXH3_64bits_withSeed(bytes.as_ptr().cast(), bytes.len(), seed) }
 }
 
-pub fn file_hasher(algorithm: FileDigest, seed: u64) -> io::Result<Xxh3_128> {
-    match algorithm {
-        FileDigest::Xxh3_128 => Xxh3_128::with_seed(seed),
+/// A file digest, taken as the file is read.
+pub enum FileHasher {
+    Xxh3(Xxh3_128),
+    Blake3(Box<blake3::Hasher>),
+}
+
+/// `seed` is XXH3's: nobody can prepare two files with the same BLAKE3.
+pub fn file_hasher(algorithm: FileDigest, seed: u64) -> io::Result<FileHasher> {
+    Ok(match algorithm {
+        FileDigest::Xxh3_128 => FileHasher::Xxh3(Xxh3_128::with_seed(seed)?),
+        FileDigest::Blake3 => FileHasher::Blake3(Box::default()),
+    })
+}
+
+impl FileHasher {
+    pub fn update(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Xxh3(hash) => hash.update(bytes)?,
+            Self::Blake3(hash) => _ = hash.update(bytes),
+        }
+        Ok(())
+    }
+
+    pub fn digest(&self) -> Sum {
+        match self {
+            Self::Xxh3(hash) => {
+                let [low, high] = hash.digest();
+                [low, high, 0, 0]
+            }
+            Self::Blake3(hash) => {
+                let bytes = hash.finalize();
+                std::array::from_fn(|word| u64::from_le_bytes(bytes.as_bytes()[8 * word..][..8].try_into().unwrap()))
+            }
+        }
     }
 }
 

@@ -1,18 +1,16 @@
-//! Parallel tree scan and the file stamps that change detection compares.
+//! The scan of a tree by xs's walker, and the file stamps that change detection compares.
 //!
 //! Paths stay byte-exact (`PathBuf`, `OsStr`). Symlinks are reported, never followed.
 
-use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, openat, statat};
+use rustix::fs::Stat;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fmt::Debug;
+use std::io;
 use std::ops::ControlFlow;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::{io, thread};
+use std::sync::Arc;
+use xs_scan::Symlinks;
 
 /// A timestamp with nanosecond precision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -99,15 +97,16 @@ pub struct ScanOptions {
 
 /// Leaves entries out while scanning, so an excluded directory is not read.
 pub trait Filter: Debug + Send + Sync {
-    /// Take away names from a directory that is about to be visited.
-    fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>);
+    /// Take away names from a directory that is about to be visited. They are sorted.
+    fn names(&self, directory: &Path, names: &mut Vec<OsString>);
     fn keep(&self, entry: &Entry) -> bool;
 }
 
-/// A source of scanned entries. `xs-scan` will implement this (xs LIB-1).
+/// A source of scanned entries.
 pub trait Scanner {
-    /// Call `sink` for every item under `root`, root included. Order across
-    /// directories is unspecified; within a directory it is by name bytes.
+    /// Call `sink` for every item under `root`, root included. A directory comes
+    /// before what is in it. Other than that the order across directories is
+    /// unspecified; within a directory it is by name bytes.
     /// Returning `Break` stops the scan early.
     fn scan(
         &self,
@@ -117,236 +116,126 @@ pub trait Scanner {
     ) -> io::Result<()>;
 }
 
-// interim until xs LIB-1
-/// Thread-pool walker over `openat`, `getdents` and `fstatat`. It has the
-/// shape of the xs walker but not its batching or statx use.
+/// The files on the disk, which xs's walker reads on several threads.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct InterimScanner;
-
-const BATCH_QUEUE: usize = 64;
-
-struct Queue {
-    state: Mutex<QueueState>,
-    ready: Condvar,
-}
-
-struct QueueState {
-    dirs: VecDeque<PathBuf>,
-    /// Directories queued or being read. Zero means the walk is complete.
-    pending: usize,
-}
-
-impl Queue {
-    fn push(&self, dir: PathBuf) {
-        let mut s = self.state.lock().unwrap();
-        s.pending += 1;
-        s.dirs.push_back(dir);
-        self.ready.notify_one();
-    }
-
-    fn pop(&self, stop: &AtomicBool) -> Option<PathBuf> {
-        let mut s = self.state.lock().unwrap();
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                return None;
-            }
-            if let Some(dir) = s.dirs.pop_front() {
-                return Some(dir);
-            }
-            if s.pending == 0 {
-                return None;
-            }
-            s = self.ready.wait(s).unwrap();
-        }
-    }
-
-    fn finish(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.pending -= 1;
-        if s.pending == 0 {
-            self.ready.notify_all();
-        }
-    }
-
-    fn wake_all(&self) {
-        let _guard = self.state.lock().unwrap();
-        self.ready.notify_all();
-    }
-}
+pub struct DiskScanner;
 
 #[allow(clippy::unnecessary_cast)]
-fn entry_of(path: PathBuf, st: &Stat) -> Entry {
+fn entry_of(path: PathBuf, found: &xs_scan::Entry) -> Entry {
+    let major = || rustix::fs::major(found.special as _) as u32;
+    let minor = || rustix::fs::minor(found.special as _) as u32;
+    let time = |time: xs_scan::Time| Time {
+        secs: time.secs,
+        nanos: time.nanos,
+    };
     Entry {
         path,
-        kind: kind_of(st),
-        stamp: Stamp::from_stat(st),
-        mode: st.st_mode as u32 & 0o7777,
-        uid: st.st_uid as u32,
-        gid: st.st_gid as u32,
-        links: st.st_nlink as u64,
-        allocated: (st.st_blocks.max(0) as u64).saturating_mul(512),
+        kind: match found.kind {
+            xs_scan::Kind::File => Kind::File,
+            xs_scan::Kind::Directory => Kind::Directory,
+            xs_scan::Kind::Symlink => Kind::Symlink,
+            xs_scan::Kind::Fifo => Kind::Fifo,
+            xs_scan::Kind::CharDevice => Kind::Char {
+                major: major(),
+                minor: minor(),
+            },
+            xs_scan::Kind::BlockDevice => Kind::Block {
+                major: major(),
+                minor: minor(),
+            },
+            xs_scan::Kind::Socket | xs_scan::Kind::Other => Kind::Socket,
+        },
+        stamp: Stamp {
+            device: found.device,
+            inode: found.inode,
+            size: found.size,
+            mtime: time(found.modified),
+            ctime: time(found.changed),
+        },
+        mode: found.mode,
+        uid: found.uid,
+        gid: found.gid,
+        links: found.links,
+        allocated: found.allocated,
     }
 }
 
 /// What `path` is, with symlinks followed.
 pub(crate) fn followed(path: &Path) -> io::Result<Entry> {
-    let st = statat(CWD, path, AtFlags::empty()).map_err(errno)?;
-    Ok(entry_of(path.to_path_buf(), &st))
-}
-
-#[allow(clippy::unnecessary_cast)]
-fn kind_of(st: &Stat) -> Kind {
-    let major = || rustix::fs::major(st.st_rdev as _) as u32;
-    let minor = || rustix::fs::minor(st.st_rdev as _) as u32;
-    match FileType::from_raw_mode(st.st_mode) {
-        FileType::RegularFile => Kind::File,
-        FileType::Directory => Kind::Directory,
-        FileType::Symlink => Kind::Symlink,
-        FileType::Fifo => Kind::Fifo,
-        FileType::CharacterDevice => Kind::Char {
-            major: major(),
-            minor: minor(),
-        },
-        FileType::BlockDevice => Kind::Block {
-            major: major(),
-            minor: minor(),
-        },
-        _ => Kind::Socket,
-    }
-}
-
-fn errno(e: rustix::io::Errno) -> io::Error {
-    io::Error::from_raw_os_error(e.raw_os_error())
-}
-
-/// Read one directory. Returns its items and the subdirectories to visit.
-fn read_dir(dir: &Path, root_device: u64, options: &ScanOptions) -> (Vec<Item>, Vec<PathBuf>) {
-    let mut items = Vec::new();
-    let mut subdirs = Vec::new();
-    let fail = |items: &mut Vec<Item>, e| {
-        items.push(Item::Error {
-            path: dir.to_path_buf(),
-            error: errno(e),
-        });
+    let options = xs_scan::Options {
+        symlinks: Symlinks::Follow,
+        ..xs_scan::Options::default()
     };
-    let fd = match openat(
-        CWD,
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(e) => {
-            fail(&mut items, e);
-            return (items, subdirs);
-        }
-    };
-    let reader = match Dir::read_from(&fd) {
-        Ok(r) => r,
-        Err(e) => {
-            fail(&mut items, e);
-            return (items, subdirs);
-        }
-    };
-    let mut names = Vec::new();
-    for entry in reader {
-        match entry {
-            Ok(entry) => {
-                let name = entry.file_name().to_bytes();
-                if name != b"." && name != b".." {
-                    names.push(name.to_vec());
-                }
-            }
-            Err(e) => fail(&mut items, e),
-        }
+    let scan = xs_scan::Scan::new(path, options)?;
+    // A link that leads nowhere is reported as itself.
+    if scan.root().kind == xs_scan::Kind::Symlink {
+        return Err(io::ErrorKind::NotFound.into());
     }
-    if let Some(filter) = &options.filter {
-        filter.names(dir, &mut names);
-    }
-    names.sort_unstable();
-    for name in names {
-        let name = OsStr::from_bytes(&name);
-        let path = dir.join(name);
-        match statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => {
-                let entry = entry_of(path, &st);
-                let id = (entry.stamp.device, entry.stamp.inode);
-                if options.filter.as_ref().is_some_and(|f| !f.keep(&entry))
-                    || (entry.kind == Kind::Directory && options.skip.contains(&id))
-                {
-                    continue;
-                }
-                if entry.kind == Kind::Directory
-                    && (!options.one_file_system || entry.stamp.device == root_device)
-                {
-                    subdirs.push(entry.path.clone());
-                }
-                items.push(Item::Entry(entry));
-            }
-            Err(e) => items.push(Item::Error {
-                path,
-                error: errno(e),
-            }),
-        }
-    }
-    (items, subdirs)
+    Ok(entry_of(path.to_path_buf(), scan.root()))
 }
 
-impl Scanner for InterimScanner {
+/// Asks the filter of a backup for xs.
+#[derive(Debug)]
+struct Asked {
+    filter: Option<Arc<dyn Filter>>,
+    skip: Vec<(u64, u64)>,
+}
+
+impl xs_scan::Filter for Asked {
+    fn names(&self, directory: &Path, names: &mut Vec<OsString>) {
+        if let Some(filter) = &self.filter {
+            filter.names(directory, names);
+        }
+    }
+
+    fn keep(&self, directory: &Path, entry: &xs_scan::Entry) -> bool {
+        if entry.kind == xs_scan::Kind::Directory
+            && self.skip.contains(&(entry.device, entry.inode))
+        {
+            return false;
+        }
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| filter.keep(&entry_of(directory.join(&entry.name), entry)))
+    }
+}
+
+impl Scanner for DiskScanner {
     fn scan(
         &self,
         root: &Path,
         options: &ScanOptions,
         sink: &mut dyn FnMut(Item) -> ControlFlow<()>,
     ) -> io::Result<()> {
-        let st = statat(CWD, root, AtFlags::SYMLINK_NOFOLLOW).map_err(errno)?;
-        let root_entry = entry_of(root.to_path_buf(), &st);
-        let (kind, stamp) = (root_entry.kind, root_entry.stamp);
-        if sink(Item::Entry(root_entry)).is_break() || kind != Kind::Directory {
+        let asked = Asked {
+            filter: options.filter.clone(),
+            skip: options.skip.clone(),
+        };
+        let wanted = xs_scan::Options {
+            threads: options.threads,
+            one_file_system: options.one_file_system,
+            symlinks: Symlinks::Report,
+            filter: Some(Arc::new(asked)),
+        };
+        let scan = xs_scan::Scan::new(root, wanted)?;
+        if sink(Item::Entry(entry_of(root.to_path_buf(), scan.root()))).is_break() {
             return Ok(());
         }
-        let threads = match options.threads {
-            0 => thread::available_parallelism().map_or(4, |n| n.get()),
-            n => n,
-        };
-        let queue = Queue {
-            state: Mutex::new(QueueState {
-                dirs: VecDeque::new(),
-                pending: 0,
-            }),
-            ready: Condvar::new(),
-        };
-        queue.push(root.to_path_buf());
-        let stop = AtomicBool::new(false);
-        let (tx, rx) = mpsc::sync_channel::<Vec<Item>>(BATCH_QUEUE);
-        thread::scope(|scope| {
-            for _ in 0..threads {
-                let tx = tx.clone();
-                let (queue, stop) = (&queue, &stop);
-                scope.spawn(move || {
-                    while let Some(dir) = queue.pop(stop) {
-                        let (items, subdirs) = read_dir(&dir, stamp.device, options);
-                        for sub in subdirs {
-                            queue.push(sub);
-                        }
-                        if !items.is_empty() && tx.send(items).is_err() {
-                            stop.store(true, Ordering::Relaxed);
-                            queue.wake_all();
-                        }
-                        queue.finish();
-                    }
-                });
+        // Whether the sink ended it makes no difference here.
+        let _ = scan.run(|batch| {
+            for failure in batch.failures {
+                sink(Item::Error {
+                    path: failure.path,
+                    error: failure.error,
+                })?;
             }
-            drop(tx);
-            while let Ok(batch) = rx.recv() {
-                if batch.into_iter().any(|item| sink(item).is_break()) {
-                    stop.store(true, Ordering::Relaxed);
-                    queue.wake_all();
-                    // Dropping the receiver unblocks workers waiting on a full channel.
-                    drop(rx);
-                    return;
-                }
+            for entry in &batch.entries {
+                sink(Item::Entry(entry_of(
+                    batch.directory.join(&entry.name),
+                    entry,
+                )))?;
             }
+            ControlFlow::Continue(())
         });
         Ok(())
     }

@@ -67,6 +67,7 @@ queueing it.
 | `xdis clean` | Deletes a run's unfinished work | `xdis status` |
 | `xon HOSTS -- COMMAND`, `xq --on HOST` | Runs a command on other machines | `xon --dry-run` |
 | `xsh HOST COMMAND` | Runs a command on another machine | No preview |
+| `xnet test HOST` | Runs a program on another machine for a moment, and fills the link between you. `--limit` holds it back | No preview |
 | `xs` to `HOST:PATH` | Writes to another machine | `xs -ani` |
 | `xsend` | Gives a file to someone else | No preview |
 | `xv HOST`, `xv shot`, `xv record` | Looks at another machine's screen, or takes it over | No preview |

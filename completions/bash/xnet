@@ -16,6 +16,12 @@ _xnet() {
             ",$1")
                 cmd="xnet"
                 ;;
+            xnet,__client)
+                cmd="xnet__subcmd____client"
+                ;;
+            xnet,__peer)
+                cmd="xnet__subcmd____peer"
+                ;;
             xnet,help)
                 cmd="xnet__subcmd__help"
                 ;;
@@ -24,6 +30,12 @@ _xnet() {
                 ;;
             xnet,test)
                 cmd="xnet__subcmd__test"
+                ;;
+            xnet__subcmd__help,__client)
+                cmd="xnet__subcmd__help__subcmd____client"
+                ;;
+            xnet__subcmd__help,__peer)
+                cmd="xnet__subcmd__help__subcmd____peer"
                 ;;
             xnet__subcmd__help,help)
                 cmd="xnet__subcmd__help__subcmd__help"
@@ -41,8 +53,70 @@ _xnet() {
 
     case "${cmd}" in
         xnet)
-            opts="-h -V --json --names --help --version test path help"
+            opts="-h -V --json --names --color --interfaces --interval --once --samples --help --version test path __peer __client help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --interval)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --samples)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xnet__subcmd____client)
+            opts="-h --json --names --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xnet__subcmd____peer)
+            opts="-h --json --names --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xnet__subcmd__help)
+            opts="test path __peer __client help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -54,9 +128,23 @@ _xnet() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
-        xnet__subcmd__help)
-            opts="test path help"
-            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+        xnet__subcmd__help__subcmd____client)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        xnet__subcmd__help__subcmd____peer)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -111,12 +199,28 @@ _xnet() {
             return 0
             ;;
         xnet__subcmd__path)
-            opts="-h --json --help"
+            opts="-h --max-hops --probes --timeout --json --names --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --max-hops)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --probes)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --timeout)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -125,7 +229,7 @@ _xnet() {
             return 0
             ;;
         xnet__subcmd__test)
-            opts="-h --hosts --duration --limit --json --help"
+            opts="-y -h --hosts --duration --limit --streams --yes --json --names --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -140,6 +244,14 @@ _xnet() {
                     return 0
                     ;;
                 --limit)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --streams)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
