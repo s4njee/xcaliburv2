@@ -955,12 +955,17 @@ fn files_are_dragged_to_explorer_and_back() {
             }
             thread::sleep(Duration::from_secs(2));
             if !to_explorer {
-                // Explorer drags a row by any part of it once it is selected.
-                // SAFETY: it only moves the pointer.
-                unsafe { SetCursorPos(point.0, point.1) };
-                button(MOUSEEVENTF_LEFTDOWN);
-                button(MOUSEEVENTF_LEFTUP);
-                thread::sleep(Duration::from_secs(1));
+                // Its title bar, to have it in front. Then the row: Explorer drags one by any
+                // part of it once it is selected.
+                for (x, y) in [(400, 25), point] {
+                    // SAFETY: it only moves the pointer.
+                    unsafe { SetCursorPos(x, y) };
+                    button(MOUSEEVENTF_LEFTDOWN);
+                    button(MOUSEEVENTF_LEFTUP);
+                    thread::sleep(Duration::from_secs(1));
+                    // SAFETY: no arguments.
+                    assert_eq!(unsafe { GetForegroundWindow() }, source, "{what}");
+                }
             }
             let hold = |flags| {
                 if let Some(key) = held {
