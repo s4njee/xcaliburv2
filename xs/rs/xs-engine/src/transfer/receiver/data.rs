@@ -131,6 +131,10 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let mut event = job.event;
     match &job.contents {
         Contents::Records(records, bytes) => {
+            if r.opts.immutable && !crate::immutable::fits(&job.name, &records[bytes.clone()]) {
+                r.wrong_content(&job.final_path);
+                return Ok(());
+            }
             match write_whole(
                 &job.dir,
                 &job.name,
@@ -860,7 +864,20 @@ pub(super) fn finish_ready(
     } else {
         true
     };
-    if !prefix_ok || status != 0 || !ok || !verified {
+    let fits = !opts.immutable || !(prefix_ok && status == 0 && ok && verified) || {
+        let infile = infiles.get(&key).unwrap();
+        // The last sparse range may have been all zeros beyond the current end.
+        if infile.file.metadata()?.len() != total as u64 {
+            infile.file.set_len(total as u64)?;
+        }
+        let name = infile.final_path.file_name().unwrap_or_default().as_bytes();
+        let fits = crate::immutable::file_fits(name, &infile.file).unwrap_or(false);
+        if !fits {
+            r.wrong_content(&infile.final_path);
+        }
+        fits
+    };
+    if !prefix_ok || status != 0 || !ok || !verified || !fits {
         let mut infile = infiles.remove(&key).unwrap();
         r.partial_failure.store(true, Ordering::Relaxed);
         let keep = infile.worth_keeping(opts).filter(|_| status == 2);

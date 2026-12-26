@@ -32,6 +32,8 @@ pub struct Cli {
     /// `--filter='- .rsync-filter'`, as rsync's.
     filter_files: u8,
     pub server: bool,
+    /// `--no-fsync`, which takes back what `--immutable` brings along.
+    no_fsync: bool,
     /// `xs mirror SRC/ DST/` (UX-U5): `-aHAX --delete --max-delete=50%`, refusing a
     /// destination unrelated to the source, and never handed to rsync.
     pub mirror: bool,
@@ -336,7 +338,7 @@ impl Cli {
             }
             "open-noatime" => self.options.open_noatime = on,
             "sparse" | "S" => self.options.sparse = on,
-            "fsync" => self.options.fsync = on,
+            "fsync" => (self.options.fsync, self.no_fsync) = (on, !on),
             "preallocate" => self.options.preallocate = on,
             "journal" => self.options.journal = on,
             "dest-index" => self.options.dest_index = on,
@@ -420,6 +422,37 @@ pub fn error_code(message: &str) -> i32 {
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &["daemon", "write-batch", "read-batch", "only-write-batch", "copy-as"];
+
+/// `--immutable`: what is there is whole and stays, so nothing may ever have its final name
+/// before it is whole, on the disk included.
+fn immutable_options(cli: &mut Cli) -> Result<(), String> {
+    let options = &mut cli.options;
+    if !options.immutable || cli.server {
+        return Ok(());
+    }
+    let refused = [
+        (cli.moving.is_some(), "xs mv"),
+        (options.inplace || options.append != 0, "--inplace or --append"),
+        (options.direct_new, "--no-atomic"),
+        (options.write_devices || options.copy_devices, "--write-devices or --copy-devices"),
+        (options.dedup, "--dedup"),
+        (options.alt_dest != 0, "--link-dest, --copy-dest or --compare-dest"),
+        (options.existing, "--existing"),
+        (options.checksum, "--checksum: it looks at no file that is there"),
+    ];
+    if let Some((_, what)) = refused.iter().find(|(refused, _)| *refused) {
+        return Err(format!("--immutable does not work with {what}"));
+    }
+    options.ignore_existing = true;
+    options.fsync = !cli.no_fsync;
+    if options.partial && options.partial_dir.is_none() {
+        // Not under the file's own name, where the next run would take it for whole.
+        options.partial_dir = Some(crate::protocol::KEEP_LARGE_DIR.to_vec());
+    }
+    // rsync would check nothing.
+    cli.fallback = Some(false);
+    Ok(())
+}
 
 /// `--trash`'s rules, and what the passes of `xs mv` do.
 fn trash_options(cli: &mut Cli) -> Result<(), String> {
@@ -1086,6 +1119,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             if !as_rsync() && inline.is_none() && matches!(name, "dedup" | "no-dedup") {
                 cli.options.dedup = name == "dedup";
+                continue;
+            }
+            if !as_rsync() && inline.is_none() && matches!(name, "immutable" | "no-immutable") {
+                cli.options.immutable = name == "immutable";
                 continue;
             }
             if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
@@ -1970,6 +2007,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    immutable_options(&mut cli)?;
     trash_options(&mut cli)?;
     backup_options(&mut cli.options, cli.backup_suffix.take())?;
     layout_options(&mut cli.options)?;

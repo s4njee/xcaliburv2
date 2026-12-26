@@ -47,6 +47,7 @@ pub mod fuzz;
 mod help;
 mod hints;
 mod idmap;
+mod immutable;
 mod import;
 pub mod inbox;
 mod job_display;
@@ -302,6 +303,7 @@ pub(crate) const EXTENDED_SUPPORTED: u64 = extended::ERROR_RECORDS
     | extended::BACKGROUND
     | extended::RATE_SCHEDULE
     | extended::DEDUP
+    | extended::IMMUTABLE
     | if cfg!(target_os = "macos") { extended::MAC_ACLS } else { 0 };
 
 /// `xs --version`'s line, which a server also gives in its HELLO answer (`feature::EXTENDED`).
@@ -345,6 +347,9 @@ fn client_extended(cli: &cli::Cli, local: bool, push: bool) -> u64 {
     }
     if cli.remote_fake_super || (local && cli.options.fake_super) {
         wanted |= extended::FAKE_SUPER;
+    }
+    if push && cli.options.immutable {
+        wanted |= extended::IMMUTABLE;
     }
     if push && cli.options.fuzzy {
         wanted |= extended::FUZZY;
@@ -687,6 +692,9 @@ fn object_store_usage(cli: &cli::Cli, specs: &[cli::RemoteSpec]) -> Result<(), S
         }
     } else if last != 1 || !objects[0] {
         return Err("copy from one s3:// address at a time: xs s3://BUCKET/PREFIX/ DEST".into());
+    }
+    if cli.options.immutable {
+        return Err("--immutable does not work with an s3:// address: nothing there checks what arrives".into());
     }
     if cli.options.filters.has_gitignore() && (objects[0] || cli.options.del) {
         return Err("--gitignore does not work with a copy from s3://, or with --delete there".into());
@@ -2183,6 +2191,7 @@ fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: 
         // Asked before the copy too, which would otherwise be for nothing.
         (cli.moving.is_some(), extended::VERIFY, "xs mv"),
         (cli.options.filters.has_gitignore(), extended::GITIGNORE, "--gitignore"),
+        (push && cli.options.immutable, extended::IMMUTABLE, "--immutable"),
         (push && cli.options.age.is_some(), extended::AGE, "--newer-than and --older-than"),
         (push && cli.options.ownership.maps(), extended::ID_MAPS, "--usermap and --groupmap"),
         (cli.remote_fake_super, extended::FAKE_SUPER, "--fake-super"),
@@ -3340,6 +3349,9 @@ usage: xs [options] SRC... DEST
                             compare each with one of the same size and time elsewhere in DST
       --dedup               send large files (over 512K) with the same contents once; the
                             others are made from it in DST, sharing its space where possible
+      --immutable           for files that never change once they are written: skip each name
+                            that is in DST, whatever its time or size, and check a new file
+                            whose name is 64 hex digits against them, its BLAKE3
       --checksum-choice=NAME  xxh128, xxh3 or auto, which all mean what xs uses
   -4, --ipv4; -6, --ipv6    connect over IPv4 or IPv6 only (ssh)
       --port=PORT           the port of the remote ssh server
@@ -3479,6 +3491,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::value(Some('B'), "block-size", "SIZE", "compare changed files in blocks of SIZE, 1K to 256K"),
     x_docs::Opt::flag(Some('y'), "fuzzy", "compare a new file with one of a similar name in its folder"),
     x_docs::Opt::flag(None, "dedup", "send large files (over 512K) with the same contents once, and make the others from it there"),
+    x_docs::Opt::flag(None, "immutable", "skip names that are there, and check a new file named after its BLAKE3 against it"),
     x_docs::Opt::flag(None, "detect-renames", "do not send large files (over 1M) again that were only moved in the source"),
     x_docs::Opt::value(None, "checksum-choice", "NAME", "xxh128, xxh3 or auto, which all mean what xs uses"),
     x_docs::Opt::flag(Some('4'), "ipv4", "connect over IPv4 only (ssh)"),
