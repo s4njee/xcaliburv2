@@ -48,11 +48,22 @@ idle = "10m"
 before = "/usr/local/bin/pause-sync"
 timeout = "5m"
 
+[[app]]                         # see docs/apps.md
+kind = "postgres"               # or mysql, sqlite, container
+container = "db"
+databases = ["shop"]            # without it all
+
 [retention]                     # without it all snapshots stay
 last = 24
 daily = 14
 monthly = "unlimited"
 prune = true                    # and delete what nothing needs any more
+
+[drill]                         # try to restore, to see that it works
+every = "30d"                   # or cron
+files = 200                     # at most so many, chosen at random
+size = "2GB"                    # and at most so big together
+command = "test -s home/me/notes.txt"
 
 [[destination]]
 repository = "nas"
@@ -68,10 +79,37 @@ role = "primary"                # or offsite, immutable
   and a Mac cannot tell.
 - `xxbackup daemon run home` runs a plan at once, whatever its schedule and conditions.
 
+- A drill restores from the newest snapshot of the plan in each destination to a private temporary folder, compares
+  the files and deletes them. `full = true` takes the whole snapshot and `scratch` names another place for the
+  folder. The command runs in it with `sh`, and the drill fails if it does. `xxbackup daemon drill home` starts one
+  at once. With `--system` the folder has to be one that the service may write to.
+
 - The daemon does not save a plan over a file that it cannot read, so a mistake made by hand is not lost
   with the rest of the file.
 - The desktop app asks the daemon to try a plan before it saves it: what the patterns leave out, when it runs
   next and which snapshots stay.
+
+## Plans as code
+
+`xxbackup plan` works with plan files that are kept elsewhere, such as in a git repository:
+
+- `xxbackup plan validate FILE...` finds mistakes, with line and column. It needs no daemon.
+- `xxbackup plan diff FILE...` shows what an import would change. The exit code is 3 if anything would.
+- `xxbackup plan import FILE...` gives the plans to the daemon. The name of the file is that of the plan.
+- `xxbackup plan export --to DIR` writes the daemon's plans into a folder.
+
+Editors that know JSON Schema can use [plan.schema.json](plan.schema.json). Tools that manage
+configurations can also put the files in place themselves, because the daemon reads them again. With Ansible:
+
+```yaml
+- name: Backup plan
+  ansible.builtin.template:
+    src: home.toml.j2
+    dest: /etc/xxbackup/plans/home.toml
+    owner: root
+    mode: "0600"
+    validate: xxbackup plan validate %s
+```
 
 ## Jobs
 
@@ -83,7 +121,27 @@ concurrent-jobs = 2    # that write at the same time, in different repositories
 history-days = 365     # how long `xxbackup daemon history` goes back
 ```
 
-The daemon reads `daemon.toml` when it starts.
+The daemon reads `daemon.toml` when it starts. What the Settings page of the app changes counts at once,
+except `metrics`.
+
+## Metrics, logs and traces
+
+These are off until `daemon.toml` names them:
+
+```toml
+metrics = "127.0.0.1:9187"                      # Prometheus asks at http://127.0.0.1:9187/metrics
+traces = "http://127.0.0.1:4318/v1/traces"      # a collector for OpenTelemetry, OTLP in JSON
+log = "json"                                    # an object on each line, for programs that read them
+```
+
+- The metrics say when each plan last succeeded, how long it took, what it read, stored and saved, whether a
+  backup is too old, how big repositories are and how long a restore took in the last drill. There is no password, so
+  let only this computer or a proxy ask.
+- [grafana-dashboard.json](grafana-dashboard.json) shows them. Import it in Grafana and choose the Prometheus.
+- A good alert is `xxbackup_backup_overdue == 1`, and another that `up` is 0 for a day.
+- Each job that ended is a trace, and each of its phases a span in it.
+- In the journal, lines about jobs have the fields `XXBACKUP_JOB`, `XXBACKUP_KIND`, `XXBACKUP_PLAN`,
+  `XXBACKUP_REPOSITORY`, `XXBACKUP_STATE` and `XXBACKUP_SNAPSHOT`: `journalctl XXBACKUP_PLAN=home`.
 
 ## Messages
 

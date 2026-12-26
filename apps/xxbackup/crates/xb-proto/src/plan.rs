@@ -22,8 +22,12 @@ pub struct Plan {
     /// Without it the plan runs only when somebody asks.
     #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
     pub enabled: bool,
-    /// Paths from the root.
+    /// Paths from the root. A plan can do without if it has an `app`.
+    #[serde(default)]
     pub sources: Vec<String>,
+    /// Databases and containers to back up with them.
+    #[serde(rename = "app", default, skip_serializing_if = "is_default")]
+    pub apps: Vec<App>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub one_file_system: bool,
     /// `auto`, `btrfs`, `zfs` or `lvm`: read from a snapshot of the file system.
@@ -54,9 +58,26 @@ pub struct Plan {
     /// What to keep of the snapshots of this plan. Without it all.
     #[serde(default, skip_serializing_if = "is_default")]
     pub retention: Option<Retention>,
+    /// Try to restore from each destination, now and then.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub drill: Option<Drill>,
     /// Each gets its own backup.
     #[serde(rename = "destination")]
     pub destinations: Vec<Destination>,
+}
+
+impl Plan {
+    /// Its sources and applications in one line.
+    pub fn what(&self) -> String {
+        let apps = self.apps.iter().map(|app| app.kind.as_str());
+        let all: Vec<_> = self
+            .sources
+            .iter()
+            .map(String::as_str)
+            .chain(apps)
+            .collect();
+        all.join(" ")
+    }
 }
 
 impl Default for Plan {
@@ -66,6 +87,7 @@ impl Default for Plan {
             description: String::new(),
             enabled: true,
             sources: Vec::new(),
+            apps: Vec::new(),
             one_file_system: false,
             fs_snapshot: None,
             tags: Vec::new(),
@@ -78,9 +100,41 @@ impl Default for Plan {
             conditions: Conditions::default(),
             hooks: Hooks::default(),
             retention: None,
+            drill: None,
             destinations: Vec::new(),
         }
     }
+}
+
+/// The options of `xxbackup backup --app`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct App {
+    /// `postgres`, `mysql`, `sqlite` or `container`.
+    pub kind: String,
+    /// Its directory in the snapshot.
+    #[serde(skip_serializing_if = "is_default")]
+    pub name: Option<String>,
+    /// All that the server has unless given.
+    #[serde(skip_serializing_if = "is_default")]
+    pub databases: Vec<String>,
+    /// The database files of SQLite.
+    #[serde(skip_serializing_if = "is_default")]
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub container: Option<String>,
+    /// `docker` or `podman`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub engine: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub user: Option<String>,
+    /// An option file of MySQL with the password.
+    #[serde(skip_serializing_if = "is_default")]
+    pub config: Option<String>,
 }
 
 /// The options of `xxbackup backup` with these names.
@@ -206,6 +260,34 @@ pub struct Retention {
     pub prune: bool,
 }
 
+/// A restore to a temporary folder, which is compared with the snapshot. It has
+/// either `every` or `cron`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+pub struct Drill {
+    #[serde(skip_serializing_if = "is_default")]
+    pub every: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub cron: Option<String>,
+    /// Restore the whole snapshot, and not only some files.
+    #[serde(skip_serializing_if = "is_default")]
+    pub full: bool,
+    /// How many files at most, chosen at random.
+    #[serde(skip_serializing_if = "is_default")]
+    pub files: Option<u64>,
+    /// How big they may be together, such as `1GB`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub size: Option<String>,
+    /// Make the temporary folder in this one.
+    #[serde(skip_serializing_if = "is_default")]
+    pub scratch: Option<String>,
+    /// For `sh -c`, with the restored files. The drill fails if it does.
+    #[serde(skip_serializing_if = "is_default")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub timeout: Option<String>,
+}
+
 /// A number, or the text `unlimited`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -303,4 +385,25 @@ pub struct Kept {
     /// RFC 3339.
     pub time: String,
     pub reasons: Vec<String>,
+}
+
+/// The answer to `Call::Suggest`: what a first plan could have (GUI-9).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggestions {
+    pub sources: Vec<Suggested>,
+    /// Where other disks are mounted that the service can write to.
+    pub disks: Vec<String>,
+}
+
+/// Either a path or an application.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggested {
+    pub path: Option<String>,
+    pub app: Option<App>,
+    /// Most people want it, and it works without more settings.
+    pub usual: bool,
+    /// What to know about it.
+    pub note: String,
 }

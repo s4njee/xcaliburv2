@@ -40,6 +40,11 @@ jobs:
         run: apps/xxbackup/scripts/doomsday.sh "$RECOVERY_SYSTEM"
         env:
           RECOVERY_SYSTEM: ${{ matrix.system }}
+      - name: Go through the runbooks
+        if: matrix.system == 'debian'
+        run: |
+          cargo build --locked -p xxbackup
+          XXBACKUP=target/debug/xxbackup apps/xxbackup/scripts/test-runbooks.py
 
   freebsd:
     name: Recovery on FreeBSD

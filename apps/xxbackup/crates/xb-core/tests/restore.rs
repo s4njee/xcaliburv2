@@ -6,16 +6,19 @@ use common::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 use xb_core::backup::Source;
 use xb_core::dedup::MemoryIndex;
-use xb_core::job::{Event, Reporter, Result};
+use xb_core::job::{Event, Reporter, Result, Silent};
 use xb_core::restore::{Counters, Overwrite, RestoreOptions, restore, restore_entries};
 use xb_format::RepositoryIdentity;
 use xb_format::snapshot::{
-    ByteName, Compression, Config, Entry, EntryType, Object, Repository, Snapshot, Store,
+    Archive, ByteName, Cold, Compression, Config, Entry, EntryType, Object, Repository, Snapshot,
+    Speed, Store, Thaw,
 };
 use xb_store::LocalStore;
 
@@ -562,6 +565,47 @@ fn symlinks_in_the_target_lead_nowhere() {
     }
 }
 
+/// Much of `/etc` is made of these, such as the services that are turned on.
+#[test]
+fn links_that_lead_out_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir_all(source.join("wants")).unwrap();
+    symlink("/usr/lib/a.service", source.join("wants/a.service")).unwrap();
+    symlink("../../../up", source.join("wants/up")).unwrap();
+    symlink("/dev/null", source.join("masked")).unwrap();
+    let repo = open(&dir.path().join("repo"), small_chunks());
+    let ran = run(&repo, &source, &mut MemoryIndex::default(), None);
+    for overwrite in [
+        Overwrite::Never,
+        Overwrite::IfChanged,
+        Overwrite::IfNewer,
+        Overwrite::Always,
+    ] {
+        let options = RestoreOptions {
+            overwrite,
+            ..RestoreOptions::default()
+        };
+        let target = tempfile::tempdir().unwrap();
+        let (counters, log) = bring(&repo, &ran.snapshot, target.path(), &options);
+        assert_eq!(counters.failed, 0, "{log:?}");
+        assert_eq!(state(target.path()), state(&source), "{overwrite:?}");
+        // Again, over a link that leads elsewhere.
+        fs::remove_file(target.path().join("masked")).unwrap();
+        symlink("/mine", target.path().join("masked")).unwrap();
+        bring(&repo, &ran.snapshot, target.path(), &options);
+        let masked = fs::read_link(target.path().join("masked")).unwrap();
+        let stays = match overwrite {
+            Overwrite::Never => true,
+            Overwrite::IfNewer => masked == Path::new("/mine"),
+            _ => false,
+        };
+        let wanted = if stays { "/mine" } else { "/dev/null" };
+        assert_eq!(masked, Path::new(wanted), "{overwrite:?}");
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 2);
+    }
+}
+
 mod hostile {
     use super::*;
     use proptest::prelude::*;
@@ -707,4 +751,160 @@ fn one_file_needs_few_objects() {
     let read = repo.store().1.lock().unwrap();
     assert_eq!(read.len(), 3, "{read:?}");
     assert!(read.iter().any(|key| key.contains("manifest")), "{read:?}");
+}
+
+/// STO-8: a store whose parts are cold until some looks after somebody asked.
+struct Chilled {
+    store: LocalStore,
+    /// The parts that were asked for, and the looks left until they are there.
+    asked: Mutex<BTreeMap<String, u32>>,
+}
+
+impl Store for Chilled {
+    fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
+        if self.cold(key)?.is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.store.open(key)
+    }
+    fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
+        self.store.put_once(key, data)
+    }
+    fn snapshot_names(&self) -> io::Result<Vec<String>> {
+        self.store.snapshot_names()
+    }
+    fn checkpoint_names(&self) -> io::Result<Vec<String>> {
+        self.store.checkpoint_names()
+    }
+    fn may_be_cold(&self) -> bool {
+        true
+    }
+    fn cold(&self, key: &str) -> io::Result<Option<Cold>> {
+        if !key.contains(".tar") {
+            return Ok(None);
+        }
+        let mut all = self.asked.lock().unwrap();
+        let looks = all.get_mut(key);
+        let asked = looks.is_some();
+        if let Some(looks) = looks {
+            if *looks == 0 {
+                return Ok(None);
+            }
+            *looks -= 1;
+        }
+        let archive = Archive::Deep;
+        Ok(Some(Cold { archive, asked }))
+    }
+    fn thaw(&self, key: &str, _: Thaw) -> io::Result<()> {
+        let before = self.asked.lock().unwrap().insert(key.to_owned(), 2);
+        assert_eq!(before, None, "{key} was asked for twice");
+        Ok(())
+    }
+}
+
+#[test]
+fn a_restore_asks_only_for_the_cold_parts_that_it_needs() {
+    let temp = tempfile::tempdir().unwrap();
+    let src = temp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    for n in 0..40 {
+        fs::write(src.join(format!("f{n}")), noise(n, 1_000_000)).unwrap();
+    }
+    fs::create_dir(temp.path().join("repo")).unwrap();
+    let store = Chilled {
+        store: LocalStore::open(temp.path().join("repo")).unwrap(),
+        asked: Mutex::default(),
+    };
+    let repo = Repository::init(store, small_chunks()).unwrap();
+    let ran = run(&repo, &src, &mut MemoryIndex::default(), None);
+    assert!(ran.snapshot.parts.len() > 2);
+    let asked = || repo.store().asked.lock().unwrap().len();
+
+    let target = temp.path().join("out");
+    let with = |thaw| RestoreOptions {
+        path: Some(PathBuf::from("f7").into()),
+        thaw,
+        thaw_every: Some(Duration::from_millis(1)),
+        ..RestoreOptions::default()
+    };
+    let try_with = |thaw| {
+        let mut log = Log::default();
+        restore(&repo, &ran.snapshot, &target, &with(thaw), &mut log).map(|_| log)
+    };
+    // Without a word about it nothing is asked for, and nothing is written.
+    let error = try_with(None).err().unwrap().to_string();
+    assert!(error.contains("1 of the 1 parts"), "{error}");
+    assert!(error.contains("up to 48 hours"), "{error}");
+    let speed = |speed| Some(Thaw { speed, days: 1 });
+    let error = try_with(speed(Speed::Expedited)).err().unwrap();
+    assert!(error.to_string().contains("no expedited"), "{error}");
+    assert_eq!(asked(), 0);
+    assert!(!target.join("f7").exists());
+
+    try_with(speed(Speed::Standard)).unwrap();
+    assert_eq!(fs::read(target.join("f7")).unwrap(), noise(7, 1_000_000));
+    assert_eq!(asked(), 1);
+}
+
+#[test]
+fn only_what_was_chosen_is_restored_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("src");
+    fs::create_dir_all(source.join("one/deep")).unwrap();
+    fs::create_dir_all(source.join("two")).unwrap();
+    // Not a name in UTF-8 where the file system takes it.
+    let odd = std::ffi::OsStr::from_bytes(b"one/deep/\xff*?[");
+    let odd = match fs::write(source.join(odd), b"odd") {
+        Ok(()) => odd,
+        Err(_) => std::ffi::OsStr::new("one/deep/*?["),
+    };
+    for name in [
+        "one/file".as_ref(),
+        odd,
+        "two/file".as_ref(),
+        "file".as_ref(),
+    ] {
+        fs::write(source.join(name), b"backed up").unwrap();
+    }
+    let repo = open(&root.join("repo"), small_chunks());
+    let mut spec = spec(&source);
+    spec.sources = vec![Source::absolute(&source).unwrap()];
+    let ran = run_spec(&repo, &spec, &mut MemoryIndex::default(), None);
+
+    fs::write(source.join("one/file"), b"changed").unwrap();
+    fs::write(source.join("two/file"), b"changed").unwrap();
+    fs::remove_file(source.join(odd)).unwrap();
+    fs::write(source.join("one/extra"), b"").unwrap();
+    fs::write(source.join("two/extra"), b"").unwrap();
+    fs::write(source.join("extra"), b"").unwrap();
+    let options = |only: &str, dry_run| RestoreOptions {
+        path: Some(source.as_path().into()),
+        only: vec![source.join(only).into()],
+        overwrite: Overwrite::IfChanged,
+        delete: true,
+        dry_run,
+        measure: true,
+        ..RestoreOptions::default()
+    };
+    let before = state(&source);
+    let (counters, log) = bring(&repo, &ran.snapshot, &source, &options("one", true));
+    assert_eq!(state(&source), before);
+    // `one`, `one/deep`, `one/file` and the odd one.
+    let found = (counters.entries, counters.folders, counters.replaced);
+    assert_eq!((found, counters.deleted), ((4, 2, 1), 1), "{log:?}");
+    assert_eq!((counters.parts > 0, counters.fetch > 0), (true, true));
+
+    let (real, _) = bring(&repo, &ran.snapshot, &source, &options("one", false));
+    assert_eq!((real.entries, real.deleted, real.failed), (4, 1, 0));
+    assert_eq!(fs::read(source.join("one/file")).unwrap(), b"backed up");
+    assert!(source.join(odd).exists());
+    assert!(!source.join("one/extra").exists());
+    assert_eq!(fs::read(source.join("two/file")).unwrap(), b"changed");
+    assert!(source.join("two/extra").exists() && source.join("extra").exists());
+
+    // `on` is the start of a name, not a folder above it.
+    let options = options("on", true);
+    let result = restore(&repo, &ran.snapshot, &source, &options, &mut Silent);
+    assert!(result.unwrap_err().to_string().contains("chosen"));
 }

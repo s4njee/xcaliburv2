@@ -538,6 +538,12 @@ impl Receiving<'_> {
         self.partial_failure.store(true, Ordering::Relaxed);
     }
 
+    /// `--immutable`: a file is not what its name says, and does not get it.
+    pub(super) fn wrong_content(&self, path: &std::path::Path) {
+        let text = format!("\"{}\" is not what its name says (its BLAKE3 differs), so it is left out", path.display());
+        self.file_failed(path, None, &text);
+    }
+
     /// `--dedup`: whether a file that is still to come can be made from an earlier one. While
     /// that one is not finished, the answer waits for it (`twin_done`).
     fn twin_asked(&self, payload: &[u8]) -> io::Result<()> {

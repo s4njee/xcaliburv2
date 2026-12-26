@@ -1,6 +1,7 @@
 //! The first page (GUI-2), as in design/Main.dc.html.
 
 use crate::bb::{self, Dot, Progress, ProgressStyle, Rate, Tone};
+use crate::keys;
 use crate::link::Model;
 use crate::protect::{self, Fix, Grade, Health, Rule};
 use crate::say;
@@ -61,22 +62,22 @@ pub(crate) fn heading(
 }
 
 /// The page of a section, which scrolls.
-pub(crate) fn page(id: &'static str) -> gpui::Stateful<Div> {
-    div()
+pub(crate) fn page(id: &'static str) -> keys::Scroll {
+    let page = div()
         .id(id)
         .debug_selector(|| id.into())
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
         .px(px(20.))
         .pt(px(18.))
         .pb(px(20.))
-        .gap(px(16.))
+        .gap(px(16.));
+    keys::scroll(page)
 }
 
-fn card(p: Palette) -> Div {
+pub(crate) fn card(p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -86,7 +87,7 @@ fn card(p: Palette) -> Div {
         .overflow_hidden()
 }
 
-fn card_title(title: &'static str, side: impl IntoElement, p: Palette) -> Div {
+pub(crate) fn card_title(title: &'static str, side: impl IntoElement, p: Palette) -> Div {
     row()
         .flex_none()
         .justify_between()
@@ -366,6 +367,12 @@ impl MainWindow {
                     .items_end()
                     .gap(px(12.))
                     .child(heading("Overview", text, p))
+                    .when(plans.is_empty(), |d| {
+                        let button =
+                            bb::button("set-up", "Set up backups…", bb::Button::Primary, false, p);
+                        let act = Self::act(cx, |this, _, cx| this.go("Set up", cx));
+                        d.child(bb::activate(button, p, act))
+                    })
                     .child(
                         row()
                             .flex_none()
@@ -579,7 +586,7 @@ impl MainWindow {
                     .font_family(p.mono)
                     .text_size(px(11.5))
                     .text_color(p.text_secondary)
-                    .child(plan.sources.join(" "))
+                    .child(plan.what())
                     .into_any_element(),
                 text(protect::schedule(status), p.text_muted),
                 text(to.join(", "), p.text_muted),

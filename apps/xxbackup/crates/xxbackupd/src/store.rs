@@ -29,6 +29,9 @@ pub struct PlanState {
     /// By repository, when people were last told that the backup is too old.
     #[serde(default)]
     pub told: BTreeMap<String, Timestamp>,
+    /// By repository, when the last drill was started.
+    #[serde(default)]
+    pub drilled: BTreeMap<String, Timestamp>,
 }
 
 pub struct Store {
@@ -89,6 +92,7 @@ impl Store {
             success: BTreeMap::new(),
             full: BTreeMap::new(),
             told: BTreeMap::new(),
+            drilled: BTreeMap::new(),
         });
         change(state);
         self.save(&plans);
@@ -143,6 +147,11 @@ impl Store {
         Ok(jobs)
     }
 
+    /// All that is known, the oldest first.
+    pub fn all(&self) -> Vec<Job> {
+        self.read().unwrap_or_default()
+    }
+
     /// Jobs that ended after this time, the oldest first.
     pub fn since(&self, start: Timestamp) -> Vec<Job> {
         let mut jobs = self.read().unwrap_or_default();
@@ -153,7 +162,8 @@ impl Store {
         jobs
     }
 
-    fn clean(&self, days: u32, now: &Zoned) -> io::Result<()> {
+    /// Forget jobs that ended more than `days` ago.
+    pub fn clean(&self, days: u32, now: &Zoned) -> io::Result<()> {
         let _held = self.history.lock().unwrap();
         let Ok(start) = now.checked_sub(i64::from(days).days()) else {
             return Ok(());
@@ -205,6 +215,18 @@ impl Store {
         jobs.sort_by_key(|job| std::cmp::Reverse(job.id));
         jobs.truncate(limit);
         Ok(jobs)
+    }
+
+    /// The daemon ended a scheduled drill, so it is due again.
+    pub fn not_drilled(&self, job: &Job) {
+        if let Some(plan) = &job.plan
+            && job.scheduled
+            && self.get(plan).is_some()
+        {
+            self.update(plan, Timestamp::now(), |state| {
+                state.drilled.remove(&job.repository);
+            });
+        }
     }
 
     /// A backup of a plan ended. `stopped` when the daemon ended it.
