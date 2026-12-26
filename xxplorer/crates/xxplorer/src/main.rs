@@ -224,6 +224,13 @@ fn main() {
         xx_sys::login_servers::run_at_login(&xx_core::paths::config_home().join("xxplorer"));
         return;
     }
+    // The installer, before it removes the program (WIN-S09).
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-folders")) {
+        let done = std::env::current_exe()
+            .and_then(|program| xx_sys::folder_opener::Folders::new(&program).release());
+        std::process::exit(i32::from(done.is_err()));
+    }
     xx_core::cloud::may_download();
     #[cfg(debug_assertions)]
     xx_core::cloud::pretend_from_env();

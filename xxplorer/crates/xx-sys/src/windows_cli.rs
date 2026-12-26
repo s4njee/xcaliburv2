@@ -9,6 +9,16 @@ use xx_core::windows_path::resolve_folder_argument;
 
 /// Resolve a shell argument as a native path or an absolute file URI.
 pub fn resolve_open_argument(arg: &OsStr) -> io::Result<PathBuf> {
+    // `"C:\"` on a command line, as Explorer writes a drive, arrives as `C:"`. No name has that
+    // character.
+    let drive;
+    let arg = match arg.to_str().and_then(|text| text.strip_suffix('"')) {
+        Some(text) => {
+            drive = format!("{text}\\");
+            OsStr::new(&drive)
+        }
+        None => arg,
+    };
     if !arg
         .as_encoded_bytes()
         .get(..5)
@@ -80,6 +90,7 @@ mod tests {
     #[test]
     fn shell_file_uris_preserve_drive_and_share_destinations() -> io::Result<()> {
         for (uri, expected) in [
+            ("C:\"", r"\\?\C:\"),
             ("file:///C:/", r"\\?\C:\"),
             ("file:///C:/a%20b/%E9%9B%AA%23x", r"\\?\C:\a b\雪#x"),
             ("FILE://localhost/C:/Images", r"\\?\C:\Images"),

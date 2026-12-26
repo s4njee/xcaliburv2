@@ -14,6 +14,7 @@ pub mod drag_out;
 pub mod eject;
 pub mod errors;
 pub mod file_identity;
+pub mod folder_opener;
 pub mod folder_watch;
 pub mod instance_pipe;
 mod journal_lock;

@@ -59,6 +59,13 @@
                        Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
+    <!-- Gives folders back to what opened them before (Settings, Advanced), unless this is an
+         upgrade. That it fails is no reason to keep the program. -->
+    <CustomAction Id="ReleaseFolders" FileKey="xxplorer.exe" ExeCommand="--release-folders"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="ReleaseFolders" Before="RemoveFiles"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>
+    </InstallExecuteSequence>
     <Feature Id="All" Level="1">
       <ComponentRef Id="Programs" />
       <ComponentRef Id="StartMenu" />
