@@ -319,3 +319,21 @@ fn options_and_keys_that_cannot_work_are_refused() {
     assert!(Key::from_hex(&"+1".repeat(32)).is_none());
     assert_eq!(format!("{key:?}"), "Key(..)");
 }
+
+/// The pauses that keep a stream at its rate must not look like a full line to it.
+#[test]
+fn a_slow_start_speeds_up() {
+    let key = Key::random().unwrap();
+    let mut receiver = Receiver::bind("127.0.0.1:0".parse().unwrap(), &key, ReceiveOptions::default()).unwrap();
+    let to = receiver.local_addr();
+    let reading = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        receiver.read_to_end(&mut all).map(|_| all.len())
+    });
+    let options = SendOptions { rate_mbps: 20.0, max_rate_mbps: 200.0, ..SendOptions::default() };
+    let mut sender = Sender::connect(to, &key, options).unwrap();
+    sender.write_all(&vec![7; 16 << 20]).unwrap();
+    let sent = sender.finish().unwrap();
+    assert_eq!(reading.join().unwrap().unwrap(), 16 << 20);
+    assert!(sent.rate_mbps > 40.0, "{sent:?}");
+}

@@ -4746,7 +4746,7 @@ _xxbackup() {
             return 0
             ;;
         xxbackup__subcmd__serve)
-            opts="-q -v -h --append-only --read-only --restrict-to-path --quota --id --listen --allow --port --direct --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
+            opts="-q -v -h --append-only --read-only --restrict-to-path --quota --udp-ports --id --listen --allow --port --direct --repo --password-file --password-command --identity --cache-dir --retry-lock --limit-upload --limit-download --requests --json --quiet --verbose --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4760,6 +4760,10 @@ _xxbackup() {
                     return 0
                     ;;
                 --quota)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --udp-ports)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

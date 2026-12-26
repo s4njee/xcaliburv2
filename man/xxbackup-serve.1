@@ -8,7 +8,7 @@ xxbackup\-serve \- Serve repositories to a client over standard input and output
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup serve\fR [\fB\-\-append\-only\fR] [\fB\-\-read\-only\fR] [\fB\-\-restrict\-to\-path\fR] [\fB\-\-quota\fR] [\fB\-\-id\fR] [\fB\-\-listen\fR] [\fB\-\-allow\fR] [\fB\-\-port\fR] [\fB\-\-direct\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxxbackup serve\fR [\fB\-\-append\-only\fR] [\fB\-\-read\-only\fR] [\fB\-\-restrict\-to\-path\fR] [\fB\-\-quota\fR] [\fB\-\-udp\-ports\fR] [\fB\-\-id\fR] [\fB\-\-listen\fR] [\fB\-\-allow\fR] [\fB\-\-port\fR] [\fB\-\-direct\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -28,6 +28,9 @@ Serve only repositories in DIR. Can be given several times
 .TP
 \fB\-\-quota\fR \fI<SIZE>\fR
 Refuse new data when the repository has SIZE (500G, 2T)
+.TP
+\fB\-\-udp\-ports\fR \fI<FIRST[\-LAST]>\fR
+Also take data over UDP on one of these ports (47100\-47109), one for each client. Clients ask for it with ssh+udp:// or iroh+udp:// in the address
 .TP
 \fB\-\-id\fR
 Print the ID by which other computers know this one, and end

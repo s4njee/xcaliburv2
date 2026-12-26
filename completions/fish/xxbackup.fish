@@ -763,6 +763,7 @@ complete -c xxbackup -n "__fish_xxbackup_using_subcommand key; and __fish_seen_s
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand key; and __fish_seen_subcommand_from signing" -s h -l help -d 'Print help'
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l restrict-to-path -d 'Serve only repositories in DIR. Can be given several times' -r -f -a "(__fish_complete_directories)"
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l quota -d 'Refuse new data when the repository has SIZE (500G, 2T)' -r
+complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l udp-ports -d 'Also take data over UDP on one of these ports (47100-47109), one for each client. Clients ask for it with ssh+udp:// or iroh+udp:// in the address' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l allow -d 'Let the computer with this ID in. Can be given several times' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l port -d 'The UDP port to listen on, if not any' -r
 complete -c xxbackup -n "__fish_xxbackup_using_subcommand serve" -l repo -d 'Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]' -r -F

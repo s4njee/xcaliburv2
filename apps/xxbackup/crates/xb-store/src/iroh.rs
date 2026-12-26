@@ -3,7 +3,7 @@
 //! xs has the endpoint, the key of this computer and the list of who may connect. What goes through is
 //! the protocol of [`crate::serve`]. An address with a host uses no service of others: no lookup and no relay.
 
-use crate::serve::{Connection, ServeOptions, serve};
+use crate::serve::{Connection, ServeOptions, ServeStore, serve};
 use crate::ssh::Target;
 use futures_util::StreamExt;
 use iroh::endpoint::{Connection as Link, ConnectionError, RecvStream, SendStream};
@@ -161,8 +161,25 @@ impl Write for Waiting<SendStream> {
     }
 }
 
+/// Open `iroh://ID/PATH`, or `iroh://ID@HOST:PORT/PATH`, which can be `iroh+udp://` too.
+pub(crate) fn open(address: &str) -> io::Result<ServeStore> {
+    let (address, udp) = crate::over_udp(address);
+    let (path, connect) = connector(&address)?;
+    let store = ServeStore::with_connection(&path, connect);
+    if !udp {
+        return Ok(store);
+    }
+    let target = Target::parse(SCHEME, &address)?;
+    if target.port.is_none() {
+        return Err(invalid(
+            "UDP needs the host of the server: iroh+udp://ID@HOST:PORT/PATH",
+        ));
+    }
+    Ok(store.with_udp(move || target.host.clone()))
+}
+
 /// How to reach the server of `iroh://ID/PATH`, or `iroh://ID@HOST:PORT/PATH`, and the path there.
-pub(crate) fn connector(
+fn connector(
     address: &str,
 ) -> io::Result<(
     String,

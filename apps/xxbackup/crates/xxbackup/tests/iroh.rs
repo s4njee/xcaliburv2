@@ -146,6 +146,7 @@ fn addresses_and_options_that_make_no_sense() {
         format!("iroh://{me}"),
         format!("iroh://{me}@nas/repo"),
         format!("iroh://{me}:22/repo"),
+        format!("iroh+udp://{me}/repo"),
     ] {
         let out = cli(root, "client.key")
             .args(["--repo", &address, "snapshots"])
@@ -160,6 +161,8 @@ fn addresses_and_options_that_make_no_sense() {
         &["--listen", "--restrict-to-path", "/tmp"],
         &["--listen", "--restrict-to-path", "/tmp", "--allow", "nas"],
         &["--allow", &me],
+        &["--udp-ports", "47109-47100"],
+        &["--udp-ports", "0"],
     ] {
         let out = cli(root, "client.key")
             .arg("serve")
@@ -168,6 +171,49 @@ fn addresses_and_options_that_make_no_sense() {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+    }
+}
+
+/// XS-5: `iroh+udp://` sends large objects over UDP, and without that way over the connection.
+#[test]
+fn a_backup_goes_over_udp_if_the_server_allows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("password"), "bench\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir(root.join("mine")).unwrap();
+    let mut large = vec![0; 20 << 20];
+    blake3::Hasher::new().finalize_xof().fill(&mut large);
+    fs::write(root.join("src/large"), &large).unwrap();
+    let free = std::net::UdpSocket::bind("[::]:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let ports = format!("{port}-{}", port.saturating_add(9));
+    for (folder, more, warned) in [
+        ("fast", &["--udp-ports", &ports][..], false),
+        ("slow", &[][..], true),
+    ] {
+        let server = Server::start(&root, 0, more);
+        let repository = format!(
+            "iroh+udp://{}@127.0.0.1:{}{}",
+            id(&root, "server.key"),
+            server.port,
+            root.join("mine").join(folder).display()
+        );
+        let run = |args: &[&str]| {
+            let out = cli(&root, "client.key")
+                .current_dir(&root)
+                .args(["--repo", &repository])
+                .args(args)
+                .output()
+                .unwrap();
+            good(&out);
+            String::from_utf8(out.stderr).unwrap()
+        };
+        run(&["init", "-q"]);
+        let said = run(&["backup", "-q", "src"]);
+        assert_eq!(said.contains("without UDP"), warned, "{said}");
+        run(&["check", "--read-data", "-q"]);
     }
 }
 

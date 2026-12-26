@@ -377,6 +377,9 @@ fn listen(sock: &UdpSocket, link: &Link, max_rate: f64, timeout: Duration) {
     }
 }
 
+/// Where a DATA datagram has its send time.
+const SEND_TIME: std::ops::Range<usize> = 20..24;
+
 fn data_header(link: &Link, packet: u64, seq: u64, len: u32, esi: u32, symbol: u16) -> Vec<u8> {
     let mut h = Vec::with_capacity(DATA_HEADER + symbol as usize);
     h.extend_from_slice(&MAGIC);
@@ -384,7 +387,7 @@ fn data_header(link: &Link, packet: u64, seq: u64, len: u32, esi: u32, symbol: u
     h.push(0);
     h.extend_from_slice(&link.stream.to_le_bytes());
     h.extend_from_slice(&packet.to_le_bytes());
-    h.extend_from_slice(&micros(link.epoch).to_le_bytes());
+    h.extend_from_slice(&[0; 4]); // SEND_TIME, set when it goes out
     h.extend_from_slice(&seq.to_le_bytes());
     h.extend_from_slice(&len.to_le_bytes());
     h.extend_from_slice(&esi.to_le_bytes());
@@ -490,6 +493,12 @@ fn pace(sock: &UdpSocket, to: SocketAddr, link: &Link, symbol: u16, window: u64)
                 } else {
                     std::hint::spin_loop();
                 }
+            }
+            // Stamped only now. The wait for the rate would look like a queue on the path, and a slow
+            // stream would slow itself down further.
+            let sent = micros(link.epoch).to_le_bytes();
+            for datagram in &mut batch {
+                datagram[SEND_TIME].copy_from_slice(&sent);
             }
             send_batch(sock, to, &batch)?;
             batch.clear();

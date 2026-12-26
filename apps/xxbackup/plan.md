@@ -2127,6 +2127,19 @@ Optional UDP rate-based transport for replication over high-BDP WAN links.
 **Done when:** ≥ 3× TCP throughput at 100 ms RTT / 0.5% loss in the netem lab, with BLAKE3
 verification.
 
+**Status report · 2026-12-26 · Implemented and measured on Linux x86-64**
+
+- `ssh+udp://` and `iroh+udp://` send the data of objects of 1 MiB and more with `xs-blast`, for `replicate` and for
+  backups ([fast](crates/xb-store/src/serve/fast.rs)). `serve --udp-ports` allows it. Requests, answers, the key of the
+  stream and all rules of the server stay on the SSH or iroh connection.
+- If the port does not answer, or the stream breaks off three times, the data goes over the connection, and the user is
+  told. [Tests](crates/xb-store/tests/udp.rs) do this, and lose datagrams.
+- [`test-udp.sh`](scripts/test-udp.sh) copies 200 MB between two network namespaces at 1 Gbit/s with netem, on GitHub:
+  25 MB/s, against 0.33 MB/s for SSH with CUBIC and 11 MB/s with BBR. `check --read-data` then reads every part.
+- The test found that `xs-blast` slowed itself down below about 56 Mbit/s. That is fixed in `xs/`.
+- **Open:** a real long line, restores over UDP, `iroh+udp://` without a host, and lines that lose more than 2 %,
+  where `xs-blast` slows down to 1 Mbit/s.
+
 ### Epic DMN — Daemon and automation
 
 **DMN-1 — `xxbackupd` service** · M3 · M · FD-2
@@ -2610,8 +2623,7 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 ## 11. Milestones
 
 Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
-is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M4 are in `main`, except XS-3 and XS-4,
-which are implemented. Replication to a second site works over the storage backends until then.
+is left are the signatures and lists of SEC-9 and STO-9. SEC-8 and XS-5 are implemented. M1 to M4 are in `main`.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2788,3 +2800,4 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | XS-3: the protocol of `serve` goes through one QUIC stream, with a protocol name of its own. The lookup and the relays are those that iroh comes with, and `--direct` does without them. A server that listens needs `--allow` and `--restrict-to-path`, because no ssh account limits what it can touch. |
 | 2026-12-25 | XS-4: `replicate` keeps xxbackup's own protocol and does not call `xs --immutable`, which would go past the rules of `serve` and saves nothing, as finished parts are not sent again either way. |
 | 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |
+| 2026-12-26 | XS-5: the address asks for UDP (`ssh+udp://`), so plans, the service and the app need no new setting. The server has to allow it with `--udp-ports`. Only the data of large objects goes that way, so no request depends on it, and a failure costs time but no copy. |

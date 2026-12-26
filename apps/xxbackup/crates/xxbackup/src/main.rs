@@ -385,6 +385,7 @@ fn serve(args: cli::Serve) -> Result<ExitCode> {
         read_only: args.read_only,
         restrict: args.restrict_to_path,
         quota: args.quota,
+        udp_ports: args.udp_ports,
     };
     if args.listen {
         let listening = xb_core::ListenOptions {
