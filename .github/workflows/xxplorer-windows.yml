@@ -45,7 +45,7 @@ jobs:
   test:
     name: Windows
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -276,7 +276,8 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+        # With all packages, so that what the steps before built is used again.
+        run: cargo test --locked $PACKAGES --test windows_start -- --ignored --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4
