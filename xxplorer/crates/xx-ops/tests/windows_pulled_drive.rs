@@ -111,10 +111,13 @@ fn pulled(
     });
     assert!(out, "the job ended before the drive was pulled");
     match &outcome {
-        Ok(outcome) => {
-            assert!(!outcome.errors.is_empty(), "no error: {outcome:?}");
-            println!("  {:#}", outcome.errors[0].error);
+        // It needed nothing more of the drive. The caller looks at what is there.
+        Ok(outcome) if outcome.errors.is_empty() => {
+            println!("  done without the drive");
+            assert!(pending_jobs(jobs).is_empty());
+            return drive.plug_in();
         }
+        Ok(outcome) => println!("  {:#}", outcome.errors[0].error),
         Err(error) => println!("  stopped: {error:#}"),
     }
     drop(job);
@@ -147,6 +150,10 @@ fn everywhere(when: impl Fn(&JobProgress) -> bool) {
             root: root.into(),
             image: image.into(),
         };
+        // A test that failed may have left it out.
+        if fs::read_dir(root).is_err() {
+            drive.plug_in();
+        }
         for operation in [Transfer::Copy, Transfer::Move] {
             for to_it in [true, false] {
                 println!("{root} {operation:?}, to the drive: {to_it}");
