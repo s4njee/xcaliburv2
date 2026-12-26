@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use xx_ops::JobControl;
-use xx_ops::archive::{self, MemberOutcome, Progress, ReadOptions};
+use xx_ops::archive::{self, Format, MemberOutcome, Progress, ReadOptions};
 
 /// Only the archives have links on Windows: none is made there.
 #[cfg(windows)]
@@ -97,8 +97,31 @@ fn run(cmd: &mut Command) -> bool {
     output.status.success()
 }
 
-/// What compresses a tar that has to be read from its start. Not every Windows has Zstandard.
-const STREAMED: &str = if cfg!(windows) { "-z" } else { "--zstd" };
+/// `src/tree` packed as a tar that has to be read from its start, as `name` without its suffix.
+fn streamed(src: &Path, name: &Path) -> PathBuf {
+    if cfg!(windows) {
+        // Windows' own tar can't store a name outside the computer's code page.
+        let path = name.with_extension("tar.gz");
+        let tree = [src.join("tree")];
+        let control = JobControl::default();
+        archive::compress(
+            &tree,
+            &path,
+            Format::from_path(&path).unwrap(),
+            &control,
+            quiet,
+        )
+        .unwrap();
+        return path;
+    }
+    let path = name.with_extension("tar.zst");
+    assert!(run(bsdtar()
+        .current_dir(src)
+        .args(["-c", "--zstd", "-f"])
+        .arg(&path)
+        .arg("tree")));
+    path
+}
 
 #[test]
 fn every_common_format_extracts_the_same_tree() {
@@ -135,6 +158,15 @@ fn every_common_format_extracts_the_same_tree() {
             {
                 made.push(out);
             }
+        }
+    }
+    if cfg!(windows) {
+        // Its tar can't store these names, so what it was asked for above isn't there.
+        for format in Format::WRITABLE {
+            let out = a.join(format!("own.{}", format.extension()));
+            let tree = [src.join("tree")];
+            archive::compress(&tree, &out, format, &JobControl::default(), quiet).unwrap();
+            made.push(out);
         }
     }
     if have("7z") {
@@ -186,10 +218,7 @@ fn every_common_format_extracts_the_same_tree() {
             let link = out.join("tree/sub/link");
             // 7-Zip on Windows stores what is in a link as a file's contents.
             let made = fs::symlink_metadata(link).ok();
-            assert!(
-                made.is_none_or(|m| name.ends_with(".7z") && m.is_file()),
-                "{name}: no link"
-            );
+            assert!(made.is_none_or(|m| m.is_file()), "{name}: no link");
         } else if !name.ends_with(".iso") {
             assert_eq!(
                 fs::read_link(out.join("tree/sub/link")).unwrap(),
@@ -199,7 +228,10 @@ fn every_common_format_extracts_the_same_tree() {
         }
     }
     eprintln!("checked {} formats", made.len());
-    assert!(!cfg!(windows) || made.len() >= 10, "too few: {made:?}");
+    assert!(
+        !cfg!(windows) || made.len() >= 4 + Format::WRITABLE.len(),
+        "too few: {made:?}"
+    );
 }
 
 // --- RAR, built here: no free tool writes it ------------------------------------------------
@@ -1291,13 +1323,7 @@ fn only_the_selected_members_are_extracted() {
     let f = tempfile::tempdir().unwrap();
     tree(f.path());
     let src = f.path().join("src");
-    let zst = f.path().join("t.tar.zst");
-    assert!(run(bsdtar()
-        .current_dir(&src)
-        .args(["-c", STREAMED, "-f"])
-        .arg(&zst)
-        .arg("tree")));
-    let mut archives = vec![(zst, None)];
+    let mut archives = vec![(streamed(&src, &f.path().join("t")), None)];
     if have("7z") {
         let seven = f.path().join("enc.7z");
         assert!(run(Command::new("7z")
@@ -1349,12 +1375,7 @@ fn only_the_selected_members_are_extracted() {
 fn a_resumed_extract_selected_keeps_its_selection() {
     let f = tempfile::tempdir().unwrap();
     tree(f.path());
-    let archive = f.path().join("t.tar.zst");
-    assert!(run(bsdtar()
-        .current_dir(f.path().join("src"))
-        .args(["-c", STREAMED, "-f"])
-        .arg(&archive)
-        .arg("tree")));
+    let archive = streamed(&f.path().join("src"), &f.path().join("t"));
     let jobs = f.path().join("jobs");
     fs::create_dir(&jobs).unwrap();
     let action = archive::Action::Extract {

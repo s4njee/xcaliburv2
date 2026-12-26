@@ -329,19 +329,29 @@ fn explorer_reads_our_zip_and_we_read_its_own() {
     assert_eq!(fs::read(expanded.join("deep/håll.txt")).unwrap(), b"hello");
     assert_eq!(fs::read(expanded.join("big.bin")).unwrap(), [7; 300_000]);
 
-    let made = root.join("theirs.zip");
-    // An empty zip is a folder to Explorer.
-    fs::write(&made, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
-    copy(
-        &source,
-        &made,
-        &format!("(Get-Item '{}').Length -gt 200", made.display()),
-    );
-    let out = root.join("read");
-    archive::extract(&made, &out, &control, quiet).unwrap();
-    let read = out.join("Sömmar 日本");
-    assert_eq!(fs::read(read.join("deep/håll.txt")).unwrap(), b"hello");
-    assert_eq!(fs::read(read.join("big.bin")).unwrap(), [7; 300_000]);
+    // What it does with a name outside the computer's code page is up to its version.
+    for (index, name) in ["Plain", "S\u{f6}mmar"].into_iter().enumerate() {
+        let source = root.join(name);
+        fs::create_dir_all(source.join("deep")).unwrap();
+        fs::write(source.join("deep/one.txt"), b"hello").unwrap();
+        fs::write(source.join("big.bin"), vec![7; 300_000]).unwrap();
+        let made = root.join(format!("theirs {index}.zip"));
+        // An empty zip is a folder to Explorer.
+        let mut empty = b"PK\x05\x06".to_vec();
+        empty.resize(22, 0);
+        fs::write(&made, empty).unwrap();
+        copy(
+            &source,
+            &made,
+            &format!("(Get-Item '{}').Length -gt 200", made.display()),
+        );
+        println!("{name}: {} bytes", fs::metadata(&made).unwrap().len());
+        let out = root.join(format!("read {index}"));
+        archive::extract(&made, &out, &control, quiet).unwrap();
+        let read = out.join(name);
+        assert_eq!(fs::read(read.join("deep/one.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(read.join("big.bin")).unwrap(), [7; 300_000]);
+    }
 }
 
 /// The job records what it does, and leaves no journal another program can read half of.
