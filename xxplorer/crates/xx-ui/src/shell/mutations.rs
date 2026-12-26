@@ -1166,7 +1166,7 @@ impl Shell {
                     "{}Permanently delete {} selected {}?{}{}",
                     if *no_trash {
                         crate::words::on_windows(
-                            "This disk has no Recycle Bin. ",
+                            "The Recycle Bin can’t take this. ",
                             "This disk has no Trash. ",
                         )
                     } else {
