@@ -427,6 +427,7 @@ fn main() {
             cx.activate(true);
         }
     });
+    eprintln!("DIAG main ends");
 }
 
 #[cfg(test)]
