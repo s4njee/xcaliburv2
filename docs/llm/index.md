@@ -29,7 +29,7 @@ mean having the others.
 | `xsh` | Logs in and runs commands on paired machines. Experimental | ssh | `xsh --help` |
 | `xv` | Opens a window on another machine's desktop. For a person | VNC | `xv --help` |
 | `xtop` | Shows processor, memory, disk and processes on a terminal screen. For a person | btop | [xtop](xtop.md) |
-| `xnet` | Prints network traffic per interface. Linux only | nethogs | `man xnet` |
+| `xnet` | Shows network traffic per process. `xnet test HOST` measures a link by filling it, and `xnet path HOST` finds where packets get lost (Linux only) | nethogs, iperf3, mtr | `man xnet` |
 | `xcalibur` | One optional program that holds many of the tools: `xcalibur xq list` is `xq list` | busybox | |
 
 Two more are unfinished. Use them only when someone asks for them by name:

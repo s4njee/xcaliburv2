@@ -15,8 +15,13 @@ _xnet() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
-'--json[Write interface rates as JSON]' \
-'--names[Resolve peer names in the process view (planned)]' \
+'--color=[When to use colour\: auto, always or never]:WHEN:_default' \
+'--interval=[Sampling interval in seconds for the traffic view]:SECONDS:_default' \
+'--samples=[Print this many samples and exit]:N:_default' \
+'--json[Write machine-readable JSON]' \
+'--names[Resolve peer names with reverse DNS (sends PTR queries; process view)]' \
+'--interfaces[Show per-interface byte rates instead of the process view]' \
+'(--samples)--once[Print one sample and exit]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -32,21 +37,49 @@ _xnet() {
         case $line[1] in
             (test)
 _arguments "${_arguments_options[@]}" : \
-'()--hosts=[Test every pair in this host selection]:SELECTOR:_default' \
-'--duration=[Test duration in seconds]:SECONDS:_default' \
-'--limit=[Cap test traffic at RATE]:RATE:_default' \
-'--json[Write interface rates as JSON]' \
+'()--hosts=[Test every pair in this hosts.toml selection sequentially]:SELECTOR:_default' \
+'--duration=[Total test duration in seconds, shared by its phases]:SECONDS:_default' \
+'--limit=[Cap test traffic at RATE (100M = bits/s; 10MB/s, 1MiB/s = bytes/s)]:RATE:_default' \
+'--streams=[Number of streams in the multi-stream phases (1 runs only single-stream phases)]:N:_default' \
+'--color=[When to use colour\: auto, always or never]:WHEN:_default' \
+'-y[Skip the confirmation prompt for --hosts]' \
+'--yes[Skip the confirmation prompt for --hosts]' \
+'--json[Write machine-readable JSON]' \
+'--names[Resolve peer names with reverse DNS (sends PTR queries; process view)]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'::host -- Host to test:_default' \
+'::host -- Host to test (a hosts.toml name, or an ssh destination):_default' \
 && ret=0
 ;;
 (path)
 _arguments "${_arguments_options[@]}" : \
-'--json[Write interface rates as JSON]' \
+'--max-hops=[Maximum number of hops]:N:_default' \
+'--probes=[Probes sent per hop]:N:_default' \
+'--timeout=[Wait this many seconds for each hop'\''s replies]:SECONDS:_default' \
+'--color=[When to use colour\: auto, always or never]:WHEN:_default' \
+'--json[Write machine-readable JSON]' \
+'--names[Resolve peer names with reverse DNS (sends PTR queries; process view)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':host -- Destination to probe:_default' \
+&& ret=0
+;;
+(__peer)
+_arguments "${_arguments_options[@]}" : \
+'--color=[When to use colour\: auto, always or never]:WHEN:_default' \
+'--json[Write machine-readable JSON]' \
+'--names[Resolve peer names with reverse DNS (sends PTR queries; process view)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(__client)
+_arguments "${_arguments_options[@]}" : \
+'--color=[When to use colour\: auto, always or never]:WHEN:_default' \
+'--json[Write machine-readable JSON]' \
+'--names[Resolve peer names with reverse DNS (sends PTR queries; process view)]' \
+'-h[Print help]' \
+'--help[Print help]' \
 && ret=0
 ;;
 (help)
@@ -69,6 +102,14 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(__peer)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(__client)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -85,20 +126,44 @@ esac
 (( $+functions[_xnet_commands] )) ||
 _xnet_commands() {
     local commands; commands=(
-'test:Measure throughput in both directions (planned)' \
-'path:Measure latency and packet loss along a path (planned)' \
+'test:Measure throughput in both directions' \
+'path:Measure latency and packet loss along a path' \
+'__peer:Internal run-scoped peer server for xnet test' \
+'__client:Internal remote client for pairs of hosts' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xnet commands' commands "$@"
 }
+(( $+functions[_xnet__subcmd____client_commands] )) ||
+_xnet__subcmd____client_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet __client commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd____peer_commands] )) ||
+_xnet__subcmd____peer_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet __peer commands' commands "$@"
+}
 (( $+functions[_xnet__subcmd__help_commands] )) ||
 _xnet__subcmd__help_commands() {
     local commands; commands=(
-'test:Measure throughput in both directions (planned)' \
-'path:Measure latency and packet loss along a path (planned)' \
+'test:Measure throughput in both directions' \
+'path:Measure latency and packet loss along a path' \
+'__peer:Internal run-scoped peer server for xnet test' \
+'__client:Internal remote client for pairs of hosts' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'xnet help commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__help__subcmd____client_commands] )) ||
+_xnet__subcmd__help__subcmd____client_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet help __client commands' commands "$@"
+}
+(( $+functions[_xnet__subcmd__help__subcmd____peer_commands] )) ||
+_xnet__subcmd__help__subcmd____peer_commands() {
+    local commands; commands=()
+    _describe -t commands 'xnet help __peer commands' commands "$@"
 }
 (( $+functions[_xnet__subcmd__help__subcmd__help_commands] )) ||
 _xnet__subcmd__help__subcmd__help_commands() {
