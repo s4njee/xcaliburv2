@@ -1611,6 +1611,9 @@ custom endpoints, path-style.
   8 MiB chunks. Reads fetch a window that grows while the reading is sequential.
 - [`test-s3.sh`](scripts/test-s3.sh) runs the conformance suite and a whole backup and restore
   against a server in a container. The suite also passes in memory with 30% of the calls failing.
+- A server can refuse an object that is there before it has read the new one, and close the connection. The
+  client then sees only a broken connection. So after each failed attempt `put_once` looks whether the object is
+  there (found on 2026-12-26 by `test-s3.sh` on GitHub, [test](crates/xb-store/tests/refused.rs)).
 - **Decision:** the test server is Versity Gateway. MinIO's repository is archived and
   its images are gone from the registries.
 - **Open:** checksum headers, a CI job for the script, and a manual run on AWS, which needs an
@@ -1662,7 +1665,7 @@ storage checks on upload (BLAKE3 of part = name), Prometheus metrics.
 **Done when:** an append-only client cannot delete or overwrite (tests); a part whose bytes do
 not hash to its name is rejected.
 
-**Status report · 2026-12-24 · Implemented over ssh; iroh, HTTPS and metrics are open**
+**Status report · 2026-12-25 · Implemented over ssh and iroh (XS-3); HTTPS and metrics are open**
 
 - `xxbackup serve` ([server](crates/xb-store/src/serve/server.rs)) takes `--append-only`,
   `--read-only`, `--restrict-to-path DIR` and `--quota SIZE`. A line in `authorized_keys` with
@@ -1673,7 +1676,7 @@ not hash to its name is rejected.
 - The server compares every upload with its digest, and a part with its name.
 - [`test-ssh.sh`](scripts/test-ssh.sh) runs backups and each role through OpenSSH, with a server on
   Linux arm64 and a client on a Mac.
-- **Open:** iroh (XS-3), HTTPS and Prometheus metrics. A quota counts what is there when the
+- **Open:** HTTPS and Prometheus metrics. A quota counts what is there when the
   first upload of a connection comes, so clients at the same time can pass it together.
   An upload that a lost connection cut off can leave a file until prune.
 
@@ -1987,7 +1990,7 @@ name-diff + transfer, via xs for ssh/iroh targets).
 **Done when:** replicating 100 GiB to an xs target saturates a 1 Gb/s link; B passes `check
 --read-data` independently.
 
-**Status report · 2026-12-25 · Implemented over xxbackup's own storage; xs targets wait for LIB-5**
+**Status report · 2026-12-25 · Implemented (XS-4 for other computers)**
 
 - `copy DEST [SNAPSHOT...]` reads snapshots and writes them into another repository, which has its
   own keys and shares what it has already. Snapshots that are there with the same time, host, paths
@@ -2091,9 +2094,33 @@ of client node ids; used later by fleet agents (FLT-2).
 **Done when:** a laptop behind NAT backs up to a home server behind another NAT with no port
 forwarding.
 
+**Status report · 2026-12-26 · Implemented; without a direct way it is too slow for backups**
+
+- `xxbackup serve --listen --allow ID --restrict-to-path DIR` lets in the computers with these IDs, and
+  `serve --id` prints that of this one. A repository is `iroh://ID/PATH`, or `iroh://ID@HOST:PORT/PATH` with
+  `--direct`, which uses no lookup and no relay ([iroh](crates/xb-store/src/iroh.rs), over `xs_helper::session`).
+- All computers that a server lets in have the same rights. The program ends no connection of its own when a computer
+  is taken off the list; start the server again.
+- Tested on a Mac: backup, a server that goes away and comes back, restore, append-only, the limit to a folder, and
+  a computer that the server does not know ([test](crates/xxbackup/tests/iroh.rs)).
+- [`test-iroh.sh`](scripts/test-iroh.sh) backs up between two container networks with address translation, on GitHub.
+  They mostly find no direct way there. The public relays then let through about 55 KB/s, with up to 15 s there and
+  back, so 50 MB took longer than 15 minutes. The client warns of it, and the server tells which way is used.
+- A private relay on the Mac carried 50 MB in 3 to 7 s, and in 15 s with a limit of 4 MB/s.
+- **Open:** a relay of one's own as an option, a direct way through two real routers, and measurements over a real line.
+
 **XS-4 — Replication via xs** · M3 · S · RET-5, xs LIB-5
 RET-5's transfer step uses xs's engine to ssh/iroh targets (parallel, verified-prefix resume).
 **Done when:** an interrupted replication resumes without resending completed parts.
+
+**Status report · 2026-12-25 · Done with xxbackup's own transport**
+
+- `replicate` compares names and sends what is missing, eight objects at a time, with a digest check at both ends.
+  `ssh://` and `iroh://` targets go through `serve`, which survives lost connections (XS-2, XS-3).
+- xs has `--immutable` for this (LIB-5), but its transfer would go past the rules of `serve`: append-only, one folder,
+  a quota, and part names that match their content. So it is not used.
+- A [test](crates/xxbackup/tests/iroh.rs) kills a replication and counts that the next one sends only what is missing.
+- **Open:** parts that were on their way when the command was killed start again, at most eight of 128 MiB.
 
 **XS-5 — xs-blast for long fat links** · M5 · M · XS-4, xs LIB-4
 Optional UDP rate-based transport for replication over high-BDP WAN links.
@@ -2583,8 +2610,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 ## 11. Milestones
 
 Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
-is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M3 are in `main`, except XS-3 and
-XS-4, which wait for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
+is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M4 are in `main`, except XS-3 and XS-4,
+which are implemented. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2758,4 +2785,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
 | 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
 | 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
+| 2026-12-25 | XS-3: the protocol of `serve` goes through one QUIC stream, with a protocol name of its own. The lookup and the relays are those that iroh comes with, and `--direct` does without them. A server that listens needs `--allow` and `--restrict-to-path`, because no ssh account limits what it can touch. |
+| 2026-12-25 | XS-4: `replicate` keeps xxbackup's own protocol and does not call `xs --immutable`, which would go past the rules of `serve` and saves nothing, as finished parts are not sent again either way. |
 | 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |

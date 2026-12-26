@@ -7,6 +7,10 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# `iroh://`: servers that are reached by their ID.
+iroh = ["dep:iroh", "dep:xs-helper"]
+
 [dependencies]
 base64.workspace = true
 cap-std.workspace = true
@@ -14,6 +18,7 @@ blake3.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 getrandom.workspace = true
 http.workspace = true
+iroh = { workspace = true, optional = true }
 jiff.workspace = true
 md-5.workspace = true
 opendal = { workspace = true, features = ["executors-tokio", "http-transport-reqwest-rustls", "layers-retry", "layers-timeout", "reqsign-rustcrypto", "services-azblob", "services-b2", "services-gcs", "services-s3", "services-swift", "services-webdav"] }
@@ -24,10 +29,11 @@ russh-sftp.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
 xb-format.workspace = true
+xs-helper = { workspace = true, optional = true }
 xs-wire.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["fs"] }
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
 opendal = { workspace = true, features = ["layers-chaos"] }

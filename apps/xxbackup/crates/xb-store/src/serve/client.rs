@@ -68,6 +68,7 @@ impl Link {
         let sent = write_frame(output, HELLO, &hello.into_bytes()).and_then(|()| output.flush());
         let answer = sent
             .and_then(|()| read_frame_with_limit(&mut connection.input, 64 << 10).map_err(broken));
+        let process_free = connection.process.is_none();
         let process = connection.process.map(Mutex::new);
         let made = |input, waiting: Waiting| {
             let link = Self {
@@ -96,6 +97,15 @@ impl Link {
                 kind: REFUSED,
                 payload,
             })) => return Err(refused(&String::from_utf8_lossy(&payload))),
+            // A way without ssh knows why.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted
+                ) && process_free =>
+            {
+                return Err(error);
+            }
             _ => {
                 return Err(refused(
                     "the server did not start `xxbackup serve`. Is xxbackup installed there?",

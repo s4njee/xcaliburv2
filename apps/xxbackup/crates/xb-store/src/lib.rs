@@ -2,6 +2,8 @@
 
 mod cloud;
 mod cold;
+#[cfg(feature = "iroh")]
+pub mod iroh;
 mod key;
 mod limit;
 mod local;
@@ -152,6 +154,7 @@ pub fn is_address(address: &str) -> bool {
     RemoteStore::is_address(address)
         || address.starts_with("sftp://")
         || address.starts_with("ssh://")
+        || address.starts_with("iroh://")
 }
 
 /// What an address says about a repository, without a look at it.
@@ -185,6 +188,14 @@ pub fn open_address(address: &str) -> io::Result<Arc<dyn Backend>> {
         Arc::new(SftpStore::open(address)?)
     } else if address.starts_with("ssh://") {
         Arc::new(ServeStore::open(address)?)
+    } else if address.starts_with("iroh://") {
+        #[cfg(feature = "iroh")]
+        {
+            let (path, connect) = iroh::connector(address)?;
+            Arc::new(ServeStore::with_connection(&path, connect))
+        }
+        #[cfg(not(feature = "iroh"))]
+        return Err(ErrorKind::Unsupported.into());
     } else {
         Arc::new(RemoteStore::open(address)?)
     })

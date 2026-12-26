@@ -15127,6 +15127,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "http",
+ "iroh",
  "jiff 0.2.46",
  "md-5 0.10.6",
  "opendal",
@@ -15141,6 +15142,7 @@ dependencies = [
  "tokio",
  "url",
  "xb-format",
+ "xs-helper",
  "xs-wire",
  "zstd 0.13.6",
 ]

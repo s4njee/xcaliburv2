@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
+# Servers that are reached by their ID, without ssh.
+iroh = ["xb-store/iroh"]
 # ZIP and 7z in `dump`. xc writes them with the system's libarchive.
 zip = ["xc-core/libarchive"]
 
