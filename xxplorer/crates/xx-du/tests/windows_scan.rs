@@ -352,7 +352,7 @@ fn what_has_a_very_long_path_is_counted() -> io::Result<()> {
     let deep = (0..4).fold(root.clone(), |at, _| at.join("l".repeat(100)));
     fs::create_dir_all(&deep)?;
     fs::write(deep.join("large.bin"), vec![7; 1_000_000])?;
-    let tree = scanned(tmp.path(), false);
+    let tree = scanned(&root, false);
     let file = tree.find(&deep.join("large.bin")).unwrap();
     assert_eq!(tree.own_size(file, SizeMode::Apparent), 1_000_000);
     assert!(tree.size(ROOT, SizeMode::Apparent) >= 1_000_000);

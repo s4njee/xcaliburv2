@@ -61,7 +61,7 @@ pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
 
 /// `path` in the form that isn't cut off at 260 characters or changed on the way (a name may end
 /// in a dot or a space), when it's an absolute one.
-fn verbatim(path: &Path) -> Vec<u16> {
+pub(crate) fn verbatim(path: &Path) -> Vec<u16> {
     let as_given = || path.as_os_str().encode_wide().collect();
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {

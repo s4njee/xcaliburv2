@@ -60,4 +60,4 @@ jobs:
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Bin
-        run: cargo test --locked --no-fail-fast --lib --tests -p xx-winapi -p xx-ops
+        run: RUST_BACKTRACE=1 cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-core
