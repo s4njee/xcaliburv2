@@ -96,11 +96,15 @@ impl Shell {
         let on = crate::volumes::containing(&volumes, &path)
             .filter(|v| v.kind != VolumeKind::Root)
             .cloned();
-        let network = on.as_ref().is_some_and(|v| v.kind == VolumeKind::Network);
+        // Windows opens a share by its name too, without a drive.
+        let network = super::network::on_network_volume(&path, cx);
         let home = xx_desktop::xdg::home();
         let kind = match problem::classify_at(error, network, &path, &home) {
             Kind::Disconnected { .. } => Kind::Disconnected {
-                server: on.map(|v| v.label).unwrap_or_default(),
+                server: match on {
+                    Some(on) if cfg!(not(windows)) => on.label,
+                    _ => super::network::server_name(&path, cx),
+                },
             },
             Kind::Missing => match self.unmounted_volume(&path, &volumes) {
                 Some(v) => Kind::Unmounted {
@@ -559,6 +563,24 @@ mod tests {
         shell.read_with(cx, |s, _| {
             s.problem.as_ref().map(|p| p.problem.kind.clone())
         })
+    }
+
+    /// By its name, as Windows opens it: no drive is listed for it (WIN-N03).
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_dropped_share_without_a_letter_offers_reconnect(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, visual) = shell_on(dir.path(), Vec::new(), cx);
+        shell.update(visual, |s, cx| {
+            s.location = r"\\nas\media\Films".into();
+            // ERROR_NETNAME_DELETED
+            s.listing_failed(&std::io::Error::from_raw_os_error(64), cx);
+            let problem = &s.problem.as_ref().unwrap().problem;
+            assert_eq!(problem.message(), "The connection to nas was lost.");
+            assert_eq!(problem.remedy(), Some(Remedy::Reconnect));
+            let found = super::super::network::share_for(&s.location, cx);
+            assert_eq!(found.unwrap().0, r"\\nas\media");
+        });
     }
 
     #[cfg(unix)]

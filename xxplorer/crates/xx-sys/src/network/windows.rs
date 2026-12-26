@@ -210,6 +210,31 @@ pub fn list_smb_shares(
     Ok(ShareList::Listed(shares))
 }
 
+/// The share that holds `path`, as Connect to Server takes it (`\\server\name`), and its root
+/// folder: a drive letter's, or the one the path names. Nothing is asked of the server.
+pub fn share_at(path: &Path) -> Option<(String, PathBuf)> {
+    use std::path::{Component, Prefix};
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    let share = match prefix.kind() {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            let mut name = OsString::from(r"\\");
+            name.push(server);
+            name.push(r"\");
+            name.push(share);
+            name
+        }
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            shares::mapped(char::from(letter)).ok()?
+        }
+        _ => return None,
+    };
+    let mut root = prefix.as_os_str().to_owned();
+    root.push(r"\");
+    Some((share.into_string().ok()?, root.into()))
+}
+
 /// Windows connects again by itself.
 pub fn remount(server: &Server) -> anyhow::Result<()> {
     match mount_smb(server, None)? {
@@ -229,6 +254,29 @@ pub fn unmount_gvfs(_: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_says_which_share_it_is_on() {
+        for (path, address, root) in [
+            (
+                r"\\nas\Media Files\Films",
+                r"\\nas\Media Files",
+                r"\\nas\Media Files\",
+            ),
+            (r"\\nas\media", r"\\nas\media", r"\\nas\media\"),
+            (
+                r"\\?\UNC\nas\media\a",
+                r"\\nas\media",
+                r"\\?\UNC\nas\media\",
+            ),
+        ] {
+            let found = share_at(Path::new(path)).unwrap();
+            assert_eq!(found, (address.to_owned(), PathBuf::from(root)));
+            assert_eq!(Server::parse(&found.0).unwrap().host(), "nas");
+        }
+        assert_eq!(share_at(&std::env::temp_dir()), None);
+        assert_eq!(share_at(Path::new("relative")), None);
+    }
 
     #[test]
     fn an_address_is_a_windows_path() {

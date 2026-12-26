@@ -845,7 +845,7 @@ pub fn current_system_mounts(_listed: &[Volume]) -> Vec<Volume> {
 }
 
 #[cfg(windows)]
-pub use xx_winapi::volumes::root_of;
+pub use xx_winapi::volumes::{is_remote, root_of};
 
 /// Set by a change made here that no drive letter tells of.
 #[cfg(windows)]

@@ -237,6 +237,8 @@ jobs:
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture dropped
+          $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
           wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
           net use $share /user:xxshare $password | Out-Host
