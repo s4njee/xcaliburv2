@@ -51,5 +51,12 @@ jobs:
           key: xxplorer-windows
       - name: libarchive
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Folders
-        run: cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-sys -- folder_opener windows_cli
+      - name: Share
+        shell: pwsh
+        run: |
+          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
+          New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
+          $env:RUST_BACKTRACE = '1'
+          cargo test --locked -p xx-ops --test windows_long_paths -- --include-ignored
+          exit $LASTEXITCODE
