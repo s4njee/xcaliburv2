@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::{
-    CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+    CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
 };
 use windows_sys::Win32::UI::Shell::{DROPFILES, DragQueryFileW};
 
@@ -60,6 +60,25 @@ impl Open {
             }
         }
         Ok(())
+    }
+
+    /// What is there in `format`, as it is. None if it isn't there.
+    fn bytes(&self, format: u32) -> io::Result<Option<Vec<u8>>> {
+        // SAFETY: the clipboard stays open, so its memory stays valid; it is locked while it is
+        // read, and never read past its size.
+        unsafe {
+            let memory = GetClipboardData(format);
+            if memory.is_null() {
+                return Ok(None);
+            }
+            let start = GlobalLock(memory);
+            if start.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let bytes = std::slice::from_raw_parts(start.cast::<u8>(), GlobalSize(memory)).to_vec();
+            GlobalUnlock(memory);
+            Ok(Some(bytes))
+        }
     }
 
     fn empty(&self) -> io::Result<()> {
@@ -131,6 +150,14 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
     done
 }
 
+/// Replace what is on the clipboard with a picture, as Paint does, for tests.
+#[cfg(feature = "test-clipboard")]
+pub fn put_bitmap(bitmap: &[u8]) -> io::Result<()> {
+    let clipboard = Open::new()?;
+    clipboard.empty()?;
+    clipboard.put(CF_DIB.into(), bitmap)
+}
+
 pub fn put_text(text: &str) -> io::Result<()> {
     let bytes: Vec<u8> = (text.encode_utf16().chain([0]))
         .flat_map(u16::to_ne_bytes)
@@ -197,6 +224,29 @@ pub fn text() -> io::Result<Option<String>> {
         GlobalUnlock(memory);
         Ok(Some(text))
     }
+}
+
+/// The picture on the clipboard. None if it holds none.
+pub fn picture() -> io::Result<Option<Picture>> {
+    let name: Vec<u16> = "PNG\0".encode_utf16().collect();
+    // SAFETY: the name is NUL-terminated.
+    let png = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+    let clipboard = Open::new()?;
+    // As browsers and most programs offer it, with what is see-through.
+    if png != 0
+        && let Some(bytes) = clipboard.bytes(png)?
+        && bytes.starts_with(b"\x89PNG")
+    {
+        return Ok(Some(Picture::Png(bytes)));
+    }
+    Ok(clipboard.bytes(CF_DIB.into())?.map(Picture::Bitmap))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Png(Vec<u8>),
+    /// A bitmap file without its first 14 bytes.
+    Bitmap(Vec<u8>),
 }
 
 #[cfg(test)]

@@ -30,8 +30,8 @@ xx-core.workspace = true
 [target.'cfg(windows)'.dependencies]
 serde = { workspace = true, features = ["derive"] }
 xx-winapi.workspace = true
-# The icons of apps, as files.
-image = { workspace = true, features = ["png"] }
+# The icons of apps, as files, and pictures on the clipboard.
+image = { workspace = true, features = ["bmp", "png"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "fs", "process"] }
@@ -79,7 +79,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 objc2-disk-arbitration = { version = "0.3.2", default-features = false, features = ["std", "libc", "DADisk", "DASession"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-xx-winapi = { workspace = true, features = ["test-cloud"] }
+xx-winapi = { workspace = true, features = ["test-clipboard", "test-cloud"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # The loopback NFS bridge's own tests run on Linux too.

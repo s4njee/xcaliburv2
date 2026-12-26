@@ -33,7 +33,7 @@ mod menu_bar_item;
 mod menu_choices;
 pub mod menubar;
 pub mod motion;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod notices;
 mod openers;
 mod operations;
@@ -249,6 +249,12 @@ pub fn init_companion(cx: &mut App) {
 }
 
 pub fn init(cx: &mut App) {
+    // The installer's shortcut carries it too, so a pinned xxplorer and its windows are one
+    // button on the taskbar (WIN-K01).
+    #[cfg(windows)]
+    if !beside_xxplorer() {
+        cx.set_app_identity(APP_ID, "xxplorer");
+    }
     assets::load_fonts(cx);
     // The built-in bindings with keymap.toml's preset and changes (plan §4.5).
     keymap::init(cx);
@@ -327,7 +333,7 @@ pub fn init(cx: &mut App) {
     downloads::init(cx);
     drafts::init(cx);
     quit::init(cx);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);
