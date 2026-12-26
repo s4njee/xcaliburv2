@@ -79,6 +79,40 @@ impl FrameRecord {
 
 /// Where every frame of a stream is. Store it apart from the stream to still read that when its end
 /// is damaged.
+///
+/// # Example
+///
+/// ```
+/// use std::io::{Cursor, Read, Write};
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::frame::{FrameSettings, FrameTable, FramedEncoder, SeekableDecoder};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let mut encoder = FramedEncoder::new(Vec::new(), FrameSettings::new(Filter::Zstd))?;
+/// encoder.write_all(b"the first frame")?;
+/// encoder.cut()?;
+/// encoder.set_level(19)?;
+/// encoder.write_all(b"the second")?;
+/// assert_eq!(encoder.uncompressed_bytes(), 25);
+/// let (compressed, table) = encoder.finish()?;
+///
+/// assert_eq!((table.filter(), table.uncompressed_size()), (Filter::Zstd, 25));
+/// // Which frames to fetch for some of the contents, and what is in them.
+/// let frames = table.holding(16..20);
+/// assert_eq!(frames, 1..2);
+/// assert_eq!(table.frames()[1].uncompressed(), 15..25);
+/// println!("fetch {:?}", table.frames()[1].compressed());
+///
+/// // The stream has it too, but its end can get lost.
+/// assert_eq!(FrameTable::read(&mut Cursor::new(&compressed), Filter::Zstd)?.as_ref(), Some(&table));
+/// let damaged = Cursor::new(compressed[..table.frames()[1].compressed().end as usize].to_vec());
+/// let mut decoder = SeekableDecoder::with_table(damaged, table)?.keep(4);
+/// let mut contents = String::new();
+/// decoder.read_to_string(&mut contents)?;
+/// assert_eq!(contents, "the first framethe second");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawTable", into = "RawTable")]
 pub struct FrameTable {

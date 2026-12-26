@@ -35,6 +35,38 @@ enum Naming {
 }
 
 /// The files of a split archive, in order.
+///
+/// # Example
+///
+/// ```
+/// use std::ffi::OsStr;
+/// use std::io::Read;
+/// use std::path::Path;
+/// use xc_core::browse::volumes::{self, Volumes};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let whole = folder.path().join("backup.7z");
+/// for (number, bytes) in [(1, "first "), (2, "second")] {
+///     std::fs::write(volumes::piece_name(&whole, number), bytes)?;
+/// }
+///
+/// // Any of the files leads to all of them.
+/// let second = folder.path().join("backup.7z.002");
+/// let set = Volumes::find(&second)?.expect("a volume");
+/// assert_eq!(set.paths().len(), 2);
+/// let mut joined = String::new();
+/// volumes::open(&second)?.read_to_string(&mut joined)?;
+/// assert_eq!(joined, "first second");
+///
+/// // These look at names only, and at which files are there.
+/// assert_eq!(volumes::whole_name(&second), Some(OsStr::new("backup.7z")));
+/// assert_eq!(volumes::piece_number(OsStr::new("backup.7z"), OsStr::new("backup.7z.002")), Some(2));
+/// assert_eq!(volumes::pieces(&whole)?.len(), 2);
+/// assert!(Volumes::find(Path::new("notes.txt"))?.is_none());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug)]
 pub struct Volumes {
     naming: Naming,

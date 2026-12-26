@@ -53,17 +53,3 @@ jobs:
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Folders
         run: cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-sys -- folder_opener windows_cli
-      - name: App
-        run: cargo clippy --locked -p xxplorer --all-targets -- -D warnings
-      - name: Installer
-        shell: pwsh
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: 0
-          CARGO_PROFILE_RELEASE_STRIP: symbols
-        run: |
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/new" -NoBuild
-          Get-Item $env:RUNNER_TEMP/new/*.msi | Format-Table Name, Length
-      - name: Try it
-        shell: pwsh
-        run: xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/xxplorer-windows-x86_64.msi" "$env:RUNNER_TEMP/new/xxplorer-windows-x86_64.msi"

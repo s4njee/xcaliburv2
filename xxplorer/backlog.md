@@ -625,7 +625,7 @@ Aim: SMB first, then NFS and SFTP.
 | WIN-N05 | NFS read-only through the Windows NFS client when present; otherwise instructions, never an auto-install. | share-nfs equivalent on Pro/Enterprise. | P2 | M | open | [Windows E12](../docs/legacy/xxplorer/backlog-windows.md#e12-network) · Needs WIN-N02 |
 | WIN-N06 | SFTP per WIN-DEC3: host-key dialog, OpenSSH config and agent, writes through the job engine. | m6-network equivalent, including a staged copy onto SFTP. | P2 | XL | open | [Windows E12](../docs/legacy/xxplorer/backlog-windows.md#e12-network) · Needs WIN-DEC3 |
 | WIN-N07 | Existing mounts as Network places (mapped drives, WebDAV, WinFsp/rclone, sync roots). | Each kind appears. | P2 | M | partial: mapped drives and cloud folders appear. WebDAV and WinFsp drives are not tried | [Windows E12](../docs/legacy/xxplorer/backlog-windows.md#e12-network) · Needs WIN-H01 |
-| WIN-N08 | Opt-in `smb:`/`nfs:`/`sftp:` URL handlers per user. | N10 equivalent. Removed on uninstall. | P2 | S | open | [Windows E12](../docs/legacy/xxplorer/backlog-windows.md#e12-network) · Needs WIN-K01 |
+| WIN-N08 | Opt-in `smb:`/`nfs:`/`sftp:` URL handlers per user. | N10 equivalent. Removed on uninstall. | P2 | S | partial 2026-12-25: `smb:` links come with “Folders from other apps” (WIN-S09), unless another program has them. `nfs:` and `sftp:` wait for WIN-N05 and WIN-N06 | [Windows E12](../docs/legacy/xxplorer/backlog-windows.md#e12-network) · Needs WIN-K01 |
 
 ### Windows: archives and Extract
 

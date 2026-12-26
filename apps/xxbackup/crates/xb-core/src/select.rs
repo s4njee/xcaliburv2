@@ -12,6 +12,7 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::bytes::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -304,10 +305,11 @@ impl Selection {
 }
 
 impl Filter for Selection {
-    fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>) {
+    fn names(&self, directory: &Path, names: &mut Vec<OsString>) {
         for marker in &self.markers {
-            if names.contains(&marker.name) && marker.marks(directory) {
-                names.retain(|name| *name == marker.name);
+            let name = OsStr::from_bytes(&marker.name);
+            if names.iter().any(|there| there == name) && marker.marks(directory) {
+                names.retain(|there| there == name);
                 return;
             }
         }
@@ -336,7 +338,7 @@ pub fn files_from(mut list: impl Read, raw: bool) -> Result<Vec<PathBuf>> {
         if line.is_empty() || (!raw && (line.starts_with(b"#") || line.trim_ascii().is_empty())) {
             continue;
         }
-        let literal = PathBuf::from(std::ffi::OsString::from_vec(line.to_vec()));
+        let literal = PathBuf::from(OsString::from_vec(line.to_vec()));
         let pattern = str::from_utf8(line)
             .ok()
             .filter(|line| !raw && line.contains(['*', '?', '[']));

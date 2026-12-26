@@ -82,8 +82,11 @@ fn grant(path: &Path) -> Option<String> {
         return None;
     }
     let user = refusal::user().ok()?.text();
+    // In a folder, what is in it too.
+    let folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let inherited = if folder { "(OI)(CI)" } else { "" };
     Some(format!(
-        r#"icacls "{text}" /remove:d "*{user}" /grant "*{user}:(M)""#
+        r#"icacls "{text}" /remove:d "*{user}" /grant "*{user}:{inherited}(M)""#
     ))
 }
 
@@ -142,6 +145,7 @@ mod tests {
 
     #[test]
     fn what_the_permissions_refuse_is_given_back_by_the_command() {
+        refusal::without_backup_rights().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("Our things & more");
         std::fs::create_dir(&folder).unwrap();
@@ -167,12 +171,15 @@ mod tests {
             assert_eq!(diagnose(&folder, Need::List).reason, Reason::Allowed);
             assert_eq!(diagnose(&folder, Need::Create).reason, Reason::Allowed);
             std::fs::write(folder.join("a"), "x").unwrap();
+            // Only the rules that come from above, as at first.
+            run(&format!("icacls \"{shown}\" /reset"));
         }
         assert_eq!(grant(Path::new(r"C:\100%")), None);
     }
 
     #[test]
     fn what_belongs_to_windows_is_left_to_it() {
+        refusal::without_backup_rights().unwrap();
         let system = std::env::var("SystemRoot").unwrap();
         let program = Path::new(&system).join(r"System32\kernel32.dll");
         let found = diagnose(&program, Need::Write);

@@ -68,6 +68,22 @@ pub enum Permissions {
 /// What to restore, and what to do about files that are there. By default as
 /// [`Request::Extract`](crate::job::Request::Extract) does it: nothing is replaced, and files belong to
 /// whoever restores them.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::questions::OnConflict;
+/// use xc_core::restore::{Owner, Permissions, RestorePolicy};
+///
+/// // As a program that was started by root restores a system from a backup it trusts.
+/// let mut policy = RestorePolicy::everything();
+/// policy.conflicts = OnConflict::Replace;
+/// policy.links_out = true;
+///
+/// // As anybody restores some files.
+/// let policy = RestorePolicy::default();
+/// assert_eq!((policy.owner, policy.permissions), (Owner::Current, Permissions::Usual));
+/// ```
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct RestorePolicy {
@@ -147,6 +163,38 @@ type Ask<'a> = dyn FnMut(&Conflict) -> Result<Answer> + Send + 'a;
 ///
 /// A file that replaces another does so when it is complete. A new file is visible while it is written,
 /// and removed if that fails. After an error in a member the next ones can go on.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::questions::{Answer, OnConflict, Resolution, Scope};
+/// use xc_core::restore::{RestoreOutcome, RestorePolicy, Restorer};
+/// use xc_core::stream::meta::{MemberKind, MemberMeta};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// std::fs::write(folder.path().join("a.txt"), "mine")?;
+/// let mut policy = RestorePolicy::default();
+/// policy.conflicts = OnConflict::Ask;
+/// let mut restorer = Restorer::new(folder.path(), policy)?.ask(|conflict| {
+///     assert_eq!(conflict.path, std::path::Path::new("a.txt"));
+///     Ok(Answer::Conflict { resolution: Resolution::Backup, scope: Scope::Job })
+/// });
+///
+/// let mut meta = MemberMeta::new("a.txt", MemberKind::File);
+/// meta.size = 6;
+/// let outcome = restorer.restore(&meta, "a.txt", &mut &b"backup"[..])?;
+/// let RestoreOutcome::Restored { backup: Some(backup), .. } = outcome else {
+///     unreachable!("the old file is kept under another name");
+/// };
+/// println!("the old file is now {}", backup.display());
+/// // A second name for it.
+/// restorer.link("b.txt", "a.txt")?;
+/// restorer.finish()?;
+/// assert_eq!(std::fs::read(folder.path().join("b.txt"))?, b"backup");
+/// # Ok(())
+/// # }
+/// ```
 pub struct Restorer<'a> {
     extractor: Extractor,
     resolver: Option<Resolver<'static>>,

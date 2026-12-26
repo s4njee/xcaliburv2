@@ -307,6 +307,18 @@ fn without_a_password_an_encrypted_repository_fails_and_nothing_waits() {
     assert_eq!(ended.state, State::Failed);
     assert!(ended.error.unwrap().contains("password"));
 
+    let ended = put(Repository {
+        password_command: Some(
+            "echo secret; echo 'Code: 403' >&2; echo ' denied' >&2; exit 2".into(),
+        ),
+        ..settings(&root)
+    });
+    let error = ended.error.unwrap();
+    assert!(
+        error.ends_with("exit status: 2: Code: 403 denied"),
+        "{error}"
+    );
+
     let file = root.join("password");
     fs::write(&file, "bench\n").unwrap();
     let ended = put(Repository {
