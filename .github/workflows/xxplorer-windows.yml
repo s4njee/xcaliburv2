@@ -51,12 +51,38 @@ jobs:
           key: xxplorer-windows
       - name: libarchive
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Share
+      - name: BitLocker
         shell: pwsh
         run: |
-          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
-          New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
-          $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
-          $env:RUST_BACKTRACE = '1'
-          cargo test --locked -p xx-ops --test windows_long_paths -- --include-ignored
-          exit $LASTEXITCODE
+          Get-Item C:\Windows\System32\bdeunlock.exe, C:\Windows\System32\manage-bde.exe -ErrorAction Continue | Out-Host
+          Get-WindowsFeature BitLocker | Out-Host
+          Get-Service BDESVC, fvevol -ErrorAction Continue | Out-Host
+          manage-bde -status | Out-Host
+          exit 0
+      - name: Eject
+        # Two volumes on one disk image, which the test ejects.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'eject.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary size=100', 'format fs=ntfs label=XXONE quick', 'assign letter=U',
+            'create partition primary', 'format fs=exfat label=XXTWO quick',
+            'assign letter=V') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+          $env:XXPLORER_TEST_EJECT_IMAGE = $image
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored volumes
+          $failed = $LASTEXITCODE
+          # One that isn't formatted.
+          $image = Join-Path $env:RUNNER_TEMP 'raw.vhdx'
+          @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+            'create partition primary', 'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_RAW = 'W:\'
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored read
+          $failed += $LASTEXITCODE
+          exit $failed
+      - name: Unit
+        if: success() || failure()
+        run: cargo test --locked --lib -p xx-winapi volumes

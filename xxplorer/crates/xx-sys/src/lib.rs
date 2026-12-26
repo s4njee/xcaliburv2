@@ -62,6 +62,7 @@ pub mod diskutil;
 pub mod downloads;
 pub mod drive_tools;
 pub mod drives;
+pub mod dropped;
 pub mod feedback;
 #[cfg(target_os = "macos")]
 pub mod finder_sidebar;

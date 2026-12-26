@@ -2129,7 +2129,12 @@ impl Operations {
                         }
                         // GVfs shares can't flush: the server has it, maybe only in memory.
                         if report.cached_writes {
-                            text.push_str(" · the share can't confirm it's on disk");
+                            // On Windows it may be a stick.
+                            text.push_str(if cfg!(windows) {
+                                " · Windows can't confirm it's on disk"
+                            } else {
+                                " · the share can't confirm it's on disk"
+                            });
                         }
                         State::Complete(text)
                     }

@@ -262,8 +262,15 @@ impl Shell {
         if v.locked {
             #[cfg(target_os = "macos")]
             self.unlock_from_keychain(block, v.label.clone(), window, cx);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             self.prompt_unlock(block, v.label.clone(), window, cx);
+            #[cfg(windows)]
+            {
+                let _ = window;
+                if let Err(e) = xx_sys::drives::ask_to_unlock(&block) {
+                    self.status_notice(format!("Couldn't unlock {}: {e}", v.label), cx);
+                }
+            }
             return;
         }
         self.status_notice(format!("Mounting {}…", v.label), cx);
@@ -948,8 +955,13 @@ pub(super) fn busy_message(label: &str, holders: &[(u32, String)]) -> String {
     )
 }
 
-/// "412 GB free of 2 TB · ext4" for the sidebar's tooltip (UI-26); "Not mounted · ext4"
-/// before it is mounted; just the filesystem when the size isn't known.
+/// For a drive that is listed only to say so.
+pub(super) const CANT_BE_READ: &str = if cfg!(windows) {
+    "Windows can't read it"
+} else {
+    "Can't be read on a Mac"
+};
+
 /// A volume's icon: a lock while it is locked, a globe for a server, else its kind (MAC-E3).
 pub(super) fn volume_glyph(v: &Volume) -> &'static str {
     if v.locked {
@@ -1003,6 +1015,8 @@ pub(super) fn tell_apart(v: &Volume, all: &[Volume]) -> Option<String> {
     Some(disk.to_owned())
 }
 
+/// "412 GB free of 2 TB · ext4" for the sidebar's tooltip (UI-26); "Not mounted · ext4"
+/// before it is mounted; just the filesystem when the size isn't known.
 fn volume_tip(v: &Volume) -> Option<String> {
     let tip = volume_tip_without_kind(v);
     if v.kind != VolumeKind::Local || v.media == xx_sys::mounts::Media::Disk {
@@ -1032,9 +1046,7 @@ fn volume_tip_without_kind(v: &Volume) -> Option<String> {
         other => Some(other),
     };
     let space = match (v.mount_point.is_some(), v.usage) {
-        (false, _) if xx_sys::drives::unreadable(v).is_some() => {
-            Some("Can't be read on a Mac".to_owned())
-        }
+        (false, _) if xx_sys::drives::unreadable(v).is_some() => Some(CANT_BE_READ.to_owned()),
         (false, _) if v.locked => Some("Locked".to_owned()),
         (false, _) => Some("Not mounted".to_owned()),
         (true, Some((avail, total))) => Some(format!(

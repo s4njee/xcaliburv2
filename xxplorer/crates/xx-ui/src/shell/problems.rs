@@ -467,7 +467,8 @@ impl Shell {
                     .into()
             })
             .unwrap_or_default();
-        let (Some(block), false) = (v.block.clone(), v.locked) else {
+        let closed = v.locked || xx_sys::drives::unreadable(&v).is_some();
+        let (Some(block), false) = (v.block.clone(), closed) else {
             // Locked drives ask for their passphrase and open at the top.
             self.open_volume(v, window, cx);
             return;
