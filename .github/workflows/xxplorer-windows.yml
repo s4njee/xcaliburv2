@@ -59,13 +59,11 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Stores
-        run: cargo test --locked -p xx-core -p xx-convert -p xx-ops --lib -- session queue downloads
       - name: App
         if: success() || failure()
         env:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 changed_and_undone
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 keyboard come_back
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4

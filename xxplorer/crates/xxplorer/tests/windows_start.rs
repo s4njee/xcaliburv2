@@ -12,7 +12,8 @@ use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3,
-    VK_F5, VK_F11, VK_HOME, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE,
+    VK_F5, VK_F6, VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT,
+    VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
@@ -514,18 +515,90 @@ fn press_with_ctrl(key: u16) {
     press_with(&[VK_CONTROL], key);
 }
 
-/// Types small letters, spaces, `-` and `.` into the box that just opened, and presses Enter.
+/// Types small letters, spaces, `-`, `.` and `:`.
+fn write(text: &str) {
+    for letter in text.bytes() {
+        match letter {
+            b'-' => press(VK_OEM_MINUS),
+            b'.' => press(VK_OEM_PERIOD),
+            b':' => press_with(&[VK_SHIFT], VK_OEM_1),
+            _ => press(letter.to_ascii_uppercase().into()),
+        }
+    }
+}
+
+/// Writes into the box that just opened, and presses Enter.
 fn answer(text: &str) {
     thread::sleep(Duration::from_millis(700));
-    for letter in text.bytes() {
-        press(match letter {
-            b'-' => VK_OEM_MINUS,
-            b'.' => VK_OEM_PERIOD,
-            _ => letter.to_ascii_uppercase().into(),
-        });
-    }
+    write(text);
     thread::sleep(Duration::from_millis(300));
     press(VK_RETURN);
+}
+
+/// F3 is Search here, as in Explorer, so the palette splits the window, or ends that.
+fn split() {
+    press_with_ctrl(b'K'.into());
+    answer("split view");
+    thread::sleep(Duration::from_millis(700));
+}
+
+/// What the pipe says of a pane: its folder, how many items it has and the one chosen.
+fn shown(folder: &Path, count: usize, chosen: Option<&str>) -> String {
+    let mut line = format!("{}\t{count}", folder.display());
+    if let Some(name) = chosen {
+        line += &format!("\t{}", folder.join(name).display());
+    }
+    line
+}
+
+/// A running xxplorer, followed through a pipe of its own.
+struct Windows {
+    key: u64,
+    pipe: Instance,
+}
+
+impl Windows {
+    fn new() -> Self {
+        let key = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let pipe = Instance::for_test(Service::Browser, key).unwrap();
+        Self { key, pipe }
+    }
+
+    fn command(&self, arguments: &[&Path]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        command
+            .env("XXPLORER_WINDOWS_TEST_PIPE", self.key.to_string())
+            .stdout(Stdio::null())
+            .args(arguments);
+        command
+    }
+
+    /// Hand something to the one that runs.
+    fn open(&self, arguments: &[&Path]) {
+        assert!(self.command(arguments).status().unwrap().success());
+    }
+
+    /// Wait until the panes show exactly this.
+    fn expect(&self, what: &str, lines: &[String]) {
+        let start = Instant::now();
+        loop {
+            let shown = self.pipe.locations().unwrap_or_default();
+            if shown == lines {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                // The panes and dialogs settle before the next key.
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {shown:?}, not {lines:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 /// `m4-ops.sh` on Windows (WIN-CI03): copying to the other pane, a new folder, renaming, the
@@ -540,53 +613,15 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     fs::create_dir(&right).unwrap();
     fs::write(left.join("a-copy.txt"), "copied").unwrap();
     fs::write(left.join("z-name.txt"), "renamed").unwrap();
-    let key = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as u64;
-    let pipe = Instance::for_test(Service::Browser, key).unwrap();
-    // What the windows show: a folder, how many items it has and the one chosen.
-    let line = |folder: &Path, count: usize, chosen: Option<&str>| {
-        let mut line = format!("{}\t{count}", folder.display());
-        if let Some(name) = chosen {
-            line += &format!("\t{}", folder.join(name).display());
-        }
-        line
-    };
-    let expect = |what: &str, lines: &[String]| {
-        let start = Instant::now();
-        loop {
-            let shown = pipe.locations().unwrap_or_default();
-            if shown == lines {
-                println!("{what}: {} ms", start.elapsed().as_millis());
-                // The panes and dialogs settle before the next key.
-                thread::sleep(Duration::from_millis(400));
-                return;
-            }
-            if start.elapsed() > Duration::from_secs(15) {
-                picture("changes failed");
-                panic!("{what}: {shown:?}, not {lines:?}");
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
-    let open = |arguments: &[&Path]| {
-        let done = Command::new(env!("CARGO_BIN_EXE_xxplorer"))
-            .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
-            .args(arguments)
-            .status();
-        assert!(done.unwrap().success());
-    };
+    let windows = Windows::new();
+    let key = windows.key;
+    let line = shown;
+    let expect = |what: &str, lines: &[String]| windows.expect(what, lines);
+    let open = |arguments: &[&Path]| windows.open(arguments);
     let select = |name: &str| open(&[Path::new("--select"), &left.join(name)]);
 
     let mut app = with_the_keyboard_and_pipe(&left, key);
     expect("the folder", &[line(&left, 2, None)]);
-    // F3 is Search here, as in Explorer, so the palette splits the window.
-    let split = || {
-        press_with_ctrl(b'K'.into());
-        answer("split view");
-        thread::sleep(Duration::from_millis(700));
-    };
     split();
     press_with_ctrl(VK_F3);
     thread::sleep(Duration::from_millis(300));
@@ -637,15 +672,7 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     answer("before-restart");
     expect("another folder", &[line(&left, 4, Some("before-restart"))]);
     press_with_ctrl(b'Q'.into());
-    let start = Instant::now();
-    let ended = until("it quits", 20, || {
-        let ended = app.0.try_wait().unwrap();
-        if ended.is_none() && start.elapsed() > Duration::from_secs(12) {
-            println!("still there: {:?}", windows_of(app.0.id()));
-            picture("changes not quit");
-        }
-        ended
-    });
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
     assert!(ended.success(), "{ended}");
     drop(app);
     let state = xx_core::paths::state_home().join("xxplorer");
@@ -658,6 +685,154 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     expect("Undo after the restart", &[line(&left, 3, None)]);
     assert!(!left.join("before-restart").exists());
     picture("changes undone");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `m3-workspace.sh` on Windows (WIN-CI03): tabs, the split view and windows, which are all there
+/// again after a restart.
+#[test]
+#[ignore = "opens windows and types"]
+fn tabs_panes_and_windows_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [a, b, c] = ["aa", "bb", "cc"].map(|name| root.join(name));
+    let inner = a.join("folder");
+    for folder in [&a, &b, &c, &inner] {
+        fs::create_dir(folder).unwrap();
+    }
+    for file in [a.join("file.txt"), b.join("one.txt"), c.join("two.txt")] {
+        fs::write(file, "").unwrap();
+    }
+    fs::write(inner.join("three.txt"), "moved").unwrap();
+    let windows = Windows::new();
+    let ctrl_tab = || press_with_ctrl(VK_TAB);
+
+    let mut app = with_the_keyboard_and_pipe(&a, windows.key);
+    windows.expect("the folder", &[shown(&a, 2, None)]);
+    windows.open(&[
+        Path::new("--new-tab"),
+        Path::new("--select"),
+        &b.join("one.txt"),
+    ]);
+    windows.expect("a new tab", &[shown(&b, 1, Some("one.txt"))]);
+    press_with_ctrl(b'W'.into());
+    windows.expect("the tab is closed", &[shown(&a, 2, None)]);
+    press_with(&[VK_CONTROL, VK_SHIFT], b'T'.into());
+    until("the closed tab again", 15, || {
+        let lines = windows.pipe.locations().ok()?;
+        lines[0]
+            .starts_with(&format!("{}\t", b.display()))
+            .then_some(())
+    });
+    thread::sleep(Duration::from_millis(400));
+    ctrl_tab();
+    windows.expect("the first tab", &[shown(&a, 2, None)]);
+    press_with_ctrl(b'T'.into());
+    thread::sleep(Duration::from_millis(500));
+    windows.open(&[&inner]);
+    windows.expect("a third tab", &[shown(&inner, 1, None)]);
+
+    split();
+    press_with_ctrl(VK_F3);
+    thread::sleep(Duration::from_millis(300));
+    windows.open(&[&b]);
+    windows.expect("two panes", &[shown(&b, 1, None), shown(&inner, 1, None)]);
+    press_with_ctrl(VK_F3);
+    windows.expect(
+        "the other pane",
+        &[shown(&inner, 1, None), shown(&b, 1, None)],
+    );
+    press(VK_HOME);
+    press(VK_F6);
+    let panes = [shown(&inner, 0, None), shown(&b, 2, None)];
+    windows.expect("moved to the other pane", &panes);
+    assert_eq!(fs::read(b.join("three.txt")).unwrap(), b"moved");
+    assert!(!inner.join("three.txt").exists());
+
+    press_with_ctrl(b'N'.into());
+    let [left, right] = panes;
+    let again = left.clone();
+    windows.expect("another window", &[left.clone(), right.clone(), again]);
+    windows.open(&[&c]);
+    let all = [left, right, shown(&c, 1, None)];
+    windows.expect("its folder", &all);
+    picture("workspace");
+    press_with_ctrl(b'Q'.into());
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    drop(app);
+
+    let mut app = App(windows.command(&[]).spawn().unwrap());
+    windows.expect("both windows again", &all);
+    picture("workspace again");
+    assert!(app.0.try_wait().unwrap().is_none());
+    drop(app);
+    let state = xx_core::paths::state_home().join("xxplorer");
+    let saved = SessionStore::open(&state.join(SessionStore::FILE)).unwrap();
+    let saved = saved.load().unwrap();
+    let tabs: Vec<_> = saved[0].tabs.iter().map(|tab| &tab.left).collect();
+    assert!(tabs.contains(&&a) && tabs.contains(&&b), "{saved:?}");
+}
+
+/// `m7-search.sh` on Windows (WIN-CI03).
+#[test]
+#[ignore = "opens windows and types"]
+fn files_are_found_with_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let work = root.join("work");
+    let deep = work.join("sub").join("deeper");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(work.join("report.txt"), "one").unwrap();
+    fs::write(work.join("sub").join("report two.txt"), "an invoice").unwrap();
+    fs::write(deep.join("old report.txt"), "three").unwrap();
+    fs::write(deep.join("photo.png"), "").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let expect = |what: &str, place: &str, count: usize| {
+        let wanted = format!("{place}\t{count}");
+        let start = Instant::now();
+        loop {
+            let lines = windows.pipe.locations().unwrap_or_default();
+            // What is chosen is no matter here.
+            let line: Vec<_> = lines
+                .first()
+                .map_or("", |line| line)
+                .splitn(3, '\t')
+                .collect();
+            if line.len() > 1 && line[..2].join("\t") == wanted {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {lines:?}, not {wanted:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let here = work.display().to_string();
+    expect("the folder", &here, 2);
+    press_with_ctrl(b'F'.into());
+    thread::sleep(Duration::from_millis(500));
+    write("report");
+    expect("typing filters the folder", &here, 1);
+    press(VK_RETURN);
+    expect("every level", &format!("search:{here}?report"), 3);
+    picture("search");
+    for (query, count) in [("kind:image", 1), ("content:invoice", 1)] {
+        press_with_ctrl(b'F'.into());
+        thread::sleep(Duration::from_millis(300));
+        press_with_ctrl(b'A'.into());
+        write(query);
+        press(VK_RETURN);
+        expect(query, &format!("search:{here}?{query}"), count);
+    }
+    press_with_ctrl(b'F'.into());
+    thread::sleep(Duration::from_millis(300));
+    press(VK_ESCAPE);
+    expect("the folder again", &here, 2);
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
