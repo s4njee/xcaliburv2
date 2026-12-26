@@ -127,7 +127,7 @@ jobs:
           ref: 5b47c9084ca6f89bb28bfcac26e2747f71615219
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev mt-st
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev libarchive-dev mt-st
           rustup toolchain install
           mkdir -p xc/crates/xc-core/examples
           cat > xc/crates/xc-core/examples/probe.rs <<'R'
