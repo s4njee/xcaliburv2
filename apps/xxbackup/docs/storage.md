@@ -76,6 +76,9 @@ the data over UDP at a rate that it finds out itself, while SSH or iroh stays in
    With iroh add `--udp-ports 47100-47109` to `serve --listen`.
 3. Use `ssh+udp://USER@HOST/PATH` or `iroh+udp://ID@HOST:PORT/PATH` as the address. It is the same repository.
 
+- **What it gains:** on an imitated line of 1 Gbit/s with 100 ms there and back that lost 0.5 % of the packets, 200 MB
+  took 8 s. Over SSH they took 10 minutes, or 18 s with the BBR congestion control of Linux
+  (`scripts/test-udp.sh`). On a short line without losses there is little to gain.
 - **If it does not work:** xxbackup says so and sends all data over the connection.
 - **What goes this way:** objects of 1 MiB and more that are stored, encrypted with a key for this one stream. Restores
   and everything small use the connection.

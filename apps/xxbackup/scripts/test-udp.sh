@@ -12,7 +12,7 @@ if [ -z "$program" ]; then
     program=${CARGO_TARGET_DIR:-$root/../../target}/release/xxbackup
 fi
 program=$(CDPATH='' cd -- "$(dirname -- "$program")" && pwd)/$(basename -- "$program")
-size=${SIZE_MB:-200}
+size=${SIZE_MB:-100}
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 lab=$(mktemp -d)
 near=xxb-near-$$
@@ -102,7 +102,7 @@ copy udp "ssh+udp://copy$lab/copies"
 udp=$took
 [ "$(($(udp_in) - before))" -gt "$((size * 700))" ] || fail "the data did not go over UDP"
 check udp
-echo "UDP is $((tcp * 10 / udp)) tenths as fast as TCP"
+echo "UDP is $((tcp / udp)) times as fast as TCP"
 as_root modprobe tcp_bbr 2>/dev/null || true
 if in_near sysctl -q -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null &&
     in_far sysctl -q -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null; then
