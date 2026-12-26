@@ -168,6 +168,8 @@ mod tests {
             assert_eq!(diagnose(&folder, Need::List).reason, Reason::Allowed);
             assert_eq!(diagnose(&folder, Need::Create).reason, Reason::Allowed);
             std::fs::write(folder.join("a"), "x").unwrap();
+            // Only the rules that come from above, as at first.
+            run(&format!("icacls \"{shown}\" /reset"));
         }
         assert_eq!(grant(Path::new(r"C:\100%")), None);
     }
