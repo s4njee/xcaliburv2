@@ -1,10 +1,12 @@
 //! One command tree for the parser, help, man pages and completions.
 
 use clap::{
-    Args, Command, Subcommand, ValueEnum, ValueHint, arg, builder::OsStringValueParser,
+    Args, Command, Subcommand, ValueEnum, ValueHint, arg,
+    builder::{OsStringValueParser, TypedValueParser},
     value_parser,
 };
-use std::{ffi::OsString, path::PathBuf, time::Duration};
+use std::{ffi::OsString, io, path::PathBuf, time::Duration};
+use xb_core::apps::App;
 use xb_core::check::Subset;
 use xb_core::fs_snapshot::Provider;
 use xb_core::prune::MaxUnused;
@@ -13,7 +15,7 @@ use xb_core::snapshots::GroupBy;
 
 #[derive(Args)]
 pub struct Options {
-    /// Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
+    /// Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
     #[arg(long, global = true, value_name = "REPO", value_hint = ValueHint::AnyPath)]
     pub repo: Option<PathBuf>,
     /// Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
@@ -34,6 +36,12 @@ pub struct Options {
     /// Send at most SIZE per second to the repository (500K, 2M)
     #[arg(long, global = true, value_name = "SIZE", value_parser = rate)]
     pub limit_upload: Option<u64>,
+    /// Read at most SIZE per second from the repository (500K, 2M)
+    #[arg(long, global = true, value_name = "SIZE", value_parser = rate)]
+    pub limit_download: Option<u64>,
+    /// Say at the end how many requests the storage service got, which it may charge for
+    #[arg(long, global = true)]
+    pub requests: bool,
     /// Print JSON to stdout: a line per job event, or one document for a list
     #[arg(long, global = true)]
     pub json: bool,
@@ -92,7 +100,7 @@ pub enum ObjectLock {
 #[derive(Args)]
 pub struct Backup {
     /// Files and directories to back up, or a command with --stdin-from-command
-    #[arg(value_name = "PATH", required_unless_present_any = ["files_from", "files_from_raw", "stdin"], value_hint = ValueHint::AnyPath)]
+    #[arg(value_name = "PATH", required_unless_present_any = ["files_from", "files_from_raw", "stdin", "app"], value_hint = ValueHint::AnyPath)]
     pub paths: Vec<PathBuf>,
     /// Also back up the paths in FILE, one per line (- for standard input)
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
@@ -109,6 +117,10 @@ pub struct Backup {
     /// The name of that file in the snapshot
     #[arg(long, value_name = "NAME", default_value = "stdin")]
     pub stdin_filename: PathBuf,
+    /// Also back up a database or the volumes of a container, with KIND postgres, mysql, sqlite
+    /// or container and options such as db=NAME, file=PATH, container=NAME, host=HOST and user=NAME
+    #[arg(long, value_name = "KIND[,OPTION=VALUE...]", value_parser = app(), conflicts_with_all = ["stdin", "stdin_from_command"])]
+    pub app: Vec<App>,
     /// Sign the snapshot with the key in FILE, which `key signing` makes [environment: XXB_SIGNING_KEY]
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub sign: Option<PathBuf>,
@@ -395,6 +407,14 @@ pub enum DaemonCommand {
         #[arg(long)]
         follow: bool,
     },
+    /// Try to restore from each destination of a plan now
+    Drill {
+        #[arg(value_name = "PLAN")]
+        plan: String,
+        /// Show what the drills do until they end
+        #[arg(long)]
+        follow: bool,
+    },
     /// Send a test message to a channel of notify.toml
     Notify {
         #[arg(value_name = "CHANNEL")]
@@ -423,6 +443,44 @@ pub enum DaemonCommand {
     },
 }
 
+#[derive(Args)]
+pub struct Plan {
+    /// Speak to the daemon of the whole computer, not to that of this user
+    #[arg(long, global = true)]
+    pub system: bool,
+    #[command(subcommand)]
+    pub command: PlanCommand,
+}
+
+#[derive(Subcommand)]
+pub enum PlanCommand {
+    /// Look for mistakes in plan files. This needs no daemon
+    Validate {
+        /// Plan files. - is standard input
+        #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+    },
+    /// Give plan files to the daemon. The name of the file is that of the plan
+    Import {
+        #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+    },
+    /// Show the files of the daemon's plans, or write them to a folder
+    Export {
+        /// Names of plans. Without any, all of them
+        #[arg(value_name = "PLAN")]
+        plans: Vec<String>,
+        /// Write a file for each plan into this folder. Existing files stay as they are
+        #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+        to: Option<PathBuf>,
+    },
+    /// Show what importing plan files would change. Exit code 3 if something would
+    Diff {
+        #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
+        files: Vec<PathBuf>,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum KeyCommand {
     /// List the keys that open the repository
@@ -447,6 +505,39 @@ pub enum KeyCommand {
         /// Read the new password from the one line of FILE
         #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
         new_password_file: Option<PathBuf>,
+    },
+    /// Replace the key that encrypts the data, for all that is stored from now on.
+    ///
+    /// Do this when somebody has the key who should not have it any more. Whoever knows the
+    /// password can read the new key too, so give a new password as well.
+    Rotate {
+        /// Also encrypt all that is stored already for the new key, as `key rewrite` does
+        #[arg(long)]
+        rewrite: bool,
+        /// Let the owner of this public key in, instead of the password
+        #[arg(long, value_name = "AGE1...")]
+        recipient: Vec<String>,
+        /// Take the new password from the one line of FILE, instead of the one there is
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        new_password_file: Option<PathBuf>,
+        /// Remove all other keys. Their owners cannot open the repository any more
+        #[arg(long)]
+        remove_others: bool,
+        /// With --rewrite, sign the snapshots again that the key in FILE has signed
+        #[arg(long, value_name = "FILE", requires = "rewrite", value_hint = ValueHint::FilePath)]
+        sign: Option<PathBuf>,
+    },
+    /// Encrypt what is stored already for the new key, after `key rotate`
+    ///
+    /// All data that an earlier key opens is written again. What it opens itself goes when prune
+    /// deletes the old parts.
+    Rewrite {
+        /// Only say how much it is
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Sign the snapshots again that the key in FILE has signed
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        sign: Option<PathBuf>,
     },
     /// Write a recovery kit: a page to print, with the key and what to do with it (HTML)
     Export {
@@ -510,7 +601,7 @@ pub struct Export {
     pub select: Select,
 }
 
-/// How to open the repository that gets a copy.
+// How to open the repository that gets a copy.
 #[derive(Args)]
 pub struct Other {
     /// How a new repository is encrypted
@@ -645,6 +736,31 @@ pub enum Overwrite {
 }
 
 #[derive(Args)]
+pub struct Mount {
+    /// An empty directory
+    #[arg(value_name = "DIRECTORY", value_hint = ValueHint::DirPath)]
+    pub target: PathBuf,
+    /// Let other users in, each as far as the modes of the files allow
+    #[arg(long)]
+    pub allow_other: bool,
+    /// Do not lock the repository, for one that cannot be written to. Prune can then take files away
+    #[arg(long)]
+    pub no_lock: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Thaw {
+    /// Within 12 hours, or 48 for Deep Archive. The cheapest
+    Bulk,
+    /// Within 5 hours, 12 for Deep Archive or 15 for Azure
+    Standard,
+    /// Within minutes, or an hour for Azure. Deep Archive does not have it
+    Expedited,
+}
+
+#[derive(Args)]
 pub struct Restore {
     /// A snapshot ID or latest, with the path in it to restore
     #[arg(value_name = "SNAPSHOT[:PATH]")]
@@ -673,9 +789,45 @@ pub struct Restore {
     /// Threads that write files [default: one per processor]
     #[arg(long, value_name = "N", default_value_t = 0, hide_default_value = true)]
     pub threads: usize,
+    /// Ask for what is in cold storage, such as Glacier, and wait for it. The storage service charges for this
+    #[arg(long, value_name = "SPEED", conflicts_with = "dry_run")]
+    pub thaw: Option<Thaw>,
+    /// How many days S3 keeps what --thaw brought back
+    #[arg(long, value_name = "N", default_value_t = 7, requires = "thaw", value_parser = value_parser!(u16).range(1..))]
+    pub thaw_days: u16,
     /// Show what a restore would do and write nothing
     #[arg(long, short = 'n')]
     pub dry_run: bool,
+    /// Do not lock the repository, for one that cannot be written to
+    #[arg(long)]
+    pub no_lock: bool,
+    #[command(flatten)]
+    pub select: Select,
+}
+
+#[derive(Args)]
+pub struct Drill {
+    /// A snapshot ID, how it starts, or latest
+    #[arg(value_name = "SNAPSHOT", default_value = "latest")]
+    pub snapshot: String,
+    /// Restore the whole snapshot, and not only some files
+    #[arg(long, conflicts_with_all = ["files", "size"])]
+    pub full: bool,
+    /// Restore at most N files, chosen at random [default: 100]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub files: Option<u64>,
+    /// Which together have at most SIZE [default: 1G]
+    #[arg(long, value_name = "SIZE", value_parser = size)]
+    pub size: Option<u64>,
+    /// Make the temporary folder in DIR and not where the system has them
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub scratch: Option<PathBuf>,
+    /// Then run a command with sh in the folder with the restored files. It has to succeed
+    #[arg(long, value_name = "COMMAND")]
+    pub command: Option<String>,
+    /// How long the command may run [default: 1h]
+    #[arg(long, value_name = "TIME", value_parser = duration, requires = "command")]
+    pub timeout: Option<Duration>,
     /// Do not lock the repository, for one that cannot be written to
     #[arg(long)]
     pub no_lock: bool,
@@ -747,7 +899,7 @@ pub struct Pruning {
     pub grace: Duration,
 }
 
-/// A snapshot stays if any of these wants it.
+// A snapshot stays if any of these wants it.
 #[derive(Args)]
 #[group(id = "keep", multiple = true)]
 pub struct Keep {
@@ -866,7 +1018,7 @@ pub enum RoleName {
     Auditor,
 }
 
-/// Started by ssh for a client, so there is nobody to read or type here
+// Started by ssh for a client, so there is nobody to read or type here
 #[derive(Args)]
 pub struct Serve {
     /// Delete nothing, and let no snapshot be forgotten
@@ -905,6 +1057,10 @@ fn days(text: &str) -> Result<u32, String> {
         .ok_or_else(|| "this is not a number of days such as 30d".into())
 }
 
+fn app() -> impl TypedValueParser<Value = App> {
+    OsStringValueParser::new().try_map(|text| App::parse(&text).map_err(io::Error::other))
+}
+
 fn size(text: &str) -> Result<u64, String> {
     xb_core::parse_size(text).ok_or_else(|| "this is not a size such as 500M or 2G".into())
 }
@@ -924,12 +1080,6 @@ pub enum Outcome {
     Cancelled,
 }
 
-const STUBS: &[(&str, &str)] = &[
-    ("mount", "Mount snapshots read-only with FUSE"),
-    ("drill", "Run a verification restore"),
-    ("plan", "Validate, import, export or compare backup plans"),
-];
-
 pub fn command() -> Command {
     let cmd = Command::new("xxbackup")
         .version(env!("CARGO_PKG_VERSION"))
@@ -938,11 +1088,6 @@ pub fn command() -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
-        .subcommands(STUBS.iter().map(|&(name, about)| {
-            Command::new(name)
-                .about(format!("{about} (not yet implemented)"))
-                .arg(arg!([OPERAND] ... "Reserved command arguments").value_parser(OsStringValueParser::new()))
-        }))
         .subcommand(Init::augment_args(Command::new("init").about(
             "Create a repository",
         )))
@@ -961,6 +1106,9 @@ pub fn command() -> Command {
         .subcommand(Diff::augment_args(Command::new("diff").about(
             "Compare two snapshots",
         )))
+        .subcommand(Mount::augment_args(Command::new("mount").about(
+            "Show snapshots as folders, and every version of each file (Linux)",
+        )))
         .subcommand(Dump::augment_args(Command::new("dump").about(
             "Write a file or directory from a snapshot to standard output",
         )))
@@ -969,6 +1117,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Export::augment_args(Command::new("export").about(
             "Copy a snapshot into another repository, for tar alone",
+        )))
+        .subcommand(Plan::augment_args(Command::new("plan").about(
+            "Check, import, export or compare the daemon's backup plans",
         )))
         .subcommand(Rewrite::augment_args(Command::new("rewrite").about(
             "Take files out of snapshots, such as a password that was saved by accident",
@@ -984,6 +1135,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Check::augment_args(Command::new("check").about(
             "Verify repository structure and stored data",
+        )))
+        .subcommand(Drill::augment_args(Command::new("drill").about(
+            "Try a restore: bring files back to a temporary folder, compare them and delete them",
         )))
         .subcommand(Forget::augment_args(Command::new("forget").about(
             "Remove snapshots, by name or with rules for what to keep",
@@ -1034,6 +1188,17 @@ mod docs_tests {
     fn man_pages_and_completions() {
         let cmd = super::command();
         cmd.clone().debug_assert();
+        // A doc comment on a group of options would take the place of what the command says of itself.
+        for (name, about) in [
+            ("export", "Copy a snapshot"),
+            ("copy", "Copy snapshots"),
+            ("forget", "Remove snapshots"),
+            ("serve", "Serve"),
+        ] {
+            let it = cmd.find_subcommand(name).unwrap();
+            let text = it.get_about().unwrap().to_string();
+            assert!(text.starts_with(about), "{name}: {text}");
+        }
         x_docs::check(cmd, include_str!("../../../man/xxbackup.roff"));
     }
 }

@@ -16,7 +16,7 @@ use xb_core::repository::{Caches, Repository};
 use xb_core::retention::{Count, Decision, Policy, Within};
 use xb_core::snapshots::{GroupBy, Summary, list};
 use xb_format::RepositoryIdentity;
-use xb_format::snapshot::{Compression, Config};
+use xb_format::snapshot::{Compression, Config, SnapshotId};
 use xb_store::{Backend, LocalStore};
 
 fn at(time: Timestamp) -> Summary {
@@ -95,6 +95,88 @@ fn weekdays() -> Vec<Summary> {
         "2025-05-02T11:00",
         "2025-05-02T23:00",
     ])
+}
+
+#[test]
+fn two_versions_of_a_snapshot_count_as_one() {
+    // As a prune leaves them that was killed before it could retire the old.
+    let old = all(&["2025-04-21T11:00", "2025-04-22T11:00", "2025-04-23T11:00"]);
+    let mut both = old.clone();
+    for it in &old {
+        let id: SnapshotId = it.id.parse().unwrap();
+        let once = id.successor().unwrap();
+        for id in [once.successor().unwrap(), once] {
+            both.push(Summary {
+                id: id.as_str().into(),
+                ..it.clone()
+            });
+        }
+    }
+    let policy = Policy {
+        last: Count::Newest(2),
+        ..Policy::default()
+    };
+    let decisions = decide(&policy, both.clone());
+    assert_eq!(decisions.len(), 9);
+    for it in decisions {
+        assert_eq!(it.is_kept(), it.snapshot.time != old[0].time, "{it:?}");
+    }
+    // A repaired snapshot has other content, so it counts by itself.
+    both.truncate(3);
+    let id: SnapshotId = old[2].id.parse().unwrap();
+    both.push(Summary {
+        id: id.successor().unwrap().as_str().into(),
+        files: 0,
+        ..old[2].clone()
+    });
+    let left = decide(&policy, both).into_iter().filter(Decision::is_kept);
+    assert!(left.into_iter().all(|it| it.snapshot.time == old[2].time));
+}
+
+/// Older versions made these. Their IDs say nothing about the order, but the parents do.
+#[test]
+fn of_backups_in_the_same_second_the_last_stays() {
+    let first = at(utc("2025-05-02T23:00:00"));
+    let next = |parent: &Summary, end: &str| Summary {
+        id: format!("20250502T230000Z-{end:0>16}"),
+        parent: Some(parent.id.clone()),
+        ..first.clone()
+    };
+    let second = next(&first, "5");
+    let third = next(&second, "6");
+    let mut snapshots = vec![third.clone(), first.clone(), second.clone()];
+    xb_core::snapshots::sort(&mut snapshots);
+    assert_eq!(snapshots, [first.clone(), second.clone(), third.clone()]);
+    let latest = xb_core::snapshots::resolve(&snapshots, "latest").unwrap();
+    assert_eq!(latest.id, third.id);
+    let parent = xb_core::snapshots::parent(&snapshots, &third, GroupBy::default()).unwrap();
+    assert_eq!(parent.id, third.id);
+    let policy = Policy {
+        last: Count::Newest(1),
+        ..Policy::default()
+    };
+    snapshots.rotate_left(1);
+    let left: Vec<_> = decide(&policy, snapshots)
+        .into_iter()
+        .filter(Decision::is_kept)
+        .map(|it| it.snapshot.id)
+        .collect();
+    assert_eq!(left, [third.id]);
+
+    // Two that name each other are no reason to hang.
+    let (a, b) = (next(&second, "5"), next(&first, "7"));
+    let mut circle = vec![
+        Summary {
+            parent: Some(b.id.clone()),
+            ..a.clone()
+        },
+        Summary {
+            parent: Some(a.id),
+            ..b
+        },
+    ];
+    xb_core::snapshots::sort(&mut circle);
+    assert_eq!(circle.len(), 2);
 }
 
 #[test]

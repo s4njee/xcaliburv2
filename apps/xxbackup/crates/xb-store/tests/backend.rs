@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use xb_store::{Backend, Limited, LocalStore, RemoteStore, SftpStore, Store};
+use xb_format::snapshot::{Archive, Speed, Thaw};
+use xb_store::{Backend, Limited, Limits, LocalStore, RemoteStore, SftpStore, Store};
 
 #[test]
 fn local_backend_conforms() {
@@ -24,7 +25,11 @@ fn local_backend_conforms() {
 #[test]
 fn a_limit_holds_for_all_uploads_together() {
     let root = tempfile::tempdir().unwrap();
-    let limited = Limited::new(LocalStore::open(root.path()).unwrap(), 1 << 20);
+    let limits = Limits {
+        upload: Some(1 << 20),
+        download: Some(2 << 20),
+    };
+    let limited = Limited::new(LocalStore::open(root.path()).unwrap(), limits);
     conformance(&limited);
     let start = Instant::now();
     std::thread::scope(|scope| {
@@ -35,7 +40,10 @@ fn a_limit_holds_for_all_uploads_together() {
     });
     // Half a MiB in all, at one MiB per second.
     assert!(start.elapsed() >= Duration::from_millis(480));
+    let start = Instant::now();
     assert_eq!(bytes(limited.get("a").unwrap()).len(), 256 << 10);
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(120), "{took:?}");
 }
 
 fn memory() -> opendal::Operator {
@@ -45,6 +53,15 @@ fn memory() -> opendal::Operator {
 #[test]
 fn remote_backend_conforms_in_memory() {
     let backend = RemoteStore::with_operator(memory()).unwrap();
+    xb_store::check_write_once(&backend).unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+}
+
+#[test]
+fn remote_backend_conforms_without_conditions() {
+    let backend = RemoteStore::with_look(memory()).unwrap();
+    assert!(!backend.capabilities().atomic_create);
     xb_store::check_write_once(&backend).unwrap();
     conformance(&backend);
     large_objects(&backend);
@@ -154,6 +171,33 @@ fn sftp_backend_conforms_over_ssh() {
     for key in backend.list("").unwrap() {
         backend.delete(&key).unwrap();
     }
+}
+
+/// `scripts/test-cloud.sh` starts servers and sets the address of a place where
+/// nothing is.
+#[test]
+#[ignore = "needs a server"]
+fn cloud_backend_conforms() {
+    let address = std::env::var("XXB_TEST_CLOUD").expect("XXB_TEST_CLOUD names the repository");
+    let backend = xb_store::open_address(&address).unwrap();
+    xb_store::check_write_once(&backend).unwrap();
+    conformance(&backend);
+    large_objects(&backend);
+    // At the same time, in directories that are not there.
+    std::thread::scope(|scope| {
+        for n in 0..16 {
+            let backend = &backend;
+            scope.spawn(move || {
+                let key = format!("parts/{:02}/{n}.tar", n % 3);
+                backend.put_once(&key, &mut [n; 1000].as_slice()).unwrap();
+            });
+        }
+    });
+    for key in backend.list("").unwrap() {
+        backend.delete(&key).unwrap();
+    }
+    backend.clean(std::time::SystemTime::now()).unwrap();
+    assert!(backend.snapshot_names().unwrap().is_empty());
 }
 
 /// `scripts/test-s3.sh` starts a server and sets the address of an empty
@@ -348,6 +392,32 @@ fn killed_writer_keeps_acknowledged_object() {
     );
 }
 
+/// A backup that waits for a prune writes lock records, and each is a temporary file at first.
+#[test]
+fn cleaning_does_not_mind_writers() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(root.path()).unwrap();
+    let start = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for writer in 0..3 {
+            let store = &store;
+            scope.spawn(move || {
+                let mut number = 0;
+                while start.elapsed() < std::time::Duration::from_secs(2) {
+                    let key = format!("locks/{writer}-{number}.json");
+                    store.put_once(&key, &mut &b"{}"[..]).unwrap();
+                    store.delete(&key).unwrap();
+                    number += 1;
+                }
+            });
+        }
+        while start.elapsed() < std::time::Duration::from_secs(2) {
+            assert_eq!(store.clean(std::time::UNIX_EPOCH).unwrap(), 0);
+            store.list_stats("locks/").unwrap();
+        }
+    });
+}
+
 #[test]
 fn cleaning_takes_only_what_is_no_object() {
     let root = tempfile::tempdir().unwrap();
@@ -356,4 +426,28 @@ fn cleaning_takes_only_what_is_no_object() {
     if let Some(backend) = sftp(root.path(), "") {
         cleaning(&backend, &root.path().join("some/repository"));
     }
+}
+
+/// STO-8, with an address that has `class=Archive`.
+#[test]
+#[ignore = "needs a server. See scripts/test-cloud.sh"]
+fn azure_archives_parts_and_brings_them_back() {
+    let address = std::env::var("XXB_TEST_COLD").unwrap();
+    let store = RemoteStore::open(&address).unwrap();
+    let (part, index) = ("parts/ab/abc.tar.zst", "parts/ab/abc.idx.zst");
+    for name in [part, index] {
+        store.put_once(name, &mut b"content".as_slice()).unwrap();
+    }
+    assert_eq!(store.cold(index).unwrap(), None);
+    let cold = store.cold(part).unwrap().unwrap();
+    assert_eq!((cold.archive, cold.asked), (Archive::Azure, false));
+    let error = store
+        .get_range(part, 0..3)
+        .and_then(|mut data| data.read_to_end(&mut Vec::new()))
+        .unwrap_err();
+    assert!(error.to_string().contains("--thaw"), "{error}");
+    let (speed, days) = (Speed::Expedited, 1);
+    store.thaw(part, Thaw { speed, days }).unwrap();
+    // The test server does not wait, or only says that it does.
+    assert!(store.cold(part).unwrap().is_none_or(|cold| cold.asked));
 }

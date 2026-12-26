@@ -15,14 +15,18 @@ pub use xc_core::questions::{
     FileKind, FileState, OnConflict, QuestionId, Resolution, Scope, Timestamp,
 };
 
+use crate::drill::{self, DrillOptions};
+use crate::dump::Archive;
 use crate::engine::{BackupOptions, CheckOptions, ImportOptions};
 use crate::prune::{self, PruneOptions};
+use crate::rekey;
 use crate::repair::{self, RepairOptions};
 use crate::replicate;
 use crate::restore::RestoreOptions;
 use crate::retention::Policy;
 use crate::rewrite::{self, RewriteOptions};
 use crate::snapshots::{Filter, GroupBy};
+use crate::thaw;
 use serde::{Deserialize, Serialize};
 
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -58,6 +62,28 @@ pub enum Request {
         filter: Box<Filter>,
         #[serde(default, skip_serializing_if = "is_default")]
         options: Box<RestoreOptions>,
+    },
+    /// Put what `options` select into a new file: an archive, or the content of
+    /// one file.
+    Dump {
+        repo: JobPath,
+        snapshot: String,
+        target: JobPath,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive: Option<Archive>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<RestoreOptions>,
+    },
+    /// Restore some of a snapshot to a temporary folder, to see that it works.
+    Drill {
+        repo: JobPath,
+        snapshot: String,
+        #[serde(default, skip_serializing_if = "is_default")]
+        filter: Box<Filter>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        options: Box<DrillOptions>,
     },
     Check {
         repo: JobPath,
@@ -113,6 +139,15 @@ pub enum Request {
         dry_run: bool,
         options: Box<RewriteOptions>,
     },
+    /// Encrypt what an earlier key of the repository opens for the current one.
+    Rekey {
+        repo: JobPath,
+        #[serde(default)]
+        dry_run: bool,
+        /// The key for snapshots that are signed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign: Option<JobPath>,
+    },
     /// Copy a snapshot into another repository as a standalone one.
     Export {
         repo: JobPath,
@@ -153,19 +188,25 @@ impl Request {
         let repo = match self {
             Self::Backup {
                 sources, options, ..
-            } if options.input.is_some() != sources.is_empty()
+            } if options.apps.is_empty() && options.input.is_some() != sources.is_empty()
                 || sources.iter().any(JobPath::is_empty) =>
             {
                 return Err(Error::invalid_request(
-                    "backup needs nonempty source paths or one input",
+                    "backup needs nonempty source paths, applications or one input",
                 ));
             }
             Self::Restore {
+                snapshot, target, ..
+            }
+            | Self::Dump {
                 snapshot, target, ..
             } if snapshot.is_empty() || target.is_empty() => {
                 return Err(Error::invalid_request(
                     "restore needs a snapshot and target",
                 ));
+            }
+            Self::Drill { snapshot, .. } if snapshot.is_empty() => {
+                return Err(Error::invalid_request("a drill needs a snapshot"));
             }
             Self::Export {
                 snapshot,
@@ -201,13 +242,16 @@ impl Request {
             | Self::Backup { repo, .. }
             | Self::Snapshots { repo }
             | Self::Restore { repo, .. }
+            | Self::Dump { repo, .. }
             | Self::Check { repo, .. }
+            | Self::Drill { repo, .. }
             | Self::Forget { repo, .. }
             | Self::Prune { repo, .. }
             | Self::Retain { repo, .. }
             | Self::RepairIndex { repo, .. }
             | Self::RepairSnapshots { repo, .. }
             | Self::Rewrite { repo, .. }
+            | Self::Rekey { repo, .. }
             | Self::Export { repo, .. }
             | Self::ImportTar { repo, .. }
             | Self::Copy { repo, .. }
@@ -279,6 +323,8 @@ pub enum Event {
         forgotten: u64,
     },
     Pruned(prune::Report),
+    /// A restore waits for what is in cold storage.
+    Thawing(thaw::Report),
     /// A repair cannot bring back this file of a snapshot.
     Lost {
         snapshot: String,
@@ -295,6 +341,8 @@ pub enum Event {
     },
     Repaired(repair::Report),
     Rewritten(rewrite::Report),
+    Rekeyed(rekey::Report),
+    Drilled(drill::Report),
     Replicated(replicate::Report),
     /// What a dry run of a backup found.
     Estimated(Estimate),

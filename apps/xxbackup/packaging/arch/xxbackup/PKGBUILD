@@ -1,0 +1,56 @@
+# xxbackup and its desktop app. A release. For the newest changes, see xxbackup-git.
+# How to try and publish it: ../README.md
+
+pkgbase=xxbackup
+pkgname=(xxbackup xxbackup-desktop)
+pkgver=0.0.1
+pkgrel=1
+pkgdesc='Backups with snapshots, stored as tar files'
+arch=(x86_64 aarch64)
+url='https://github.com/s4njee/xcaliburv2'
+license=('MIT OR Apache-2.0')
+makedepends=(cargo clang cmake fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 pkgconf wayland)
+# The C libraries built by the crates don't link with makepkg's LTO.
+options=(!lto)
+source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Filled in by updpkgsums once there is a release with xxbackup; until then makepkg stops here.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+prepare() {
+  cd "xcaliburv2-$pkgver"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "xcaliburv2-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release -p xxbackup -p xxbackupd -p xxbackup-desktop -p xxbackup-tray
+}
+
+check() {
+  "$srcdir/target/release/xxbackup" --version
+  "$srcdir/target/release/xxbackupd" --version
+  "$srcdir/target/release/xxbackup-desktop" --help
+}
+
+package_xxbackup() {
+  depends=(gcc-libs glibc)
+  optdepends=('curl: messages by mail and chat'
+              'fuse3: mount snapshots'
+              'openssh: repositories on a server'
+              'polkit: let others than root use the service of the computer'
+              'rclone: repositories on what rclone knows')
+  cd "xcaliburv2-$pkgver"
+  apps/xxbackup/scripts/install-system.sh core "$srcdir/target/release" "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-APACHE LICENSE-MIT
+}
+
+package_xxbackup-desktop() {
+  pkgdesc='Desktop app for xxbackup, with a tray icon'
+  # wayland and vulkan-icd-loader are opened while running, so nothing links to them.
+  depends=(xxbackup fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libxcb libxkbcommon
+           libxkbcommon-x11 vulkan-driver vulkan-icd-loader wayland)
+  cd "xcaliburv2-$pkgver"
+  apps/xxbackup/scripts/install-system.sh desktop "$srcdir/target/release" "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-APACHE LICENSE-MIT
+}

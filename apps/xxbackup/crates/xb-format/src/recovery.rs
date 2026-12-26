@@ -66,8 +66,10 @@ fn picture(key: &str) -> io::Result<Zeroizing<String>> {
 impl RepositoryIdentity {
     /// A page in HTML that needs nothing else. Whoever has it can read the
     /// whole repository.
+    /// `earlier` are the identities that this one has replaced.
     pub fn recovery_kit(
         &self,
+        earlier: &[&Self],
         repo_id: &str,
         location: &str,
         time: &str,
@@ -77,7 +79,26 @@ impl RepositoryIdentity {
         let sum = blake3::hash(&line).to_hex();
         let key = str::from_utf8(&line).map_err(io::Error::other)?.trim_end();
         let picture = picture(key)?;
-        let mut page = Zeroizing::new(String::with_capacity(picture.len() + (16 << 10)));
+        // Room for all, so that no copies of the keys stay in memory.
+        let mut older = Zeroizing::new(String::with_capacity(512 + earlier.len() * 100));
+        if !earlier.is_empty() {
+            older.push_str(
+                "<h2>Earlier keys</h2>
+<p>The key was replaced. What was stored before needs these. The repository has them too, for
+whoever has the key above. If its folder <code>keys</code> is lost, or without xxbackup, add them to
+<code>repository.key</code> as further lines, after the checksum was compared.</p>
+<pre id=\"earlier\">",
+            );
+            for identity in earlier {
+                let mut line = Zeroizing::new(Vec::with_capacity(256));
+                identity.write_key(&mut *line)?;
+                older.push_str(str::from_utf8(&line).map_err(io::Error::other)?);
+            }
+            older.push_str("</pre>");
+        }
+        let mut page = Zeroizing::new(String::with_capacity(
+            picture.len() + older.len() + (16 << 10),
+        ));
         let shown = escape(location);
         let repo = escape(&quote(location));
         let _ = write!(
@@ -107,10 +128,12 @@ xxbackup --repo {repo} --identity repository.key restore latest --target restore
 repository describe a restore with age, b3sum, zstd and tar. There, use
 <code>repository.key</code> as the identity. This opens the description of a snapshot:</p>
 <pre>age -d -i repository.key snapshots/SNAPSHOT/snapshot.json.age</pre>
+{}
 </body></html>
 ",
             *picture,
             &sum[..16],
+            *older,
         );
         Ok(page)
     }
@@ -126,7 +149,7 @@ mod tests {
         let mut key = Vec::new();
         identity.write_key(&mut key).unwrap();
         let page = identity
-            .recovery_kit("00ff", "/a 'b' <script>&\n", "2026-12-24T00:00:00Z")
+            .recovery_kit(&[], "00ff", "/a 'b' <script>&\n", "2026-12-24T00:00:00Z")
             .unwrap();
         let key = str::from_utf8(&key).unwrap().trim_end();
         assert!(page.contains(&format!("<pre id=\"key\">{key}</pre>")));

@@ -5,14 +5,14 @@ use crate::config::Config;
 use crate::jobs::Jobs;
 use crate::log::{Level, log};
 use crate::notify::{AGAIN, Notice, Notifier};
-use crate::plan::Ready;
-use crate::schedule::Run;
 use crate::store::{PlanState, Store};
 use jiff::{Timestamp, Zoned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use xb_plan::Ready;
+use xb_plan::schedule::Run;
 
 /// Between two looks at the clock, which goes on while the computer sleeps.
 const TICK: Duration = Duration::from_secs(10);
@@ -33,6 +33,9 @@ pub type Outlooks = Arc<Mutex<BTreeMap<String, Outlook>>>;
 pub trait Runner {
     /// Whether a scheduled run of the plan waits or runs.
     fn is_busy(&self, plan: &str) -> bool;
+    /// The same for its drills.
+    fn is_drilling(&self, plan: &str) -> bool;
+    fn drill(&self, plan: &Ready, repository: &str);
     /// Whether this repository is on the other side of a network.
     fn is_remote(&self, repository: &str) -> bool;
     fn run(&self, plan: &Ready, repository: &str, full: bool);
@@ -46,7 +49,22 @@ struct Daemon {
 
 impl Runner for Daemon {
     fn is_busy(&self, plan: &str) -> bool {
-        self.jobs.is_busy(plan)
+        self.jobs.is_busy(plan, "backup")
+    }
+
+    fn is_drilling(&self, plan: &str) -> bool {
+        self.jobs.is_busy(plan, "drill")
+    }
+
+    fn drill(&self, plan: &Ready, repository: &str) {
+        if let Err(error) = self.jobs.drill(&self.config, plan, repository, true) {
+            let name = &plan.plan.name;
+            let message = format!(
+                "cannot try a restore for the plan {name}: {}",
+                error.message
+            );
+            log(Level::Error, message);
+        }
     }
 
     fn is_remote(&self, repository: &str) -> bool {
@@ -153,6 +171,7 @@ impl Scheduler {
                 // First, or a run that starts now would hide that it is late.
                 let overdue = self.overdue(plan, now, runner);
                 let outlook = self.look(plan, now, runner, sensors);
+                self.drill(plan, now, runner, sensors);
                 (name, Outlook { overdue, ..outlook })
             })
             .collect();
@@ -200,6 +219,37 @@ impl Scheduler {
             }
         }
         late
+    }
+
+    /// Try a restore from each destination whose turn has come. One that was
+    /// missed is made up for, as soon as the conditions allow it.
+    fn drill(&self, plan: &Ready, now: &Zoned, runner: &dyn Runner, sensors: &dyn Sensors) {
+        let name = &plan.plan.name;
+        let (Some(timing), true) = (&plan.drills, plan.plan.enabled) else {
+            return;
+        };
+        if runner.is_busy(name) || runner.is_drilling(name) {
+            return;
+        }
+        let state = self.state(name, now);
+        for repository in plan.repositories() {
+            // There has to be something to restore.
+            if !state.success.contains_key(repository) {
+                continue;
+            }
+            let last = state.drilled.get(repository);
+            let last = last.filter(|last| **last <= now.timestamp());
+            let last = zoned(*last.unwrap_or(&state.seen), now);
+            if timing.next(&last).is_none_or(|run| run.start > *now)
+                || unmet(plan, runner, sensors).is_some()
+            {
+                continue;
+            }
+            self.store.update(name, now.timestamp(), |state| {
+                state.drilled.insert(repository.into(), now.timestamp());
+            });
+            runner.drill(plan, repository);
+        }
     }
 
     fn look(
@@ -300,10 +350,27 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::tests::home;
+
     use jiff::ToSpan;
     use std::cell::{Cell, RefCell};
     use xb_proto::{Destination, Job, Plan, Role, Schedule, State};
+
+    fn home() -> Plan {
+        Plan {
+            name: "home".into(),
+            sources: vec!["/home".into()],
+            schedule: Some(Schedule {
+                every: Some("1h".into()),
+                ..Schedule::default()
+            }),
+            destinations: vec![Destination {
+                repository: "nas".into(),
+                role: Role::default(),
+                enabled: true,
+            }],
+            ..Plan::default()
+        }
+    }
 
     /// A computer whose time and state the test sets.
     #[derive(Default)]
@@ -313,6 +380,7 @@ mod tests {
         idle: Cell<Duration>,
         busy: Cell<bool>,
         started: RefCell<Vec<(String, bool)>>,
+        drills: RefCell<Vec<String>>,
         notices: RefCell<Vec<String>>,
     }
 
@@ -331,6 +399,12 @@ mod tests {
     impl Runner for Fake {
         fn is_busy(&self, _: &str) -> bool {
             self.busy.get()
+        }
+        fn is_drilling(&self, _: &str) -> bool {
+            false
+        }
+        fn drill(&self, _: &Ready, repository: &str) {
+            self.drills.borrow_mut().push(repository.into());
         }
         fn is_remote(&self, repository: &str) -> bool {
             repository == "cloud"
@@ -426,6 +500,7 @@ mod tests {
                     error: None,
                     warnings: 0,
                     failed: 0,
+                    drill: None,
                 };
                 self.scheduler.store.backed_up(&job, false, stopped);
             }
@@ -571,6 +646,61 @@ mod tests {
         assert_eq!(world.fake.notices.take().len(), 0);
         let outlook = world.scheduler.outlooks.lock().unwrap()["home"].clone();
         assert_eq!(outlook.overdue, [""; 0]);
+    }
+
+    #[test]
+    fn drills_have_their_own_times() {
+        let mut home = home();
+        home.conditions.ac_power = true;
+        home.drill = Some(xb_proto::Drill {
+            every: Some("7d".into()),
+            ..xb_proto::Drill::default()
+        });
+        let mut world = World::new(home);
+        let drills = |world: &World| world.fake.drills.take().len();
+        world.sleep(8 * 24 * 60);
+        world.fake.battery.set(true);
+        world.tick();
+        world.end(State::Failed, false);
+        world.fake.battery.set(false);
+        world.tick();
+        assert_eq!(drills(&world), 0, "there is no backup yet");
+        world.end(State::Succeeded, false);
+        world.fake.battery.set(true);
+        world.tick();
+        assert_eq!(drills(&world), 0, "it is on battery");
+        world.fake.battery.set(false);
+        world.tick();
+        assert_eq!(drills(&world), 1);
+        world.pass(6 * 24 * 60);
+        assert_eq!(drills(&world), 0);
+        world.pass(24 * 60 + 1);
+        assert_eq!(drills(&world), 1);
+
+        // The daemon stopped in the middle of it.
+        let mut job = Job {
+            id: 1,
+            kind: "drill".into(),
+            repository: "nas".into(),
+            plan: Some("home".into()),
+            scheduled: true,
+            state: State::Cancelled,
+            started: world.now.timestamp().to_string(),
+            finished: None,
+            progress: Default::default(),
+            snapshot: None,
+            error: None,
+            warnings: 0,
+            failed: 0,
+            drill: None,
+        };
+        world.scheduler.store.not_drilled(&job);
+        world.restart();
+        world.pass(1);
+        assert_eq!(drills(&world), 1);
+        job.plan = Some("gone".into());
+        world.scheduler.store.not_drilled(&job);
+        assert!(world.scheduler.store.get("gone").is_none());
     }
 
     #[test]

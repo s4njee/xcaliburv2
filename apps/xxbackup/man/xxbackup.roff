@@ -6,7 +6,7 @@ is told otherwise, and content that is there already is not stored again.
 Each snapshot is made of tar parts and text files, so that tar, zstd, b3sum and age can
 restore it without xxbackup.
 .PP
-Commands marked "not yet implemented" exit with an error. The repository format can still change.
+The repository format can still change.
 .SH BACKGROUND SERVICE
 \fBxxbackupd\fR runs backups when nobody is there.
 \fBxxbackup daemon add\fR saves a repository under a name for it. A plan is a file
@@ -37,7 +37,7 @@ Diagnostics go to standard error. Quiet and verbose modes leave JSON events inta
 Success.
 .TP
 .B 1
-Fatal error, cancellation, invalid usage or an unimplemented command.
+Fatal error, cancellation or invalid usage.
 .TP
 .B 3
 Partial success. The job completed but some entries failed.
@@ -67,6 +67,13 @@ xxbackup repair snapshots \-\-read\-data \-\-forget
 xxbackup backup ~/Documents
 .fi
 .PP
+Try a restore of some files, and time one of everything.
+.PP
+.nf
+xxbackup drill
+xxbackup drill \-\-full \-\-scratch /mnt/space
+.fi
+.PP
 Keep a second copy of the repository somewhere else. The copy has the same passwords.
 .PP
 .nf
@@ -78,4 +85,36 @@ Take a file out of all snapshots and delete its data now.
 .nf
 xxbackup rewrite \-\-exclude /home/me/keys.txt \-\-forget
 xxbackup prune \-\-max\-unused 0% \-\-grace 0s
+.fi
+.PP
+Back up a PostgreSQL server with its settings, and put one database into another server.
+.PP
+.nf
+xxbackup backup /etc/postgresql \-\-app postgres
+xxbackup dump latest /xxbackup\-apps/postgres/shop.dump | pg_restore \-\-create \-d postgres
+.fi
+.PP
+Somebody has the password who should not. Take a new one and a new key, also for old backups.
+.PP
+.nf
+xxbackup key rotate \-\-rewrite \-\-remove\-others \-\-new\-password\-file new
+xxbackup prune
+.fi
+.PP
+Look around in all snapshots with other programs (Linux), and see how a file has changed.
+.PP
+.nf
+xxbackup mount /mnt/backups &
+ls /mnt/backups/latest/home/me
+diff /mnt/backups/versions/home/me/notes.txt/*
+umount /mnt/backups
+.fi
+.PP
+Keep the content in the cheapest storage of S3. A restore has to ask for it and to wait, which
+the service charges for.
+.PP
+.nf
+export XXB_REPO='s3://bucket/laptop?class=DEEP_ARCHIVE'
+xxbackup backup ~/pictures
+xxbackup restore latest:home/me/pictures \-\-target /tmp/back \-\-thaw bulk
 .fi
