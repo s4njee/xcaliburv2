@@ -120,7 +120,7 @@ fn a_dropped_share_is_told_and_opens_again() {
     };
     let (address, _) = share_at(Path::new(folder)).unwrap();
     let letter = Path::new("Y:\\");
-    run(&format!("net use Y: \"{address}\" /persistent:no"));
+    run(&format!("net use Y: {address} /persistent:no"));
     assert_eq!(share_at(letter), Some((address.clone(), letter.to_owned())));
     let places = [Path::new(folder), letter];
     for place in places {
