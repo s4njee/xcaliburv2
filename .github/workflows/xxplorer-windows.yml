@@ -110,6 +110,20 @@ jobs:
           cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
           $failed += $LASTEXITCODE
           exit $failed
+      - name: Pulled
+        # Drives that go away in the middle of a job, on disk images made here.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $env:XXPLORER_TEST_PULL = (@(@('ntfs', 'P'), @('exfat', 'Q')) | ForEach-Object {
+            $image = Join-Path $env:RUNNER_TEMP "pull$($_[1]).vhdx"
+            @("create vdisk file=`"$image`" maximum=400", 'attach vdisk',
+              'create partition primary', "format fs=$($_[0]) label=XXPULL quick",
+              "assign letter=$($_[1])") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            "$($_[1]):\=$image"
+          }) -join ';'
+          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture
       - name: Mounted
         # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
         if: success() || failure()
