@@ -653,6 +653,12 @@ would do before.
   works with them. The lengths can only show extras, double episodes and a wrong start: episodes of one length are told
   apart by their order alone. Not tried with a real disc. Test: `files_of_a_disc_are_named_from_a_list_of_episodes`.
 
+**G22.5 A failed episode is not hidden by adding it again.** P2 · S · **done 2026-12-26**
+- AC: `xdis2 add` names each episode that failed before and is not queued, says how to go on with it, and exits with 1.
+- `job run` was right already: it tries the failed work again and ends with what came of it. The old `xdis run` leaves
+  failed files alone and exits with 0; that is LLM-G12 of the suite.
+- Test: `add_imports_a_verified_legacy_publication_and_queues_the_remaining_episode`.
+
 ---
 
 ## G23: Losing a disk or the coordinator
