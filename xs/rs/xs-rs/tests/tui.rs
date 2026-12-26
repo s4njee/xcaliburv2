@@ -110,6 +110,7 @@ impl Terminal {
         let (mut master, mut slave) = (0, 0);
         let mut size = libc::winsize { ws_row: 30, ws_col: 110, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: plain calls; both descriptors are new and owned from here on.
+        #[allow(clippy::unnecessary_mut_passed)] // A Mac wants it mutable, Linux does not.
         let (master, slave) = unsafe {
             assert_eq!(libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size), 0);
             libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
@@ -304,7 +305,7 @@ fn q_goes_back_to_the_usual_display_and_nothing_said_is_lost() {
     let root = unsafe { libc::geteuid() } == 0;
     let secret = lab.root.path().join("src/secret");
     fs::write(&secret, "x").unwrap();
-    fs::set_permissions(&secret, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
     let mut terminal = lab.start(&["--tui", "-v", "--bwlimit=2M", &lab.src(), lab.dst().to_str().unwrap()]);
     lab.wait_for(&terminal, "copied_bytes", |bytes| bytes > 0.0);
     terminal.press("q");
