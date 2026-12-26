@@ -11,9 +11,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3,
-    VK_F5, VK_F6, VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT,
-    VK_SPACE, VK_TAB,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
+    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME, VK_OEM_1,
+    VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -184,8 +184,11 @@ fn button(flags: u32) {
     );
 }
 
+const LEFT: [u32; 2] = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP];
+const RIGHT: [u32; 2] = [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP];
+
 /// From a point in the window on the left to the free part of the one on the right.
-fn drag(from: (i32, i32), what: &str) {
+fn drag(from: (i32, i32), [down, up]: [u32; 2], what: &str) {
     let point = |x, y| {
         // SAFETY: it only moves the pointer.
         unsafe { SetCursorPos(x, y) };
@@ -193,14 +196,14 @@ fn drag(from: (i32, i32), what: &str) {
     };
     let to = (902, 454);
     point(from.0, from.1);
-    button(MOUSEEVENTF_LEFTDOWN);
+    button(down);
     for step in 0..=32 {
         let part = |from: i32, to: i32| from + (to - from) * step / 32;
         point(part(from.0, to.0), part(from.1, to.1));
     }
     picture(what);
     point(to.0, to.1);
-    button(MOUSEEVENTF_LEFTUP);
+    button(up);
 }
 
 /// Dragged out of one window, dropped on another: through Windows, as to any program.
@@ -248,7 +251,7 @@ fn a_file_is_dragged_to_another_window() {
     }
     thread::sleep(Duration::from_secs(3));
     picture("before the drag");
-    drag((260, 133), "during the drag");
+    drag((260, 133), LEFT, "during the drag");
     let name = "d\u{e9}j\u{e0} vu.txt";
     let start = Instant::now();
     while fs::read(to.join(name)).is_err() && start.elapsed() < Duration::from_secs(15) {
@@ -973,7 +976,7 @@ fn files_are_dragged_to_explorer_and_back() {
                 }
             };
             hold(0);
-            drag(point, &format!("drag {what}"));
+            drag(point, LEFT, &format!("drag {what}"));
             hold(KEYEVENTF_KEYUP);
             let start = Instant::now();
             while names(to).is_empty() && start.elapsed() < Duration::from_secs(8) {
@@ -983,9 +986,20 @@ fn files_are_dragged_to_explorer_and_back() {
             picture(&format!("after {what}"));
             println!("{what}: from {:?} to {:?}", names(from), names(to));
             assert_eq!(names(to), ["a file.txt"], "{what}");
-            // On the same drive it is moved, as Explorer does, unless Ctrl is down.
-            assert_eq!(names(from).len(), usize::from(name == "ctrl"), "{what}");
+            // Explorer moves on the same drive. Here it is copied unless a key says otherwise,
+            // since it may still belong to the other program (S22).
+            let stays = name == "ctrl" || name == "plain" && !to_explorer;
+            assert_eq!(names(from).len(), usize::from(stays), "{what}");
+            if to_explorer || name != "ctrl" {
+                continue;
+            }
+            // With the right button a menu asks, which is left again.
+            drag(point, RIGHT, "drag right back");
+            thread::sleep(Duration::from_secs(1));
+            picture("after right back");
             press(VK_ESCAPE);
+            thread::sleep(Duration::from_millis(500));
+            assert_eq!(names(to), ["a file.txt"]);
         }
     }
     drop(app);

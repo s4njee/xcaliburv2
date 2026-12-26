@@ -45,6 +45,8 @@ pub fn take(paths: &[PathBuf]) -> Option<Files> {
 
 #[cfg(windows)]
 pub use windows::accept;
+#[cfg(windows)]
+pub use xx_winapi::drops::{Held, held};
 
 #[cfg(windows)]
 mod windows {
