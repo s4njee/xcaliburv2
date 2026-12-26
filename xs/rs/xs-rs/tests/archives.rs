@@ -245,7 +245,7 @@ fn what_cannot_be_read_is_said() {
     fs::set_permissions(lab.path("src/sub"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// An encrypted archive, and a look at one that is elsewhere: both come here first.
+/// It is unpacked as it arrives. Only a look at an archive that is elsewhere brings it here first.
 #[test]
 fn an_archive_is_encrypted_before_it_leaves() {
     let lab = Lab::new();
@@ -262,8 +262,14 @@ fn an_archive_is_encrypted_before_it_leaves() {
     assert!(key.args(["key", "new", "me"]).output().unwrap().status.success());
     lab.works(&["pack", "--encrypt-to=me", "src", "nas:a.tar.zst.age"]);
     assert!(fs::read(lab.path("hosts/nas/a.tar.zst.age")).unwrap().starts_with(b"age-encryption.org/v1"));
-    lab.works(&["unpack", "nas:a.tar.zst.age", "out"]);
+    // Without a folder for temporary files, so there is no copy of it.
+    let direct = lab.command(&["unpack", "nas:a.tar.zst.age", "out"]).env("TMPDIR", lab.path("none")).output().unwrap();
+    assert!(direct.status.success(), "{direct:?}");
     assert_eq!(tree(&lab.path("out/src")), tree(&lab.path("src")));
+    let whole = fs::read(lab.path("hosts/nas/a.tar.zst.age")).unwrap();
+    fs::write(lab.path("hosts/nas/a.tar.zst.age"), &whole[..whole.len() - 20]).unwrap();
+    lab.fails(&["unpack", "nas:a.tar.zst.age", "cut"], 23, "was not unpacked");
+    assert!(!lab.path("cut/src").exists());
 }
 
 #[test]
