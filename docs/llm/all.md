@@ -88,6 +88,7 @@ the classic tool is already installed and the job is small, use the classic tool
 |---|---|---|
 | Create, list, test or extract an archive | `xc` | `xct`, unless you need tar's exact options |
 | Run an existing script that calls GNU tar | `tar` | `xct`: it is a preview |
+| Put a folder into an archive on another machine, or unpack one from there | `xs pack SRC HOST:FILE.tar.zst`, `xs unpack HOST:FILE.tar.zst FOLDER` | `xc create - \| ssh`, which leaves a cut archive when the connection drops |
 | Read one file from an archive | `xc cat ARCHIVE MEMBER` | Extracting everything |
 | Compress a single file | `xc compress FILE` | `xc create`, which wraps it in an archive |
 | Back up a folder that changes, again and again | `xs backup` | A new archive each time |

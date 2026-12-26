@@ -308,3 +308,57 @@ fn a_write_error_on_the_receiving_host_ends_the_copy() {
         assert!(left.is_empty(), "temporary files left: {left:?}");
     }
 }
+
+/// Options that only the sending or only the receiving host acts on.
+#[test]
+fn what_one_host_alone_does_works_between_two() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    let copy = |lab: &Lab, args: &[&str]| {
+        let run = lab.run(args, None);
+        assert_eq!(run.code, Some(0), "{args:?}: {}", run.stderr);
+        run
+    };
+    // The receiver's: a backup, a place for unfinished files, and files that another tree has.
+    let lab = Lab::new("one-sided");
+    fs::create_dir_all(lab.dst.join(".part")).unwrap();
+    fs::write(lab.dst.join("small"), "an older one").unwrap();
+    let start = &fs::read(lab.src.join("d/big")).unwrap()[..20 << 20];
+    fs::create_dir_all(lab.dst.join("d/.part")).unwrap();
+    fs::write(lab.dst.join("d/.part/big"), start).unwrap();
+    let run = copy(&lab, &["-ab", "--stats", "--partial-dir=.part"]);
+    assert!(run.stdout.contains("Matched data: 20,971,520 bytes"), "{}", run.stdout);
+    assert_eq!(fs::read(lab.dst.join("small~")).unwrap(), b"an older one");
+    assert!(fs::read(lab.dst.join("d/big")).unwrap() == fs::read(lab.src.join("d/big")).unwrap());
+
+    let earlier = lab.root.join("earlier");
+    fs::rename(&lab.dst, &earlier).unwrap();
+    copy(&lab, &["-a", &format!("--link-dest={}", earlier.display()), "--delay-updates"]);
+    lab.assert_same();
+    let inode = |path: &Path| fs::metadata(path).unwrap().ino();
+    assert_eq!(inode(&lab.dst.join("d/big")), inode(&earlier.join("d/big")), "it is not linked");
+
+    // More than half would go, so nothing does.
+    for i in 0..200 {
+        fs::write(lab.dst.join(format!("extra{i}")), "").unwrap();
+    }
+    let run = lab.run(&["-a", "--delete", "--max-delete=50%"], None);
+    assert_ne!(run.code, Some(0));
+    assert!(lab.dst.join("extra0").exists(), "{}", run.stderr);
+    copy(&lab, &["-a", "--delete", "--max-delete=95%"]);
+    lab.assert_same();
+
+    // -K, the receiver's, and -k and --copy-unsafe-links, the sender's.
+    fs::create_dir_all(lab.root.join("elsewhere")).unwrap();
+    fs::write(lab.root.join("elsewhere/inside"), "x").unwrap();
+    fs::remove_dir_all(lab.dst.join("d")).unwrap();
+    symlink(lab.root.join("elsewhere"), lab.dst.join("d")).unwrap();
+    copy(&lab, &["-aK"]);
+    assert!(lab.dst.join("d").is_symlink() && lab.root.join("elsewhere/big").exists());
+    symlink(lab.root.join("elsewhere"), lab.src.join("link")).unwrap();
+    for option in ["-k", "--copy-unsafe-links"] {
+        copy(&lab, &["-aK", option]);
+        assert!(!lab.dst.join("link").is_symlink() && lab.dst.join("link/inside").exists(), "{option}");
+        fs::remove_dir_all(lab.dst.join("link")).unwrap();
+    }
+}

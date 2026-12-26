@@ -157,6 +157,88 @@ fn xc_packs_and_unpacks_the_others() {
     }
 }
 
+/// `xs pack` and `xs unpack` as they are.
+#[test]
+fn xs_pack_and_unpack() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    source(root);
+    let src = root.join("src");
+    let list = b"--file\0-C\0folder\0folder/plain\0folder/--directory\0folder/empty";
+    let start = ["--no-config", "--color", "never"];
+    let warnings = root.join("warnings");
+    for level in [&[][..], &["--level", "1"]] {
+        let pack = args(&[
+            &["create"],
+            &start,
+            &["--progress", "never", "--format", "tar.zst"],
+            &[
+                "--files-from",
+                "-",
+                "--null",
+                "--no-recursion",
+                "--no-xcignore",
+            ],
+            level,
+            &["--warnings-file", "../warnings", "-"],
+        ]);
+        let piped = run(XC, &src, &pack, list).stdout;
+        assert_eq!(fs::read(&warnings).unwrap_or_default(), b"");
+        let _ = fs::remove_file(&warnings);
+        for policy in [
+            &[][..],
+            &["--overwrite"],
+            &["--skip-existing"],
+            &["--keep-newer"],
+        ] {
+            let unpack = args(&[
+                &["extract"],
+                &start,
+                policy,
+                &[
+                    "--no-input",
+                    "--directory",
+                    "../out",
+                    "--progress",
+                    "never",
+                    "-",
+                ],
+            ]);
+            run(XC, &src, &unpack, &piped);
+        }
+        check(&root.join("out"), None);
+        // In the way: nothing is changed.
+        fs::write(root.join("a.tar.zst"), &piped).unwrap();
+        fs::remove_file(root.join("out/--file")).unwrap();
+        let again = Command::new(XC)
+            .current_dir(root)
+            .args([
+                "extract",
+                "--no-config",
+                "--no-input",
+                "--directory",
+                "out",
+                "a.tar.zst",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(again.status.code(), Some(6), "{again:?}");
+        assert!(!root.join("out/--file").exists());
+        fs::remove_dir_all(root.join("out")).unwrap();
+    }
+    // One that is gone by now: the others are packed, and it is said.
+    let pack = args(&[
+        &["create", "--format", "tar", "--files-from", "-", "--null"],
+        &["--no-recursion", "--warnings-file", "../warnings", "-"],
+    ]);
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(src.join("-C"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(src.join("-C")).is_err() {
+        run(XC, &src, &pack, list);
+        assert_ne!(fs::read(&warnings).unwrap(), b"");
+    }
+}
+
 /// xs decides what goes in, and may encrypt it before it leaves the machine.
 #[test]
 fn xc_packs_a_list_and_encrypts_on_the_way() {
