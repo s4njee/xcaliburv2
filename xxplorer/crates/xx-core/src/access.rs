@@ -134,8 +134,8 @@ pub enum Protection {
 }
 
 impl Node {
-    /// Windows' access lists aren't read yet, so this refuses nothing: a refusal is explained by
-    /// a drive that can't be written to, something that is missing, or not at all.
+    /// Windows has no such numbers, so this refuses nothing. `access_windows.rs` explains a
+    /// refusal there.
     #[cfg(windows)]
     fn read(path: &Path) -> std::io::Result<Self> {
         let folder = std::fs::symlink_metadata(path)?.is_dir();
