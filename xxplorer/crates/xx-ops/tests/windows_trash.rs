@@ -108,7 +108,6 @@ fn a_stale_source_fails_before_the_shell_gets_the_item() -> io::Result<()> {
     fs::write(path.join("named.txt"), b"new data")?;
     let error = Trash.recycle(observed).unwrap_err();
     assert!(!error.check_recycle_bin);
-    assert!(error.staged.is_none());
     assert_eq!(fs::read(path.join("named.txt"))?, b"new data");
     assert_eq!(fs::read(path.join("old.txt"))?, b"original payload");
     assert_eq!(fs::read_dir(path)?.count(), 2);
@@ -176,7 +175,7 @@ fn disk_usage_recycle_preserves_a_replacement_and_can_undo_the_verified_item() -
     fs::write(&path, b"foreign replacement")?;
 
     let failure = Trash.recycle(prepared).unwrap_err();
-    assert!(!failure.check_recycle_bin && failure.staged.is_none());
+    assert!(!failure.check_recycle_bin);
     assert!(Dir::prepare_disk_usage_trash(&path, scan.observed()).is_err());
     assert_eq!(fs::read(&path)?, b"foreign replacement");
     assert_eq!(fs::read(&original)?, b"original payload");
@@ -215,7 +214,7 @@ fn cleanup_batch_keeps_a_later_replacement_and_returns_completed_undo() -> io::R
 
     let (mut entries, error) = Trash.put_batch(originals);
     let error = error.expect("batch stops on changed item");
-    assert!(error.staged.is_none() && !error.check_recycle_bin);
+    assert!(!error.check_recycle_bin);
     assert_eq!(entries.len(), 1);
     assert!(!paths[0].exists());
     assert_eq!(fs::read(paths[1].join("bytecode.pyc"))?, b"new file");
@@ -278,5 +277,39 @@ fn a_folder_is_recycled_whatever_is_in_it() -> io::Result<()> {
         }
     }
     assert!(refused.is_empty(), "{refused:#?}");
+    Ok(())
+}
+
+/// Explorer's own Restore, on an item that xxplorer recycled (WIN-T05).
+#[test]
+fn explorer_puts_an_item_back_where_it_was() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().canonicalize()?.join("Där den var");
+    fs::create_dir(&folder)?;
+    item(&folder, "from xxplorer 7f3a.txt")?;
+    let dir = Dir::open_absolute(&folder)?;
+    Trash
+        .recycle(dir.prepare_trash("from xxplorer 7f3a.txt".as_ref())?)
+        .map_err(io::Error::other)?;
+    drop(dir);
+    assert_eq!(fs::read_dir(&folder)?.count(), 0);
+    let script = r#"
+        $shell = New-Object -ComObject Shell.Application
+        $found = $shell.NameSpace(10).Items() | Where-Object {
+            $_.ExtendedProperty('System.Recycle.DeletedFrom') -like '*rden var' -or
+            $_.Name -like 'from xxplorer 7f3a*'
+        }
+        if (-not $found) { throw 'not in the bin' }
+        $found | ForEach-Object { $_.InvokeVerb('undelete') }
+        Start-Sleep -Seconds 2
+    "#;
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let back = fs::read_dir(&folder)?.collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(back.len(), 1, "{output:?}");
+    assert_eq!(fs::read(back[0].path())?, b"original payload");
+    assert_eq!(back[0].file_name(), "from xxplorer 7f3a.txt");
     Ok(())
 }

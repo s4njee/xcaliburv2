@@ -140,7 +140,7 @@ impl Trash {
 /// A failure to recycle `path`. When Windows has no Recycle Bin for it, and it is still where it
 /// was, that is a [`NoTrash`], after which the shell offers to delete it.
 pub(super) fn refusal(failure: TrashFailure, path: &Path) -> anyhow::Error {
-    if is_refusal(&failure.source) && failure.staged.is_none() && !failure.check_recycle_bin {
+    if is_refusal(&failure.source) && !failure.check_recycle_bin {
         anyhow::Error::new(failure).context(NoTrash(path.to_owned()))
     } else {
         failure.into()

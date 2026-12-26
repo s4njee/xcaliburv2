@@ -23,7 +23,6 @@ pub mod message;
 pub mod names;
 pub mod openers;
 pub mod owner;
-mod private_directory;
 pub mod processes;
 pub mod quick_access;
 mod restart_manager;
