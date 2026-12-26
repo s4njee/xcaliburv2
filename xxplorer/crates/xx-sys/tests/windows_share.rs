@@ -143,8 +143,14 @@ fn a_dropped_share_is_told_and_opens_again() {
     assert!(remount(&server).is_err());
 
     run(start);
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    remount(&server).unwrap();
+    // Windows keeps for a while that the server was gone.
+    let began = std::time::Instant::now();
+    while let Err(error) = remount(&server) {
+        let waited = began.elapsed().as_secs();
+        assert!(waited < 90, "{error:#}");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    println!("Opened again after {} s", began.elapsed().as_secs());
     for place in places {
         std::fs::read_dir(place).unwrap();
     }
