@@ -23,6 +23,9 @@
 /* The tape: records and filemarks, in order. */
 static struct { size_t size; char *data; } tape[ITEMS];
 static int items, at, unfinished;
+/* As in the kernel's st.c: MTEOM leaves the block number unknown up to the next
+ * filemark, and the status says "end of data" up to the next operation. */
+static int end_of_data, block_unknown;
 
 static int is_drive(int fd) {
     struct stat st;
@@ -45,6 +48,9 @@ static int put(const void *data, size_t size) {
         memcpy(tape[at].data, data, size);
     }
     items = ++at; /* Whatever came after is gone. */
+    end_of_data = 0;
+    if (size == MARK)
+        block_unknown = 0;
     return 0;
 }
 
@@ -65,6 +71,10 @@ int ioctl(int fd, unsigned long request, ...) {
                 status.mt_blkno++;
             }
         }
+        if (block_unknown)
+            status.mt_blkno = -1;
+        if (end_of_data)
+            status.mt_gstat = GMT_EOD(0xffffffff);
         status.mt_dsreg = setting("TAPE_FIXED_BLOCK") << MT_ST_BLKSIZE_SHIFT;
         /* The density lies above the block size. */
         status.mt_dsreg |= 0x58L << MT_ST_DENSITY_SHIFT;
@@ -73,6 +83,8 @@ int ioctl(int fd, unsigned long request, ...) {
     }
     const struct mtop *op = argument;
     unfinished = 0;
+    if (op->mt_op != MTWEOF)
+        end_of_data = block_unknown = op->mt_op == MTEOM;
     switch (op->mt_op) {
     case MTREW:
         at = 0;
