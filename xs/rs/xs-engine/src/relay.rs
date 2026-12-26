@@ -181,12 +181,17 @@ pub(crate) fn run(cli: &mut cli::Cli, specs: &[cli::RemoteSpec], files_content: 
         progress::ui_write(false, b"sending incremental file list\n");
     }
     progress::stats().acknowledged.store(receiver.features & feature::PROGRESS_ACK != 0, Ordering::Relaxed);
+    if !direct {
+        // The data passes through here: what this end reads of it sets the pace.
+        crate::context::with(|context| context.live.attach(&sender.control, true, cli.options.bwlimit));
+    }
     if progress_on {
         progress::start(progress::Settings {
             mode: cli.progress_mode,
             pushing: true,
             compress: cli.options.compress,
             dry_run: cli.options.dry_run,
+            full_screen: cli.full_screen_title(),
         });
     }
     let mut events = output::Output::new(&cli.options, cli.verbose);

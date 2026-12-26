@@ -261,7 +261,8 @@ fn gnu_tar_totals_checkpoints_and_prompts() {
     same(&[
         "$T -cf a.tar --totals t; $T -xf a.tar --totals; $T -tf a.tar --totals; $T -df a.tar --totals; $T --delete -f a.tar t/a --totals; $T -rf a.tar --totals t/a; $T -uf a.tar --totals t",
         "$T -cf a.tar --totals=USR1 t; $T -cf a.tar --totals=SIGUSR2 t",
-        "$T -czf a.tar.gz --totals t; $T -tzf a.tar.gz --totals; $T -cf - --totals t | $T -tf - --totals",
+        // One at a time, or their messages mix.
+        "$T -czf a.tar.gz --totals t; $T -tzf a.tar.gz --totals; $T -cf - --totals t | cat >b.tar; cat b.tar | $T -tf - --totals; rm b.tar",
         "$T -cf a.tar --checkpoint t; $T -cf a.tar --checkpoint=1 t; $T -cf a.tar --checkpoint=. t",
         "$T -cf a.tar --checkpoint=0 t; $T -cf a.tar --checkpoint=x t",
         "$T -cf a.tar --checkpoint=1 --checkpoint-action=dot t; $T -cf a.tar --checkpoint-action=dot t",

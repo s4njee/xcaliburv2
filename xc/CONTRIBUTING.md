@@ -18,6 +18,29 @@ rustup then installs the version that [`rust-toolchain.toml`](../rust-toolchain.
 A Mac builds with the libarchive that macOS has. For the newer one, `brew install libarchive` and set
 `LIBRARY_PATH="$(brew --prefix libarchive)/lib"`.
 
+### In a container
+
+[`.devcontainer/xc`](../.devcontainer/xc) has everything that the checks need, in the versions CI uses. Every
+download is checked against a checksum. Editors that know development containers offer it as "xc". Without one:
+
+```bash
+docker build -f .devcontainer/xc/Dockerfile -t xc-dev .
+```
+
+```bash
+docker run --rm -it --init -v "$PWD:/work" -w /work -v xc-dev-target:/home/ubuntu/target \
+    -v xc-dev-registry:/home/ubuntu/.cargo/registry xc-dev xc/scripts/ci.sh all
+```
+
+It works on x86-64 and arm64. If the linker is killed, Docker has too little memory for so many at once: add
+`-e CARGO_BUILD_JOBS=4`, which is enough for 8 GB.
+
+RARLAB's `rar` isn't in the container, because its license doesn't let others pass it on; the few tests that
+make RAR archives skip themselves without it. If you have a copy, put it in the container's `PATH`. Two more
+tests depend on the computer's own kernel: one needs SELinux labels, and one needs Landlock, which Docker
+Desktop's kernel lacks. [`scripts/install-tool.sh`](../scripts/install-tool.sh) holds the versions; CI
+installs with it too.
+
 Then:
 
 ```bash
@@ -33,12 +56,18 @@ With [just](https://just.systems), the tasks in `xc/` do it for you; `just --lis
 
 | Task | What |
 |---|---|
-| `just test-fast` | The tests that find most mistakes, in a few seconds once they are built |
-| `just check`, `just test` | Format and Clippy; all tests |
+| `just test-fast` | All but the slow tests, in under half a minute once they are built |
+| `just check` | Format and Clippy |
+| `just test-all`, `just test` | All tests; the first is quicker and names the slow ones |
 | `just ci` | Everything that CI checks, except for what needs a tool you don't have |
 | `just interop` | The tests with other programs, all of which you need |
 | `just docs`, `just fixtures` | Write the generated files again |
 | `just bench`, `just demo`, `just fuzz`, `just release` | Speed, the README's recording, fuzzing, the Linux bundle |
+
+`test-fast` and `test-all` need [cargo-nextest](https://nexte.st); [`nextest.toml`](nextest.toml) says which
+tests are slow and which must run alone. CI lists the tests that take over 5 seconds in its summary. A new
+one belongs in the `fast` profile's list. To make tests that write many files quicker on Linux, set `TMPDIR`
+to a folder in memory with a few GiB free, such as one in `/dev/shm`.
 
 `just ci` runs [`scripts/ci.sh`](scripts/ci.sh). CI runs the same script, so a change to what is checked
 belongs there. Without just, run `xc/scripts/ci.sh all`, or name the steps you want.

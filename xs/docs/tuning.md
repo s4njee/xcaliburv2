@@ -169,6 +169,8 @@ xs -azP --timeout=60 src/ host:dst/
   `--bwlimit=08-18:5M,0` does so by day only, and a copy that runs past 18:00 speeds up then. Give
   as many times as you like, as `22:30-06:00:0`; the first that fits counts, and a rate without
   times at the end is for the rest of the day.
+- **`--tui`** lets you change the rate, or hold the copy, while it runs: see
+  [commands.md](commands.md#watch-a-long-copy).
 - **`--nice`** gives way to other programs, at the processors and the disks of both ends. An idle
   computer copies as fast as without it. On Linux the disks heed it only under the BFQ scheduler
   (`cat /sys/block/*/queue/scheduler`).
