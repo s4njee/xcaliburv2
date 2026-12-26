@@ -1461,8 +1461,12 @@ fn request_direct<R: Read, W: Write>(
     sending: bool,
 ) -> io::Result<Result<direct::Streams, xs_wire::Message>> {
     let streams = direct::streams(cli.options.jobs);
-    xs_wire::write_frame(output, frame_type::DIRECT_REQUEST, &direct::encode_request(streams, cli.options.direct_port))?;
-    output.flush()?;
+    let request = direct::encode_request(streams, cli.options.direct_port);
+    match xs_wire::write_frame(output, frame_type::DIRECT_REQUEST, &request).and_then(|()| output.flush()) {
+        // It refused the configuration, and closed: what it said follows.
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => return Err(error),
+        _ => {}
+    }
     let Some((kind, payload)) = direct::read_handshake(input, keepalive, features)? else {
         return protocol::bad("connection closed before the direct offer");
     };
@@ -2204,6 +2208,30 @@ fn warn_other_acls(cli: &cli::Cli) {
 /// Send the server the configuration frames `features` calls for, as the client with
 /// `role`. `Err` is the exit code when the server refused, said already.
 fn configure_peer(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: &[u8]) -> io::Result<Result<(), i32>> {
+    match send_configuration(peer, cli, role, files_content) {
+        // It refused what it had read so far, and closed. What it said tells why.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(Err(last_word(peer, role)?)),
+        result => result,
+    }
+}
+
+/// Why a server that stopped listening did so, said, and the code to end with.
+fn last_word(peer: &mut Peer, role: u8) -> io::Result<i32> {
+    peer.control.request_stop_after(transfer::LAST_WORD);
+    while let Ok(Some(frame)) = protocol::read_checked(&mut peer.input, true, peer.features) {
+        if frame.kind != frame_type::MSG {
+            continue;
+        }
+        if let Some(code) = transfer::msg_code(&frame)? {
+            peer.stop();
+            return Ok(code);
+        }
+    }
+    peer.stop();
+    Ok(transfer::connection_closed(if role == b'R' { "sender" } else { "receiver" }))
+}
+
+fn send_configuration(peer: &mut Peer, cli: &mut cli::Cli, role: u8, files_content: &[u8]) -> io::Result<Result<(), i32>> {
     let push = role == b'R';
     // --require-version and --require-same-version (XDO-05.3): before anything is written.
     if let Some(required) = cli.require_version.as_ref().filter(|_| !peer.local) {
@@ -3023,6 +3051,7 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     }
     cli.options.all_types = features & feature::ALL_TYPES != 0;
     let (data_out, data_in) = data_streams(direct_streams, features);
+    let waited = control.clone();
     let mut result = if push {
         drop(data_in);
         run_sender(&mut input, output, &cli.options, features, &local_sources, control, Some(&mut events), data_out)
@@ -3035,6 +3064,10 @@ pub(crate) fn run_client(cli: &mut cli::Cli) -> io::Result<i32> {
     // DONE settles a successful transfer without another round trip. On failure,
     // the connector's timeout status is more specific than a broken engine pipe.
     if !matches!(result, Ok(0)) || cli.options.verify.is_some() {
+        if waited.gave_up() {
+            // It neither listened, nor spoke, nor ended.
+            let _ = child.kill();
+        }
         let status = child.wait()?;
         if matches!(result, Ok(0)) && !push {
             // What a source at the other end could not remove, only that end knows.
