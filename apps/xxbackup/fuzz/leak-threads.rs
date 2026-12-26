@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::hint::black_box;
 extern "C" { fn __sanitizer_get_current_allocated_bytes() -> usize; fn __lsan_do_recoverable_leak_check() -> i32; }
 thread_local!(static KEPT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) });
-fn work() { KEPT.with(|kept| *kept.borrow_mut() = black_box(vec![1; 100])); }
+fn work() { if std::env::args().nth(1).unwrap() == "leak" { std::mem::forget(black_box(vec![1u8; 77])); } KEPT.with(|kept| *kept.borrow_mut() = black_box(vec![1; 100])); }
 fn main() {
     let join = std::env::args().nth(1).unwrap() == "join";
     let rounds: u32 = std::env::args().nth(2).unwrap().parse().unwrap();

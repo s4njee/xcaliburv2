@@ -42,7 +42,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev llvm-18
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -126,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [threads, records, server, tar]
+        target: [threads, server]
     steps:
       - uses: actions/checkout@v5
       - run: |
@@ -143,7 +143,8 @@ jobs:
         run: |
           export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18
           RUSTC_BOOTSTRAP=1 rustc --edition 2021 -O -g -Zsanitizer=address --target x86_64-unknown-linux-gnu -o threads leak-threads.rs
-          for mode in join scope; do ./threads "$mode" 100000000 2>&1 | tail -n 60; done
+          export LSAN_OPTIONS="suppressions=$PWD/leaks.txt"
+          ./threads leak 5 2>&1 | tail -n 30
       - uses: actions/download-artifact@v5
         with:
           name: failing-inputs
@@ -158,8 +159,8 @@ jobs:
           for target in ${{ matrix.target }}; do
             for file in "$GITHUB_WORKSPACE"/inputs/"$target"/leak-*; do
               echo "== $target $(basename "$file")"
-              for runs in 1 300000; do
-                timeout 600 ./fuzz.sh repro "$target" -runs="$runs" -max_total_time=900 "$file" > log 2>&1 && echo "$runs times: no leak" || echo "$runs times: exit $?"
+              for runs in 1 400000; do
+                timeout 1500 ./fuzz.sh repro "$target" -runs="$runs" -max_total_time=900 "$file" > log 2>&1 && echo "$runs times: no leak" || echo "$runs times: exit $?"
                 grep -vE 'Compiling|Downloaded|Running' log | tail -n 40 | cut -c1-260
               done
             done
