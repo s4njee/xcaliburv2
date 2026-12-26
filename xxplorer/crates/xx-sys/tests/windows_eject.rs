@@ -158,6 +158,8 @@ fn a_locked_drive_is_listed_explained_and_opens_once_it_is_unlocked() {
         (ConvertTo-SecureString $env:XXPLORER_TEST_LOCKED_KEY -AsPlainText -Force)";
     let mut child = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", unlock])
+        // A newer PowerShell above this one leaves its own modules here.
+        .env_remove("PSModulePath")
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
