@@ -14,9 +14,6 @@ on:
         description: Only the real servers and file systems in containers
         type: boolean
         default: false
-      pids:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -116,46 +113,27 @@ jobs:
           modinfo st >/dev/null || sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}
 
-  # Temporary: false leaks when thread numbers come round, before and after the wait.
-  pids:
-    if: ${{ inputs.pids }}
+  report:
+    needs: [fuzz, crashes, systems]
+    # A job that runs out of time counts as cancelled, not as failed.
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [before, after]
     permissions:
-      contents: read
-      actions: read
+      issues: write
     steps:
-      - uses: actions/checkout@v5
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev llvm-18
-          rustup toolchain install
-          git fetch -q --depth 1 origin main
-          [ ${{ matrix.mode }} = after ] || git checkout FETCH_HEAD -- apps/xxbackup/fuzz/fuzz_targets
-      - uses: actions/download-artifact@v5
-        with:
-          name: failing-inputs
-          path: inputs
-          run-id: 51935366948
-          github-token: ${{ github.token }}
-      - working-directory: apps/xxbackup/fuzz
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: "fuzz: ${{ needs.fuzz.result }}, crashes: ${{ needs.crashes.result }}, real servers and file systems: ${{ needs.systems.result }}"
         run: |
-          ./fuzz.sh 60 server records tar 2>&1 | grep -E "DONE|failed" || true
-          sudo sysctl kernel.pid_max=6000
-          for target in server records tar; do
-            file=$(ls "$GITHUB_WORKSPACE"/inputs/"$target"/leak-*)
-            for n in 1 2 3 4; do
-              ( end=$((SECONDS + 200)); reports=0; rounds=0
-                while [ $SECONDS -lt $end ]; do
-                  timeout 100 ./fuzz.sh repro "$target" -runs=20000 "$file" > "log-$n" 2>&1 || ! grep -q "detected memory leaks" "log-$n" || { reports=$((reports+1)); cp "log-$n" "leak-$target"; }
-                  rounds=$((rounds+1))
-                done
-                echo "${{ matrix.mode }} $target process $n: $reports reports in $rounds rounds"; tail -n 3 "log-$n" | cut -c1-200 ) &
-            done
-            wait
-            [ ! -f "leak-$target" ] || grep -m 5 "    #" "leak-$target" | cut -c1-150
-          done
+          title="xxbackup: the nightly tests failed"
+          body="$RUN ended with $RESULTS (cancelled: it ran out of time). Inputs that failed are attached to it, and apps/xxbackup/fuzz/README.md says how to run one again."
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
