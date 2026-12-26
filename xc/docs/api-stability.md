@@ -30,6 +30,7 @@ supported:
 | `stream::verify` | Checking a part, and naming what is damaged |
 | `stream::walk` | Finding files, with patterns for what to leave out |
 | `stream::tap` | Hashing what is read or written |
+| `stream::tape` | Writing and reading files on a Linux tape drive |
 | `messages` | Message IDs and English texts, for translation |
 | `error` | `Error`, `ErrorKind`, `ErrorReport`, `Result` |
 | `archive::Format` | Formats, with `from_path`, `detect`, `support` and `check_create` |

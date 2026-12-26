@@ -9,11 +9,13 @@
 //! - [`verify`] checks a part and names what is damaged.
 //! - [`walk`] finds files.
 //! - [`tap`] hashes what passes through.
+//! - [`tape`] reads and writes Linux tape drives.
 
 pub mod frame;
 pub mod meta;
 pub mod part;
 pub mod tap;
+pub mod tape;
 pub mod tar;
 pub mod verify;
 pub mod walk;
