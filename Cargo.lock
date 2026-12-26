@@ -15125,8 +15125,6 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "url",
  "xb-format",
  "xs-helper",

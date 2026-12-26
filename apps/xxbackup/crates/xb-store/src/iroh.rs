@@ -78,39 +78,9 @@ fn runtime() -> io::Result<&'static Runtime> {
     Ok(RUNTIME.get_or_init(|| made))
 }
 
-fn debug_log() {
-    if let Ok(file) = std::env::var("DEBUG_LOG") {
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
-        let _ = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_env_filter("info,iroh=debug,noq=debug,noq_proto=debug,xxb=debug")
-            .with_writer(std::sync::Mutex::new(file))
-            .try_init();
-    }
-}
-
-fn debug_stats(connection: &Link) {
-    let connection = connection.clone();
-    tokio::spawn(async move {
-        while connection.close_reason().is_none() {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            tracing::info!(target: "xxb", "CONN {:?}", connection.stats());
-            for path in connection.paths().iter() {
-                tracing::info!(target: "xxb", "PATH {:?} selected={} {:?} {:?}", path.id(), path.is_selected(), path.remote_addr(), path.stats());
-            }
-        }
-    });
-}
-
 async fn endpoint(alone: bool, port: u16) -> io::Result<Endpoint> {
-    debug_log();
     let key = secret_key(&key_file()?).map_err(other)?;
     let builder = xs_helper::endpoint_builder(key, vec![ALPN.to_vec()], alone);
-    let builder = if std::env::var_os("DEBUG_NO_DIRECT").is_some() {
-        builder.clear_ip_transports()
-    } else {
-        builder
-    };
     let builder = match port {
         0 => builder,
         port => builder
@@ -230,7 +200,6 @@ pub(crate) fn connector(
                     let reason = error.chain().find_map(|cause| cause.downcast_ref());
                     closed(reason, format!("{error:#}"))
                 })?;
-                debug_stats(&connection);
                 let (output, input) = connection
                     .open_bi()
                     .await
@@ -322,7 +291,6 @@ pub fn listen(
                     Ok(connection) => connection,
                     Err(refused) => return say(&refused.to_string()),
                 };
-                debug_stats(&connection);
                 let peer = connection.remote_id();
                 let Ok((output, input)) = connection.accept_bi().await else {
                     return;
