@@ -363,7 +363,7 @@ once and versions cannot drift between projects.*
     Exact pins were relaxed except where a crate needs an exact
     version (GPUI, iroh, noq, rustls, aws-lc-rs, raptorq, socket2, ring).
   - mkit is pinned to its `main` (`7843ec5`), which merged the PRs xxplorer had stacked locally.
-  - xxplorer's patched `gpui-pre-linux` is committed at `xxplorer/vendor/gpui-pre-linux-0.3.5` and
+  - xxplorer's patched `gpui-pre-linux` and `gpui-pre-windows` are committed in `xxplorer/vendor/` and
     patched in from the root `Cargo.toml`, as xs-rs's `netwatch` is, so CI builds what runs here.
   - Not in a plain `cargo build` (`default-members`): `xs-helper` (iroh), the spikes, `xsv5-noop`,
     and `xv`/`xv-server`, which cannot build in the same graph as GPUI yet (MONO-12).

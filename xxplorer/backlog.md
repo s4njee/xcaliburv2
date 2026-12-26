@@ -672,7 +672,7 @@ Aim: it looks, types and reads like a Windows app.
 | WIN-X04 | IME, AltGr, Alt key, XButtons, touchpad zoom, touch. | Japanese IME rename. Polish AltGr+A doesn't trigger a shortcut. | P1 | M | partial: old branch checked AltGr, thumb buttons and a tap. Japanese input and a real touchpad are left | [Windows E16](../docs/legacy/xxplorer/backlog-windows.md#e16-ui-chrome-dpi-input-accessibility) · Needs WIN-B07 |
 | WIN-X05 | Keymap defaults (WIN-DEC11). Reserved Win+ combinations excluded. | Every preset applies cleanly (existing GPUI test, run on Windows). | P1 | S | partial: done for the small window's own commands | [Windows E16](../docs/legacy/xxplorer/backlog-windows.md#e16-ui-chrome-dpi-input-accessibility) · Needs WIN-DEC11 |
 | WIN-X06 | UIA: Narrator, NVDA, Accessibility Insights on list, tree, dialogs and menus. Keyboard-complete operation. | FastPass shows no critical failures. A scripted screen-reader walk is recorded. | P1 | L | open | [Windows E16](../docs/legacy/xxplorer/backlog-windows.md#e16-ui-chrome-dpi-input-accessibility) · Needs WIN-B07 |
-| WIN-X07 | Font fallback (CJK, emoji, RTL names). | Glyph fixture screenshot. | P2 | S | open | [Windows E16](../docs/legacy/xxplorer/backlog-windows.md#e16-ui-chrome-dpi-input-accessibility) · Needs WIN-B07 |
+| WIN-X07 | Font fallback (CJK, emoji, RTL names). | Glyph fixture screenshot. | P2 | S | done 2026-12-26: a picture of names in 10 scripts and emoji on Windows. Windows' other fonts give the letters the window's font lacks. Arabic and Hebrew were drawn from left to right, which a patched `gpui-pre-windows` corrects | [Windows E16](../docs/legacy/xxplorer/backlog-windows.md#e16-ui-chrome-dpi-input-accessibility) · Needs WIN-B07 |
 
 ### Windows: packaging and release
 

@@ -61,16 +61,3 @@ jobs:
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Text
         run: cargo test --locked -p gpui-pre-windows --lib direct_write
-      - name: App
-        if: success() || failure()
-        env:
-          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 names_in
-      - name: Pictures
-        if: success() || failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xxplorer-windows
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
-          retention-days: 7

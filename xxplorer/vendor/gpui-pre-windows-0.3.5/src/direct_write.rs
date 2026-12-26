@@ -2062,6 +2062,8 @@ mod tests {
                 "ab العربية.txt" => "ab ةيبرعلا.txt",
                 "עברית.txt" => "תירבע.txt",
                 "עברית אב" => "בא תירבע",
+                // A line separator has no glyph.
+                "ab\u{2028}cd" => "abcd",
                 text => text,
             };
             assert_eq!(shown, seen, "{text}");
