@@ -444,8 +444,10 @@ impl Read for Peer {
 struct ThreadsEnd(usize);
 
 fn threads() -> usize {
-    // Only Linux needs this: LeakSanitizer does not run on a Mac.
-    fs::read_dir("/proc/self/task").map_or(0, Iterator::count)
+    // Only Linux needs this: LeakSanitizer does not run on a Mac. The kernel's own count, as a
+    // listing of /proc/self/task can miss threads while others end.
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status.lines().find_map(|line| line.strip_prefix("Threads:")?.trim().parse().ok()).unwrap_or(0)
 }
 
 fn threads_end() -> ThreadsEnd {
