@@ -54,7 +54,7 @@ PROJECTS = {
 # checks its own against its command line, so a change there checks them all.
 DOCS_FOLDERS = ("man/", "completions/")
 DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xnet", "tools/xon", "tools/xq",
-                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop")
+                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop", "apps/xxbackup")
 # The pages for language models and their checker. Their examples run with the multicall binary, which has
 # every tool that they use.
 LLM_PAGES = ("docs/llm/", "llms.txt", "scripts/llm-docs.py")

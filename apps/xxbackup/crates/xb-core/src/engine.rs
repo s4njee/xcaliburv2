@@ -1,9 +1,12 @@
 //! Runs requests: opens the repository, takes the lock, calls the right
 //! operation and reports to the job. The CLI and the daemon both use it.
 
+use crate::apps::{self, App};
 use crate::backup::{self, BackupSpec, Source};
 use crate::check::{self, Subset};
 use crate::dedup::{DedupIndex, MemoryIndex};
+use crate::drill::{self, DrillOptions};
+use crate::dump;
 use crate::files_cache::Mode as CacheMode;
 use crate::fs_snapshot::{self, Provider};
 use crate::hooks::Hooks;
@@ -11,14 +14,15 @@ use crate::job::{
     self, Answer, Error, Event, JobContext, JobHandle, JobPath, QuestionKind, Reporter, Request,
     Result, Secret, Warning, is_default,
 };
-use crate::keys::{Identities, Prompts};
+use crate::keys::{self, Identities, Prompts};
 use crate::ledger;
 use crate::lock::{Lease, Mode};
 use crate::password;
 use crate::prune::{self, PruneOptions};
+use crate::rekey;
 use crate::repair;
 use crate::replicate;
-use crate::repository::{self, Caches, Repository};
+use crate::repository::{self, Caches, Limits, Repository};
 use crate::restore::{self, RestoreOptions};
 use crate::retention;
 use crate::rewrite;
@@ -49,8 +53,7 @@ pub struct Access {
     pub retry_lock: Duration,
     /// Read without a lock, for a repository that cannot be written to.
     pub no_lock: bool,
-    /// Bytes per second.
-    pub limit_upload: Option<u64>,
+    pub limits: Limits,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +80,9 @@ pub struct BackupOptions {
     /// Back up this instead of files. There are no sources then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
+    /// Databases and containers to back up with the files.
+    #[serde(skip_serializing_if = "is_default")]
+    pub apps: Vec<App>,
     /// Read files from a snapshot of their file system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fs_snapshot: Option<Provider>,
@@ -149,21 +155,28 @@ impl Access {
     ) -> Result<Repository> {
         if let Some(file) = &self.identity {
             let identities = Identities::read(file, self.prompts.as_ref())?;
-            return repository::open_with_keys(path, self.limit_upload, identities);
+            return repository::open_with_keys(path, self.limits, identities);
         }
-        repository::open(
-            path,
-            self.limit_upload,
-            &mut |attempt| match &self.password {
-                // It would only say the same again.
-                Some(_) if attempt > 1 => Err(Error::new(
-                    job::ErrorKind::WrongPassword,
-                    "no key of the repository opens with this password",
-                )),
-                Some(source) => source.read().map(Some),
-                None => ask(attempt),
-            },
-        )
+        repository::open(path, self.limits, &mut |attempt| match &self.password {
+            // It would only say the same again.
+            Some(_) if attempt > 1 => Err(Error::new(
+                job::ErrorKind::WrongPassword,
+                "no key of the repository opens with this password",
+            )),
+            Some(source) => source.read().map(Some),
+            None => ask(attempt),
+        })
+    }
+
+    /// Whether this is how it opens the repository, so that without the key
+    /// named `id` it could not any more.
+    pub fn uses(&self, repo: &Repository, id: &str) -> Result<bool> {
+        if let Some(file) = &self.identity {
+            let identities = Identities::read(file, self.prompts.as_ref())?;
+            return keys::opens(repo, id, None, Some(identities));
+        }
+        let password = self.password.as_ref().map(|source| source.read());
+        keys::opens(repo, id, password.transpose()?.as_ref(), None)
     }
 
     pub fn caches(&self, repo: &Repository) -> Result<Caches> {
@@ -227,12 +240,15 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
         request,
         Request::Backup { .. }
             | Request::Restore { .. }
+            | Request::Dump { .. }
             | Request::Check { .. }
+            | Request::Drill { .. }
             | Request::Prune { .. }
             | Request::Retain { .. }
             | Request::RepairIndex { .. }
             | Request::RepairSnapshots { .. }
             | Request::Rewrite { .. }
+            | Request::Rekey { .. }
             | Request::Replicate { .. }
             | Request::ImportTar { .. }
     ) {
@@ -263,6 +279,25 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             filter,
             options,
         } => run_restore(&access, &repo, &snapshot, &target.0, &filter, &options, ctx),
+        Request::Dump {
+            repo,
+            snapshot,
+            target,
+            archive,
+            filter,
+            options,
+        } => {
+            let repo = access.open_for(&repo, ctx)?;
+            let _lease = access.lock_to_read(&repo, ctx)?;
+            let snapshot = find(&access, &repo, &snapshot, &filter)?;
+            dump::save(&repo, &snapshot, &options, archive, &target.0, ctx)
+        }
+        Request::Drill {
+            repo,
+            snapshot,
+            filter,
+            options,
+        } => run_drill(&access, &repo, &snapshot, &filter, &options, ctx),
         Request::Check {
             repo,
             read_data,
@@ -371,6 +406,14 @@ pub fn start(request: Request, access: Access) -> Result<JobHandle> {
             )
             .map(drop)
         }
+        Request::Rekey {
+            repo,
+            dry_run,
+            sign,
+        } => {
+            let mut repo = access.open_for(&repo, ctx)?;
+            run_rekey(&access, &mut repo, dry_run, sign.as_ref(), ctx)
+        }
         Request::ImportTar { repo, tar, options } => {
             run_import(&access, &repo, &tar.0, &options, ctx)
         }
@@ -417,6 +460,40 @@ pub fn start_prune(
     })
 }
 
+/// [`Request::Rekey`] for a repository that is open already.
+pub fn start_rekey(
+    path: JobPath,
+    mut repo: Repository,
+    access: Access,
+    sign: Option<JobPath>,
+) -> Result<JobHandle> {
+    let request = Request::Rekey {
+        repo: path,
+        dry_run: false,
+        sign: sign.clone(),
+    };
+    job::start(request, move |_, ctx| {
+        run_rekey(&access, &mut repo, false, sign.as_ref(), ctx)
+    })
+}
+
+fn run_rekey(
+    access: &Access,
+    repo: &mut Repository,
+    dry_run: bool,
+    sign: Option<&JobPath>,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let signer = sign.map(|file| signing::read(&file.0)).transpose()?;
+    let mode = if dry_run {
+        Mode::Shared
+    } else {
+        Mode::Exclusive
+    };
+    let lease = access.lock(repo, mode, ctx)?;
+    rekey::rekey(repo, signer, dry_run, ctx, &lease).map(drop)
+}
+
 fn run_prune(
     access: &Access,
     repo: &Repository,
@@ -444,6 +521,17 @@ fn snapshot_time(time: Option<&str>) -> Result<String> {
     })
 }
 
+/// When this backup is. Times are whole seconds, and two in the same one have no order, so that
+/// `latest` could be the older one. Unless the time was given, wait for a second without a snapshot.
+fn time_after(known: &[Summary], time: String, given: bool) -> String {
+    let mut time = time;
+    while !given && known.iter().any(|snapshot| snapshot.time == time) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        time = repository::timestamp();
+    }
+    time
+}
+
 fn run_import(
     access: &Access,
     path: &JobPath,
@@ -469,6 +557,7 @@ fn run_import(
     let lease = access.lock(&repo, Mode::Shared, ctx)?;
     let caches = access.caches(&repo)?;
     let known = snapshots::list(&repo, Some(&caches))?;
+    let time = time_after(&known, time, options.time.is_some());
     let mut index = caches.index()?;
     index.sync_where(&repo, |id| known.iter().any(|snapshot| snapshot.id == id))?;
     let mut tags = options.tags.clone();
@@ -647,11 +736,11 @@ fn run_replicate(
         let reading = (!access.no_lock).then(|| lock(&source, ctx)).transpose()?;
         if dry_run && !repository::exists(to)? {
             let nothing = tempfile::tempdir()?;
-            let target = repository::place(nothing.path(), None)?;
+            let target = repository::place(nothing.path(), Limits::default())?;
             let check = || Ok(());
             return replicate::replicate(&*source, &*target, true, ctx, &check).map(drop);
         }
-        let target = repository::place(to, access.limit_upload)?;
+        let target = repository::place(to, access.limits)?;
         replicate::begin(&*source, &*target, dry_run)?;
         let writing = (!dry_run).then(|| lock(&target, ctx)).transpose()?;
         let check = || {
@@ -714,6 +803,21 @@ fn run_backup(
             })
             .collect::<Result<Vec<_>>>()?,
     };
+    let trees = {
+        let disks: Vec<_> = sources.iter().map(|source| source.disk.as_path()).collect();
+        apps::check(&options.apps, &disks)?
+    };
+    if options.input.is_some() && !options.apps.is_empty() {
+        return Err(Error::invalid_request(
+            "a backup is of one input or of applications",
+        ));
+    }
+    let volumes = |app: &App| app.kind == apps::Kind::Container;
+    if options.standalone && options.apps.iter().any(volumes) {
+        return Err(Error::invalid_request(
+            "a standalone snapshot cannot have the volumes of a container",
+        ));
+    }
     let time = snapshot_time(options.time.as_deref())?;
     let cache_mode = match options.files_cache.as_deref() {
         None => Some(CacheMode::default()),
@@ -734,6 +838,7 @@ fn run_backup(
     let lease = access.lock(&repo, Mode::Shared, ctx)?;
     let caches = access.caches(&repo)?;
     let known = snapshots::list(&repo, Some(&caches))?;
+    let time = time_after(&known, time, options.time.is_some() || dry_run);
     let mut next = Summary {
         id: String::new(),
         time: time.clone(),
@@ -742,6 +847,7 @@ fn run_backup(
         paths: sources
             .iter()
             .map(|source| source.disk.clone().into())
+            .chain(trees.iter().map(|tree| Path::new("/").join(tree).into()))
             .collect(),
         tags: options.tags.clone(),
         description: options.description.clone(),
@@ -817,7 +923,7 @@ fn run_backup(
     let report = if let Some(input) = &options.input {
         let (stream, _guard) = input.open()?;
         backup::backup_stream(&repo, &spec, stream, &mut index, ctx, &mut || lease.check())
-    } else {
+    } else if options.apps.is_empty() {
         backup::backup(
             &repo,
             &spec,
@@ -827,6 +933,40 @@ fn run_backup(
             ctx,
             &mut || lease.check(),
         )
+    } else {
+        let asked: &[App] = if dry_run {
+            ctx.report(Event::Warning(Warning {
+                path: None,
+                message: "a dry run asks no databases and stops no containers, \
+                          so they are missing in the numbers"
+                    .into(),
+            }))?;
+            &[]
+        } else {
+            &options.apps
+        };
+        let plan = apps::plan(asked, trees, &|| ctx.cancelled());
+        plan.and_then(|plan| {
+            let report = backup::backup_with(
+                &repo,
+                &spec,
+                &InterimScanner,
+                files.as_ref(),
+                plan.trees,
+                plan.pieces,
+                &mut index,
+                ctx,
+                &mut || lease.check(),
+            );
+            for message in plan.notes.take() {
+                ctx.incomplete();
+                let _ = ctx.report(Event::Warning(Warning {
+                    path: None,
+                    message,
+                }));
+            }
+            report
+        })
     };
     for message in frozen.remove() {
         // Then the backup's own result still counts.
@@ -842,6 +982,29 @@ fn run_backup(
     }))
 }
 
+fn find(access: &Access, repo: &Repository, name: &str, filter: &Filter) -> Result<Snapshot> {
+    let caches = access.caches(repo)?;
+    let mut known = snapshots::list(repo, Some(&caches))?;
+    known.retain(|snapshot| filter.matches(snapshot));
+    let id = snapshots::resolve(&known, name)?.id.parse()?;
+    repo.snapshot(&id)?
+        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))
+}
+
+fn run_drill(
+    access: &Access,
+    path: &JobPath,
+    name: &str,
+    filter: &Filter,
+    options: &DrillOptions,
+    ctx: &mut JobContext,
+) -> Result<()> {
+    let repo = access.open_for(path, ctx)?;
+    let _lease = access.lock_to_read(&repo, ctx)?;
+    let snapshot = find(access, &repo, name, filter)?;
+    drill::drill(&repo, &snapshot, path.0.as_os_str(), options, ctx).map(drop)
+}
+
 fn run_restore(
     access: &Access,
     path: &JobPath,
@@ -853,13 +1016,7 @@ fn run_restore(
 ) -> Result<()> {
     let repo = access.open_for(path, ctx)?;
     let _lease = access.lock_to_read(&repo, ctx)?;
-    let caches = access.caches(&repo)?;
-    let mut known = snapshots::list(&repo, Some(&caches))?;
-    known.retain(|snapshot| filter.matches(snapshot));
-    let id = snapshots::resolve(&known, name)?.id.parse()?;
-    let snapshot = repo
-        .snapshot(&id)?
-        .ok_or_else(|| Error::no_such_member("the snapshot is gone"))?;
+    let snapshot = find(access, &repo, name, filter)?;
     let options = RestoreOptions {
         // An address is not a path that exists.
         repository: path.0.canonicalize().ok(),

@@ -18,8 +18,22 @@ case ${1:-debian} in
         image="xxbackup-doomsday:$distro"
         docker build -t "$image" -f "$root/tests/doomsday/Dockerfile.$distro" "$root/tests/doomsday"
         # What this source writes now, then the frozen repositories (FMT-7).
-        for mode in plain zstd age auto-age "$root"/tests/golden/*/*.tar; do
+        for mode in plain zstd age auto-age rotated "$root"/tests/golden/*/*.tar; do
             case $mode in
+                rotated)
+                    # With another key than it was written with, and nothing left of the old one (SEC-7).
+                    sh "$0" prepare "$work/$mode" auto-age
+                    page=$work/$mode.identity
+                    (umask 077
+                        sed -n 's/^<pre id="key">\(.*\)<\/pre>$/\1/p' "$page" > "$work/old.key"
+                        echo "correct horse" > "$work/password")
+                    rm "$page"
+                    (cd "$root" && cargo build --locked -p xxbackup)
+                    tool=${CARGO_TARGET_DIR:-$root/../../target}/debug/xxbackup
+                    export XXB_REPO="$work/$mode" XXB_CACHE_DIR="$work/cache"
+                    "$tool" --identity "$work/old.key" key rotate --rewrite --new-password-file "$work/password"
+                    "$tool" --password-file "$work/password" prune --grace 0s
+                    "$tool" --password-file "$work/password" key export "$page" ;;
                 *.tar)
                     frozen=$mode
                     mode=frozen-$(basename "$(dirname "$frozen")")-$(basename "$frozen" .tar)

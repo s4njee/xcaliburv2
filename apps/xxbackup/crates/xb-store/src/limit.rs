@@ -1,28 +1,33 @@
-//! Uploads that take only part of a line.
+//! Transfers that take only part of a line.
 
-use crate::{Backend, Capabilities, Object, ObjectLock, ObjectStat, Store};
-use std::io::{self, Read};
+use crate::{Backend, Capabilities, Cold, Object, ObjectLock, ObjectStat, Store, Thaw};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Another backend that is given its data at a limited average rate. All
-/// uploads share the rate. Data that has to be sent again is not counted.
-pub struct Limited<B> {
-    inner: B,
+/// Bytes per second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+}
+
+struct Rate {
     /// Bytes per second.
     rate: u64,
     /// When the bytes so far are paid for.
     paid: Mutex<Instant>,
 }
 
-impl<B: Backend> Limited<B> {
-    pub fn new(inner: B, rate: u64) -> Self {
-        Self {
-            inner,
-            rate: rate.max(1),
-            paid: Mutex::new(Instant::now()),
-        }
+impl Rate {
+    fn new(rate: Option<u64>) -> Option<Arc<Self>> {
+        rate.map(|rate| {
+            Arc::new(Self {
+                rate: rate.max(1),
+                paid: Mutex::new(Instant::now()),
+            })
+        })
     }
 
     fn pay(&self, bytes: usize) {
@@ -34,31 +39,81 @@ impl<B: Backend> Limited<B> {
         };
         std::thread::sleep(paid.saturating_duration_since(Instant::now()));
     }
-}
 
-struct Paced<'a, B> {
-    data: &'a mut dyn Read,
-    limit: &'a Limited<B>,
-}
-
-impl<B: Backend> Read for Paced<'_, B> {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+    fn read(&self, from: &mut (impl Read + ?Sized), output: &mut [u8]) -> io::Result<usize> {
         // Short turns, so a small object need not wait for a large one.
-        let most = (self.limit.rate / 20).clamp(1, 1 << 20) as usize;
+        let most = (self.rate / 20).clamp(1, 1 << 20) as usize;
         let length = output.len().min(most);
-        let count = self.data.read(&mut output[..length])?;
-        self.limit.pay(count);
+        let count = from.read(&mut output[..length])?;
+        self.pay(count);
         Ok(count)
+    }
+}
+
+/// Another backend whose data goes at a limited average rate. All uploads
+/// share one rate, and all downloads another. Data that has to be sent again
+/// is not counted, and what is read ahead only once somebody takes it.
+pub struct Limited<B> {
+    inner: B,
+    upload: Option<Arc<Rate>>,
+    download: Option<Arc<Rate>>,
+}
+
+impl<B: Backend> Limited<B> {
+    pub fn new(inner: B, limits: Limits) -> Self {
+        Self {
+            inner,
+            upload: Rate::new(limits.upload),
+            download: Rate::new(limits.download),
+        }
+    }
+}
+
+struct Upload<'a> {
+    data: &'a mut dyn Read,
+    rate: &'a Rate,
+}
+
+impl Read for Upload<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.rate.read(&mut *self.data, output)
+    }
+}
+
+struct Download<R> {
+    data: R,
+    rate: Arc<Rate>,
+}
+
+impl<R: Read> Read for Download<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.rate.read(&mut self.data, output)
+    }
+}
+
+impl<R: Seek> Seek for Download<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.data.seek(to)
     }
 }
 
 impl<B: Backend> Store for Limited<B> {
     fn open(&self, key: &str) -> io::Result<Box<dyn Object>> {
-        self.inner.open(key)
+        let data = self.inner.open(key)?;
+        Ok(match &self.download {
+            Some(rate) => Box::new(Download {
+                data,
+                rate: Arc::clone(rate),
+            }),
+            None => data,
+        })
     }
 
     fn put_once(&self, key: &str, data: &mut dyn Read) -> io::Result<()> {
-        self.inner.put_once(key, &mut Paced { data, limit: self })
+        match &self.upload {
+            Some(rate) => self.inner.put_once(key, &mut Upload { data, rate }),
+            None => self.inner.put_once(key, data),
+        }
     }
 
     fn snapshot_names(&self) -> io::Result<Vec<String>> {
@@ -67,6 +122,15 @@ impl<B: Backend> Store for Limited<B> {
     fn checkpoint_names(&self) -> io::Result<Vec<String>> {
         self.inner.checkpoint_names()
     }
+    fn may_be_cold(&self) -> bool {
+        self.inner.may_be_cold()
+    }
+    fn cold(&self, key: &str) -> io::Result<Option<Cold>> {
+        self.inner.cold(key)
+    }
+    fn thaw(&self, key: &str, how: Thaw) -> io::Result<()> {
+        self.inner.thaw(key, how)
+    }
 }
 
 impl<B: Backend> Backend for Limited<B> {
@@ -74,10 +138,17 @@ impl<B: Backend> Backend for Limited<B> {
         self.inner.capabilities()
     }
     fn get(&self, key: &str) -> io::Result<Box<dyn Object>> {
-        self.inner.get(key)
+        self.open(key)
     }
     fn get_range(&self, key: &str, range: Range<u64>) -> io::Result<Box<dyn Read>> {
-        self.inner.get_range(key, range)
+        let data = self.inner.get_range(key, range)?;
+        Ok(match &self.download {
+            Some(rate) => Box::new(Download {
+                data,
+                rate: Arc::clone(rate),
+            }),
+            None => data,
+        })
     }
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         self.inner.list(prefix)
