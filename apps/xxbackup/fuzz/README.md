@@ -10,7 +10,9 @@ memory, or a write outside the allowed directory is a failure.
 ./fuzz.sh repro part artifacts/part/crash-…
 ```
 
-It needs the pinned toolchain only; `cargo fuzz` is not required. The setup is that of `xc/fuzz`.
+It needs the pinned toolchain only; `cargo fuzz` is not required. The setup is that of `xc/fuzz`. On Linux
+install LLVM too: leaks are reported as well, and `llvm-symbolizer` finds the name of the one function in
+`leaks.txt` whose memory only looks lost while a thread ends.
 
 | Target | What it reads |
 |---|---|
