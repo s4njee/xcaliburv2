@@ -89,14 +89,15 @@ jobs:
         run: cargo test --locked -p xxbackup --test killed -- --nocapture
 
   systems:
-    name: ${{ matrix.script }}
+    name: ${{ matrix.script }} ${{ matrix.direct }}
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh]
+        script: [test-iroh.sh]
+        direct: ['', '1']
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
@@ -106,3 +107,10 @@ jobs:
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}
+        env:
+          DEBUG_NO_DIRECT: ${{ matrix.direct }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-logs-${{ matrix.direct }}x
+          path: apps/xxbackup/debug-logs

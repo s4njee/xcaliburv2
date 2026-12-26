@@ -26,6 +26,8 @@ reqsign-azure-storage.workspace = true
 reqsign-command-execute-tokio.workspace = true
 reqsign-file-read-tokio.workspace = true
 russh-sftp.workspace = true
+tracing = { version = "0.1" }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
 xb-format.workspace = true
