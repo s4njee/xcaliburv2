@@ -503,6 +503,38 @@ fn press_with_ctrl(key: u16) {
 }
 
 /// WIN-A05: Extract Here with the keyboard, and Undo.
+/// WIN-X07: scripts the window's own font doesn't have come from Windows' other fonts, and names
+/// that run from right to left do. A person looks at the picture.
+#[test]
+#[ignore = "opens windows and types"]
+fn names_in_every_script_are_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Names");
+    fs::create_dir(&folder).unwrap();
+    for name in [
+        "1 latin Žluťoučký kůň.txt",
+        "2 greek Ελληνικά.txt",
+        "3 cyrillic Привет.txt",
+        "4 chinese 简体中文 繁體.txt",
+        "5 japanese ひらがな カタカナ.txt",
+        "6 korean 한국어.txt",
+        "7 arabic العربية.txt",
+        "8 hebrew עברית.txt",
+        "9 hindi हिन्दी.txt",
+        "a thai ภาษาไทย.txt",
+        "b emoji 🎉🐈‍⬛👩🏽‍🚀🇫🇮.txt",
+        "c accent apart e\u{301}o\u{308}.txt",
+        "d no symbol \u{e000}.txt",
+        "مرحبا بالعالم.txt",
+    ] {
+        fs::write(folder.join(name), "text").unwrap();
+    }
+    let _app = with_the_keyboard(&folder);
+    picture("names");
+}
+
 #[test]
 #[ignore = "opens windows and types"]
 fn an_archive_is_extracted_and_undone() {

@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'xxplorer/crates/**'
+      - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - 'xxplorer/crates/**'
+      - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
@@ -43,7 +45,7 @@ jobs:
   test:
     name: Windows
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -263,6 +265,10 @@ jobs:
           $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
           exit $failed
+      - name: Text
+        # Our change to GPUI (xxplorer/patches).
+        if: success() || failure()
+        run: cargo test --locked -p gpui-pre-windows --lib direct_write
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()
@@ -270,7 +276,8 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+        # With all packages, so that what the steps before built is used again.
+        run: cargo test --locked $PACKAGES --test windows_start -- --ignored --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4

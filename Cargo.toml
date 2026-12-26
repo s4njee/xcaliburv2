@@ -433,6 +433,8 @@ iroh = { path = "crates/common/x-link/vendor/iroh-1.4.2" }
 noq-proto = { path = "crates/common/x-link/vendor/noq-proto-1.6.0" }
 # xxplorer's Wayland drag-and-drop patches (xxplorer/scripts/patch-gpui.sh regenerates the copy).
 gpui-pre-linux = { path = "xxplorer/vendor/gpui-pre-linux-0.3.5" }
+# Arabic and Hebrew are drawn from right to left (the same script).
+gpui-pre-windows = { path = "xxplorer/vendor/gpui-pre-windows-0.3.5" }
 
 # Dependencies optimized in dev builds: archives, codecs and image work are unusable at opt-level 0.
 [profile.dev.package."*"]

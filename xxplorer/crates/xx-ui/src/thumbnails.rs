@@ -853,6 +853,10 @@ fn produce(
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Without it a hostile file's helper would go on after the app ended, until its limits.
+    #[cfg(windows)]
+    let _bound = xx_thumb::helper::Bound::to_us(&child)
+        .inspect_err(|error| tracing::warn!(%error, "a thumbnail helper may outlive the app"));
     if !wait_unless_cancelled(child, cancel)?.success() {
         return None;
     }
