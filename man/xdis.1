@@ -8,7 +8,7 @@ xdis \- Distributed, resumable batch runs over several machines
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxdis\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+\fBxdis\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -31,6 +31,9 @@ May also be specified with the \fBXCAL_XDIS_DB\fR environment variable.
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
 Debug detail in the run log (logs/RUN.log beside the ledger)
+.TP
+\fB\-\-help\-llm\fR
+Print how to use xdis, written for a language model
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

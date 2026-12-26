@@ -341,6 +341,7 @@ xv doctor [HOST]          check this machine, its permissions, and the network p
   --fix                   open System Settings at each missing macOS permission
   --no-stream  --json
 xv completions zsh        shell completions (bash, zsh, fish, powershell)
+xv --help-llm             a guide for language models
 ```
 
 `xv hosts --json` and `xv server devices --json` report the saved certificate

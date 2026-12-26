@@ -26,6 +26,7 @@ _xrecv() {
 '--no-mdns[Skip the local network announcement]' \
 '--no-clipboard[Accept files only in paired listener mode]' \
 '--json[Emit receiver events as JSON, including the full receiver public key]' \
+'--help-llm[Print how to use xsend and xrecv, written for a language model]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

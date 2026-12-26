@@ -2,7 +2,7 @@
 """Check docs/llm, the pages for language models, and write what is made from them (backlog-LLM.md).
 
   llm-docs.py                 check the pages; needs nothing built
-  llm-docs.py --write         write llms.txt and docs/llm/all.md, then check
+  llm-docs.py --write         write llms.txt, docs/llm/all.md and docs/llm/SKILL.md, then check
   llm-docs.py --run BIN_DIR   also run every example with the tools in BIN_DIR. A page about a tool that isn't
                               there is left out, unless it is named: --run BIN_DIR xc
 
@@ -14,6 +14,7 @@ terminal and no input, and an ssh that always fails.
 Commands in ```sh blocks need other machines or a person: only their options are checked.
 """
 import argparse
+import json
 import os
 import re
 import shutil
@@ -27,6 +28,19 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = ROOT / "docs/llm"
 COMBINED = PAGES / "all.md"
 LLMS_TXT = ROOT / "llms.txt"
+# With this file, the folder docs/llm is a skill (agentskills.io): the pages are its references.
+SKILL = PAGES / "SKILL.md"
+GENERATED = {COMBINED.name, SKILL.name}
+SKILL_DESCRIPTION = (
+    "How to use the xcalibur command-line tools: xs (copy, sync, mirror, back up and download, like rsync), "
+    "xc and xct (tar, ZIP and 7z archives), xq (queue commands and run them in the background), xt (run at a "
+    "time, repeat, watch files), xon (one command on several machines), xd and xdis (batches of files, images "
+    "and video over several machines), xsum (hashes, manifests, compare trees), xdu (disk usage), xsend and "
+    "xrecv, xsh, xv, xtop, xxbackup, xxplorer. Use it when the user names one of these tools or xcalibur, when "
+    "a script calls one, or when they are installed (`command -v xs xc xq xon`) and the task is to sync or back "
+    "up folders, make or unpack an archive, queue or schedule a long job, or run something on other machines. "
+    "Not for writing code that only mentions such a task, nor where the user asks for another tool by name."
+)
 INDEX_WORDS, PAGE_WORDS = 1000, 1200
 
 # The order of the combined file; other pages follow by name.
@@ -89,14 +103,14 @@ def words(text):
 def options_in(paths):
     text = "".join((ROOT / p).read_text() for p in paths).replace("\\-", "-")
     text = re.sub(r"\\f[BIRP]", " ", text)
-    # Every tool has --help.
-    return {"--help"} | set(re.findall(r"(?<![\w-])--[a-z0-9][\w-]*", text)), set(re.findall(r"(?<![\w-])-(\w)(?!\w)", text))
+    # Every tool has --help, and every tool with a page has --help-llm.
+    return {"--help", "--help-llm"} | set(re.findall(r"(?<![\w-])--[a-z0-9][\w-]*", text)), set(re.findall(r"(?<![\w-])-(\w)(?!\w)", text))
 
 
 def sources(tool, sub):
-    if tool in OPTION_SOURCES:
-        return OPTION_SOURCES[tool]
     own = f"man/{tool}-{sub}.1"
+    if tool in OPTION_SOURCES:
+        return OPTION_SOURCES[tool] + ([own] if sub and (ROOT / own).exists() else [])
     if sub and (ROOT / own).exists():
         return [own, f"man/{tool}.1"]
     # `xq COMMAND` is `xq add COMMAND`.
@@ -181,7 +195,7 @@ def check_index(tools):
         if f"`{tool}`" not in text:
             problem("docs/llm/index.md", f"does not list {tool}")
     for page in PAGES.glob("*.md"):
-        if page.stem not in ("index", "all") and f"]({page.name})" not in text:
+        if page.name not in {"index.md", *GENERATED} and f"]({page.name})" not in text:
             problem("docs/llm/index.md", f"does not link to {page.name}")
 
 
@@ -212,7 +226,7 @@ def check_exit_codes():
 # ---- generated files ---------------------------------------------------------------------------
 
 def page_order():
-    names = sorted(p.stem for p in PAGES.glob("*.md") if p.stem != "all")
+    names = sorted(p.stem for p in PAGES.glob("*.md") if p.name not in GENERATED)
     return [n for n in ORDER if n in names] + [n for n in names if n not in ORDER]
 
 
@@ -231,7 +245,10 @@ def generated():
     llms = re.sub(r"\]\((?!https?://|#)([^)]+)\)",
                   lambda m: "](" + os.path.relpath(PAGES / m[1], ROOT) + ")", index)
     llms = llms.rstrip() + "\n\nEverything in one file: [docs/llm/all.md](docs/llm/all.md)\n"
-    return {COMBINED: "".join(combined).rstrip() + "\n", LLMS_TXT: llms}
+    skill = (f"---\nname: xcalibur\ndescription: {json.dumps(SKILL_DESCRIPTION)}\n---\n\n" + note + index.rstrip() +
+             "\n\nLinks that lead out of this folder are to files of the repository: "
+             "<https://github.com/s4njee/xcaliburv2>.\n")
+    return {COMBINED: "".join(combined).rstrip() + "\n", LLMS_TXT: llms, SKILL: skill}
 
 
 # ---- examples ----------------------------------------------------------------------------------
@@ -324,6 +341,8 @@ def main():
     for page in pages:
         check_page(page, tools)
     check_index(tools)
+    if len(SKILL_DESCRIPTION) > 1024:
+        problem("docs/llm/SKILL.md", f"the description has {len(SKILL_DESCRIPTION)} characters, over the limit of 1024")
     check_exit_codes()
     ran = 0
     if args.run:

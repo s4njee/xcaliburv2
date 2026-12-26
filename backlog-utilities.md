@@ -290,7 +290,11 @@ them.
 
 ## 6. E14 — xnet, the network · P2 · L
 
-**XNET-1 — Who uses the network.** M
+**State on 2026-12-26.** XNET-1 to XNET-5 are done and in main; [tools/xnet/README.md](tools/xnet/README.md) says
+how each one works. XNET-6 is deferred. On macOS the traffic view and the link test work, but the link test
+reports the Linux-only checks as unavailable, and `xnet path` needs Linux.
+
+**XNET-1 — Who uses the network.** M · **Done**
 *As a user, I want `xnet` to show each process and its traffic, so that I find what fills the link.*
 - AC: a live table: process, download, upload, connections, and the machine at the other end.
 - AC: from `sock_diag`'s TCP counters, without root, for your own processes. The rest is one line,
@@ -300,7 +304,7 @@ them.
 - AC: names of other machines are looked up only with `--names`, because a lookup tells a DNS server
   what you are connected to.
 
-**XNET-2 — How fast is this link.** M
+**XNET-2 — How fast is this link.** M · **Done**
 *As a user, I want `xnet test apollo`, so that I know what a copy could reach.*
 - AC: measures both directions, with one and with several streams, and CPU use at both ends.
 - AC: starts the other end over ssh or xsh, on a port it picks, accepts only this run, and stops it
@@ -312,23 +316,23 @@ them.
   records a result that was half the real one for that reason.
 - AC: agrees with `iperf3` within 5% on the same link, on an idle machine.
 
-**XNET-3 — What limits it.** S
+**XNET-3 — What limits it.** S · **Done**
 *As a user, I want to know why the link is slower than it should be.*
 - AC: reports the speed and duplex of both adapters, the packet size along the path, Wi-Fi signal,
   losses and retransmissions, a core that is full, and adapter features that are off.
 - AC: each finding comes with its number. What was not checked is listed too.
 
-**XNET-4 — Where the delay is.** M · P2
+**XNET-4 — Where the delay is.** M · P2 · **Done**
 *As a user, I want `xnet path HOST`, to see which hop loses packets.*
 - AC: needs no root, through the kernel's unprivileged ICMP sockets where they are allowed.
 - AC: explains that loss at one hop which does not go on to the next is harmless.
 
-**XNET-5 — All machines.** S · P2
+**XNET-5 — All machines.** S · P2 · **Done**
 *As a user, I want `xnet test --hosts @lan`, a table of every pair.*
 - AC: one pair at a time, so that the tests do not disturb each other. Says how long it will take and
   asks first.
 
-**XNET-6 — UDP and QUIC for each process.** M · P3
+**XNET-6 — UDP and QUIC for each process.** M · P3 · deferred
 - AC: a trial of its own decides. XTOP-D6's showed that such counting is cheap, and was dropped for a
   reason that is only about disks.
 

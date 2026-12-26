@@ -28,9 +28,14 @@ toml_edit.workspace = true
 x-config.workspace = true
 x-hosts.workspace = true
 x-link.workspace = true
+x-term.workspace = true
 xs-engine = { path = "../../xs/rs/xs-engine" }
 xs-wire = { path = "../../xs/rs/xs-wire" }
 zeroize.workspace = true
+
+# notify needs a backend to build on macOS, also when no other package here asks for one.
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { workspace = true, features = ["macos_fsevent"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

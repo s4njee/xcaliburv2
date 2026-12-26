@@ -47,6 +47,10 @@ pub struct Cli {
     /// Debug detail in the run log (logs/RUN.log beside the ledger)
     #[arg(short, long, global = true)]
     verbose: bool,
+    /// Print how to use xdis, written for a language model
+    // `main` answers this one before the command line is read.
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -301,6 +305,10 @@ struct ComicsAvifArgs {
 }
 
 pub fn main() -> ExitCode {
+    if x_term::llm::asked() {
+        let page = include_str!("../../../../../docs/llm/xdis.md");
+        return ExitCode::from(x_term::llm::print(page) as u8);
+    }
     crate::legacy_env();
     let cli = Cli::parse();
     let code = match run(cli) {

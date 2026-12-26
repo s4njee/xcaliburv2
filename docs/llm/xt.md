@@ -42,7 +42,7 @@ See what a time means before you use it:
 
 ```console
 $ xt --dry-run 02:00 -- make
-xt: ... 02:00: "make"
+xt: ...02:00: "make"
 $ xt 2099-01-01 -- true # exits 3
 xt: fires in ...
 xt: timer is more than 24 hours away; continue? Pass --yes to confirm.

@@ -19,6 +19,7 @@ _xdis() {
 '--db=[Ledger database (also XDIS_DB) \[default\: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists\]]:FILE:_files' \
 '-v[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
 '--verbose[Debug detail in the run log (logs/RUN.log beside the ledger)]' \
+'--help-llm[Print how to use xdis, written for a language model]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

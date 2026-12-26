@@ -1,10 +1,6 @@
 //! `TOOL --help-llm`: the tool's page from `docs/llm`, built into the tool, so that it describes
 //! the version that is installed (backlog-LLM.md, LLM-D2).
 
-use std::io::{self, Write};
-
-use crate::exit;
-
 /// Where the pages are on the web, for the ones that are not in this tool.
 const PAGES: &str = "https://raw.githubusercontent.com/s4njee/xcaliburv2/main/docs/llm/";
 
@@ -44,14 +40,7 @@ pub fn page(text: &str) -> String {
 
 /// Prints [`page`] and returns the exit code. A reader that stops early (`| head`) is no failure.
 pub fn print(text: &str) -> i32 {
-    let mut out = io::stdout().lock();
-    match out
-        .write_all(page(text).as_bytes())
-        .and_then(|()| out.flush())
-    {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => exit::IO_ERR,
-        _ => exit::OK,
-    }
+    crate::out::print(&page(text))
 }
 
 #[cfg(test)]

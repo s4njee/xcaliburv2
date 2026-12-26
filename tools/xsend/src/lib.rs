@@ -73,6 +73,10 @@ struct SendArgs {
     /// File and host (or only the file with --code, or host with --clip)
     #[arg(value_name = "FILE_OR_HOST", num_args = 0..=2, value_hint = ValueHint::AnyPath)]
     items: Vec<OsString>,
+
+    /// Print how to use xsend and xrecv, written for a language model
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
 }
 
 #[derive(Parser)]
@@ -117,6 +121,10 @@ struct RecvArgs {
     /// Emit receiver events as JSON, including the full receiver public key
     #[arg(long)]
     json: bool,
+
+    /// Print how to use xsend and xrecv, written for a language model
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
 }
 
 #[derive(Debug)]
@@ -130,12 +138,18 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// Prints the page for language models, which covers both programs.
+fn page() -> u8 {
+    x_term::llm::print(include_str!("../../../docs/llm/xsend.md")) as u8
+}
+
 /// Entry point used by the standalone binaries and the multicall dispatcher.
 pub fn main(tool: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let result = match tool {
         "xsend" => SendArgs::try_parse_from(args)
             .and_then(|args| {
-                if args.pair.is_some()
+                if args.help_llm
+                    || args.pair.is_some()
                     || args.items.len()
                         == if args.code.is_some() || args.clip {
                             1
@@ -151,8 +165,18 @@ pub fn main(tool: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode {
                     ))
                 }
             })
-            .map(run_send),
-        "xrecv" => RecvArgs::try_parse_from(args).map(|args| run_runtime(receive(args))),
+            .map(|args| {
+                if args.help_llm {
+                    return Ok(page());
+                }
+                run_send(args)
+            }),
+        "xrecv" => RecvArgs::try_parse_from(args).map(|args| {
+            if args.help_llm {
+                return Ok(page());
+            }
+            run_runtime(receive(args))
+        }),
         _ => unreachable!("unknown inbox command"),
     };
     match result {
