@@ -9,6 +9,29 @@
 //!
 //! The keys that open an archive are scoped to the calling thread ([`with_identities`]), like
 //! archive passwords, and never serialized.
+//!
+//! # Example
+//!
+//! ```
+//! use std::io::{Read, Write};
+//! use xc_core::envelope::{Seal, Unsealer, generate_identity, parse_identities, parse_recipients};
+//! use xc_core::envelope::ExposeSecret;
+//!
+//! # fn main() -> xc_core::Result<()> {
+//! // The identity is the secret: keep it in a file that only its owner reads.
+//! let (identity, recipient) = generate_identity(false);
+//! let recipients = parse_recipients(recipient.text.as_bytes())?;
+//! let mut sealer = Seal::Recipients(recipients).wrap(Vec::new())?;
+//! sealer.write_all(b"contents")?;
+//! let sealed = sealer.finish()?;
+//!
+//! let keys = Unsealer::new(parse_identities(identity.expose_secret().as_bytes())?);
+//! let mut contents = String::new();
+//! keys.stream(&sealed[..])?.read_to_string(&mut contents)?;
+//! assert_eq!(contents, "contents");
+//! # Ok(())
+//! # }
+//! ```
 
 mod keep;
 mod padding;
@@ -19,13 +42,18 @@ mod scratch;
 mod unsealer;
 mod write;
 
+#[doc(hidden)]
 pub use keep::{Kept, Readers, keep};
 pub(crate) use padding::zeros;
+#[doc(hidden)]
 pub use padding::{can_pad, pad, padded_size};
 pub use payload::Sealer;
 pub use plugin::{PluginKey, PluginPrompts, PluginScope};
+#[doc(hidden)]
 pub use rekey::{Change, Rekeyed, reseal, rewrap};
 pub(crate) use scratch::Scratch;
+// A `Seal` takes a passphrase as age does.
+pub use age::secrecy::{ExposeSecret, SecretString};
 pub use unsealer::{Unsealed, UnsealedFile, Unsealer};
 #[doc(hidden)]
 pub use write::{Encode, write_archive};
@@ -34,9 +62,7 @@ use crate::browse::Source;
 use crate::error::{Error, ErrorKind, Result};
 use crate::manifest::DigestKey;
 use age::armor::{ArmoredReader, ArmoredWriter};
-use age::secrecy::SecretString;
 use age_core::format::{FileKey, Stanza};
-use age_core::secrecy::ExposeSecret;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
@@ -55,12 +81,22 @@ const ARMOR: &[u8] = b"-----BEGIN AGE ENCRYPTED FILE-----";
 const MAX_HEADER: u64 = 1 << 20;
 
 /// Whether `prefix`, the first bytes of a file (eight are enough), starts an age file.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::envelope::{MAGIC, is_age};
+///
+/// assert!(is_age(MAGIC));
+/// assert!(!is_age(b"PK\x03\x04 and the rest"));
+/// ```
 pub fn is_age(prefix: &[u8]) -> bool {
     let len = prefix.len().min(MAGIC.len());
     len >= 8
         && (prefix[..len] == MAGIC[..len] || prefix.starts_with(&ARMOR[..len.min(ARMOR.len())]))
 }
 
+#[doc(hidden)]
 /// The most ASCII armour xc writes. It is for mail and paste, and a third larger than the file.
 pub const MAX_ARMORED: u64 = 16 << 20;
 
@@ -95,6 +131,27 @@ const KINDS: [Kind; 2] = [
 ];
 
 /// What an age header says without the key: the type of each recipient stanza.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::envelope::{Header, Seal, SecretString, generate_identity};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let (_, recipient) = generate_identity(false);
+/// let sealed = Seal::Recipients(vec![recipient]).wrap(Vec::new())?.finish()?;
+/// let header = Header::read(&sealed[..])?.expect("an age file");
+/// assert_eq!(header.describe(), "1 post-quantum (ML-KEM-768 + X25519) key");
+/// assert!(header.post_quantum() && !header.is_passphrase());
+///
+/// // Which question to ask the user.
+/// let passphrase = Seal::Passphrase(SecretString::from("correct horse".to_owned()), Some(10));
+/// let sealed = passphrase.wrap(Vec::new())?.finish()?;
+/// assert!(Header::read(&sealed[..])?.unwrap().is_passphrase());
+/// assert!(Header::read(&b"not an age file"[..])?.is_none());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     /// Each stanza's type, as written: `X25519`, `mlkem768x25519`, `scrypt`, or another.
@@ -163,7 +220,8 @@ impl Header {
             })
     }
 
-    /// Who can open it, in words: "a passphrase", "2 X25519 keys", "1 post-quantum key".
+    /// Who can open it, in words: "a passphrase", "2 X25519 keys",
+    /// "1 post-quantum (ML-KEM-768 + X25519) key".
     pub fn describe(&self) -> String {
         if self.is_passphrase() {
             return "a passphrase".into();
@@ -232,6 +290,29 @@ impl Keys {
 }
 
 /// Run `run` with `identities` as the keys that open age archives on this thread.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::ArchiveIndex;
+/// use xc_core::envelope::{ExposeSecret, Seal, generate_identity, parse_identities, with_identities};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("secret.tar.age");
+/// let (identity, recipient) = generate_identity(false);
+/// let file = Seal::Recipients(vec![recipient]).wrap(std::fs::File::create(&path)?)?;
+/// let mut tar = TarWriter::new(file);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?.finish()?;
+///
+/// let keys = parse_identities(identity.expose_secret().as_bytes())?;
+/// let index = with_identities(keys, || ArchiveIndex::open(&path))?;
+/// assert_eq!(index.len(), 1);
+/// # Ok(())
+/// # }
+/// ```
 pub fn with_identities<T>(identities: Vec<Identity>, run: impl FnOnce() -> T) -> T {
     let _scope = IdentityScope::new(identities);
     run()
@@ -239,6 +320,17 @@ pub fn with_identities<T>(identities: Vec<Identity>, run: impl FnOnce() -> T) ->
 
 /// Makes identities the keys that open age archives on this thread until it is dropped, when
 /// the keys before come back.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::envelope::{IdentityScope, SecretString, passphrase_identity};
+///
+/// let identity = passphrase_identity(SecretString::from("correct horse".to_owned()));
+/// let scope = IdentityScope::new(vec![identity]);
+/// // Jobs that run on this thread open archives with that passphrase, until:
+/// drop(scope);
+/// ```
 pub struct IdentityScope(Option<Arc<Keys>>);
 
 impl IdentityScope {
@@ -284,6 +376,7 @@ impl Inherited {
     }
 }
 
+#[doc(hidden)]
 /// A key that has to be unlocked, or read, before it opens anything.
 pub trait LockedKey: Send + Sync {
     /// The key's public half when it is known, so that a key that can't fit is not asked for.
@@ -293,6 +386,7 @@ pub trait LockedKey: Send + Sync {
     fn unlock(&self, ask: bool) -> Result<Option<Vec<Identity>>>;
 }
 
+#[doc(hidden)]
 /// One identity made of `keys`, each unlocked at most once and only when an archive may need it:
 /// first those that nobody has to be asked for, then the others in turn.
 pub fn locked_identity(keys: Vec<Box<dyn LockedKey>>) -> Identity {
@@ -355,6 +449,7 @@ impl age::Identity for Locked {
     }
 }
 
+#[doc(hidden)]
 /// Check that this thread's identities open the age file `input`, reading no more than its
 /// header. Unlocking a key can ask for a passphrase, which is best done before any progress shows.
 pub fn check_identities(input: impl Read) -> Result<()> {
@@ -408,6 +503,27 @@ pub fn parse_identities(text: impl BufRead) -> Result<Vec<Identity>> {
 }
 
 /// The identity a passphrase-encrypted archive needs.
+///
+/// # Example
+///
+/// ```
+/// use std::io::{Read, Write};
+/// use xc_core::envelope::{Seal, SecretString, Unsealer, passphrase_identity};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let passphrase = SecretString::from("correct horse battery staple".to_owned());
+/// // The low work factor is only for a quick example. `None` takes a good one.
+/// let mut sealer = Seal::Passphrase(passphrase.clone(), Some(10)).wrap(Vec::new())?;
+/// sealer.write_all(b"contents")?;
+/// let sealed = sealer.finish()?;
+///
+/// let mut contents = Vec::new();
+/// let keys = Unsealer::new(vec![passphrase_identity(passphrase)]);
+/// keys.stream(&sealed[..])?.read_to_end(&mut contents)?;
+/// assert_eq!(contents, b"contents");
+/// # Ok(())
+/// # }
+/// ```
 pub fn passphrase_identity(passphrase: SecretString) -> Identity {
     let mut identity = age::scrypt::Identity::new(passphrase);
     // The crate's own limit comes from timing this machine, so a busy one would refuse a file it
@@ -416,10 +532,12 @@ pub fn passphrase_identity(passphrase: SecretString) -> Identity {
     Box::new(identity)
 }
 
+#[doc(hidden)]
 /// The most work a passphrase may cost to try, as log2 of scrypt's N: Go age's limit. It takes
 /// 4 GiB of memory; more is a file made to stall the machine.
 pub const MAX_WORK_FACTOR: u8 = 22;
 
+#[doc(hidden)]
 /// Decrypt the start of the passphrase-protected `input`, an identity file: at most `limit` bytes.
 pub fn decrypt_protected(input: &[u8], passphrase: SecretString, limit: usize) -> Result<Vec<u8>> {
     let identities = vec![passphrase_identity(passphrase)];
@@ -591,6 +709,7 @@ impl age::Identity for FileIdentity {
     }
 }
 
+#[doc(hidden)]
 /// The key of a file that was just written.
 pub struct KnownKey(FileKey);
 
@@ -839,6 +958,30 @@ impl Source for AgeSource {
 }
 
 /// A recipient an archive can be encrypted to.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::envelope::{ExposeSecret, Header, Seal};
+/// use xc_core::envelope::{generate_identity, identity_recipient, parse_recipient};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let (identity, recipient) = generate_identity(true);
+/// assert_eq!(identity_recipient(identity.expose_secret())?.text, recipient.text);
+/// let same = parse_recipient(&recipient.text)?;
+/// assert!(!same.post_quantum);
+/// // What two people read to each other.
+/// assert_eq!(same.fingerprint(), recipient.fingerprint());
+///
+/// let sealed = Seal::Recipients(vec![recipient]).wrap(Vec::new())?.finish()?;
+/// let header = Header::read(&sealed[..])?.unwrap();
+/// assert!(same.may_open(&header));
+/// // The other kind of key can't fit.
+/// let (_, other) = generate_identity(false);
+/// assert!(!other.may_open(&header));
+/// # Ok(())
+/// # }
+/// ```
 pub struct Recipient {
     key: Box<dyn age::Recipient + Send + Sync>,
     /// The type of its stanza in a header. A plugin chooses its own.
@@ -864,6 +1007,7 @@ impl Recipient {
     }
 }
 
+#[doc(hidden)]
 /// `xc:` and the first 16 hex digits of the SHA-256 of `recipients`, sorted, one a line.
 pub fn fingerprint(recipients: &[String]) -> String {
     use sha2::Digest;
@@ -975,7 +1119,8 @@ pub enum Seal {
     Passphrase(SecretString, Option<u8>),
     /// One or more X25519 or post-quantum recipients.
     Recipients(Vec<Recipient>),
-    /// Whoever can open a file that is there. See [`keep`].
+    #[doc(hidden)]
+    /// Whoever can open a file that is there. See `keep`.
     Same(Readers),
 }
 
@@ -996,6 +1141,7 @@ impl Seal {
         Ok(self.wrap_known(output)?.0)
     }
 
+    #[doc(hidden)]
     /// Like [`wrap`](Self::wrap), and return the key of this one file, to check it with.
     pub fn wrap_known<W: Write>(&self, mut output: W) -> Result<(Sealer<W>, KnownKey)> {
         let (header, file_key) = self.header()?;
@@ -1038,6 +1184,7 @@ impl Seal {
     }
 }
 
+#[doc(hidden)]
 /// Wrap what is written to the returned writer in ASCII armour. Call its `finish` at the end.
 /// More than [`MAX_ARMORED`] of age file is refused.
 pub fn armor<W: Write>(output: W) -> Result<Armor<W>> {
@@ -1047,6 +1194,7 @@ pub fn armor<W: Write>(output: W) -> Result<Armor<W>> {
     })
 }
 
+#[doc(hidden)]
 /// Writes ASCII armour, up to a limit.
 pub struct Armor<W: Write> {
     output: ArmoredWriter<W>,

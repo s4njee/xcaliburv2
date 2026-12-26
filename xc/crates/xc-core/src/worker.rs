@@ -192,6 +192,16 @@ fn write_frame(output: &mut dyn Write, message: &impl Serialize) -> Result<()> {
 /// Serve one job on `input` and `output`: the worker's side of the
 /// protocol. Returns when the job's result is sent. A protocol error is
 /// reported to the client as [`FromWorker::Refused`] and returned.
+///
+/// # Example
+///
+/// ```no_run
+/// // The whole of a worker program of one's own. `xc worker` is one.
+/// fn main() -> xc_core::Result<()> {
+///     let input = std::io::BufReader::new(std::io::stdin());
+///     xc_core::worker::serve(input, std::io::stdout())
+/// }
+/// ```
 pub fn serve(
     mut input: impl BufRead + Send + 'static,
     output: impl Write + Send + 'static,
@@ -401,6 +411,26 @@ pub struct Limits {
 
 /// Runs jobs in worker processes: `program` with `args`, normally
 /// `xc worker`.
+///
+/// # Example
+///
+/// ```no_run
+/// # fn example(request: xc_core::job::Request) -> xc_core::Result<()> {
+/// use std::time::Duration;
+/// use xc_core::ErrorKind;
+/// use xc_core::questions::Options;
+/// use xc_core::worker::Worker;
+///
+/// // Without a sandbox, for an archive on a drive that the sandbox doesn't know.
+/// let worker = Worker::new("xc").sandbox(false);
+/// let options = Options { timeout: Some(Duration::from_secs(60)) };
+/// let result = worker.start_with(request, options)?.wait();
+/// if let Some(ErrorKind::WorkerCrashed { signal, .. }) = result.error.map(|error| error.kind) {
+///     println!("the archive brought the worker down: {signal:?}");
+/// }
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct Worker {
     program: PathBuf,
