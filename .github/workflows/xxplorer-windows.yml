@@ -151,6 +151,23 @@ jobs:
           $env:XXPLORER_TEST_RAW = 'W:\'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored read
           $failed += $LASTEXITCODE
+          # One that BitLocker has locked, with a password only for this run.
+          $image = Join-Path $env:RUNNER_TEMP 'locked.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXLOCKED quick',
+            'assign letter=X') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_LOCKED = 'X:\'
+          $env:XXPLORER_TEST_LOCKED_KEY = [guid]::NewGuid().ToString()
+          $key = ConvertTo-SecureString $env:XXPLORER_TEST_LOCKED_KEY -AsPlainText -Force
+          Enable-BitLocker X: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+          foreach ($i in 1..60) {
+            if ((Get-BitLockerVolume X:).VolumeStatus -eq 'FullyEncrypted') { break }
+            Start-Sleep 1
+          }
+          Lock-BitLocker X: -ForceDismount -ErrorAction Stop | Out-Host
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored locked
+          $failed += $LASTEXITCODE
           exit $failed
       - name: Network
         if: success() || failure()
