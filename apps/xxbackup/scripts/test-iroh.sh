@@ -1,0 +1,74 @@
+#!/bin/sh
+# Test a server that is reached by its ID, between two networks that cannot see each other, each behind its
+# own address translation (XS-3). It needs the internet: the lookup and the relays are those of number 0,
+# the makers of iroh. They see the made-up IDs and the addresses, but not what goes through.
+# Two container networks on one computer rarely find a direct way, and those relays let through about
+# 50 KB/s, so this sends little. tests/iroh.rs sends more, without a relay.
+# XXBACKUP_LINUX is the program to test. Linux can do without it and builds one.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+program=${XXBACKUP_LINUX:-}
+if [ -z "$program" ]; then
+    [ "$(uname -s)" = Linux ] || { echo "set XXBACKUP_LINUX to a Linux build of xxbackup" >&2; exit 1; }
+    (cd "$root" && cargo build --locked -p xxbackup)
+    program=${CARGO_TARGET_DIR:-$root/../../target}/debug/xxbackup
+fi
+program=$(CDPATH='' cd -- "$(dirname -- "$program")" && pwd)/$(basename -- "$program")
+fail() {
+    echo "FAILED: $*" >&2
+    # Whether something still goes through tells slow from stuck.
+    for name in "$home" "$away"; do
+        docker exec "$name" sh -c 'grep eth0 /proc/net/dev; sleep 5; grep eth0 /proc/net/dev' >&2 || true
+    done
+    docker exec "$home" du -s /backups >&2 || true
+    docker logs -t "$home" 2>&1 | tail -n 60 >&2 || true
+    exit 1
+}
+docker build -q -t xxbackup-iroh - >/dev/null <<'DOCKER'
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates iproute2 iputils-ping
+DOCKER
+home=xxbackup-iroh-home-$$
+away=xxbackup-iroh-away-$$
+# shellcheck disable=SC2329 # the trap runs it
+clean() {
+    docker stop -t 1 "$home" "$away" >/dev/null 2>&1 || true
+    docker network rm "$home" "$away" >/dev/null 2>&1 || true
+}
+trap clean 0
+trap 'exit 1' HUP INT TERM
+for name in "$home" "$away"; do docker network create "$name" >/dev/null; done
+begin() { # NAME SCRIPT
+    docker run -d --rm --init --name "$1" --network "$1" -v "$program:/usr/local/bin/xxbackup:ro" \
+        xxbackup-iroh sh -c "$2" >/dev/null
+}
+begin "$away" 'exec sleep 3000'
+on_laptop() { docker exec "$away" "$@"; }
+laptop=$(on_laptop xxbackup serve --id)
+begin "$home" "mkdir -p /backups && exec xxbackup serve --listen --append-only --restrict-to-path /backups --allow $laptop"
+server=$(docker exec "$home" xxbackup serve --id)
+
+address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$home")
+if on_laptop ping -c 1 -W 2 "$address" >/dev/null 2>&1; then fail "the two networks see each other"; fi
+echo "The laptop cannot reach $address"
+
+on_laptop sh -c "umask 077; echo 'correct horse' > /root/password; mkdir /data
+    head -c 2000000 /dev/urandom > /data/large; echo small > /data/small"
+backup() {
+    on_laptop timeout 300 xxbackup --repo "iroh://$server/backups/laptop" --password-file /root/password "$@"
+}
+# The lookup needs a moment to know a new server.
+tries=0
+until backup init -q; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 6 ] || fail "the server cannot be reached"
+    sleep 5
+done
+begun=$(date +%s)
+backup backup /data || fail "no backup"
+echo "2 MB went over within $(($(date +%s) - begun)) s"
+backup restore latest:/data --target /back -q || fail "no restore"
+on_laptop sh -c 'cmp /data/large /back/large && cmp /data/small /back/small' || fail "the files differ"
+backup check -q || fail "the repository is damaged"
+docker logs -t "$home" 2>&1 | tail -n 60
+echo "A server behind another router passed."

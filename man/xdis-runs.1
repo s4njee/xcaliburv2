@@ -8,7 +8,7 @@ xdis\-runs \- List recorded runs, newest first
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxdis runs\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxdis runs\fR [\fB\-\-config\fR] [\fB\-\-json\fR] [\fB\-\-db\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -22,6 +22,9 @@ Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.con
 .RS
 May also be specified with the \fBXCAL_XDIS_CONFIG\fR environment variable. 
 .RE
+.TP
+\fB\-\-json\fR
+Print them as one JSON document
 .TP
 \fB\-\-db\fR \fI<FILE>\fR
 Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]

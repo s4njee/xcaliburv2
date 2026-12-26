@@ -53,7 +53,7 @@ _xnet() {
 
     case "${cmd}" in
         xnet)
-            opts="-h -V --json --names --color --interfaces --interval --once --samples --help --version test path __peer __client help"
+            opts="-h -V --json --names --color --interfaces --interval --once --samples --help-llm --help --version test path __peer __client help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

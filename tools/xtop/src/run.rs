@@ -37,7 +37,7 @@ pub fn main() -> std::process::ExitCode {
 fn execute() -> Result<(), Box<dyn std::error::Error>> {
     match Config::parse(std::env::args().skip(1))? {
         Command::Help => {
-            print!("{HELP}");
+            x_term::out::print(HELP);
             Ok(())
         }
         Command::HelpLlm => {
@@ -45,17 +45,20 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Version => {
-            println!("xtop {}", env!("CARGO_PKG_VERSION"));
+            x_term::out::print(concat!("xtop ", env!("CARGO_PKG_VERSION"), "\n"));
             Ok(())
         }
         Command::Themes(themes) => {
-            for name in themes.names() {
-                println!("{name}");
-            }
+            let names: String = themes.names().map(|name| format!("{name}\n")).collect();
+            x_term::out::print(&names);
             Ok(())
         }
         Command::Diagnose(config) => {
-            print!("{}", crate::diagnose::run(config)?);
+            x_term::out::print(&crate::diagnose::run(config)?);
+            Ok(())
+        }
+        Command::Json(config) => {
+            x_term::out::print(&crate::once::run(config)?);
             Ok(())
         }
         Command::Run(config) => run(config).map_err(Into::into),

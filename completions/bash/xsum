@@ -107,7 +107,7 @@ _xsum() {
             return 0
             ;;
         xsum__subcmd__diff)
-            opts="-q -v -h --quick --algo --quiet --verbose --progress --color --help"
+            opts="-q -v -h --quick --json --algo --quiet --verbose --progress --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

@@ -25,6 +25,7 @@ pub mod fmt;
 pub mod line;
 pub mod live;
 pub mod llm;
+pub mod out;
 pub mod text;
 pub mod theme;
 

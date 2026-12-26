@@ -103,6 +103,7 @@ Without links, name the tool first:
 xcalibur xc list backup.tar.zst
 xcalibur xs-rs -a src/ host:dst/
 xcalibur --help        # the tools, and how to call them
+xcalibur --help-llm    # the same for a language model
 xcalibur --version     # xcalibur 0.1.0 (xc, xct, xd, xdis, xdu, xon, xq, xrecv, xs-rs, xsend, xsum, xt, xtop)
 ```
 

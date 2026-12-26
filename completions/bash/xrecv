@@ -23,7 +23,7 @@ _xrecv() {
 
     case "${cmd}" in
         xrecv)
-            opts="-o -h -V --lan-only --xv-config-dir --listen --pair --name --output --bind --no-mdns --no-clipboard --json --help --version"
+            opts="-o -h -V --lan-only --xv-config-dir --listen --pair --name --output --bind --no-mdns --no-clipboard --json --help-llm --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

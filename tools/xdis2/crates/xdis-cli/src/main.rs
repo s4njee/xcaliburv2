@@ -2,6 +2,10 @@
 //! plan a title, add its files as jobs, and run one job on this host, published through a commit
 //! intent.
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod agent;
 mod bench;
 mod cli;

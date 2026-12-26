@@ -60,7 +60,8 @@ DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xn
 LLM_PAGES = ("docs/llm/", "llms.txt", "scripts/llm-docs.py")
 # These tools aren't in the combined program, so their own project runs the examples of their page.
 OWN_LLM_PAGE = {"docs/llm/xxbackup.md": "apps/xxbackup", "docs/llm/xdis2.md": "tools/xdis2",
-                "docs/llm/xxplorer.md": "xxplorer"}
+                "docs/llm/xnet.md": "tools/xnet", "docs/llm/xsh.md": "tools/xsh",
+                "docs/llm/xv.md": "tools/xv", "docs/llm/xxplorer.md": "xxplorer"}
 # The tools that xc's tests are compared with, in CI and in its development container.
 XC_TOOLS = ("scripts/install-tool.sh", ".devcontainer/xc/")
 # Files whose change can affect every project.

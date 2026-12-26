@@ -23,7 +23,7 @@ The repository format can still change.
 .SH OPTIONS
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
-Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
+Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]
@@ -221,6 +221,15 @@ Keep a second copy of the repository somewhere else. The copy has the same passw
 .PP
 .nf
 xxbackup replicate ssh://server/srv/backup/repo
+.fi
+.PP
+Back up to a computer at home from anywhere, without ssh and without an open port. The first and the last
+command run on the computer to back up, and the second at home.
+.PP
+.nf
+xxbackup serve \-\-id
+xxbackup serve \-\-listen \-\-append\-only \-\-restrict\-to\-path /srv/backups \-\-allow ID\-OF\-CLIENT
+xxbackup \-\-repo iroh://ID\-OF\-SERVER/srv/backups/laptop init
 .fi
 .PP
 Take a file out of all snapshots and delete its data now.

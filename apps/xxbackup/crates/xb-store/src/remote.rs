@@ -10,15 +10,18 @@ use crate::window::{CountAndHash, WHOLE, Window, holds, read_chunk};
 use crate::{
     Backend, Capabilities, Cold, Object, ObjectLock, ObjectStat, Store, Thaw, key, random_name,
 };
+use futures_util::future::{Either, select};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use opendal::layers::{RetryEvent, RetryLayer, TimeoutLayer};
 use opendal::{Buffer, HttpTransporter, OperationContext, Operator, services};
 use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 use tokio::runtime::Runtime;
+use tokio::sync::Notify;
 use url::Url;
 
 /// Upload size. S3 allows 10,000 of these in one object.
@@ -513,11 +516,12 @@ impl Store for RemoteStore {
         }
         let conditional = matches!(self.publish, Publish::Conditional);
         let retried = Arc::new(AtomicBool::new(false));
-        let seen = Arc::clone(&retried);
-        let retry = self
-            .retry
-            .clone()
-            .with_notify(move |_: RetryEvent<'_>| seen.store(true, Ordering::Relaxed));
+        let again = Arc::new(Notify::new());
+        let (seen, wake) = (Arc::clone(&retried), Arc::clone(&again));
+        let retry = self.retry.clone().with_notify(move |_: RetryEvent<'_>| {
+            seen.store(true, Ordering::Relaxed);
+            wake.notify_one();
+        });
         let (operator, parts) = match self.locked() {
             Some((locked, _)) if object_lock::applies(name) => (&locked.operator, &locked.parts),
             _ => (&self.operator, &self.parts),
@@ -546,7 +550,7 @@ impl Store for RemoteStore {
             let last = chunk.len() < CHUNK;
             hasher.update(&chunk);
             size += chunk.len() as u64;
-            let sent = self.runtime.block_on(async {
+            let send = async {
                 if !chunk.is_empty() {
                     writer.write(chunk).await?;
                 }
@@ -554,11 +558,21 @@ impl Store for RemoteStore {
                     writer.close().await?;
                 }
                 Ok(())
+            };
+            let sent = self.runtime.block_on(async {
+                if !conditional {
+                    return Some(send.await);
+                }
+                match select(pin!(send), pin!(self.appears(name, &again))).await {
+                    Either::Left((sent, _)) => Some(sent),
+                    Either::Right(_) => None,
+                }
             });
             match sent {
-                Err(error) => break failed(error),
-                Ok(()) if last => return self.put_away(name),
-                Ok(()) => {}
+                Some(Err(error)) => break failed(error),
+                Some(Ok(())) if last => return self.put_away(name),
+                Some(Ok(())) => {}
+                None => break ErrorKind::AlreadyExists.into(),
             }
         };
         // Otherwise the server keeps, and charges for, the chunks it has.
@@ -637,6 +651,18 @@ impl RemoteStore {
                 wait *= 2;
             }
         })
+    }
+
+    /// Wait until an object is there, and look whenever an attempt to write it has failed. A server can refuse
+    /// it before it has read everything and close the connection. The client then sees no answer, only an
+    /// error like any other, and would send it all again each time.
+    async fn appears(&self, name: &str, failed: &Notify) {
+        loop {
+            failed.notified().await;
+            if self.operator.stat(name).await.is_ok() {
+                return;
+            }
+        }
     }
 
     /// Give a new object the class that parts have, where a write cannot.
