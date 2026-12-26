@@ -1846,6 +1846,22 @@ receipt.write_text(json.dumps([recipe_id, out.stat().st_size]))
     };
     assert_eq!(queued.len(), 1);
     assert_eq!(Some(queued[0].id), jobs[1].xq_id);
+
+    // Adding again does not hide that an episode failed, unless its next try is queued.
+    let id = jobs[1].id;
+    let failed = xdis_core::JobState::Failed;
+    store().set_job_state(id, failed, Some("no")).unwrap();
+    assert!(add().status.success());
+    let stopped = f
+        .command(&["job", "stop", &id.to_string()])
+        .env("XCAL_XQ_DIR", &xq_dir)
+        .output()
+        .unwrap();
+    assert!(stopped.status.success());
+    let again = add();
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert_eq!(again.status.code(), Some(1), "{said}");
+    assert!(said.contains(&format!("xdis2 job retry {id}")), "{said}");
 }
 
 #[test]
