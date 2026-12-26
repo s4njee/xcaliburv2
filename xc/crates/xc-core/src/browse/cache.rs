@@ -37,6 +37,20 @@ const ORDER: u32 = 0x0102_0304;
 /// Give one to [`super::OpenOptions::cache`]. Entries for archives that
 /// changed are rebuilt on the next open. When the directory grows past its
 /// [limit](Self::limit), what was not used for the longest time is deleted.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::{IndexCache, OpenOptions};
+///
+/// // Go without a cache where there is no place for one.
+/// let mut options = OpenOptions::new();
+/// if let Some(place) = IndexCache::default_location() {
+///     let cache = IndexCache::new(place);
+///     println!("indexes are kept in {}", cache.dir().display());
+///     options = options.cache(cache);
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexCache {
     dir: PathBuf,
@@ -81,6 +95,7 @@ impl IndexCache {
         self.dir.join(format!("{hash:016x}.{extension}"))
     }
 
+    #[doc(hidden)]
     /// Call this before a test of the whole of `archive`, and [`Testing::passed`] after it went
     /// well. [`super::ArchiveInfo::tested`] then says when, until the file changes. What was noted
     /// of an earlier test is dropped now. None if `archive` is no regular file, such as a pipe.
@@ -215,6 +230,7 @@ impl IndexCache {
     }
 }
 
+#[doc(hidden)]
 /// A test of an archive that has begun. See [`IndexCache::testing`].
 #[derive(Debug)]
 #[must_use = "call passed() after the test went well"]

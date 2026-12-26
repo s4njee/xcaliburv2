@@ -146,6 +146,21 @@ pub(super) fn excluded(patterns: &[Pattern], name: &[u8]) -> bool {
             .is_ok_and(|name| patterns.iter().any(|pattern| pattern.matches_cstr(&name)))
 }
 
+/// Whether a shell would take `name` for a pattern.
+pub(super) fn has_wildcards(name: &[u8]) -> bool {
+    let mut bytes = name.iter();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'[' | b'*' | b'?' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 pub(super) fn member_bytes(path: &Path) -> &[u8] {
     let bytes = path.as_os_str().as_bytes();
     let end = bytes

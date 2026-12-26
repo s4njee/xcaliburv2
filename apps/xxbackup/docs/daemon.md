@@ -189,3 +189,43 @@ on = ["success", "warning", "failure", "overdue"]
 
 The daemon asks nobody for a password. It reads it from the file or the command that `daemon add` got, or
 from a systemd credential named `xxbackup.NAME` for the repository, or `xxbackup.password` for all.
+
+### From a key service
+
+The password command can ask a key service, so that no password lies on the disk. Give the computer a password of
+its own for that. Then you can take its right away later, and your own password and the recovery kit still open the
+repository when the service is gone.
+
+Here Vault, or OpenBao with `bao` in place of `vault`, wraps the password. The key never leaves it:
+
+```text
+vault secrets enable transit
+vault write -f transit/keys/xxbackup
+echo 'path "transit/decrypt/xxbackup" { capabilities = ["update"] }' | vault policy write xxbackup -
+
+head -c 32 /dev/urandom | base64 > /dev/shm/new
+xxbackup --repo sftp://me@nas/backups --password-file mine key add --new-password-file /dev/shm/new
+vault write -field=ciphertext transit/encrypt/xxbackup plaintext=- < /dev/shm/new > /etc/xxbackup/nas.wrapped
+rm /dev/shm/new
+
+xxbackup --repo sftp://me@nas/backups --password-command \
+    'vault write -field=plaintext transit/decrypt/xxbackup ciphertext=@/etc/xxbackup/nas.wrapped' \
+    daemon --system add nas
+```
+
+The service needs `VAULT_ADDR` and a token with that policy alone, from Vault Agent or in `VAULT_TOKEN`, which an
+`EnvironmentFile=` of the unit can set. Other key services do the same with their own programs. Wrap the 32 random bytes
+of `base64 -d /dev/shm/new` with AWS, and the file itself with Google:
+
+| | Password command |
+|---|---|
+| AWS KMS | `aws kms decrypt --ciphertext-blob fileb:///etc/xxbackup/nas.wrapped --query Plaintext --output text` |
+| Google Cloud KMS | `gcloud kms decrypt --location L --keyring R --key K --ciphertext-file /etc/xxbackup/nas.wrapped --plaintext-file -` |
+| Azure Key Vault | `az keyvault secret show --vault-name V --name N --query value --output tsv`, for a password that is kept there |
+
+- The service asks each time that it opens the repository. If the key service refuses or is away, the job fails, and
+  its error says what the program said. Backups go on with the next run once the right is back.
+- **To shut a computer out for good**, take its right away, and remove its password with `xxbackup key list` and
+  `key remove`. If somebody could have copied the password, [change the key](runbooks.md#change-the-key).
+- **In an emergency**, when the key service is gone too, your own password or the recovery kit is enough:
+  `xxbackup --password-file mine restore ...` on any computer. Keep both outside of the key service.

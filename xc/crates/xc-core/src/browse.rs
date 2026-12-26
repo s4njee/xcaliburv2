@@ -100,6 +100,28 @@ pub(crate) fn is_padding_empty(file: &File) -> Result<bool> {
 
 /// Facts about a whole archive, for a Properties dialog or a status bar,
 /// from [`ArchiveIndex::info`].
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::ArchiveIndex;
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let info = ArchiveIndex::open(&path)?.info();
+/// assert_eq!((info.files, info.unpacked_size), (1, 4));
+/// assert_eq!(info.format_name, "tar");
+/// // A tar has no place for a comment, so this is not an empty one.
+/// assert_eq!(info.comment, None);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ArchiveInfo {
@@ -286,6 +308,16 @@ pub enum EntryKind {
 
 /// How an entry is compressed inside its archive. Only ZIP names a method
 /// per entry; tar compresses the whole archive ([`crate::codec::Filter`]).
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::Method;
+///
+/// assert_eq!(Method::Deflate.label(), "Deflate");
+/// // A method that xc does not know keeps its number.
+/// println!("{}", Method::Other { id: 99 }.label());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -424,6 +456,31 @@ impl Facts {
 }
 
 /// How to open an index.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::{ArchiveIndex, IndexCache, OpenOptions};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// // An application uses `IndexCache::default_location`.
+/// let cache = IndexCache::new(folder.path().join("cache")).limit(64 << 20);
+/// let options = OpenOptions::new()
+///     .cache(cache)
+///     // Archives inside this one: three levels, and 1 GiB of temporary copies.
+///     .nesting(3, 1 << 30);
+/// assert!(!ArchiveIndex::open_with(&path, &options)?.is_cached());
+/// assert!(ArchiveIndex::open_with(&path, &options)?.is_cached());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct OpenOptions {
     progress: Progress,
@@ -547,6 +604,45 @@ impl OpenOptions {
 /// index.read(entry.id)?.read_to_string(&mut contents)?;
 /// assert_eq!(contents, "hello");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Example
+///
+/// ```
+/// use std::io::Read;
+/// use xc_core::browse::{Access, ArchiveIndex, EntryKind};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("notes.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// tar.append_bytes("notes/one.txt", b"one")?;
+/// tar.append_bytes("notes/two.txt", b"two and more")?;
+/// tar.finish()?;
+///
+/// let index = ArchiveIndex::open(&path)?;
+/// assert_eq!(index.len(), 2);
+/// for entry in index.entries() {
+///     assert_eq!(entry.kind, EntryKind::File);
+///     println!("{} has {} bytes", entry.name, entry.size);
+/// }
+///
+/// // A name is found without building the metadata of every entry.
+/// let (two, _) = index.entry_names().find(|(_, name)| name.ends_with("two.txt")).unwrap();
+/// assert_eq!(index.member_size(two)?, 12);
+/// // What reading it costs is known before it is read.
+/// assert_eq!(index.access(two)?, Access::Direct);
+/// assert_eq!(index.preview(two, 3)?, b"two");
+/// let mut contents = String::new();
+/// index.read(two)?.read_to_string(&mut contents)?;
+/// assert_eq!(contents, "two and more");
+///
+/// // The path that extracting it gives it.
+/// let entry = index.entry(two).unwrap();
+/// assert_eq!(index.path_on_disk(&entry), std::path::Path::new("notes/two.txt"));
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Debug)]
 pub struct ArchiveIndex {
@@ -1145,6 +1241,27 @@ impl ArchiveIndex {
 
     /// Build the directory tree before sharing the index with other readers.
     /// An interrupted build leaves the tree uninitialized and can be retried.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # fn main() -> xc_core::Result<()> {
+    /// # let folder = tempfile::tempdir()?;
+    /// # let path = folder.path().join("a.tar");
+    /// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+    /// # tar.append_bytes("a.txt", b"text")?;
+    /// # tar.finish()?;
+    /// use std::sync::Arc;
+    /// use xc_core::browse::ArchiveIndex;
+    ///
+    /// let mut index = ArchiveIndex::open(&path)?;
+    /// index.prepare_tree()?;
+    /// // The window's thread now shows it without waiting.
+    /// let index = Arc::new(index);
+    /// assert_eq!(index.tree().len(), 2);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn prepare_tree(&mut self) -> Result<()> {
         cancel::check()?;
         if self.tree.get().is_none() {
@@ -1191,6 +1308,27 @@ impl ArchiveIndex {
     }
 
     /// Retry a protected member using the same archive source and entry ID.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use std::io::Read;
+    /// use xc_core::ErrorKind;
+    /// use xc_core::browse::ArchiveIndex;
+    /// use xc_core::questions::Secret;
+    ///
+    /// # fn ask() -> Vec<u8> { Vec::new() }
+    /// let index = ArchiveIndex::open("secret.zip")?;
+    /// let entry = index.entries().next().unwrap();
+    /// let mut reader = match index.read(entry.id) {
+    ///     Err(error) if *error.kind() == ErrorKind::PasswordRequired => {
+    ///         index.read_with_password(entry.id, Secret::new(ask()))?
+    ///     }
+    ///     other => other?,
+    /// };
+    /// reader.read_to_end(&mut Vec::new())?;
+    /// # Ok::<(), xc_core::Error>(())
+    /// ```
     pub fn read_with_password(
         &self,
         id: EntryId,
@@ -1354,6 +1492,31 @@ impl ArchiveIndex {
     /// removed when the returned [`TempMember`] is dropped, and if this
     /// fails or is cancelled. Copies left by a process that crashed are
     /// removed when the next process starts using the same area.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # fn main() -> xc_core::Result<()> {
+    /// # let folder = tempfile::tempdir()?;
+    /// # let path = folder.path().join("a.tar");
+    /// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+    /// # tar.append_bytes("letters/a.txt", b"text")?;
+    /// # tar.finish()?;
+    /// use xc_core::browse::{ArchiveIndex, TempArea};
+    ///
+    /// // An application uses that of its `Engine`, or `TempArea::default_location`.
+    /// let area = TempArea::new(folder.path().join("open"));
+    /// let index = ArchiveIndex::open(&path)?;
+    /// let entry = index.entries().next().unwrap();
+    /// let copy = index.extract_to_temp(entry.id, &area)?;
+    /// assert!(copy.path().starts_with(area.root()) && copy.path().ends_with("a.txt"));
+    /// let place = copy.path().to_owned();
+    /// // Keep `copy` for as long as the other program needs the file.
+    /// drop(copy);
+    /// assert!(!place.exists());
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn extract_to_temp(&self, id: EntryId, area: &TempArea) -> Result<TempMember> {
         self.copy_to_temp(id, area, None).map(|(member, _)| member)
     }
@@ -1466,6 +1629,30 @@ impl ArchiveIndex {
     /// xc's guess again when None. Names, link targets and comments are
     /// decoded again from the bytes the index keeps; the archive is not
     /// read. A tree from [`tree`](Self::tree) is rebuilt on next use.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # fn main() -> xc_core::Result<()> {
+    /// # let folder = tempfile::tempdir()?;
+    /// # let path = folder.path().join("a.tar");
+    /// # use std::os::unix::ffi::OsStringExt;
+    /// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+    /// # tar.append_bytes(std::ffi::OsString::from_vec(b"\x8f\xe2.txt".to_vec()), b"text")?;
+    /// # tar.finish()?;
+    /// use xc_core::browse::{ArchiveIndex, Encoding};
+    ///
+    /// let mut index = ArchiveIndex::open(&path)?;
+    /// let guess = index.name_encoding();
+    /// println!("{}, {:.0}% sure", guess.encoding.label(), guess.confidence * 100.0);
+    ///
+    /// // The user knows that the archive comes from an old Russian DOS program.
+    /// index.set_name_encoding(Some(Encoding::Cp866));
+    /// assert_eq!(index.entries().next().unwrap().name, "Пт.txt");
+    /// assert!(index.name_encoding().overridden);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn set_name_encoding(&mut self, encoding: Option<Encoding>) {
         if self.chosen != encoding {
             self.chosen = encoding;
@@ -1719,6 +1906,31 @@ impl Engine {
 }
 
 /// An index being built on its own thread; see [`Engine::open`].
+///
+/// # Example
+///
+/// ```
+/// # fn main() -> xc_core::Result<()> {
+/// # let folder = tempfile::tempdir()?;
+/// # let path = folder.path().join("a.tar");
+/// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+/// # tar.append_bytes("a.txt", b"text")?;
+/// # tar.finish()?;
+/// use xc_core::browse::OpenOptions;
+/// use xc_core::job::Engine;
+///
+/// let opening = Engine::new().open(&path, OpenOptions::new())?;
+/// // A Cancel button keeps this; `opening.cancel()` does the same from here.
+/// let token = opening.cancel_token();
+/// while let Some(event) = opening.events().recv() {
+///     let _ = event; // Show how far it is.
+/// }
+/// let index = opening.wait()?;
+/// assert_eq!(index.len(), 1);
+/// # let _ = token;
+/// # Ok(())
+/// # }
+/// ```
 pub struct Opening {
     events: progress::Receiver,
     token: CancelToken,
@@ -1752,6 +1964,25 @@ impl Opening {
     }
 
     /// Whether it has ended.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # fn main() -> xc_core::Result<()> {
+    /// # let folder = tempfile::tempdir()?;
+    /// # let path = folder.path().join("a.tar");
+    /// # xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?).finish()?;
+    /// # use xc_core::browse::OpenOptions;
+    /// # use xc_core::job::Engine;
+    /// let opening = Engine::new().open(&path, OpenOptions::new())?;
+    /// // Look again whenever the program is idle, rather than wait.
+    /// while !opening.is_finished() {
+    ///     std::thread::yield_now();
+    /// }
+    /// assert!(opening.wait()?.is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn is_finished(&self) -> bool {
         self.thread.is_finished()
     }

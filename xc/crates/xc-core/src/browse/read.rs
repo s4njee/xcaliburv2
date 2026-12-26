@@ -30,6 +30,32 @@ use std::thread;
 ///
 /// [`Access::Direct`]: super::Access::Direct
 /// [`Access::Framed`]: super::Access::Framed
+///
+/// # Example
+///
+/// ```
+/// # fn main() -> xc_core::Result<()> {
+/// # let folder = tempfile::tempdir()?;
+/// # let path = folder.path().join("a.tar");
+/// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+/// # tar.append_bytes("a.txt", b"some text")?;
+/// # tar.finish()?;
+/// use std::io::{Read, Seek, SeekFrom};
+/// use xc_core::browse::ArchiveIndex;
+///
+/// let index = ArchiveIndex::open(&path)?;
+/// let entry = index.entries().next().unwrap();
+/// let mut reader = index.read(entry.id)?;
+/// assert_eq!(reader.size(), 9);
+/// // A member of a plain tar is stored as it is. A player asks before it offers to jump.
+/// assert!(reader.is_direct() && reader.seeks_anywhere());
+/// reader.seek(SeekFrom::Start(5))?;
+/// let mut end = String::new();
+/// reader.read_to_string(&mut end)?;
+/// assert_eq!(end, "text");
+/// # Ok(())
+/// # }
+/// ```
 pub struct MemberReader {
     inner: Inner,
 }

@@ -29,6 +29,31 @@ use std::sync::{Arc, Mutex};
 /// assert_eq!(text, "backup");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Example
+///
+/// ```
+/// use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+/// use xc_core::envelope::{ExposeSecret, Seal, Unsealer, generate_identity, parse_identities};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let (identity, recipient) = generate_identity(false);
+/// let mut sealer = Seal::Recipients(vec![recipient]).wrap(Vec::new())?;
+/// sealer.write_all(&[b'x'; 1_000_000])?;
+/// sealer.write_all(b"the end")?;
+/// let sealed = sealer.finish()?;
+///
+/// let keys = Unsealer::new(parse_identities(identity.expose_secret().as_bytes())?);
+/// // Only the last chunk is decrypted for this.
+/// let mut file = keys.seekable(Cursor::new(sealed))?;
+/// assert_eq!(file.size(), 1_000_007);
+/// file.seek(SeekFrom::End(-7))?;
+/// let mut end = String::new();
+/// file.read_to_string(&mut end)?;
+/// assert_eq!(end, "the end");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Unsealer(Arc<Keys>);
 

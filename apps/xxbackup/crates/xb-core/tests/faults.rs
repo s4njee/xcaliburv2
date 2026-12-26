@@ -23,7 +23,7 @@ use xb_core::ledger;
 use xb_core::lock::{Lease, Mode};
 use xb_core::prune::{MaxUnused, PruneOptions, prune};
 use xb_core::repository::Repository;
-use xb_core::scan::InterimScanner;
+use xb_core::scan::DiskScanner;
 use xb_core::snapshots::list;
 use xb_format::snapshot::{Compression, Config, EntryType, Object, Store};
 use xb_format::{RepositoryIdentity, SecretString};
@@ -507,7 +507,7 @@ impl World {
         backup(
             &repo,
             &spec,
-            &InterimScanner,
+            &DiskScanner,
             None,
             &mut index,
             &mut Silent,

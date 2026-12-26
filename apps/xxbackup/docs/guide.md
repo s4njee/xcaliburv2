@@ -92,7 +92,8 @@ computer](runbooks.md#a-computer-is-gone) with a folder of your choice, before y
 
 ## Passwords and keys
 
-- Programs read the password from `--password-file` or `--password-command`, never from an argument.
+- Programs read the password from `--password-file` or `--password-command`, never from an argument. The command
+  can ask Vault or the [key service of a cloud](daemon.md#from-a-key-service).
 - `xxbackup key add` lets another person in, with a password or an age key of their own.
 - `xxbackup key export kit.html` prints a new recovery kit.
 - `xxbackup key passwd` changes the password. If somebody else knew the old one, [change the key

@@ -3,6 +3,26 @@
 //! [`MemberMeta`] comes from a file on disk or from an archive, and goes into an archive or into a
 //! database of the caller's own: it can be serialized. The same description comes back from a file, from
 //! the tar it was written to, and from the file that was restored from that.
+//!
+//! # Example
+//!
+//! ```
+//! use xc_core::stream::meta::{Keep, MemberKind, MemberMeta};
+//!
+//! # fn main() -> xc_core::Result<()> {
+//! let folder = tempfile::tempdir()?;
+//! let path = folder.path().join("a.txt");
+//! std::fs::write(&path, "text")?;
+//! let mut meta = MemberMeta::read(&path, "docs/a.txt", Keep::Everyday)?;
+//! assert_eq!((&meta.kind, meta.size), (&MemberKind::File, 4));
+//! // Something of the program's own. Other readers pass over it.
+//! meta.add_record("EXAMPLE.origin", "laptop")?;
+//!
+//! let text = serde_json::to_string(&meta).unwrap();
+//! assert_eq!(serde_json::from_str::<MemberMeta>(&text).unwrap(), meta);
+//! # Ok(())
+//! # }
+//! ```
 
 pub use crate::manifest::Timestamp;
 

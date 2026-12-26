@@ -34,6 +34,26 @@ pub(crate) struct ArchiveCompression {
 ///
 /// What each takes in this build is [`Filter::levels`] and
 /// [`Format::support`](crate::archive::Format::support).
+///
+/// # Example
+///
+/// ```
+/// use std::io::Read;
+/// use std::path::Path;
+/// use xc_core::codec::Filter;
+///
+/// let filter = Filter::from_suffix(Path::new("log.gz")).unwrap();
+/// assert_eq!(filter, Filter::Gzip);
+/// assert!(filter.suffixes().contains(&".gz"));
+/// filter.check_available()?;
+/// assert!(filter.check_level(Some(9)).is_ok() && filter.check_level(Some(10)).is_err());
+///
+/// let compressed = zstd::encode_all(&b"text"[..], 3)?;
+/// let mut text = String::new();
+/// Filter::detect(&compressed).reader(&compressed[..])?.read_to_string(&mut text)?;
+/// assert_eq!(text, "text");
+/// # Ok::<(), xc_core::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Filter {

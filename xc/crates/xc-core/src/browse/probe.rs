@@ -125,6 +125,30 @@ impl FormatInfo {
 /// a disk image, reading at most 4 KiB from its start and 4 KiB from one
 /// other place. None for any other file, for a directory, and for a file
 /// that cannot be read.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::{ProbeKind, probe};
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("named-wrongly.txt");
+/// let mut tar = TarWriter::new(std::fs::File::create(&path)?);
+/// tar.append_bytes("a.txt", b"text")?;
+/// tar.finish()?;
+///
+/// let found = probe(&path).expect("the contents tell, not the name");
+/// assert_eq!(found.kind, ProbeKind::Archive);
+/// assert_eq!(found.mime, "application/x-tar");
+/// assert!(!found.by_name);
+///
+/// std::fs::write(&path, "only text")?;
+/// assert!(probe(&path).is_none());
+/// # Ok(())
+/// # }
+/// ```
 pub fn probe(path: impl AsRef<Path>) -> Option<FormatInfo> {
     let path = path.as_ref();
     let file = File::open(path).ok()?;

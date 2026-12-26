@@ -162,7 +162,7 @@ struct OpenVolume(io::Error);
 
 impl std::fmt::Display for OpenVolume {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(out)
+        out.write_str(&super::listing::io_reason(&self.0))
     }
 }
 
@@ -710,7 +710,7 @@ impl<'a, 'run> VolumeInput<'a, 'run> {
                 .custom_flags(libc::O_NONBLOCK)
                 .open(path)
                 .map_err(OpenVolume)
-                .with_context(|| format!("opening archive volume {}", path.display()))?;
+                .with_context(|| super::cannot_open(path))?;
             if file.metadata()?.is_file() {
                 ReadMedia::Local(file)
             } else if tape::is_device(&file) {
@@ -1533,7 +1533,7 @@ fn open_write(
         open(false).map(|file| (file, false))
     }
     .map_err(OpenVolume)
-    .with_context(|| format!("opening archive volume {}", path.display()))?;
+    .with_context(|| super::cannot_open(path))?;
     let meta = file.metadata()?;
     let id = (meta.dev(), meta.ino());
     ensure!(
