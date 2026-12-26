@@ -184,6 +184,25 @@ fn button(flags: u32) {
     );
 }
 
+/// From a point in the window on the left to the free part of the one on the right.
+fn drag(from: (i32, i32), what: &str) {
+    let point = |x, y| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    let to = (902, 454);
+    point(from.0, from.1);
+    button(MOUSEEVENTF_LEFTDOWN);
+    for step in 0..=32 {
+        let part = |from: i32, to: i32| from + (to - from) * step / 32;
+        point(part(from.0, to.0), part(from.1, to.1));
+    }
+    picture(what);
+    point(to.0, to.1);
+    button(MOUSEEVENTF_LEFTUP);
+}
+
 /// Dragged out of one window, dropped on another: through Windows, as to any program.
 #[test]
 #[ignore = "opens windows and moves the pointer"]
@@ -229,19 +248,7 @@ fn a_file_is_dragged_to_another_window() {
     }
     thread::sleep(Duration::from_secs(3));
     picture("before the drag");
-    let point = |x, y| {
-        // SAFETY: it only moves the pointer.
-        unsafe { SetCursorPos(x, y) };
-        thread::sleep(Duration::from_millis(60));
-    };
-    point(260, 133);
-    button(MOUSEEVENTF_LEFTDOWN);
-    for step in 0..=32 {
-        point(260 + step * 20, 133 + step * 10);
-    }
-    picture("during the drag");
-    point(902, 454);
-    button(MOUSEEVENTF_LEFTUP);
+    drag((260, 133), "during the drag");
     let name = "d\u{e9}j\u{e0} vu.txt";
     let start = Instant::now();
     while fs::read(to.join(name)).is_err() && start.elapsed() < Duration::from_secs(15) {
@@ -310,21 +317,25 @@ fn files_that_are_not_on_disk_are_dropped() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+fn key_goes(key: u16, flags: u32) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one input of the size given.
+    let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1);
+}
+
 fn press(key: u16) {
     for flags in [0, KEYEVENTF_KEYUP] {
-        let input = INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: key,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        // SAFETY: one input of the size given.
-        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
-        assert_eq!(sent, 1);
+        key_goes(key, flags);
         thread::sleep(Duration::from_millis(40));
     }
 }
@@ -490,26 +501,11 @@ fn every_kind_of_file_is_previewed() {
 }
 
 fn press_with(held: &[u16], key: u16) {
-    let hold = |held: u16, flags| {
-        let input = INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: held,
-                    dwFlags: flags,
-                    ..Default::default()
-                },
-            },
-        };
-        // SAFETY: one input of the size given.
-        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
-        assert_eq!(sent, 1);
-    };
-    held.iter().for_each(|&key| hold(key, 0));
+    held.iter().for_each(|&key| key_goes(key, 0));
     press(key);
     held.iter()
         .rev()
-        .for_each(|&key| hold(key, KEYEVENTF_KEYUP));
+        .for_each(|&key| key_goes(key, KEYEVENTF_KEYUP));
 }
 
 fn press_with_ctrl(key: u16) {
@@ -911,6 +907,73 @@ fn files_go_to_explorer_and_back() {
     }
     picture("back from explorer");
     assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-D03 and WIN-D04 with Explorer itself.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn files_are_dragged_to_explorer_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let windows = Windows::new();
+    let start = root.join("start");
+    fs::create_dir(&start).unwrap();
+    let app = with_the_keyboard_and_pipe(&start, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let names = |folder: &Path| -> Vec<String> {
+        (fs::read_dir(folder).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    for to_explorer in [true, false] {
+        for (held, name) in [
+            (None, "plain"),
+            (Some(VK_CONTROL), "ctrl"),
+            (Some(VK_SHIFT), "shift"),
+        ] {
+            let what = format!("{name} {}", if to_explorer { "there" } else { "back" });
+            let [ours, theirs] = ["ours", "theirs"].map(|n| root.join(format!("{n} {what}")));
+            fs::create_dir(&ours).unwrap();
+            fs::create_dir(&theirs).unwrap();
+            let (from, to) = if to_explorer {
+                (&ours, &theirs)
+            } else {
+                (&theirs, &ours)
+            };
+            fs::write(from.join("a file.txt"), "text").unwrap();
+            windows.open(&[&ours]);
+            let explorer = Explorer::open(&theirs);
+            let (source, target, point) = if to_explorer {
+                (own, explorer.0, (260, 133))
+            } else {
+                (explorer.0, own, (240, 180))
+            };
+            // SAFETY: plain calls with windows that are open.
+            unsafe {
+                SetWindowPos(target, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+                SetWindowPos(source, HWND_TOPMOST, 0, 0, 680, 600, 0);
+            }
+            thread::sleep(Duration::from_secs(2));
+            // While the button is down, as a person would.
+            let hold = |flags| {
+                if let Some(key) = held {
+                    key_goes(key, flags);
+                }
+            };
+            hold(0);
+            drag(point, &format!("drag {what}"));
+            hold(KEYEVENTF_KEYUP);
+            let start = Instant::now();
+            while names(to).is_empty() && start.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            thread::sleep(Duration::from_millis(500));
+            picture(&format!("after {what}"));
+            println!("DRAG {what}: from {:?} to {:?}", names(from), names(to));
+            press(VK_ESCAPE);
+        }
+    }
+    drop(app);
 }
 
 /// `m7-search.sh` on Windows (WIN-CI03).
