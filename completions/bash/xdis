@@ -203,7 +203,7 @@ _xdis() {
 
     case "${cmd}" in
         xdis)
-            opts="-v -h -V --config --db --verbose --help --version run runs status view failures doctor clean probe scenes plan split av1 video queue ladder report worker help"
+            opts="-v -h -V --config --db --verbose --help-llm --help --version run runs status view failures doctor clean probe scenes plan split av1 video queue ladder report worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

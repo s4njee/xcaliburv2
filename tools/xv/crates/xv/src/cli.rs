@@ -51,6 +51,11 @@ pub struct Cli {
     /// Use this directory for config and identities instead of the per-user default.
     #[arg(long, global = true, env = "XV_CONFIG_DIR", value_name = "DIR")]
     pub config_dir: Option<PathBuf>,
+
+    /// Print how to use xv, written for a language model.
+    // `main` answers this one before the command line is read.
+    #[arg(long, exclusive = true)]
+    pub help_llm: bool,
 }
 
 /// Viewer options, for `xv HOST` and `xv connect HOST`.

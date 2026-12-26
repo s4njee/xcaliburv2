@@ -128,16 +128,19 @@ unfinished replacement for `xdis`. Use it only when someone asks for it by name,
 
 ## 3. Stories
 
-**State on 2026-12-24.** LLM-A1 to A4, B1 to B3 and F1 are written, without the parts that need LLM-E2 (a
-model choosing tools) or LLM-E4 (a model refusing instructions in data). `scripts/llm-docs.py` does LLM-E1
-and most of LLM-D1: it checks length, links, options and exit codes, runs the examples, and writes
-`llms.txt` and `docs/llm/all.md`. It is a script beside `gen-docs.sh` rather than a part of `x-docs`,
-because it reads the finished man pages and needs nothing from the tools' code. CI runs it with the
-multicall binary. LLM-B4, B5, B6 and the page for `xdu` are written, and LLM-G10 is fixed. `--help-llm`
-(LLM-D2) is in every tool that has a page, which now includes `xtop`, `xdis2`, `xxbackup` and
-`xxplorer`. The other tools get the option together with their page. Left of LLM-D1: the skill
-(LLM-D3). LLM-E2 and E3 wait for the accounts to run models with. The tables of §1.3 were checked in
-December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/results.md`.
+**State on 2026-12-25.** Every tool has its page (A1 to A4, B1 to B9, B11 to B16 and F1), apart from `xnet` and
+`xxtract`, which the index covers, and `xdis2`, whose page grows at the cutover (B10). `--help-llm` (D2) is in every
+tool with a page. What needs a model to check is open: the "done when" of A2, D3 and F1 (LLM-E2 and E4), which wait
+for the accounts to run models with.
+
+`scripts/llm-docs.py` does LLM-E1 and LLM-D1: it checks length, links, options and exit codes, runs the
+examples, and writes `llms.txt`, `docs/llm/all.md` and the skill, `docs/llm/SKILL.md` (D3). It is a script beside
+`gen-docs.sh` rather than a part of `x-docs`, because it reads the finished man pages and needs nothing from
+the tools' code. CI runs it with the tools as built. The skill is the folder `docs/llm` itself, so that no page
+exists twice. The README says how to copy it; the install step (D4) is open. D3's test requests are in §9.
+
+LLM-G10 and G11 are fixed. The tables of §1.3 were checked in December 2026 and are out of date for `xc`, `xs`
+and `xq`: go by `docs/llm/results.md`.
 
 ### A — Shared pages
 
@@ -227,6 +230,10 @@ tests, and an entry in `plan.md`. Commands that copy rsync, GNU tar or fd keep t
 | LLM-G7 | P2 | S | **`xtop --once --json`:** one sample, then exit. Fix the "run cargo run" message. | A model can answer "what is using the CPU?" |
 | LLM-G8 | P2 | S | **`xq`:** check the socket path's length before starting the daemon. **Done 2026-12-23.** | It fails at once and suggests a shorter folder. |
 | LLM-G10 | P1 | S | **`xq` with a misspelled option:** `xq --timout 2h make` queues a program called `--timout` and exits 0. Refuse a command that starts with a dash unless it follows `--`. | A typing mistake is a usage error (2), and `xq -- -odd-name` still works. |
+| LLM-G11 | P1 | S | **`xd --xd-files` with a wrong list:** a list with a path on each line ran nothing and exited 0, and missing files were left out without a word. **Done 2026-12-25.** | The first is refused with a hint. The second is named, the others run, and the exit code is 1. |
+| LLM-G12 | P2 | S | **`xdis run` again after failures** exits 0, because it leaves the failed files alone. | A model can tell from the exit code that some files never worked, or `plan.md` says why not. |
+| LLM-G13 | P2 | S | **`xd` and hard links:** it held a second link to each local file, so `gzip FILE` refused ("has 1 other links"). **Done 2026-12-26**, PR 153. | `xd -e log -x gzip` works on this machine as it does on others. |
+| LLM-G14 | P2 | S | **A closed pipe:** `xdis runs \| head -1` can print a panic and exit 101, because `println!` panics. `xcalibur`, `xtop` and the help of `xct` and `xd` use `x_term::out::print` since 2026-12-26. | No command of a tool panics when its reader stops early. |
 | LLM-G9 | P2 | M | **One exit-code table.** List every place a tool departs from `plan.md` §5.3, then fix it or record why it stays. Includes 20 against 130 for an interrupt. | §1.3's second table gets shorter, and what is left is explained in `plan.md`. |
 
 ---
@@ -334,3 +341,31 @@ This doesn't hold up M1, M2 or M3. If the cutover comes first, LLM-B9 is written
 - **Pages that get better scores by naming the test tasks.** Keep some tasks out of sight while
   writing.
 - **More than one source.** If the skill and the page disagree, a model can't tell which is right.
+
+## 9. Test requests for the skill (LLM-D3)
+
+Not run with a model yet. On a machine with the tools installed, the skill should load for these:
+
+1. Make `/mnt/usb/photos` the same as `~/photos`.
+2. What does `xs -a --delete` do to files that only exist at the destination?
+3. Pack this folder into a `.tar.zst` and check it.
+4. Unpack `thing.7z` into a new folder.
+5. Run the release build in the background and tell me when it's done.
+6. Run `df -h` on all my servers.
+7. Rerun the tests whenever a file in `src/` changes.
+8. Convert these 400 images on all my machines.
+9. Do these two folders have the same content?
+10. Our deploy script calls `xq wait`. Why does it exit with 1?
+
+And it should stay out of these:
+
+1. Write a Python function that copies a folder.
+2. Fix the failing test in `parser.rs`.
+3. Explain how rsync's delta algorithm works.
+4. Use `rsync` to copy `dist/` to the server.
+5. Why is my SQL query slow?
+6. Add a queue to this web app's backend.
+7. Rename this variable everywhere in the project.
+8. Write a Dockerfile that unpacks a tarball.
+9. Commit my changes and push them.
+10. Summarize this PDF.

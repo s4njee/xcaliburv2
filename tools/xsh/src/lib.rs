@@ -59,6 +59,10 @@ struct Client {
     /// Use direct addresses and LAN discovery only.
     #[arg(long, global = true)]
     lan_only: bool,
+    /// Print how to use xsh, written for a language model.
+    // `client_main` answers this one before the command line is read.
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
     #[command(subcommand)]
     command: ClientCommand,
 }
@@ -238,6 +242,10 @@ enum PeerCommand {
 }
 
 pub fn client_main() -> ExitCode {
+    if x_term::llm::asked() {
+        let page = include_str!("../../../docs/llm/xsh.md");
+        return ExitCode::from(x_term::llm::print(page) as u8);
+    }
     let mut words = std::env::args_os().skip(1).peekable();
     let commands = Client::command();
     let known = |word: &str| {

@@ -231,7 +231,7 @@ xdis run command --job av1.toml --output /srv/av1 ~/videos
 
 # A distributed fd -x: fd finds the files here, and the commands run everywhere
 xd -e mkv -x ffmpeg -i {} -c:v libsvtav1 -crf 30 {.}.av1.mkv
-xd --xd-files list0 -x gzip {}       # the paths in a file (- is stdin), each ended by a NUL
+xd --xd-files list0 -x gzip -f {}    # the paths in a file (- is stdin), each ended by a NUL
 ```
 
 | Command | Purpose |

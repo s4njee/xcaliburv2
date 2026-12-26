@@ -242,6 +242,7 @@ _xct() {
 '-J[xz filter]' \
 '--xz[xz filter]' \
 '--zstd[Zstandard filter]' \
+'--help-llm[Print how to use xct, written for a language model]' \
 '*::operands:_files' \
 && ret=0
 }

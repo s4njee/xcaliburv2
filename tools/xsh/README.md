@@ -321,9 +321,10 @@ socket = "/run/user/1000/xcalibur/xq.sock"
 | `xsh install`, `uninstall`, `reload` | Manage the local daemon |
 | `xsh status`, `peers`, `fleet`, `log` | Show the daemon, the peers, their health and their use |
 | `xsh ping`, `trace` | Test a connection |
-| `xsh stats PEER` | Stream a Linux machine's CPU, memory, disk, network and GPU figures as JSON |
+| `xsh stats PEER` | Stream a Linux machine's CPU, memory, disk, network and GPU figures as JSON. `--count N` stops after N |
 | `xsh pair --ssh HOSTS` | Pair machines that already trust each other over ssh |
 | `xsh relay` | Run your own relay |
+| `xsh --help-llm` | Print a guide for language models |
 | `xshd serve` | Run the daemon in the foreground |
 | `xshd identity`, `xshd peers` | Show this machine's key, edit the trusted ones |
 

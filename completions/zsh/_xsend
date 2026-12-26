@@ -23,6 +23,7 @@ _xsend() {
 '(--clip --pair)-r[Send a directory and its contents]' \
 '(--clip --pair)--recursive[Send a directory and its contents]' \
 '(--code --pair)--clip[Send the local Wayland clipboard (text or image)]' \
+'--help-llm[Print how to use xsend and xrecv, written for a language model]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
