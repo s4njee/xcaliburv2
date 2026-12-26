@@ -151,7 +151,7 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
 }
 
 /// Replace what is on the clipboard with a picture, as Paint does, for tests.
-#[doc(hidden)]
+#[cfg(feature = "test-clipboard")]
 pub fn put_bitmap(bitmap: &[u8]) -> io::Result<()> {
     let clipboard = Open::new()?;
     clipboard.empty()?;

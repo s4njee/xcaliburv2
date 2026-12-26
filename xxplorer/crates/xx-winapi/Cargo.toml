@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
+# Puts files that aren't on disk, and pictures, on the clipboard for tests.
+test-clipboard = []
 # A cloud provider for tests, with real online-only files.
 test-cloud = ["windows-sys/Win32_System_CorrelationVector"]
 
