@@ -933,8 +933,10 @@ pub fn run_receiver<R: Read, W: Write + Send + 'static>(
     }
     let journal_notes = begin.notes;
     let index = want_index.then(|| index::DestIndex::load(begin.index.as_deref()));
-    let identity = crate::source_guard::destination_payload(&dest_path, opts.receiver_namespace.as_ref())?;
-    output.send(frame_type::DEST, &identity)?;
+    if !opts.dest_told {
+        let identity = crate::source_guard::destination_payload(&dest_path, opts.receiver_namespace.as_ref())?;
+        output.send(frame_type::DEST, &identity)?;
+    }
     // A removable destination gets what --fsync gives every disk, minus a sync per file:
     // ranges written out as they arrive, so progress follows the device, and one check of
     // the whole filesystem at the end, so a write error the kernel meets after `write`
