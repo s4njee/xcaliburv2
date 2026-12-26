@@ -145,6 +145,10 @@ pub struct Cli {
     /// `--notify[=CMD]`: say that the run has ended; empty for the desktop's own notification.
     pub notify: Option<OsString>,
     pub allow_sleep: bool,
+    /// `--tui`: the whole terminal shows the copy.
+    pub tui: bool,
+    /// `--metrics`: where the counts are served.
+    pub metrics: Option<std::net::SocketAddr>,
     /// `--remote-sudo`: the other end runs as root.
     pub remote_sudo: bool,
     /// `-M--fake-super`.
@@ -634,6 +638,36 @@ fn refused(name: &str, by: &str) -> String {
     }
 }
 
+/// `--tui` is a display: what goes with it, and what does not.
+fn full_screen_options(cli: &mut Cli) -> Result<(), String> {
+    if !cli.tui || cli.server {
+        return Ok(());
+    }
+    let clash = [
+        (cli.progress_mode == crate::progress::Mode::Json, "--progress=json"),
+        (cli.progress == Some(false), "--no-progress"),
+        (cli.quiet, "-q"),
+        (cli.options.list_only, "--list-only"),
+        (cli.watch, "--watch"),
+    ];
+    if let Some((_, option)) = clash.iter().find(|(given, _)| *given) {
+        return Err(format!("--tui cannot be combined with {option}"));
+    }
+    cli.progress = Some(true);
+    Ok(())
+}
+
+impl Cli {
+    /// With `--tui`, what the copy is called there: its paths as they were given.
+    pub fn full_screen_title(&self) -> Option<Vec<u8>> {
+        let (destination, sources) = self.paths.split_last().filter(|_| self.tui)?;
+        let mut title = sources.iter().map(|path| path.as_bytes()).collect::<Vec<_>>().join(&b' ');
+        title.extend_from_slice(b" -> ");
+        title.extend_from_slice(destination.as_bytes());
+        Some(title)
+    }
+}
+
 /// Whether this program runs under rsync's name (a link called `rsync`). xs's own additions to
 /// the output (UX-U1, U4, U33, U44) are left out then, so that scripts see what rsync prints.
 pub fn as_rsync() -> bool {
@@ -1038,9 +1072,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
-            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo" | "nice" | "no-nice") {
+            if !as_rsync()
+                && inline.is_none()
+                && matches!(name, "allow-sleep" | "remote-sudo" | "nice" | "no-nice" | "tui" | "no-tui")
+            {
                 match name {
                     "allow-sleep" => cli.allow_sleep = true,
+                    "tui" | "no-tui" => cli.tui = name == "tui",
                     "remote-sudo" => cli.remote_sudo = true,
                     _ => cli.options.nice = name == "nice",
                 }
@@ -1064,6 +1102,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             if !as_rsync() && name == "notify" {
                 cli.notify = Some(inline.unwrap_or_default());
+                continue;
+            }
+            if !as_rsync() && name == "metrics" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or("--metrics needs a port")?,
+                };
+                cli.metrics = Some(crate::metrics::parse(&value.to_string_lossy())?);
                 continue;
             }
             if !as_rsync() && matches!(name, "then" | "then-if-changed") {
@@ -2012,6 +2058,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    full_screen_options(&mut cli)?;
     immutable_options(&mut cli)?;
     trash_options(&mut cli)?;
     backup_options(&mut cli.options, cli.backup_suffix.take())?;

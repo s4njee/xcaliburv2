@@ -51,6 +51,42 @@ stopped on the next run.
 xs warns when the files do not fit in the destination. `--confirm` works out what there is to copy
 and whether it fits first, and asks before it starts.
 
+### Watch a long copy
+
+```sh
+xs -a --tui photos/ nas:photos/
+```
+
+`--tui` shows the copy on the whole terminal: how far it is, the speed of each second, the files on
+their way and what each worker is at (`L` lists a folder, `R` reads files, `W` writes them, `·`
+waits, `-` is held back). Errors and the names that `-v` prints are shown at the bottom, and printed
+as usual once the view closes.
+
+| Key | |
+|---|---|
+| space or `p` | hold the copy; again to go on |
+| `-` and `+`, or the arrows down and up | a lower or higher rate; from no limit, `-` starts below the speed of now |
+| `0` | no limit |
+| `[` and `]` | fewer or more workers at this end, at least one |
+| `q` | back to the usual display; the copy goes on |
+| Ctrl-C | stop the copy |
+
+Good to know:
+
+- Held, a copy still sends a few bytes every few seconds, so that the connection stays open.
+- When you copy from another computer, that one keeps to a `--bwlimit` you gave, so the keys can only
+  go below it. With `--timeout` it would take a held copy for a dead one, so then the rate and pause
+  keys do nothing.
+- On one computer, files over 512 KiB are cloned where the disk can do that, which is over at once
+  and follows no rate. Between two other computers with `--direct`, the data does not pass here, so
+  there is nothing to hold.
+- `--watch` can't be combined with it.
+
+For a long copy on a server, `--metrics=9100` answers `http://127.0.0.1:9100/metrics` with the same
+counts for Prometheus while the copy runs. Give an address, as in `--metrics=0.0.0.0:9100`, for other
+computers to see them too. The page has numbers only, no names of files, folders or hosts, and
+nobody can control the copy through it.
+
 ### Your own defaults
 
 Options you always want go in `~/.config/xsync/config`, one to a line:

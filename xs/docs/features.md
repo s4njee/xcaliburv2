@@ -246,7 +246,8 @@ More performance work is in [backlog.md](../backlog.md), under `OPT-`.
 | Statistics | `--stats`, `-h`, `-hh` | Available | |
 | Log file | `--log-file=FILE`, `--log-file-format=FMT` | Available | rsync's format and stamps, whatever `-q` says |
 | Eight-bit names | `-8` | Available | |
-| A live dashboard with runtime controls | | Planned (F20) | Rate limit, worker count, pause |
+| Full-screen view with live controls | `--tui` | Available | What each worker is at, the files on their way, the speed of each second, and keys to hold the copy, change its rate and the number of this end's workers. The other end needs no support. What would have been printed is printed when the view closes. See [commands.md](commands.md#watch-a-long-copy) |
+| Counts over HTTP | `--metrics=[ADDRESS:]PORT` | Available | `http://ADDRESS:PORT/metrics`, in Prometheus's text format, while the copy runs; to this computer only unless an address is given. Counts only, no names |
 | Run history and status | | Planned (F17) | |
 
 ## 11. Configuration
