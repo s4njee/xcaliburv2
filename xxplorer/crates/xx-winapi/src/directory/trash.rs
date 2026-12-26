@@ -11,12 +11,16 @@ use windows_sys::Win32::{
     System::WindowsProgramming::DRIVE_FIXED,
 };
 
+const PUT: &str = ".xxpart-trash-put-";
+const GET: &str = ".xxpart-trash-get-";
+
 /// These are explicit Shell refusal codes, not a mapping of generic IO failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecycleRefused {
     TooLarge,
     Disabled,
     BinUnavailable,
+    PathTooLong,
 }
 
 impl std::fmt::Display for RecycleRefused {
@@ -25,6 +29,7 @@ impl std::fmt::Display for RecycleRefused {
             Self::TooLarge => "Windows reported that this item is too large for the Recycle Bin",
             Self::Disabled => "Windows reported that recycling is disabled for this item",
             Self::BinUnavailable => "Windows reported no Recycle Bin for this item",
+            Self::PathTooLong => "The path of this item is too long for the Recycle Bin",
         })
     }
 }
@@ -185,9 +190,9 @@ impl Directory {
         }
         // Keep the two prefixes the same length. A put path admitted near the Shell's
         // path limit must not become too long simply because it is an undo request.
-        let phase = if restoring { "get" } else { "put" };
+        let phase = if restoring { GET } else { PUT };
         let nonce = format!("{:032x}", u128::from_be_bytes(bytes));
-        let name = format!(".xxpart-trash-{phase}-{nonce}");
+        let name = format!("{phase}{nonce}");
         validate_stage_name(&name)?;
         if restoring {
             // The Shell reapplies inherited permissions when moving out of the bin.
@@ -238,6 +243,13 @@ impl Directory {
         }
         shell_recycle::drive_path(&ordinary.join(name))?;
         Ok(())
+    }
+
+    /// Whether the item can go there from a stage beside it, which makes its path longer.
+    pub fn recycle_stage_fits(&self, name: &OsStr) -> io::Result<()> {
+        let folder = shell_recycle::drive_path(&self.0.diagnostic_drive_path()?)?;
+        let stage = folder.join(format!("{PUT}{:032x}", 0));
+        shell_recycle::drive_path(&stage.join(name)).map(drop)
     }
 
     /// Recycle an exact item in a stage exclusively claimed by the application.
