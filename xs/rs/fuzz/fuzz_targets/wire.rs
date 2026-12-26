@@ -1,5 +1,6 @@
 #![no_main]
 
+use xs_wire::algorithms::ChecksumSuite;
 use xs_wire::idmap;
 use xs_wire::output::{OutputEvent, ProgressAck};
 use xs_wire::resume::ResumePrefix;
@@ -47,10 +48,11 @@ libfuzzer_sys::fuzz_target!(|input: &[u8]| {
             assert_eq!(idmap::decode(&idmap::encode(&entries).payload), entries);
         }
         5 => {
-            if let Ok(prefix) = ResumePrefix::get(&mut d) {
+            let digest = ChecksumSuite::from_features(features).resume_prefix;
+            if let Ok(prefix) = ResumePrefix::get(&mut d, digest) {
                 let mut e = Encoder::new();
-                prefix.put(&mut e);
-                assert_eq!(ResumePrefix::get(&mut Decoder::new(&e.bytes)), Ok(prefix));
+                prefix.put(&mut e, digest);
+                assert_eq!(ResumePrefix::get(&mut Decoder::new(&e.bytes), digest), Ok(prefix));
             }
         }
         6 => {

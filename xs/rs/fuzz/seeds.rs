@@ -179,7 +179,7 @@ fn main() {
     let ids = [xs_wire::idmap::Entry { kind: 0, id: 1000, name: b"alice".to_vec() }];
     save("wire", "ids", &wire(4, 0, &xs_wire::idmap::encode(&ids).payload));
     let mut prefix = Encoder::new();
-    ResumePrefix { size: 4096, sum: [1, 2] }.put(&mut prefix);
+    ResumePrefix { size: 4096, sum: [1, 2, 0, 0] }.put(&mut prefix, xs_wire::algorithms::FileDigest::Xxh3_128);
     save("wire", "prefix", &wire(5, 0, &prefix.into_bytes()));
     let mut entry = Encoder::new();
     let folder = std::env::temp_dir();

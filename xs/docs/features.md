@@ -64,9 +64,9 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | List instead of copy | `--list-only`, or one path with no destination | Available | rsync's `ls -l` style, locally or from a server; opens no file |
 | Wildcards in remote sources | `host:'dir/*.log'` | Available | Several sources on one host too |
 | Remote to remote | `xs -a hostA:src/ hostB:dst/` | Available | The data passes through this computer, unless `--direct` can connect the two hosts |
-| Archives as source or destination | `src/ host:backup.tar.zst` | Planned (F21) | |
+| A folder into one archive, and back | `xs pack SRC... [HOST:]ARCHIVE`, `xs unpack [HOST:]ARCHIVE FOLDER` | Available | Tar with five compressions, ZIP and 7z, made by `xc` as it is sent, with xs's filters. The other host needs only a shell. `--encrypt-to=KEY` encrypts it here first. A lost connection leaves neither a cut archive nor half a folder |
 | Block devices and disk images | `xs --write-devices IMAGE /dev/DISK`, `xs /dev/DISK BACKUP.img.zst` | Partial (F23) | Linux. The written disk is read back unless `--no-verify`. An update from the previous image is planned |
-| Object storage (S3-compatible) | `s3://BUCKET/PATH` | Partial (F12) | Push, pull and list, with `-R` and `--files-from` too. From one bucket to another, or between a bucket and an ssh host, the data passes through this computer, and both buckets are reached with the same keys. Not `--watch` |
+| Object storage (S3-compatible) | `s3://BUCKET/PATH` | Partial (F12) | Push, pull and list, with `-R` and `--files-from` too. From one bucket to another, or between a bucket and an ssh host, the data passes through this computer, and both buckets are reached with the same keys. `--watch` keeps a bucket up to date with a folder: each run lists the whole prefix, one request for 1,000 objects, and writes the index anew, so choose a longer `--watch-delay` for a large one |
 | Downloads over HTTP(S) | `xs URL... [DEST]` | Available | Several connections for each file, resumed, checked with `--checksum=sha256:HEX` |
 | The same path from many computers | `xs get HOST:PATH... FOLDER` | Available | Eight computers at a time; each has a folder of its own |
 
@@ -89,7 +89,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Feature | Use | Status | Notes |
 |---|---|---|---|
 | Quick check (size and mtime) | default | Available | Unchanged files are never asked for |
-| Full-content comparison | `-c`, `--checksum` | Available | Both ends hash |
+| Full-content comparison | `-c`, `--checksum` | Available | Both ends hash, with XXH3-128 or, with `--checksum-choice=blake3`, BLAKE3 |
 | Skip newer destination files | `-u`, `--update` | Available | |
 | Size only | `--size-only` | Available | |
 | Time tolerance | `--modify-window=N` | Available | |
@@ -170,14 +170,14 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 
 | Feature | Use | Status | Notes |
 |---|---|---|---|
-| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix with XXH3-128 and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
+| Resumable transfers | `--partial`, `-P` | Available | Verified-prefix resume: both sides hash the kept prefix and only the rest is sent. After a crash or a kill, the next run goes on with a large file too |
 | Large files resume by default | `--no-partial` turns it off | Available | A file of 64 MiB or more whose copy stops leaves its verified start (8 MiB or more) in a hidden `.xs-partial` folder beside it. The next run says `resuming NAME`, sends the rest and removes the folder. Not when run as `rsync`, with an xs without this on the other end, over an older version of the file (delta sends only what differs), or after a full disk |
 | Delta transfer | default above 1 MiB | Available | The receiver sends block signatures; the sender sends what doesn't match |
 | Write in place | `--inplace` | Available | |
 | Append | `--append`, `--append-verify` | Available | |
 | Partial directory, temp directory | `--partial-dir`, `-T` | Available | |
 | Delayed updates | `--delay-updates` | Available | |
-| Delta tuning | `-B`, `--checksum-choice` | Available | Blocks of 1K to 256K; `xxh128` and `xxh3` only |
+| Delta tuning | `-B`, `--checksum-choice` | Available | Blocks of 1K to 256K; `blake3` stands up to files made to collide, and is slower. The other names mean XXH3 |
 | Fuzzy basis | `-y` | Available | Same size and time, else the most alike name in the folder |
 | Delta chosen per file by cost | | Planned (W4) | Weighs link time saved against the receiver's basis read |
 | Going on after a crash or a lost connection | `--reconnect`; large files by default | Available | See section 16. xs has no command to pause a run |

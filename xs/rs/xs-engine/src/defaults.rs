@@ -95,9 +95,11 @@ fn applies(args: &[OsString]) -> bool {
             "help",
             "import",
             "mv",
+            "pack",
             "place",
             "trash",
             "undo",
+            "unpack",
             crate::backup::KEEPER,
             crate::trash::KEEPER,
         ]

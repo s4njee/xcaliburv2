@@ -1,10 +1,11 @@
 //! Windows transfer primitives and the confirmed-overwrite journal.
 
-pub mod archive;
 pub mod attributes;
 mod blame;
 pub mod copy;
 pub mod delete;
+#[cfg(feature = "archives")]
+pub(crate) mod downloaded;
 pub mod durability;
 pub mod failures;
 pub mod links;
@@ -17,6 +18,8 @@ pub mod shell;
 pub mod templates;
 pub mod transfer;
 pub mod trash;
+#[cfg(feature = "archives")]
+pub(crate) mod tree;
 pub mod undo;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
@@ -81,6 +84,17 @@ impl Dir {
         let pin = PinnedDir { path, identity };
         pin.validate_locator()?;
         Ok(pin)
+    }
+
+    /// Make a journal that only this process can read or write while it is open.
+    #[cfg(feature = "archives")]
+    pub(crate) fn new_journal(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        self.0.open_journal(name, true)
+    }
+
+    #[cfg(feature = "archives")]
+    pub(crate) fn old_journal(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        self.0.open_journal(name, false)
     }
 
     /// Reserve a new stage relative to this directory, with no adoption or overwrite.

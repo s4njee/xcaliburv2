@@ -15,7 +15,10 @@
 // Elsewhere only the tests read and write AppleDouble: Linux extracts `._` files as they are.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 /// The folder Finder's zips keep AppleDouble files in.
 pub(crate) const FOLDER: &str = "__MACOSX";
@@ -34,6 +37,7 @@ const ATTR_AT: usize = HEADER + 32 + 2;
 const ATTR_HEADER: usize = 36;
 
 /// Where a Mac zip keeps `path`'s metadata: `a/b` is `__MACOSX/a/._b`.
+#[cfg(unix)]
 pub(crate) fn sidecar_path(path: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut name = b"._".to_vec();
@@ -66,6 +70,7 @@ pub(crate) fn sidecar_name(name: &[u8]) -> Option<&[u8]> {
 
 /// The item a member under `__MACOSX` describes: `__MACOSX/a/._b` is `a/b`. None for anything
 /// else, and for `__MACOSX`'s own folders (which describe folders only by their `._` files).
+#[cfg(unix)]
 pub(crate) fn described_by(path: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let rest = path.strip_prefix(FOLDER).ok()?;
@@ -205,7 +210,7 @@ pub(crate) fn encode(attributes: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
 pub(crate) use native::{attributes_of, finish_stage, quarantine_of};
 
 /// Elsewhere there is nothing to fold back or copy: the files stay as the archive has them.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn finish_stage(
     _: &Path,
     _: Option<&[u8]>,
@@ -214,7 +219,10 @@ pub(crate) fn finish_stage(
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub(crate) use crate::windows::downloaded::{finish_stage, quarantine_of};
+
+#[cfg(target_os = "linux")]
 pub(crate) fn quarantine_of(_: &std::fs::File) -> Option<Vec<u8>> {
     None
 }
@@ -475,6 +483,7 @@ mod tests {
         assert_eq!(encode(&attrs(&[(b"a\0b", b"")])), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn members_under_macosx_describe_the_items_beside_them() {
         assert_eq!(

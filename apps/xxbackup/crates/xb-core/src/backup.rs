@@ -123,7 +123,7 @@ struct Outside {
 }
 
 impl Filter for Outside {
-    fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>) {
+    fn names(&self, directory: &Path, names: &mut Vec<OsString>) {
         // It reads files there.
         self.inner.names(directory, names);
     }

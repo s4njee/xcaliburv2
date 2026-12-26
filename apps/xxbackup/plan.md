@@ -1862,6 +1862,18 @@ Vault Transit; documented break-glass procedure.
 **Done when:** daemon unattended start fetches the identity via Vault in an e2e test; revoking the
 Vault policy stops new backups with a clear error.
 
+**Status report · 2026-12-25 · Implemented for Vault with password commands; the clouds are only described**
+
+- No plugin of our own: the password command asks the key service with its own program, and [the
+  guide](docs/daemon.md#from-a-key-service) says how. The computer has a password of its own, wrapped by a key that never
+  leaves the service. The password opens the identity. Age plugins still work with `--identity`.
+- The error of a job has the end of what the command said ([password](crates/xb-core/src/password.rs)). Before, the service only
+  gave the exit code and let the text into its log, whose format it broke.
+- [test-vault.sh](scripts/test-vault.sh) runs OpenBao, which speaks as Vault does, and the service. A backup gets its password from there.
+  Without the policy the next one fails with "permission denied" and saves nothing, the password is in no file, and
+  a person restores without the key service. It passed on Linux arm64 and runs nightly in CI.
+- **Open:** the commands for AWS, Google and Azure are from their documentation and were not run. The nightly run is new.
+
 **SEC-9 — Supply chain** · M5 · M · FD-1
 cargo-deny/vet in CI, `cargo-auditable` binaries, CycloneDX SBOM, reproducible builds verified by
 a second builder, minisign-signed releases.
@@ -2043,6 +2055,15 @@ detected across hosts.
 Use `xs-scan` for BAK-1; until it exists, `// interim until xs LIB-1` walker using `rustix`
 getdents64/statx in the same shape.
 **Done when:** scan of 1M files is within 10% of `xs -an` on the same tree.
+
+**Status report · 2026-12-25 · Implemented and measured on Linux arm64**
+
+- [scan](crates/xb-core/src/scan.rs) hands the tree to `xs_scan::Scan`, with the filters of the backup, and gives its entries
+  to the engine as before. The walker of xb-core is gone. Stamps are the same, so the files cache stays valid.
+- 1,010,101 entries, a million of them empty files, on the disk of a container with 6 processors: 1.1 s, with a warm cache.
+  `xs -an` to an empty folder took 2.6 to 2.9 s, and does more, such as sorting out what to send. To repeat it:
+  `how_long_a_scan_takes` in the [tests](crates/xb-core/tests/scan.rs).
+- **Open:** x86-64, a cold cache, and the budget for a whole backup without changes (§8.1) on the reference PC.
 
 **XS-2 — Server protocol on xs-wire** · M2 · M · xs LIB-2
 `xxbackup serve` frame types on xs-wire framing over ssh stdio: HELLO with protocol id and feature
@@ -2561,8 +2582,9 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M4**, whose stories are implemented. M1 to M3 are in `main`, except XS-3 and XS-4, which wait
-for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
+Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
+is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M3 are in `main`, except XS-3 and
+XS-4, which wait for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2734,3 +2756,6 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | RET-2: a prune no longer fails when a waiting backup renames the temporary file of its lock record while the prune looks for old ones. Only the job failed. That step runs after the deletions and takes nothing that is in use. |
 | 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. Nothing is written through a link. (At first xb-core made them itself. Since LIB-12 of xc has `links_out`, the `Restorer` does.) |
 | 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
+| 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
+| 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
+| 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |

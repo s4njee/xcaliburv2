@@ -9,7 +9,7 @@ use xb_core::backup::{BackupSpec, Counters, Pace, Source, Warning, backup};
 use xb_core::dedup::DedupIndex;
 use xb_core::files_cache::FilesCache;
 use xb_core::job::Silent;
-use xb_core::scan::{InterimScanner, ScanOptions};
+use xb_core::scan::{DiskScanner, ScanOptions};
 use xb_format::snapshot::{Config, Entry, EntryType, Location, Repository, Snapshot, Store};
 use xb_store::LocalStore;
 
@@ -84,7 +84,7 @@ pub fn run_spec<S: Store + Sync>(
     let report = backup(
         repo,
         spec,
-        &InterimScanner,
+        &DiskScanner,
         cache,
         index,
         &mut Silent,

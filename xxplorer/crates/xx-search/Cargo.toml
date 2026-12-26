@@ -7,6 +7,7 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [dependencies]
+xx-archive.workspace = true
 xx-core.workspace = true
 xx-du.workspace = true
 anyhow.workspace = true
@@ -19,7 +20,6 @@ grep-matcher.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
-xx-archive.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Spotlight (MAC-X1, X4).
