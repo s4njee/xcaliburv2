@@ -22,10 +22,10 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED,
-    FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_LIST_DIRECTORY, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_DATA,
+    FILE_ATTRIBUTE_READONLY, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_DATA, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -210,6 +210,32 @@ fn rules(path: &Path) -> io::Result<(Rules, Sid)> {
     Ok((rules, owner))
 }
 
+/// What the rules of an item let this account do with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    /// Of a folder: list it.
+    pub read: bool,
+    /// Of a folder: add to it.
+    pub change: bool,
+    /// Move and rename it too.
+    pub delete: bool,
+}
+
+/// What this account may do with the item at `path`. Only of a disk here: a server knows other
+/// groups than this computer does.
+pub fn rights(path: &Path) -> io::Result<Rights> {
+    let (own, _) = rules(path)?;
+    let from_folder = || {
+        let folder = path.parent().and_then(|folder| rules(folder).ok());
+        folder.is_some_and(|(rules, _)| allowed(&rules, FILE_DELETE_CHILD).unwrap_or(false))
+    };
+    Ok(Rights {
+        read: allowed(&own, FILE_READ_DATA)?,
+        change: allowed(&own, FILE_WRITE_DATA)?,
+        delete: allowed(&own, DELETE)? || from_folder(),
+    })
+}
+
 /// Whether `rules` give this account `right`.
 fn allowed(rules: &Rules, right: u32) -> io::Result<bool> {
     let own = token(TOKEN_DUPLICATE | TOKEN_QUERY)?;
@@ -348,6 +374,13 @@ mod tests {
             let (rules, _) = rules(path).unwrap();
             assert!(allowed(&rules, want.right()).unwrap(), "{want:?}");
         }
+        let all = Rights {
+            read: true,
+            change: true,
+            delete: true,
+        };
+        assert_eq!(rights(&file).unwrap(), all);
+        assert_eq!(rights(dir.path()).unwrap(), all);
         let gone = of(&dir.path().join("b"), Want::Read);
         assert!(matches!(gone, Some(Refusal::Missing)), "{gone:?}");
         assert_eq!(std::fs::read(&file).unwrap(), b"x");
@@ -355,6 +388,17 @@ mod tests {
         assert!(is_one_of_us(&user().unwrap()));
         // Reading the setting mustn't fail in some odd way.
         controlled_folders();
+    }
+
+    #[test]
+    fn what_belongs_to_windows_can_only_be_read() {
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let program = Path::new(&system).join(r"System32\kernel32.dll");
+        let read = Rights {
+            read: true,
+            ..Default::default()
+        };
+        assert_eq!(rights(&program).unwrap(), read);
     }
 
     #[test]
