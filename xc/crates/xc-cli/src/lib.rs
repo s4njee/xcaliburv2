@@ -2585,6 +2585,11 @@ mod docs {
 
 /// `xct`: the whole program, as the `xct` binary and the `xcalibur` multicall binary run it.
 pub fn xct_main() -> ! {
+    if x_term::llm::asked() {
+        std::process::exit(x_term::llm::print(include_str!(
+            "../../../../docs/llm/xct.md"
+        )));
+    }
     let code = match xct::run(std::env::args_os().skip(1).collect()) {
         Ok(code) => code,
         Err(error) if xct::is_archive_output_broken_pipe(&error) => {

@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xdis_global_optspecs
-    string join \n config= db= v/verbose h/help V/version
+    string join \n config= db= v/verbose help-llm h/help V/version
 end
 
 function __fish_xdis_needs_command
@@ -27,6 +27,7 @@ end
 complete -c xdis -n "__fish_xdis_needs_command" -l config -d 'Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings]' -r -F
 complete -c xdis -n "__fish_xdis_needs_command" -l db -d 'Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]' -r -F
 complete -c xdis -n "__fish_xdis_needs_command" -s v -l verbose -d 'Debug detail in the run log (logs/RUN.log beside the ledger)'
+complete -c xdis -n "__fish_xdis_needs_command" -l help-llm -d 'Print how to use xdis, written for a language model'
 complete -c xdis -n "__fish_xdis_needs_command" -s h -l help -d 'Print help'
 complete -c xdis -n "__fish_xdis_needs_command" -s V -l version -d 'Print version'
 complete -c xdis -n "__fish_xdis_needs_command" -f -a "run" -d 'Start a run, or resume the unfinished run with the same input, output and options'

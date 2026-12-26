@@ -8,5 +8,6 @@ complete -c xrecv -l pair -d 'Show a four-digit PIN and allow one pairing attemp
 complete -c xrecv -l no-mdns -d 'Skip the local network announcement'
 complete -c xrecv -l no-clipboard -d 'Accept files only in paired listener mode'
 complete -c xrecv -l json -d 'Emit receiver events as JSON, including the full receiver public key'
+complete -c xrecv -l help-llm -d 'Print how to use xsend and xrecv, written for a language model'
 complete -c xrecv -s h -l help -d 'Print help'
 complete -c xrecv -s V -l version -d 'Print version'

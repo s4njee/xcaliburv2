@@ -478,6 +478,7 @@ GNU tar compatibility preview. Supports old-style, short, and long options.
                              Print numeric bounds for incremental snapshots
       --help            Show this help
       --version         Show the xct version
+      --help-llm        Print how to use xct, written for a language model
 ";
 
 impl Options {

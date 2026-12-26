@@ -15270,6 +15270,7 @@ name = "xcalibur"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "x-term",
  "xc-cli",
  "xdis",
  "xdu",
@@ -15926,6 +15927,7 @@ dependencies = [
  "x-config",
  "x-hosts",
  "x-link",
+ "x-term",
  "xs-engine",
  "xs-wire",
  "zeroize",

@@ -24,6 +24,9 @@ that starts with a dash, and use JSON output where a tool has it.
 | `xsum` | `xsum -r`, `xsum -c`, `xsum diff` between local folders |
 | `xdis` | `xdis runs`, `xdis status`, `xdis failures`, `xdis plan`, `xdis report` |
 | `xon` | `xon --dry-run` |
+| `xd` | `xd` without `-x`, `xd --xd-dry-run` |
+| `xv` | `xv list`, `xv hosts`, `xv last`, `xv doctor --no-stream` |
+| `xsh` | `xsh peers`, `xsh status`, `xsh ping` |
 | `xdu` | `xdu -o -` |
 
 `xs --plan=FILE` and `xsum -r DIR > FILE` write only the file you name.
@@ -53,18 +56,20 @@ queueing it.
 | `xc rekey` | Changes who can open an archive | No preview |
 | `xc compress --rm`, `xc decompress --rm` | Removes the input | No preview |
 | `xc extract --no-limits`, `--no-sandbox` | Turns off protection against hostile archives | No preview |
+| `xct -x` into a folder with files in it | Replaces files | `xct -t` |
 | `xct` with `--delete`, `-r`, `-u` or `--remove-files` | Changes the archive, or deletes files | No preview |
 | `xq kill`, `xq pause`, `xq remove`, `xq clean`, `xq shutdown --force` | Stops or forgets jobs | `xq list` |
 | `xq -j`, `xq move`, `xq priority` | Changes how other jobs run | `xq list` |
 | `xt cancel ID` | Stops a timer and its command | `xt ls` |
 | `xt --detach`, `xq --every`, `xq --cron`, `xq start` | Keeps running after you are gone | `xt --dry-run`; `xq` has no preview |
-| `xd ... -x`, `xdis run`, `xdis av1`, `xdis ladder` | Runs commands on several machines | `xd` without `-x` lists the files. `xdis av1 --dry-run` |
+| `xd ... -x`, `xdis run`, `xdis av1`, `xdis ladder` | Runs commands on several machines | `xd --xd-dry-run`, `xdis av1 --dry-run` |
 | `xdis run comics-avif --in-place` | Replaces the originals | No preview. Prefer `--output DIR` |
 | `xdis clean` | Deletes a run's unfinished work | `xdis status` |
 | `xon HOSTS -- COMMAND`, `xq --on HOST` | Runs a command on other machines | `xon --dry-run` |
 | `xsh HOST COMMAND` | Runs a command on another machine | No preview |
 | `xs` to `HOST:PATH` | Writes to another machine | `xs -ani` |
 | `xsend` | Gives a file to someone else | No preview |
+| `xv HOST`, `xv shot`, `xv record` | Looks at another machine's screen, or takes it over | No preview |
 
 ## Ask, and name the exact target
 

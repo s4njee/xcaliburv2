@@ -308,9 +308,10 @@ jobs:
         # docs/llm: links, lengths, options and exit codes, and every example with the tools as built.
         run: |
           "${CARGO_TARGET_DIR:-target}/debug/xcalibur" --install-links "$RUNNER_TEMP/tools"
+          ln -s "$(realpath "${CARGO_TARGET_DIR:-target}/debug/xcalibur")" "$RUNNER_TEMP/tools/xcalibur"
           python3 scripts/llm-docs.py --run "$RUNNER_TEMP/tools"
       - name: Page for language models
-        if: matrix.project == 'apps/xxbackup' || matrix.project == 'tools/xdis2' || matrix.project == 'xxplorer'
+        if: matrix.project == 'apps/xxbackup' || matrix.project == 'tools/xdis2' || matrix.project == 'tools/xsh' || matrix.project == 'tools/xv' || matrix.project == 'xxplorer'
         # These tools aren't in the combined program.
         env:
           PROJECT: ${{ matrix.project }}

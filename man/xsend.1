@@ -8,7 +8,7 @@ xsend \- Send a file, directory, or clipboard to another machine
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxsend\fR [\fB\-\-lan\-only\fR] [\fB\-\-xv\-config\-dir\fR] [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-\-clip\fR] [\fB\-\-code\fR] [\fB\-\-pair\fR] [\fB\-\-name\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE_OR_HOST\fR] 
+\fBxsend\fR [\fB\-\-lan\-only\fR] [\fB\-\-xv\-config\-dir\fR] [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-\-clip\fR] [\fB\-\-code\fR] [\fB\-\-pair\fR] [\fB\-\-name\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE_OR_HOST\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -40,6 +40,9 @@ Pair with a receiver running xrecv \-\-pair (reads its PIN from stdin)
 .TP
 \fB\-\-name\fR \fI<NAME>\fR
 Name shown to the receiver when pairing
+.TP
+\fB\-\-help\-llm\fR
+Print how to use xsend and xrecv, written for a language model
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

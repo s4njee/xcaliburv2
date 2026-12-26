@@ -62,6 +62,11 @@ fn every_tool_runs_by_its_link_and_by_name() {
         ("xtop", &["--version"][..], "xtop "),
         ("xd", &["--xd-help"][..], "xd:"),
         ("xc", &["--help-llm"][..], "# xc: "),
+        ("xct", &["--help-llm"][..], "# xct: "),
+        ("xd", &["--help-llm"][..], "# xd: "),
+        ("xdis", &["--help-llm"][..], "# xdis: "),
+        ("xsend", &["--help-llm"][..], "# xsend and xrecv: "),
+        ("xrecv", &["--help-llm"][..], "# xsend and xrecv: "),
         ("xdu", &["--help-llm"][..], "# xdu: "),
         ("xon", &["--help-llm"][..], "# xon: "),
         ("xq", &["--help-llm"][..], "# xq: "),
@@ -77,6 +82,9 @@ fn every_tool_runs_by_its_link_and_by_name() {
         let by_name = stdout(&run(Path::new(EXE), &named, dir.path()));
         assert_eq!(by_name, by_link, "xcalibur {tool}");
     }
+
+    let own = stdout(&run(Path::new(EXE), &["--help-llm"], dir.path()));
+    assert!(own.starts_with("# xcalibur: "), "{own}");
 
     let unknown = run(Path::new(EXE), &["xxplorer"], dir.path());
     assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");

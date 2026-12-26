@@ -30,6 +30,10 @@ fn main() -> ExitCode {
             print!("{}", xcalibur::help());
             ExitCode::SUCCESS
         }
+        Plan::HelpLlm => {
+            let page = include_str!("../../../../docs/llm/xcalibur.md");
+            ExitCode::from(x_term::llm::print(page) as u8)
+        }
         Plan::Version => {
             println!(
                 "xcalibur {} ({})",
