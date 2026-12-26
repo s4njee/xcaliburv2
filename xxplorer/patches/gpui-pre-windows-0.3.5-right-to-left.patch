@@ -1,0 +1,150 @@
+--- a/src/direct_write.rs
++++ b/src/direct_write.rs
+@@ -614,6 +614,7 @@
+                 index_converter: StringIndexConverter::new(text),
+                 runs: &mut runs,
+                 width: 0.0,
++                line: (f32::MIN, 0.0),
+             };
+             text_layout.Draw(
+                 Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
+@@ -622,6 +623,9 @@
+                 0.0,
+             )?;
+             let width = px(renderer_context.width);
++            // As the lines on screen: DirectWrite may give the runs in the order of the text.
++            let left = |run: &ShapedRun| run.glyphs.first().map_or(px(0.), |g| g.position.x);
++            runs.sort_by(|a, b| left(a).as_f32().total_cmp(&left(b).as_f32()));
+ 
+             Ok(LineLayout {
+                 font_size,
+@@ -1395,6 +1399,9 @@
+     index_converter: StringIndexConverter<'a>,
+     runs: &'b mut Vec<ShapedRun>,
+     width: f32,
++    /// Where the text goes on after a character that starts a new line for DirectWrite (its
++    /// baseline and start): here it is all one line.
++    line: (f32, f32),
+ }
+ 
+ #[derive(Debug)]
+@@ -1493,8 +1500,8 @@
+     fn DrawGlyphRun(
+         &self,
+         clientdrawingcontext: *const ::core::ffi::c_void,
+-        _baselineoriginx: f32,
+-        _baselineoriginy: f32,
++        baselineoriginx: f32,
++        baselineoriginy: f32,
+         _measuringmode: DWRITE_MEASURING_MODE,
+         glyphrun: *const DWRITE_GLYPH_RUN,
+         glyphrundescription: *const DWRITE_GLYPH_RUN_DESCRIPTION,
+@@ -1580,6 +1587,15 @@
+ 
+         let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
+         let mut utf16_idx = desc.textPosition as usize;
++        if utf16_idx < context.index_converter.utf16_ix {
++            context.index_converter = StringIndexConverter::new(context.index_converter.text);
++        }
++        // The letters of a run from right to left go left from its origin, which is its right end.
++        let right_to_left = glyphrun.bidiLevel % 2 == 1;
++        if baselineoriginy > context.line.0 {
++            context.line = (baselineoriginy, context.width);
++        }
++        let mut pen = context.line.1 + baselineoriginx;
+         let mut glyph_idx = 0;
+         let mut glyphs = Vec::with_capacity(glyph_count);
+         for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
+@@ -1594,18 +1610,28 @@
+                 let is_emoji =
+                     color_font && is_color_glyph(font_face, id, &context.components.factory);
+                 let this_glyph_idx = glyph_idx + cluster_glyph_idx;
++                let advance = glyph_advances[this_glyph_idx];
++                let offset = glyph_offsets[this_glyph_idx].advanceOffset;
++                let x = if right_to_left {
++                    pen -= advance;
++                    pen - offset
++                } else {
++                    pen += advance;
++                    pen - advance + offset
++                };
+                 glyphs.push(ShapedGlyph {
+                     id,
+-                    position: point(
+-                        px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
+-                        px(-glyph_offsets[this_glyph_idx].ascenderOffset),
+-                    ),
++                    position: point(px(x), px(-glyph_offsets[this_glyph_idx].ascenderOffset)),
+                     index: context.index_converter.utf8_ix,
+                     is_emoji,
+                 });
+-                context.width += glyph_advances[this_glyph_idx];
++                context.width += advance;
+             }
+             glyph_idx += cluster_glyph_count;
++        }
++        // From left to right on screen, as on the other systems.
++        if right_to_left {
++            glyphs.reverse();
+         }
+         context.runs.push(ShapedRun { font_id, glyphs });
+         Ok(())
+@@ -1958,7 +1984,8 @@
+     use crate::directx_devices::DirectXDevices;
+     use anyhow::Result;
+     use gpui::{
+-        DevicePixels, Font, PlatformTextSystem, RenderGlyphParams, Rgba, bounds, point, px, size,
++        DevicePixels, Font, FontRun, PlatformTextSystem, RenderGlyphParams, Rgba, bounds, point,
++        px, size,
+     };
+     use std::ffi::c_void;
+     use windows::Win32::Graphics::Direct3D11::{
+@@ -2006,6 +2033,48 @@
+     }
+ 
+     #[test]
++    fn letters_from_right_to_left_are_placed_that_way() -> Result<()> {
++        let text_system = DirectWriteTextSystem::new(&DirectXDevices::new()?)?;
++        let font_id = text_system.font_id(&Font {
++            family: "Segoe UI".into(),
++            ..Default::default()
++        })?;
++        for text in [
++            "ab עברית.txt",
++            "ab العربية.txt",
++            "עברית.txt",
++            "עברית אב",
++            "ab.txt",
++            "ab\u{2028}cd",
++        ] {
++            let run = FontRun {
++                len: text.len(),
++                font_id,
++            };
++            let line = text_system.layout_line(text, px(16.), &[run]);
++            let glyphs: Vec<_> = line.runs.iter().flat_map(|run| &run.glyphs).collect();
++            let shown: String = (glyphs.iter())
++                .map(|glyph| text[glyph.index..].chars().next().unwrap())
++                .collect();
++            // Every piece in one direction, as it is seen from left to right.
++            let seen = match text {
++                "ab עברית.txt" => "ab תירבע.txt",
++                "ab العربية.txt" => "ab ةيبرعلا.txt",
++                "עברית.txt" => "תירבע.txt",
++                "עברית אב" => "בא תירבע",
++                text => text,
++            };
++            assert_eq!(shown, seen, "{text}");
++            let places: Vec<f32> = glyphs.iter().map(|g| g.position.x.as_f32()).collect();
++            assert!(places.is_sorted(), "{text}: {places:?}");
++            assert!(places[0] > -2. && places[0] < 3., "{text}: {places:?}");
++            let last = places[places.len() - 1];
++            assert!(last < line.width.as_f32(), "{text}: {places:?}");
++        }
++        Ok(())
++    }
++
++    #[test]
+     fn color_emoji_rasterization_is_stable_across_batches() -> Result<()> {
+         let devices = DirectXDevices::new()?;
+         let text_system = DirectWriteTextSystem::new(&devices)?;
