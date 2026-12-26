@@ -99,7 +99,7 @@
      };
      use std::ffi::c_void;
      use windows::Win32::Graphics::Direct3D11::{
-@@ -2006,6 +2033,48 @@
+@@ -2006,6 +2033,50 @@
      }
  
      #[test]
@@ -132,6 +132,8 @@
 +                "ab العربية.txt" => "ab ةيبرعلا.txt",
 +                "עברית.txt" => "תירבע.txt",
 +                "עברית אב" => "בא תירבע",
++                // A line separator has no glyph.
++                "ab\u{2028}cd" => "abcd",
 +                text => text,
 +            };
 +            assert_eq!(shown, seen, "{text}");

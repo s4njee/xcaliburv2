@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'xxplorer/crates/**'
+      - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - 'xxplorer/crates/**'
+      - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
@@ -263,6 +265,10 @@ jobs:
           $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
           exit $failed
+      - name: Text
+        # Our change to GPUI (xxplorer/patches).
+        if: success() || failure()
+        run: cargo test --locked -p gpui-pre-windows --lib direct_write
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()

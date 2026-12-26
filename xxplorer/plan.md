@@ -28,8 +28,8 @@ to replace **Dolphin** as the daily-driver file manager on KDE Plasma (Wayland).
 | Open risks and spikes | §10; M0 spike results in `spikes/*/RESULTS.md` |
 
 Bootstrap on a fresh checkout: nothing to fetch. In the xcalibur monorepo, mkit comes from its git
-pin in the root `Cargo.toml`, and the patched GPUI crate is committed at `vendor/gpui-pre-linux-0.3.5`
-(`./scripts/patch-gpui.sh` regenerates it after a GPUI bump). `./scripts/fetch-mkit.sh` is only for
+pin in the root `Cargo.toml`, and the patched GPUI crates are committed in `vendor/`
+(`./scripts/patch-gpui.sh` regenerates them after a GPUI bump). `./scripts/fetch-mkit.sh` is only for
 working on mkit itself next to xxplorer.
 
 ```bash
@@ -1506,3 +1506,4 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-25 | **On Windows “Why?” asks for the access itself** (WIN-V06) and explains the answer, instead of working it out from the access list: privileges, sharing and security programs decide too. It offers a command only for the user's own account, and none for Windows' own files. |
 | 2026-12-25 | **Opening folders from other apps is a per-user default command on Windows** (WIN-S09), off until the user asks. It is set for folders and drives only, never for `Folder`, which also covers places that xxplorer can't show. |
 | 2026-12-25 | **On Windows, drops go through a target of xxplorer's own first** (WIN-D02). GPUI takes only files on disk, so it is shown a stand-in path, and the files are received only where that is dropped on a folder. GPUI's own target is found through `OleDropTargetInterface`, a window property that Windows doesn't document: if it goes, only files on disk can be dropped, as before. |
+| 2026-12-26 | Right-to-left names on Windows (WIN-X07). GPUI's DirectWrite code ignored a run's direction, so Arabic and Hebrew letters went from left to right. The change is in a patched copy of `gpui-pre-windows` (`patches/gpui-pre-windows-0.3.5-right-to-left.patch`), kept as the Linux one is: xxplorer can't correct it from outside, since the letters' places come from there. A name as a whole still starts at the left, as in Explorer. |
