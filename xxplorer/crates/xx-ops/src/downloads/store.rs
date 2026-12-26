@@ -130,6 +130,7 @@ impl Store {
             .context("The download list has no folder")?;
         fs::create_dir_all(parent)?;
         let owner = own(&parent.join("download-queue.lock"))?;
+        xx_core::session::prepare(database)?;
         let conn = Connection::open(database)?;
         conn.busy_timeout(Duration::from_secs(2))?;
         conn.execute_batch(
