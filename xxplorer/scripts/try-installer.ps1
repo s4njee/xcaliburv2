@@ -34,6 +34,23 @@ function ForOnePerson($code) {
     $installer.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $installer, @($code, 'AssignmentType')) -eq '0'
 }
 
+# Its window, opened from the shortcut or on a folder.
+function Opened($at) {
+    if ($at) { Start-Process "$folder\xxplorer.exe" "`"$at`"" } else { Invoke-Item $link }
+    $end = (Get-Date).AddSeconds(60)
+    do {
+        Start-Sleep -Milliseconds 500
+        $app = Get-Process xxplorer -ErrorAction Ignore | Where-Object MainWindowHandle -ne 0
+    } until ($app -or (Get-Date) -gt $end)
+    if (-not $app) { throw 'Not so: its window opens' }
+    $app
+}
+function Files($at) {
+    @(Get-ChildItem $at -Recurse -Force -File | Sort-Object FullName |
+        ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" })
+}
+function Same($one, $other) { ($one -join "`n") -eq ($other -join "`n") }
+
 That (-not (Test-Path $folder)) 'nothing is installed yet'
 That (-not (Test-Path $state)) 'there are no files of xxplorer yet'
 
@@ -51,17 +68,42 @@ That ($item.ExtendedProperty('System.AppUserModel.ID') -eq 'dev.xxplorer.Xxplore
 That ($item.GetLink.Path -eq "$folder\xxplorer.exe") 'the shortcut leads to the program'
 
 # It starts from the shortcut, and leaves its state.
-Invoke-Item $link
-$end = (Get-Date).AddSeconds(60)
-do {
-    Start-Sleep -Milliseconds 500
-    $app = Get-Process xxplorer -ErrorAction Ignore | Where-Object MainWindowHandle -ne 0
-} until ($app -or (Get-Date) -gt $end)
-That $app 'its window opens'
+$app = Opened
 $app.CloseMainWindow() | Out-Null
 That ($app.WaitForExit(20000)) 'its window closes'
 That (Test-Path $state) 'it has files of its own'
 Set-Content "$state\kept.txt" 'mine'
+
+# A copy is cut off in the middle, as by a crash. Nobody finishes it before the upgrade.
+$work = Join-Path ([IO.Path]::GetTempPath()) "xxplorer-copy-$PID"
+New-Item -ItemType Directory "$work\from", "$work\to" | Out-Null
+$block = [byte[]]::new(64MB)
+[Random]::new(1).NextBytes($block)
+$file = [IO.File]::Create("$work\from\big.bin")
+foreach ($_ in 1..48) { $file.Write($block) }
+$file.Dispose()
+$source = (Get-FileHash "$work\from\big.bin").Hash
+Add-Type -AssemblyName System.Windows.Forms
+$names = [Collections.Specialized.StringCollection]::new()
+$names.Add("$work\from\big.bin") | Out-Null
+[Windows.Forms.Clipboard]::SetFileDropList($names)
+$app = Opened "$work\to"
+$keys = New-Object -ComObject WScript.Shell
+That ($keys.AppActivate($app.Id)) 'its window comes to the front'
+Start-Sleep 2
+$keys.SendKeys('^v')
+$end = (Get-Date).AddSeconds(60)
+do {
+    Start-Sleep -Milliseconds 20
+    $part = Get-ChildItem "$work\to" -Recurse -Force -File | Where-Object Length -gt 0
+} until ($part -or (Get-Date) -gt $end)
+Stop-Process $app -Force
+$app.WaitForExit()
+That $part 'a pasted copy starts'
+That (-not (Test-Path "$work\to\big.bin")) 'and is cut off before it is done'
+$jobs = Files "$state\jobs"
+$begun = Files "$work\to"
+That ($jobs.Count -gt 0) 'its journal is there'
 
 That ((Installer /i "`"$New`"") -eq 0) 'the new version installs over it'
 That (@(Listed).Count -eq 1) 'Settings still lists it once'
@@ -69,6 +111,16 @@ That ((Listed).Version -gt $before) 'and it is the new one'
 That (Test-Path "$folder\xxplorer.exe") 'the program is there'
 That (Test-Path $link) 'the shortcut is there'
 That ((Get-Content "$state\kept.txt") -eq 'mine') 'the files of the person are untouched'
+That (Same $jobs (Files "$state\jobs")) 'the unfinished job is untouched'
+That (Same $begun (Files "$work\to")) 'and what it copied so far'
+$app = Opened "$work\to"
+Start-Sleep 5
+$app.CloseMainWindow() | Out-Null
+That ($app.WaitForExit(20000)) 'the new version opens and closes'
+That (Same $jobs (Files "$state\jobs")) 'the job waits for somebody to resume it'
+That (Same $begun (Files "$work\to")) 'and so does its copy'
+That ((Get-FileHash "$work\from\big.bin").Hash -eq $source) 'the file it copies is whole'
+Remove-Item $work -Recurse -Force
 That ((Installer /i "`"$Old`"") -ne 0) 'an older version is refused'
 That ((Listed).Version -gt $before) 'and the new one stays'
 

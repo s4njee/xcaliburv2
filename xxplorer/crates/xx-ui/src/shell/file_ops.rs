@@ -716,10 +716,15 @@ impl Shell {
         // It returns only when the button is let go, and the windows go on meanwhile. So it
         // can't run while one of them is being updated, as here.
         cx.spawn(async move |this, cx| {
-            if let Err(error) = xx_sys::drag_out::drag(&paths) {
-                let text = format!("Couldn't drag it out of the window · {error}");
-                let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
-            }
+            use xx_sys::drag_out::End;
+            let text = match xx_sys::drag_out::drag(&paths) {
+                Ok(End::Taken | End::Nowhere) => return,
+                Ok(End::MoreRights(program)) => format!(
+                    "{program} has more rights than xxplorer, so Windows doesn't let files be dropped on it"
+                ),
+                Err(error) => format!("Couldn't drag it out of the window · {error}"),
+            };
+            let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
         })
         .detach();
     }

@@ -71,6 +71,10 @@ pub fn confine() {
     let _ = setpriority_process(None, 10);
 }
 
+/// Ends a helper with the app that started it, however the app ends, until this is dropped.
+#[cfg(windows)]
+pub use xx_winapi::limits::Bound;
+
 /// Where to meet a file's contents. [`Sandbox::On`] forks, so it is for the helper, which has
 /// one thread.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -396,6 +400,109 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A small file that decodes to 360 MB, which the decoder's own limit allows, and has to be
+    /// turned, which takes as much again.
+    fn huge_when_turned() -> Vec<u8> {
+        use std::io::Write;
+        let (width, height) = (10_000_u32, 9_000);
+        let mut file = Vec::new();
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Rgba;
+        info.bit_depth = png::BitDepth::Eight;
+        // Exif with one entry: orientation 6, a quarter turn.
+        let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        info.exif_metadata = Some(exif.as_slice().into());
+        let mut writer = png::Encoder::with_info(&mut file, info)
+            .unwrap()
+            .write_header()
+            .unwrap();
+        let mut rows = writer.stream_writer().unwrap();
+        let row = vec![0; width as usize * 4];
+        for _ in 0..height {
+            rows.write_all(&row).unwrap();
+        }
+        rows.finish().unwrap();
+        writer.finish().unwrap();
+        file
+    }
+
+    /// Drawing it takes longer than anybody waits.
+    const ENDLESS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><filter id="f"><feTurbulence baseFrequency="0" numOctaves="2000000000"/></filter><rect width="256" height="256" filter="url(#f)"/></svg>"#;
+
+    /// WIN-V01: a picture that needs too much memory or time ends the helper, with its limits on,
+    /// and nothing else. This process stands for the app.
+    #[test]
+    fn hostile_pictures_end_only_the_helper() {
+        const DIR: &str = "XX_THUMB_HOSTILE_DIR";
+        const FILE: &str = "XX_THUMB_HOSTILE_FILE";
+        if let (Some(dir), Some(file)) = (std::env::var_os(DIR), std::env::var_os(FILE)) {
+            let dir = Path::new(&dir);
+            let mime = if file == "endless.svg" {
+                "image/svg+xml"
+            } else {
+                "image/png"
+            };
+            let (root, file) = (dir.join("thumbnails"), dir.join(file));
+            std::process::exit(main(&[
+                root.into(),
+                "large".into(),
+                mime.into(),
+                file.into(),
+            ]));
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("huge.png"), huge_when_turned()).unwrap();
+        std::fs::write(d.path().join("endless.svg"), ENDLESS).unwrap();
+        RgbaImage::from_pixel(600, 300, image::Rgba([1, 2, 3, 255]))
+            .save(d.path().join("good.png"))
+            .unwrap();
+        let start = |file: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "helper::tests::hostile_pictures_end_only_the_helper",
+                ])
+                .arg("--nocapture")
+                .env(DIR, d.path())
+                .env(FILE, file)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut hostile = vec![("endless.svg", start("endless.svg"))];
+        // macOS has no limit on memory that holds.
+        if !cfg!(target_os = "macos") {
+            hostile.push(("huge.png", start("huge.png")));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        for (file, mut helper) in hostile {
+            let status = loop {
+                if let Some(status) = helper.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() > deadline {
+                    let _ = helper.kill();
+                    let _ = helper.wait();
+                    panic!("{file}: the helper goes on");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            println!("{file}: {status}");
+            // Killed by the limit, not ended by a decoder's own checks.
+            #[cfg(unix)]
+            if file == "endless.svg" && cfg!(target_os = "macos") {
+                use std::os::unix::process::ExitStatusExt;
+                assert!(status.signal().is_some(), "{status}");
+            }
+            assert!(!status.success(), "{file}");
+            let src = Source::of(&d.path().join(file)).unwrap();
+            let made = cache::lookup(&d.path().join("thumbnails"), Flavor::Large, &src);
+            assert!(!matches!(made, Lookup::Fresh(_)), "{file}");
+        }
+        assert!(start("good.png").wait().unwrap().success(), "the next one");
     }
 
     /// The helper's own `main` in a process of its own, since it can't take its limits off.
