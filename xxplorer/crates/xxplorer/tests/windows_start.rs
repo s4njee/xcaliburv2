@@ -641,10 +641,6 @@ fn files_are_changed_and_undone_with_the_keyboard() {
         let ended = app.0.try_wait().unwrap();
         if ended.is_none() && start.elapsed() > Duration::from_secs(12) {
             println!("still there: {:?}", windows_of(app.0.id()));
-            for cdb in [r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"] {
-                println!("DIAG debugger {}", Path::new(cdb).exists());
-                let _ = Command::new(cdb).args(["-pv", "-p", &app.0.id().to_string(), "-c", "~*k 60; qd"]).status();
-            }
             picture("changes not quit");
         }
         ended

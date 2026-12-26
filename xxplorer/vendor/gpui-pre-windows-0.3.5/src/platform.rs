@@ -410,8 +410,6 @@ impl WindowsPlatform {
     }
 }
 
-static DIAG: AtomicBool = AtomicBool::new(false);
-
 fn translate_accelerator(msg: &MSG) -> Option<()> {
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return None;
@@ -515,12 +513,7 @@ impl Platform for WindowsPlatform {
 
         let mut msg = MSG::default();
         unsafe {
-            let mut seen = 0;
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                if DIAG.load(Ordering::Relaxed) && seen < 60 {
-                    seen += 1;
-                    eprintln!("DIAG after quit: message {:#x} for {:?}", msg.message, msg.hwnd);
-                }
                 if translate_accelerator(&msg).is_none() {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -528,20 +521,17 @@ impl Platform for WindowsPlatform {
             }
         }
 
-        eprintln!("DIAG the loop ended");
         self.inner.with_callback(
             |callbacks| &callbacks.quit,
             |callback| {
-                eprintln!("DIAG quit callback");
                 callback();
-                eprintln!("DIAG quit callback is done");
             },
         );
     }
 
     fn quit(&self) {
         self.foreground_executor()
-            .spawn(async { DIAG.store(true, Ordering::Relaxed); eprintln!("DIAG PostQuitMessage"); unsafe { PostQuitMessage(0) } })
+            .spawn(async { unsafe { PostQuitMessage(0) } })
             .detach();
     }
 
