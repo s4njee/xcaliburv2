@@ -505,11 +505,18 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let found = holders(&here, limit);
+        let ours = child.id();
+        let named =
+            |(id, name): &(u32, String)| *id == ours && name.eq_ignore_ascii_case("cmd.exe");
+        // It has the folder open only once it runs.
+        let start = std::time::Instant::now();
+        let mut found = holders(&here, limit);
+        while !found.iter().any(named) && start.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(50));
+            found = holders(&here, limit);
+        }
         drop(child.stdin.take());
         child.wait().unwrap();
-        let named =
-            |(id, name): &(u32, String)| *id == child.id() && name.eq_ignore_ascii_case("cmd.exe");
         assert!(found.iter().any(named), "{found:?}");
     }
 }
