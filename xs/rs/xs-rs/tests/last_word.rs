@@ -99,14 +99,22 @@ fn a_pull_says_why_the_sender_refused() {
     refuses(true, frame_type::LIST_END);
 }
 
-/// A server that closes only its input and then hangs does not hang this side.
+/// A server that closes only its input and then hangs does not hang this side, whether its listing
+/// failed to go out while more was to be sent or as the last thing: which one is chance, so this
+/// tries a few times.
 #[test]
 fn a_server_that_neither_listens_nor_speaks_is_left() {
-    let lab = Lab::new();
-    lab.record(false, frame_type::DEST);
-    let script = format!("{}; sleep 0.5; exec <&-; {}; exec sleep 60", lab.cat("hello"), lab.cat("rest"));
-    let start = std::time::Instant::now();
-    let (code, text) = lab.copy(&script, false, "new/");
-    assert_eq!(code, 12, "{text}");
-    assert!(start.elapsed().as_secs() < 40, "{text}");
+    std::thread::scope(|scope| {
+        for wait in ["0", "0.02", "0.1", "0.5", "0.5", "1", "1", "1.5"] {
+            scope.spawn(move || {
+                let lab = Lab::new();
+                lab.record(false, frame_type::DEST);
+                let script = format!("{}; sleep {wait}; exec <&-; {}; exec sleep 120", lab.cat("hello"), lab.cat("rest"));
+                let start = std::time::Instant::now();
+                let (code, text) = lab.copy(&script, false, "new/");
+                assert_eq!(code, 12, "{text}");
+                assert!(start.elapsed().as_secs() < 100, "{wait}: {text}");
+            });
+        }
+    });
 }
