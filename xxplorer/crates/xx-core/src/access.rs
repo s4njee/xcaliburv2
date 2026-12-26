@@ -1151,6 +1151,10 @@ fn windows_headline(name: &str, what: &str, why: &WindowsReason) -> String {
         WindowsReason::InUse(programs) => match programs.as_slice() {
             [] => format!("Another program has “{name}” open."),
             [one] => format!("“{name}” is open in {one}."),
+            [a, b, c, more @ ..] if more.len() > 1 => format!(
+                "“{name}” is open in {a}, {b}, {c} and {} more programs.",
+                more.len()
+            ),
             [rest @ .., last] => format!("“{name}” is open in {} and {last}.", rest.join(", ")),
         },
         WindowsReason::ReadOnly => format!("“{name}” is marked Read-only."),
@@ -1693,6 +1697,10 @@ mod tests {
         assert_eq!(
             open(&["a.exe", "b.exe", "c.exe"]),
             "“b” is open in a.exe, b.exe and c.exe."
+        );
+        assert_eq!(
+            open(&["a", "b", "c", "d", "e"]),
+            "“b” is open in a, b, c and 2 more programs."
         );
         let rules = |yours| {
             of(

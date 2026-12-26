@@ -8,21 +8,22 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation as f;
 use windows_sys::Win32::Security::{
-    AccessCheck, CheckTokenMembership, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING,
-    GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, SecurityIdentification, TOKEN_DUPLICATE,
-    TOKEN_QUERY, TOKEN_USER, TokenUser,
+    AccessCheck, AdjustTokenPrivileges, CheckTokenMembership, DACL_SECURITY_INFORMATION,
+    DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+    GetTokenInformation, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
+    SE_BACKUP_NAME, SE_RESTORE_NAME, SecurityIdentification, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_READONLY,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_DATA, READ_CONTROL,
+    DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED,
+    FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_DATA, READ_CONTROL,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -113,12 +114,18 @@ pub fn of(path: &Path, want: Want) -> Option<Refusal> {
 }
 
 fn open(path: &Path, right: u32) -> io::Result<std::fs::File> {
+    // Only a folder needs this flag. Under an administrator it can get around the rules.
+    let folder = std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0);
+    let flag = if folder {
+        FILE_FLAG_BACKUP_SEMANTICS
+    } else {
+        0
+    };
     OpenOptions::new()
         .access_mode(right)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
-        )
+        .custom_flags(flag | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
         .open(path)
 }
 
@@ -247,6 +254,29 @@ pub fn user() -> io::Result<Sid> {
         // It points into `record`, which is still here.
         Ok(Sid::copy((*record.as_ptr().cast::<TOKEN_USER>()).User.Sid))
     }
+}
+
+/// Give up the rights of a backup program, which go around every item's rules. For tests: an app
+/// has them switched off, but what runs tests on a server may have them on.
+#[doc(hidden)]
+pub fn without_backup_rights() -> io::Result<()> {
+    let token = token(TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY)?;
+    for name in [SE_BACKUP_NAME, SE_RESTORE_NAME] {
+        let mut off = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        // SAFETY: constant names that end in NUL, a live token, and a record of one privilege.
+        unsafe {
+            if LookupPrivilegeValueW(null(), name, &mut off.Privileges[0].Luid) == 0
+                || AdjustTokenPrivileges(token.as_raw_handle(), 0, &off, 0, null_mut(), null_mut())
+                    == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether Windows Security keeps unknown programs out of Documents, Pictures and the like.

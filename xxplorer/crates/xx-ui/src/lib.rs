@@ -17,6 +17,8 @@ mod downloads;
 mod drafts;
 pub mod extract;
 mod folder_looks;
+#[cfg(windows)]
+mod folder_opener;
 pub mod gallery;
 pub mod hidden;
 pub mod image_lru;

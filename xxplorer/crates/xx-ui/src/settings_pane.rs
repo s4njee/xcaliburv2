@@ -2194,6 +2194,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         pick("Default file manager", ""),
         "open folders other apps show in folder mimeapps",
     ),
+    #[cfg(windows)]
+    (
+        "Folders from other apps",
+        "default file manager explorer open show",
+    ),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
 
@@ -2388,6 +2393,8 @@ pub struct SettingsPane {
     trash_limits: Vec<String>,
     #[cfg(target_os = "linux")]
     default_app: Entity<crate::default_app::DefaultApp>,
+    #[cfg(windows)]
+    folder_opener: Entity<crate::folder_opener::FolderOpener>,
     _subs: Vec<Subscription>,
 }
 
@@ -2908,6 +2915,8 @@ impl SettingsPane {
             trash_limits: crate::trash_limits::lines(),
             #[cfg(target_os = "linux")]
             default_app: cx.new(crate::default_app::DefaultApp::new),
+            #[cfg(windows)]
+            folder_opener: cx.new(crate::folder_opener::FolderOpener::new),
             _subs: subs,
         }
     }
@@ -5568,6 +5577,13 @@ impl SettingsPane {
                 #[cfg(not(target_os = "linux"))]
                 let control = div();
                 form.row(Row::new(pick("Default file manager", ""), control))
+            })
+            .when(cfg!(windows), |form| {
+                #[cfg(windows)]
+                let control = self.folder_opener.clone();
+                #[cfg(not(windows))]
+                let control = div();
+                form.row(Row::new("Folders from other apps", control))
             })
             .when(cfg!(target_os = "linux"), |form| {
                 #[cfg(target_os = "linux")]
