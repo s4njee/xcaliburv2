@@ -32,6 +32,15 @@ impl DragFiles {
     }
 }
 
+/// How files on disk were dropped.
+struct DroppedBy {
+    keys: gpui::Modifiers,
+    /// From another program: with no key held they are copied, since they may still be its own.
+    external: bool,
+    /// With the right button: a menu asks.
+    ask: bool,
+}
+
 pub(super) struct DragPreview(pub(super) String);
 
 impl DragPreview {
@@ -787,28 +796,53 @@ impl Shell {
             }
             return;
         }
-        let keys = window.modifiers();
         // Windows tells which keys are held during its drags, and GPUI knows of none (WIN-D03).
         #[cfg(windows)]
-        let (keys, external, ask) = match xx_sys::dropped::held().filter(|_| external) {
-            None => (keys, external, false),
-            Some(held) => {
-                use xx_sys::dropped::Held;
-                // Dragged out of a window and back into the same folder: it stays.
-                let stays = paths.iter().all(|p| p.parent() == Some(&destination));
-                if held == Held::Nothing && stays {
-                    return;
-                }
-                let keys = gpui::Modifiers {
+        if external && let Some(held) = xx_sys::dropped::held() {
+            use xx_sys::dropped::Held;
+            // Dragged out of a window and back into the same folder: it stays.
+            if held == Held::Nothing && paths.iter().all(|p| p.parent() == Some(&destination)) {
+                return;
+            }
+            let by = DroppedBy {
+                keys: gpui::Modifiers {
                     control: matches!(held, Held::Copy | Held::Link),
                     shift: matches!(held, Held::Move | Held::Link),
                     ..Default::default()
-                };
-                (keys, held == Held::Nothing, held == Held::Menu)
-            }
+                },
+                external: held == Held::Nothing,
+                ask: held == Held::Menu,
+            };
+            // The other program waits until this returns.
+            cx.spawn_in(window, async move |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.drop_on_disk(paths, destination, by, window, cx)
+                });
+            })
+            .detach();
+            return;
+        }
+        let by = DroppedBy {
+            keys: window.modifiers(),
+            external,
+            ask: false,
         };
-        #[cfg(not(windows))]
-        let ask = false;
+        self.drop_on_disk(paths, destination, by, window, cx);
+    }
+
+    fn drop_on_disk(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        by: DroppedBy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DroppedBy {
+            keys,
+            external,
+            ask,
+        } = by;
         if makes_alias(keys) {
             if !self.held_by_draft("Making an alias", cx) {
                 self.make_aliases(paths, destination, cx);

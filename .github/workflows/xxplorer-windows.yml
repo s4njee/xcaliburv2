@@ -1,63 +1,67 @@
 name: xxplorer (Windows)
-
-# The Windows port of xxplorer (WIN-B02): the crates that work on Windows, and
-# the app itself on a real desktop. Add each crate to PACKAGES when its tests pass there. ci.yml checks
-# Linux and the Mac.
-
+# TEMPORARY: how macOS 15 keeps a file's date on exFAT.
 on:
   push:
-    branches: [main, claude/xxplorer-windows-6]
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
-  pull_request:
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
-  workflow_dispatch:
-
+    branches: [claude/xxplorer-windows-6]
 permissions:
   contents: read
-
 concurrency:
   group: xxplorer-windows-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  PACKAGES: >-
-    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops -p xx-gallery -p xx-sys -p xx-du
-    -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
-    -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
-
 jobs:
-  test:
-    name: Windows
-    runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+  dates:
+    name: Dates
+    runs-on: macos-15
+    timeout-minutes: 8
     steps:
-      # Fixtures are compared byte for byte.
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - name: Toolchain
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: xxplorer-windows
-      - name: libarchive
-        # Built from source into the app (WIN-B05).
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Stores
-        run: cargo test --locked -p xx-winapi -p xx-sys --lib -- drops dropped drag_out virtual_files
+      - name: Dates
+        run: |
+          cat > "$RUNNER_TEMP/dates.py" <<'PY'
+          import os, subprocess, sys, tempfile, threading, time, collections
+          sys.stdout.reconfigure(line_buffering=True)
+          top = tempfile.mkdtemp()
+          def image(name, fs):
+              m = f'{top}/{name}'; os.mkdir(m)
+              subprocess.run(['hdiutil','create','-quiet','-size','64m','-fs',fs,'-volname',name,f'{top}/{name}.dmg'], check=True)
+              subprocess.run(['hdiutil','attach','-quiet','-nobrowse','-mountpoint',m,f'{top}/{name}.dmg'], check=True)
+              return m
+          def st(p):
+              s = os.stat(p); return s.st_mtime_ns, s.st_ctime_ns, s.st_ino, s.st_size
+          def fsync(p):
+              fd = os.open(p, os.O_RDONLY); os.fsync(fd); os.close(fd)
+          acts = {
+              'nothing': lambda m, p: None,
+              'wait': lambda m, p: time.sleep(.4),
+              'read': lambda m, p: open(p).read(),
+              'fsync': lambda m, p: fsync(p),
+              'fsyncdir': lambda m, p: fsync(m),
+              'sync': lambda m, p: os.sync(),
+              'mkdir': lambda m, p: os.mkdir(p + '.d'),
+              'xattr': lambda m, p: subprocess.run(['xattr', p]),
+              'rename': None,
+              'fsync-first, then sync': lambda m, p: os.sync(),
+          }
+          def run(m, label, act):
+              n = 40; changed = []; last = None
+              for i in range(n):
+                  p = f'{m}/{abs(hash(label)) % 9999}-{i}'
+                  with open(p, 'w') as f: f.write('other')
+                  if label.startswith('fsync-first'): fsync(p)
+                  a = st(p); time.sleep(.08)
+                  if act: act(m, p); b = st(p)
+                  else: os.rename(p, p + 'r'); b = st(p + 'r')
+                  if a[0] != b[0]: changed.append((b[0] - a[0]) / 1e6); last = (a, b)
+              print(f'{os.path.basename(m)} | {label}: date changed {len(changed)}/{n}; by ms {[round(c) for c in changed[:8]]}; {last}')
+          for fs in ['ExFAT', 'MS-DOS FAT32']:
+              m = image(fs.split()[0], fs)
+              print(subprocess.run(['mount'], capture_output=True, text=True).stdout.splitlines()[-1])
+              for label, act in acts.items(): run(m, label, act)
+              stop = threading.Event()
+              def busy():
+                  while not stop.is_set(): os.sync(); time.sleep(.02)
+              t = threading.Thread(target=busy); t.start()
+              run(m, 'nothing, while others sync', acts['nothing'])
+              run(m, 'fsync-first, while others sync', acts['nothing'])
+              stop.set(); t.join()
+          PY
+          sw_vers; python3 "$RUNNER_TEMP/dates.py"
