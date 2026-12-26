@@ -192,11 +192,6 @@ fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
         // libbz2-rs-sys is Rust: a header is all there is, and it is linked with the program.
         .arg(format!("-DBZIP2_INCLUDE_DIR={}", slashes(&bzip2)))
         .arg(format!("-DBZIP2_LIBRARIES={}", slashes(&bzip2)));
-    // The program's own C runtime, which the installer's build has inside.
-    let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
-    if features.split(',').any(|feature| feature == "crt-static") {
-        configure.arg("-DMSVC_USE_STATIC_CRT=ON");
-    }
     options(&mut configure, &["ENABLE_WIN32_XMLLITE", "ENABLE_CNG"]);
     run(&mut configure);
     check(&build, "HAVE_LIBXMLLITE");

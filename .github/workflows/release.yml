@@ -5,8 +5,7 @@ name: Release
 # change the packaging, and manual runs, only build and test the files and keep them as artifacts.
 #
 # The files are not signed with the owner's release keys (xs K20); xs-rs-release.yml makes the
-# candidates for that. The Windows installer is built and tried here, but it isn't on the release page
-# while it is unsigned (WIN-K02).
+# candidates for that.
 
 on:
   push:
@@ -18,14 +17,10 @@ on:
       - 'tools/xtop/scripts/package.sh'
       - 'tools/xtop/scripts/try-package.py'
       - 'xs/rs/scripts/**'
-      - 'xxplorer/packaging/windows/**'
       - 'xxplorer/scripts/bundle-macos.sh'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'xxplorer/scripts/install-local.sh'
       - 'xxplorer/scripts/package-linux.sh'
-      - 'xxplorer/scripts/package-windows.ps1'
-      - 'xxplorer/scripts/third-party-notices.py'
-      - 'xxplorer/scripts/try-installer.ps1'
   workflow_dispatch:
 
 permissions:
@@ -271,7 +266,6 @@ jobs:
           ditto -x -k "$RUNNER_TEMP/out/xxplorer-macos-universal.zip" "$RUNNER_TEMP/try"
           app="$RUNNER_TEMP/try/XXplorer.app"
           codesign --verify --deep --strict "$app"
-          test -s "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
           for program in "$app"/Contents/MacOS/*; do
             xcrun lipo "$program" -verify_arch x86_64 arm64
             codesign -dvv "$program" 2>&1 | grep -x 'Signature=adhoc'
@@ -283,37 +277,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: xxplorer-macos-universal
-          path: ${{ runner.temp }}/out/*
-          if-no-files-found: error
-
-  xxplorer-windows:
-    name: xxplorer (windows-x86_64)
-    needs: versions
-    runs-on: windows-2025
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Rust
-        run: rustup toolchain install && rustc --version
-      - name: libarchive
-        shell: bash
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Build the installer
-        shell: pwsh
-        run: |
-          # An older one too, to upgrade from.
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/out" -NoBuild
-      - name: Install, upgrade and remove it
-        shell: pwsh
-        run: |
-          $name = 'xxplorer-windows-x86_64.msi'
-          xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/$name" "$env:RUNNER_TEMP/out/$name"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: xxplorer-windows-x86_64
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
 
@@ -336,8 +299,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd files
-          # It isn't signed yet.
-          rm -f xxplorer-windows-x86_64.msi
           # A release never goes out with a platform missing.
           for file in xs-linux-x86_64.tar.gz xs-linux-aarch64.tar.gz xs-macos-universal.tar.gz \
               xtop-linux-x86_64.tar.gz xtop-linux-aarch64.tar.gz xtop-macos-universal.tar.gz \

@@ -13,8 +13,7 @@ The Mac app and the Windows app have libarchive and its codecs in the program it
 
 `deny.toml` allows each of these. BSD and bzip2 ask that their notice comes with the program:
 libarchive's is `COPYING` in the fetched source, Zstandard's and bzip2's are in their crates.
-`scripts/third-party-notices.py` collects them, with those of every other crate that is built in. The
-Windows installer (`scripts/package-windows.ps1`) puts the file beside the program, and
-`scripts/bundle-macos.sh` puts it in the app's `Contents/Resources`.
+**Neither the Mac app nor a Windows build puts them beside the program yet.** The Windows installer
+(WIN-K01) and `scripts/bundle-macos.sh` have to.
 
 7-Zip and unrar are never included. They are used only if the person has installed them.
