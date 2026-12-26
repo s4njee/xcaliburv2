@@ -18,7 +18,7 @@ macOS blocks a program that a browser downloaded, because these files aren't not
 
 To upgrade, install the new file over the old one. Your settings are in `~/.config/xcalibur/xtop.yaml` (or the older `~/.config/xtop/config.yaml`) and stay as they are. For `--host`, upgrade the other machine too.
 
-If a reading is missing, `xtop --diagnose` says what xtop can read on this machine, why it can't read the rest, and what a sample costs. It names no processes, users or addresses, so its output can go in a bug report.
+If a reading is missing, `xtop --diagnose` says what xtop can read on this machine, why it can't read the rest, and what a sample costs. It names no processes, users or addresses, so its output can go in a bug report. For a script, `xtop --json` prints one reading: totals, file systems, GPUs and the busiest processes, or those that `--filter` finds.
 
 ## Run
 

@@ -8,6 +8,7 @@ buttons.** To work with files yourself, use the shell, [`xs`](xs.md) and [`xc`](
 - **Needs:** a desktop session on this machine. It is of no use over ssh.
 - **Can wait for input:** if none runs yet, it stays in the foreground until its window closes. Start it in the
   background. If one runs, it takes the request, and your command ends at once.
+- **Don't use it when** no person is at the screen.
 
 ## Most common commands
 

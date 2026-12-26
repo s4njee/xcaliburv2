@@ -5,6 +5,10 @@
 // `xq --json` has a long list of keys.
 #![recursion_limit = "256"]
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod apps;
 mod batches;
 mod cgroup;

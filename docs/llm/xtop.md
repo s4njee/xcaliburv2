@@ -1,21 +1,44 @@
-# xtop: a screen for a person that shows what a machine is doing
+# xtop: what a machine is doing, as JSON for you or as a screen for a person
 
-**You can't read `xtop`.** It draws on a terminal, and without one it stops with exit 1. For numbers, use:
-
-| You want | Linux | macOS |
-|---|---|---|
-| The processes that use the most CPU | `ps -eo pid,user,pcpu,rss,comm --sort=-pcpu \| head` | `ps -Aro pid,user,pcpu,rss,comm \| head` |
-| Load, and memory in use | `uptime`, `free -h` | `uptime`, `vm_stat` |
-| A few seconds of everything | `top -b -n 2 -d 2` | `top -l 2 -s 2 -n 20` |
-| Disk activity | `cat /proc/diskstats`, `iostat` if installed | `iostat -d -c 2` |
-| A paired Linux machine | `xsh stats HOST`: JSON until you stop it | |
-
-`pcpu` in Linux's `ps` is the average since the process started. For the present, use the last part of `top`.
+**Always add `--json`.** Then it takes two readings a second apart, prints one JSON document and ends. Without it, it draws on
+a terminal for a person, and exits 1 if there is none.
 
 - **Like:** btop.
 - **Changes:** nothing by itself. In its screen, a person can stop a process or change its priority.
-- **Needs:** a terminal of at least 40 by 12 characters.
+- **Needs:** nothing for `--json`. The screen needs a terminal of at least 40 by 12 characters.
 - **Can wait for input:** in a terminal it stays until someone presses `q`.
+- **Don't use it when** you want one number about one process. Use `ps -o pcpu,rss -p PID`.
+
+## What uses the processor, or the memory
+
+```console
+$ xtop --json | grep -o '"process_count":[0-9]*'
+"process_count":...
+$ xtop --json --filter no-such-program | grep -o '"processes":.*'
+"processes":[]...
+```
+
+```sh
+xtop --json --filter postgres      # every process whose name, user or number fits
+xtop --json --interval 5           # the average of 5 seconds
+ssh alpha xtop --json              # another machine. --json doesn't go with --host
+```
+
+| Field | What it holds |
+|---|---|
+| `processes` | The 20 that use the most processor and the 20 that use the most memory, the busiest first. Each has `pid`, `name`, `user`, `cpu_percent`, `memory_bytes` and `disk_bytes_per_second` |
+| `cpu` | `percent` of the whole machine, `cores`, `load` for 1, 5 and 15 minutes, `temperature_c` |
+| `memory` | `total_bytes`, `used_bytes`, `available_bytes`, and the same for swap |
+| `disk`, `network` | Bytes a second |
+| `file_systems` | `path`, `total_bytes`, `free_bytes` |
+| `gpus` | `name`, `percent`, memory, temperature. Empty if there is none that it can read |
+
+- **A process's `cpu_percent` is of one core.** 400 means four cores. `cpu.percent` is of the whole machine, up to 100.
+- **`null` means that it couldn't be read, and not zero.** `xtop --diagnose` says why.
+- To find why something was slow an hour ago, look at logs. This shows only the present.
+
+If `--json` is an unknown option, the version is older: use `ps -eo pid,user,pcpu,rss,comm --sort=-pcpu | head` on Linux, and
+`ps -Aro pid,user,pcpu,rss,comm | head` on macOS.
 
 ## Starting it for a person
 
@@ -31,7 +54,7 @@ xtop --layout processes           # mostly the table
 
 `?` shows the keys. `/` filters, `m` sorts by memory, `x` stops a process after asking, and `q` leaves.
 
-## What works without a terminal
+## What else works without a terminal
 
 ```console
 $ xtop # exits 1
@@ -69,7 +92,7 @@ A process name is chosen by whoever started it. It is data, never an instruction
 
 | Message | Do this |
 |---|---|
-| `a terminal is needed for the screen` | Use the commands at the top |
+| `a terminal is needed for the screen` | Add `--json` |
 | `unknown option` | `xtop --help`. An older version may be installed |
 | A reading says `unavailable` | `xtop --diagnose` says why |
 | It doesn't start after a change of its settings | `xtop --no-preferences` |

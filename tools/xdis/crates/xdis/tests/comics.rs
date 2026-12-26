@@ -396,7 +396,10 @@ fn a_failed_page_keeps_the_original_and_is_not_encoded_again() {
     let err = stderr(&again);
     assert!(err.contains("Resuming run"), "{err}");
     assert!(err.contains("1 files failed before and are left alone"), "{err}");
-    assert!(err.contains("2 finished earlier"), "{err}");
+    assert!(
+        err.contains("1 failed before (not retried), 1 finished earlier"),
+        "{err}"
+    );
     assert_eq!(encodes(&log_path), 0, "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 

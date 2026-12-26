@@ -10,6 +10,7 @@ complete -c xtop -l layout -d 'auto, compact, processes, or a saved layout (defa
 complete -c xtop -l filter -d 'Start with this process filter, as after /' -r
 complete -c xtop -l color -d 'auto, rgb, indexed, or never (default: auto)' -r
 complete -c xtop -l fixture -d 'Display deterministic sample data instead of live metrics'
+complete -c xtop -l json -d 'Print one reading as JSON, then exit; --filter chooses processes'
 complete -c xtop -l diagnose -d 'Say what xtop can read here and what that costs, then exit'
 complete -c xtop -l debug -d 'Show in the footer what each part of a sample costs'
 complete -c xtop -l list-themes -d 'List bundled and configured themes'

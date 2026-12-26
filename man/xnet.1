@@ -8,7 +8,7 @@ xnet \- Monitor network traffic and diagnose links
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxnet\fR [\fB\-\-json\fR] [\fB\-\-names\fR] [\fB\-\-color\fR] [\fB\-\-interfaces\fR] [\fB\-\-interval\fR] [\fB\-\-once\fR] [\fB\-\-samples\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBxnet\fR [\fB\-\-json\fR] [\fB\-\-names\fR] [\fB\-\-color\fR] [\fB\-\-interfaces\fR] [\fB\-\-interval\fR] [\fB\-\-once\fR] [\fB\-\-samples\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
 With no subcommand, \fBxnet\fR reads TCP counters and process ownership and shows a live
 table of each process's download and upload rates, TCP connection count and peer addresses.
@@ -91,6 +91,9 @@ Print one sample and exit
 .TP
 \fB\-\-samples\fR \fI<N>\fR
 Print this many samples and exit
+.TP
+\fB\-\-help\-llm\fR
+Print this tool\*(Aqs page for language models
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

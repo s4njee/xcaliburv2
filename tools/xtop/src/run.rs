@@ -57,6 +57,10 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
             x_term::out::print(&crate::diagnose::run(config)?);
             Ok(())
         }
+        Command::Json(config) => {
+            x_term::out::print(&crate::once::run(config)?);
+            Ok(())
+        }
         Command::Run(config) => run(config).map_err(Into::into),
         Command::Sample(config, kind) => crate::remote::sample(config, kind).map_err(Into::into),
         Command::Remote(config, selection) => {

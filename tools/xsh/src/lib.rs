@@ -1,3 +1,7 @@
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod audit;
 mod bulk;
 mod client_peer;

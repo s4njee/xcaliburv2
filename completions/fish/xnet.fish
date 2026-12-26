@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xnet_global_optspecs
-    string join \n json names color= interfaces interval= once samples= h/help V/version
+    string join \n json names color= interfaces interval= once samples= help-llm h/help V/version
 end
 
 function __fish_xnet_needs_command
@@ -31,6 +31,7 @@ complete -c xnet -n "__fish_xnet_needs_command" -l json -d 'Write machine-readab
 complete -c xnet -n "__fish_xnet_needs_command" -l names -d 'Resolve peer names with reverse DNS (sends PTR queries; process view)'
 complete -c xnet -n "__fish_xnet_needs_command" -l interfaces -d 'Show per-interface byte rates instead of the process view'
 complete -c xnet -n "__fish_xnet_needs_command" -l once -d 'Print one sample and exit'
+complete -c xnet -n "__fish_xnet_needs_command" -l help-llm -d 'Print this tool\'s page for language models'
 complete -c xnet -n "__fish_xnet_needs_command" -s h -l help -d 'Print help'
 complete -c xnet -n "__fish_xnet_needs_command" -s V -l version -d 'Print version'
 complete -c xnet -n "__fish_xnet_needs_command" -f -a "test" -d 'Measure throughput in both directions'

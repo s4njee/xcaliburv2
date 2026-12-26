@@ -1,5 +1,9 @@
 //! The xt command and its scheduling engine (plan.md E4).
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(println)]
+extern crate x_term;
+
 mod cli;
 mod clock;
 mod detached;
@@ -10,6 +14,7 @@ mod timer;
 mod ui;
 
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -148,6 +153,12 @@ impl Runtime<'_> {
             Action::Files(paths) => file_watch::run(&paths, self),
             Action::Timer(Some(When::Every(interval))) => timer::repeat(interval, self),
             Action::Timer(None) if self.cli.cmd().is_empty() => {
+                // Nobody could stop it.
+                if !std::io::stdin().is_terminal() && !std::io::stderr().is_terminal() {
+                    self.status
+                        .error("the stopwatch needs a terminal; give a time or a command");
+                    return Ok(2);
+                }
                 ui::stopwatch(self.clock, self.signals, self.status)
             }
             Action::Timer(when) => timer::once(when, &now, self, multicall),

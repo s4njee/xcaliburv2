@@ -8,6 +8,7 @@ else use [xc](xc.md): it is safer, and reads ZIP and 7z too.
 - **Needs:** nothing.
 - **Can wait for input:** with `-w` it asks about each member, and with `-M` for the next volume. Without `-f` it uses
   stdin and stdout.
+- **Don't use it when** the machine has GNU `tar`. Use that.
 
 If a script already calls GNU `tar` and it works, leave it alone.
 

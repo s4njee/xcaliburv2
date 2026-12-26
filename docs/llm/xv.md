@@ -7,6 +7,7 @@ connect.
 - **Changes:** nothing by itself. `xv HOST` lets the person control the other machine.
 - **Needs:** `xv server` running on the other machine, and the two paired.
 - **Can wait:** `xv HOST` runs until its window closes, and `xv server` until it is stopped.
+- **Don't use it when** a command on the other machine would answer it.
 
 For commands on another machine use `ssh`, and for files [xs](xs.md).
 

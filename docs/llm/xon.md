@@ -7,6 +7,7 @@ Use it to ask the same question of several machines, or to make the same change 
 - **Changes:** whatever the command changes, on every machine that you selected, at the same time.
 - **Needs:** the machines in `~/.config/xcalibur/hosts.toml`, and `ssh` keys that work without a password.
 - **Can wait for input:** no. The command has no stdin, and `ssh` never asks. There is **no time limit**.
+- **Don't use it when** it is one machine. `ssh HOST COMMAND` is enough.
 
 The examples have two machines. `laptop` is this one, `alpha` can't be reached, and both are in the group `lan`.
 

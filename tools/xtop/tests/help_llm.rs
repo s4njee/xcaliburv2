@@ -28,3 +28,36 @@ fn a_reader_that_stops_early_is_no_failure() {
         assert!(output.stderr.is_empty(), "{option}: {output:?}");
     }
 }
+
+#[test]
+fn json_needs_no_terminal() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_xtop"))
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let pid = std::process::id().to_string();
+    let output = run(&[
+        "--json",
+        "--no-preferences",
+        "--interval",
+        "0.5",
+        "--filter",
+        &pid,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        value["memory"]["used_bytes"].as_u64().unwrap() > 0,
+        "{value}"
+    );
+    assert!(value["cpu"]["percent"].is_number(), "{value}");
+    let processes = value["processes"].as_array().unwrap();
+    assert_eq!(processes.len(), 1, "{value}");
+    assert_eq!(processes[0]["pid"], std::process::id());
+
+    let output = run(&["--json", "--host", "alpha"]);
+    assert_eq!(output.status.code(), Some(1));
+}

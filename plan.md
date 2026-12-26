@@ -270,6 +270,17 @@ reaches 1.0. They are implemented once, in `common/`, and adopted by each tool (
 Tools with an established compatible front (`xs`, `xct`) keep their classic tool's exit codes in
 compatible mode and document the mapping.
 
+Other departures (LLM-G9, 2026-12-26). They are documented, and scripts read them, so they stay:
+
+- `xc` has its own stable codes 3 to 10, and exits with 130 when interrupted (`xc/docs/errors.md`).
+- `xq`, `xt`, `xon`, `xsh` and `xcalibur` pass on the code of the command that they ran. `xsh` uses 255 for its own
+  failures, as ssh does, and `xt` 124 for a time limit, as `timeout` does.
+- `xdis` uses 3 for "no usable worker", and `xxbackup` 3 for "some files could not be read", as restic does.
+- `xv` has codes 2 to 10 for the ways in which a session can fail. `xtop` uses 1 for a wrong option.
+- `xsum` uses 1 for "differs" as `diff` does, and the table's codes for errors.
+
+`docs/llm/results.md` lists the codes of every tool, and `scripts/llm-docs.py` checks it against the man pages.
+
 ### 5.4 Configuration
 
 - One directory: `$XDG_CONFIG_HOME/xcalibur/` (`~/.config/xcalibur/`). State goes to
@@ -1177,6 +1188,7 @@ dependencies do.
 | 2026-12-23 | New desktop app `xxv`, a GPUI app for xv with xxplorer's design, in `apps/xxv/`. Its plan takes over from `backlog-xv.md` under the same story IDs. |
 | 2026-12-24 | `x-block` is the suite's one reader of drives: what lies on what, and how busy each is. `HostSampler` and xtop use it, and `xdisk` will. |
 | 2026-12-24 | Pages for language models (backlog-LLM.md, D1 to D5): hand-written once, in `docs/llm/`, one short file per tool; `llms.txt` and the combined file are made from them; each tool will print its own page with `--help-llm`. |
+| 2026-12-26 | `xsum` separates "differs" (1) from "could not check" (3, 65 to 77). `xt` refuses to wait more than 24 hours without `-y` also for a duration, and its stopwatch needs a terminal. `xdis run` still exits 0 when only files that failed earlier are left (LLM-G1, G2, G12). |
 
 ### Open questions
 
