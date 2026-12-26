@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::NO_ERROR;
 use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
 use windows_sys::Win32::NetworkManagement::WNet::{
     CONNECT_TEMPORARY, CONNECT_UPDATE_PROFILE, NETRESOURCEW, RESOURCETYPE_DISK,
-    WNetAddConnection2W, WNetCancelConnection2W,
+    WNetAddConnection2W, WNetCancelConnection2W, WNetGetConnectionW,
 };
 use windows_sys::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_DOMAIN_PASSWORD, CREDENTIALW, CredDeleteW, CredFree,
@@ -124,6 +124,24 @@ fn done(result: i32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// The share (`\\server\name`) that has this drive letter. Its server isn't asked.
+pub fn mapped(letter: char) -> io::Result<OsString> {
+    if !letter.is_ascii_alphabetic() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let name = [letter as u16, u16::from(b':'), 0];
+    let mut remote = vec![0_u16; 1024];
+    let mut length = remote.len() as u32;
+    // SAFETY: a NUL-terminated name, and a buffer of the length given.
+    match unsafe { WNetGetConnectionW(name.as_ptr(), remote.as_mut_ptr(), &mut length) } {
+        NO_ERROR => {
+            let end = remote.iter().position(|&unit| unit == 0);
+            Ok(OsString::from_wide(&remote[..end.unwrap_or(0)]))
+        }
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
 }
 
 /// Give back the drive letter of a mapped share, now and at the next sign-in, as Explorer's

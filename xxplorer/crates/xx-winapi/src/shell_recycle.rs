@@ -26,9 +26,14 @@ use windows::{
 };
 pub(crate) mod bin;
 
+use crate::directory::trash::RecycleRefused;
+
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
 };
+
+/// The Shell takes no longer path, and Explorer recycles none either.
+pub(crate) const LONGEST: usize = 259;
 
 /// Plain values only cross the worker boundary. No COM pointer is stored in undo.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -259,13 +264,15 @@ fn shell_units(path: &Path) -> io::Result<Vec<u16>> {
         ));
     }
     let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
-    if wide.len() >= 260
-        || wide
-            .iter()
-            .any(|&unit| unit == 0 || unit == u16::from(b'%'))
-    {
+    if wide.contains(&0) {
         return Err(invalid(
             "The Windows Shell cannot safely represent this recycle path",
+        ));
+    }
+    if wide.len() > LONGEST {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            RecycleRefused::PathTooLong,
         ));
     }
     wide.push(0);
@@ -277,7 +284,6 @@ fn invalid(error: &'static str) -> io::Error {
 }
 
 fn recycle_error(error: windows::core::Error) -> io::Error {
-    use crate::directory::trash::RecycleRefused;
     let reason = match error.code() {
         COPYENGINE_E_RECYCLE_SIZE_TOO_BIG => RecycleRefused::TooLarge,
         COPYENGINE_E_RECYCLE_FORCE_NUKE => RecycleRefused::Disabled,

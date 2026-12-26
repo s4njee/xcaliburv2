@@ -60,9 +60,9 @@ fn notice(ended: &[DownloadRow]) -> (Notice, Vec<PathBuf>) {
 
 pub(super) fn post(ended: &[DownloadRow], cx: &mut Context<Downloads>) {
     let (notice, files) = notice(ended);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     crate::notices::post(notice, files, None, cx);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         use gpui::AppContext;
         use xx_sys::notifications::{self, Answer};

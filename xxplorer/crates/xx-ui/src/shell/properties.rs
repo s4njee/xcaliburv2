@@ -122,6 +122,8 @@ struct Info {
     attributes: EntryAttributes,
     owner: String,
     group: String,
+    /// On Windows, what this account may do with it (WIN-V05).
+    rights: Option<String>,
     /// A server's share, when this is its root (N12), with its size and free space.
     share: Option<(xx_sys::share_info::ShareInfo, Option<(u64, u64)>)>,
 }
@@ -509,8 +511,13 @@ impl PropertiesView {
                 } else {
                     xx_core::versions::of(&path)
                 },
-                owner: xx_core::info::user_name(attributes.uid)
-                    .unwrap_or_else(|| attributes.uid.to_string()),
+                owner: if cfg!(windows) {
+                    xx_sys::owner::name(&path).to_string()
+                } else {
+                    xx_core::info::user_name(attributes.uid)
+                        .unwrap_or_else(|| attributes.uid.to_string())
+                },
+                rights: xx_sys::owner::rights(&path),
                 group: xx_core::info::group_name(attributes.gid)
                     .unwrap_or_else(|| attributes.gid.to_string()),
                 attributes,
@@ -1386,6 +1393,13 @@ impl PropertiesView {
                 d.child(row("Accessed", format_modified(Some(t)), false, p))
             })
             .children(self.more_dates(p))
+            // Elsewhere the owner is with the permissions.
+            .when(cfg!(windows) && !info.owner.is_empty(), |d| {
+                d.child(row("Owner", info.owner.clone(), false, p))
+            })
+            .when_some(info.rights.clone(), |d, rights| {
+                d.child(row("Permissions", rights, false, p))
+            })
             .when_some(info.cloud.as_ref(), |d, status| {
                 d.child(row("Cloud", status.text(), false, p))
             });

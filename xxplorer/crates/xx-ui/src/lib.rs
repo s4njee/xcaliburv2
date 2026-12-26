@@ -17,6 +17,8 @@ mod downloads;
 mod drafts;
 pub mod extract;
 mod folder_looks;
+#[cfg(windows)]
+mod folder_opener;
 pub mod gallery;
 pub mod hidden;
 pub mod image_lru;
@@ -33,7 +35,7 @@ mod menu_bar_item;
 mod menu_choices;
 pub mod menubar;
 pub mod motion;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod notices;
 mod openers;
 mod operations;
@@ -249,6 +251,12 @@ pub fn init_companion(cx: &mut App) {
 }
 
 pub fn init(cx: &mut App) {
+    // The installer's shortcut carries it too, so a pinned xxplorer and its windows are one
+    // button on the taskbar (WIN-K01).
+    #[cfg(windows)]
+    if !beside_xxplorer() {
+        cx.set_app_identity(APP_ID, "xxplorer");
+    }
     assets::load_fonts(cx);
     // The built-in bindings with keymap.toml's preset and changes (plan §4.5).
     keymap::init(cx);
@@ -327,7 +335,7 @@ pub fn init(cx: &mut App) {
     downloads::init(cx);
     drafts::init(cx);
     quit::init(cx);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);
@@ -744,6 +752,11 @@ pub(crate) fn open_window_with(
         // Puts the window back on its Space (MAC-A12).
         if let Some(native) = native {
             window.restore_native_window_state(&native);
+        }
+        // Files that aren't on disk, and links, can be dropped too (WIN-D02).
+        #[cfg(windows)]
+        if let Err(error) = xx_sys::dropped::accept(window) {
+            eprintln!("xxplorer: only files on disk can be dropped here: {error:#}");
         }
         cx.new(|cx| build(window, cx))
     })?;

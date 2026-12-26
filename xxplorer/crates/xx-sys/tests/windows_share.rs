@@ -99,3 +99,60 @@ fn a_remembered_password_opens_the_share_again() {
     assert!(matches!(again, MountResult::Mounted(_)));
     close();
 }
+
+/// `XXPLORER_TEST_DROP` is `folder;stop;start`: a folder on a share, and command lines that stop
+/// and start its server.
+#[test]
+#[ignore = "needs a share whose server may be stopped"]
+fn a_dropped_share_is_told_and_opens_again() {
+    use std::path::Path;
+    use xx_core::problem::{Kind, classify};
+    use xx_sys::network::{Server, remount, share_at};
+    let given = std::env::var("XXPLORER_TEST_DROP").expect("XXPLORER_TEST_DROP names it");
+    let [folder, stop, start] = given.splitn(3, ';').collect::<Vec<_>>()[..] else {
+        panic!("three parts");
+    };
+    let run = |line: &str| {
+        let status = std::process::Command::new("cmd")
+            .args(["/c", line])
+            .status();
+        assert!(status.unwrap().success(), "{line}");
+    };
+    let (address, _) = share_at(Path::new(folder)).unwrap();
+    let letter = Path::new("Y:\\");
+    run(&format!("net use Y: {address} /persistent:no"));
+    assert_eq!(share_at(letter), Some((address.clone(), letter.to_owned())));
+    let places = [Path::new(folder), letter];
+    for place in places {
+        std::fs::read_dir(place).unwrap();
+    }
+
+    run(stop);
+    for place in places {
+        let error = std::fs::read_dir(place).unwrap_err();
+        println!("{}: {error}", place.display());
+        assert!(
+            matches!(classify(&error, true), Kind::Disconnected { .. }),
+            "{error:?}"
+        );
+    }
+    // The drive is still listed, and still known by its share.
+    assert!(mapped("Y:\\").is_some());
+    assert_eq!(share_at(letter).unwrap().0, address);
+    let server = Server::parse(&address).unwrap();
+    assert!(remount(&server).is_err());
+
+    run(start);
+    // Windows keeps for a while that the server was gone.
+    let began = std::time::Instant::now();
+    while let Err(error) = remount(&server) {
+        let waited = began.elapsed().as_secs();
+        assert!(waited < 90, "{error:#}");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    println!("Opened again after {} s", began.elapsed().as_secs());
+    for place in places {
+        std::fs::read_dir(place).unwrap();
+    }
+    unmount_as_user(letter).unwrap();
+}

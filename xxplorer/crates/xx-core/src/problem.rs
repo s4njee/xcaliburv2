@@ -194,6 +194,8 @@ pub fn classify(error: &io::Error, network: bool) -> Kind {
         Some(code) if network && DROPPED.contains(&code) => Kind::Disconnected {
             server: String::new(),
         },
+        // FVE_E_LOCKED_VOLUME: BitLocker has the drive. The doctor says so.
+        Some(code) if code as u32 == 0x8031_0000 => Kind::Denied,
         // ERROR_DIRECTORY: the path is there, but not as a folder.
         Some(267) => Kind::Missing,
         _ if error.kind() == io::ErrorKind::PermissionDenied => Kind::Denied,

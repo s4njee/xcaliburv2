@@ -294,6 +294,16 @@ impl Shell {
         }
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.recv().await;
+            // Files that aren't on disk yet are written there first, then copied (WIN-D02).
+            #[cfg(windows)]
+            if matches!(result, Ok(Err(_))) && clipboard::offers_files() {
+                let _ = this.update(cx, |this, cx| {
+                    if !this.held_by_draft("Pasting a copy", cx) {
+                        this.copy_received("paste", clipboard::receive_files, destination, cx);
+                    }
+                });
+                return;
+            }
             // No files: a picture or text becomes one (MAC-S12, UI-30).
             if !move_items && matches!(result, Ok(Err(_))) {
                 let contents = cx.background_spawn(async { clipboard::read_contents() });
@@ -314,6 +324,36 @@ impl Shell {
                 }
                 Ok(Err(error)) => this.status_notice(format!("Cannot paste files · {error:#}"), cx),
                 Err(_) => this.status_notice("File clipboard stopped".into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Copy files to `destination` that `receive` gets from another program, which may take long.
+    fn copy_received(
+        &mut self,
+        what: &str,
+        receive: impl FnOnce() -> anyhow::Result<Vec<PathBuf>> + Send + 'static,
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        const GETTING: &str = "Getting the files from their program…";
+        self.status_notice(GETTING.into(), cx);
+        let what = what.to_owned();
+        let received = cx.background_spawn(async move { receive() });
+        cx.spawn(async move |this, cx| {
+            let received = received.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice.as_deref() == Some(GETTING) {
+                    this.notice = None;
+                    cx.notify();
+                }
+                match received {
+                    Ok(files) => crate::operations::enqueue(files, destination, Transfer::Copy, cx),
+                    Err(error) => {
+                        this.status_notice(format!("Cannot {what} files · {error:#}"), cx)
+                    }
+                }
             });
         })
         .detach();
@@ -720,14 +760,26 @@ impl Shell {
             }
             return;
         }
+        let offered = xx_sys::dropped::is_offer(&paths);
         if destination == xx_desktop::places::trash_files_dir() {
-            self.trash_items(paths, window, cx);
+            if !offered {
+                self.trash_items(paths, window, cx);
+            }
             return;
         }
         if let Some(reason) =
             xx_core::access::refused_by_system(&destination, xx_core::access::Need::Create)
         {
             self.status_notice(reason, cx);
+            return;
+        }
+        // Not on disk yet, so there is only copying (WIN-D02).
+        if offered {
+            if !self.held_by_draft("Copying and linking", cx)
+                && let Some(files) = xx_sys::dropped::take(&paths)
+            {
+                self.copy_received("copy the dropped", move || files.wait(), destination, cx);
+            }
             return;
         }
         let keys = window.modifiers();
