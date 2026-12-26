@@ -151,7 +151,7 @@ fn is_folder(folder: &Path) -> bool {
 }
 
 fn source_changed(then: Stamp, now: Option<Stamp>) -> anyhow::Error {
-    // A test on exFAT failed here once on macOS 15, and nobody could make it happen again.
+    // `Trash::put_now` looks again if only the date moved. This tells what else it was.
     #[cfg(test)]
     eprintln!("{then:#?} became {now:#?}");
     anyhow::anyhow!(then.difference(now)).context("Source changed while moving it to the Trash")

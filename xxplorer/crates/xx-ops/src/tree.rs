@@ -352,6 +352,17 @@ impl Stamp {
         } == other
     }
 
+    /// The same file, of the same size, with another modification date.
+    pub(crate) fn only_date_moved(self, now: Self) -> bool {
+        self.kind == Kind::Regular
+            && self.modified != now.modified
+            && Self {
+                changed: now.changed,
+                modified: now.modified,
+                ..self
+            } == now
+    }
+
     /// A folder its owner can't write to. The kernel won't rename one into another folder,
     /// because that changes its `..`, so a copy is writable until it has its name
     /// ([`Dir::loosen`], [`Dir::tighten`]).
