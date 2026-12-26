@@ -243,12 +243,15 @@ impl Fence {
 /// Waits, when dropped, until the threads that a target started are gone. `std::thread::scope` returns when
 /// their work is done, before the system has ended them. LeakSanitizer finds what a live thread holds by the
 /// thread's number, and after about four million threads Linux gives numbers out again: it then looks at an
-/// older thread and calls the new one's memory a leak. (xs/rs/xs-engine/src/fuzz.rs has the same.)
+/// older thread and calls the new one's memory a leak. (xs/rs/xs-engine/src/fuzz.rs does the same.)
 pub struct ThreadsEnd(usize);
 
 fn threads() -> usize {
-    // LeakSanitizer does not run on a Mac, which has no such directory.
-    std::fs::read_dir("/proc/self/task").map_or(0, Iterator::count)
+    // The kernel's own count: a list of /proc/self/task can miss threads while others end. LeakSanitizer does
+    // not run on a Mac, which has no such file.
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let count = status.lines().find_map(|line| line.strip_prefix("Threads:"));
+    count.map_or(0, |count| count.trim().parse().unwrap())
 }
 
 impl ThreadsEnd {
