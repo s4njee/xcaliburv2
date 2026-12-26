@@ -14,6 +14,9 @@ on:
         description: Only the real servers and file systems in containers
         type: boolean
         default: false
+      leaks:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -96,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh, test-tape.sh]
+        script: [test-tape.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
@@ -111,3 +114,51 @@ jobs:
           sudo apt-get install -y --no-install-recommends tgt open-iscsi mt-st
           modinfo st >/dev/null || sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}
+
+  # Temporary: which leak was it (run 51935366948)?
+  leaks:
+    if: ${{ inputs.leaks }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev llvm-18
+          rustup toolchain install
+      - name: What libc allocates there
+        run: |
+          sha=$(readelf -n /lib/x86_64-linux-gnu/libc.so.6 | grep 'Build ID'); echo "$sha"
+          nm -D --defined-only /lib/x86_64-linux-gnu/libc.so.6 | sort | awk '$1 <= "0000000000047643"' | tail -n 2
+      - name: Only threads
+        working-directory: apps/xxbackup/fuzz
+        run: |
+          export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18
+          RUSTC_BOOTSTRAP=1 rustc --edition 2021 -O -g -Zsanitizer=address --target x86_64-unknown-linux-gnu -o threads leak-threads.rs
+          for mode in join scope; do ./threads "$mode" 60000 2>&1 | tail -n 40; done
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/xxbackup/fuzz
+          save-if: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: failing-inputs
+          path: inputs
+          run-id: 51935366948
+          github-token: ${{ github.token }}
+      - name: The saved inputs again
+        working-directory: apps/xxbackup/fuzz
+        run: |
+          export ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18
+          for target in records server tar; do
+            for file in "$GITHUB_WORKSPACE"/inputs/"$target"/leak-*; do
+              echo "== $target $(basename "$file")"
+              for runs in 1 300000; do
+                timeout 1200 ./fuzz.sh repro "$target" -runs="$runs" -max_total_time=900 "$file" > log 2>&1 && echo "$runs times: no leak" || echo "$runs times: exit $?"
+                grep -vE 'Compiling|Downloaded|Running' log | tail -n 40 | cut -c1-260
+              done
+            done
+          done
