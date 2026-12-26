@@ -33,7 +33,7 @@ mod menu_bar_item;
 mod menu_choices;
 pub mod menubar;
 pub mod motion;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod notices;
 mod openers;
 mod operations;
@@ -333,7 +333,7 @@ pub fn init(cx: &mut App) {
     downloads::init(cx);
     drafts::init(cx);
     quit::init(cx);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     notices::init(cx);
     convert::presets::init(cx);
     thumbnails::init(cx);

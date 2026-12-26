@@ -140,7 +140,7 @@ pub(crate) fn sync_system(cx: &mut App) {
 }
 
 /// Undo the job a notice was about (MAC-H2).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn undo_from_notice(undo: crate::notices::Undo, cx: &mut App) {
     if let Some(ui) = view(cx) {
         ui.update(cx, |ui, cx| ui.undo_noticed(undo, cx));
@@ -1705,8 +1705,8 @@ impl Operations {
         let mut leaves = false;
         let mut goes = false;
         let mut trashed = false;
-        #[cfg(target_os = "macos")]
-        let mut mac_notice = None;
+        #[cfg(any(target_os = "macos", windows))]
+        let mut system_notice = None;
         let Some(card) = self.jobs.get_mut(&id) else {
             return;
         };
@@ -2167,10 +2167,10 @@ impl Operations {
                     };
                     conversion_notice::finish(&outcome, status, &card.destination, outputs, cx);
                 }
-                // A Mac has no Plasma tray: the notification centre says it (MAC-H2).
-                #[cfg(target_os = "macos")]
+                // A Mac and Windows have no Plasma tray: the system's notices say it (MAC-H2, WIN-S10).
+                #[cfg(any(target_os = "macos", windows))]
                 if !is_conversion && outcome != Outcome::Cancelled && cx.active_window().is_none() {
-                    mac_notice = Some((
+                    system_notice = Some((
                         finished_notice(card, &outcome),
                         written_items(card),
                         (outcome == Outcome::Done && card.journal.is_some()).then(|| {
@@ -2196,8 +2196,8 @@ impl Operations {
         if finished_cleanly {
             self.undoable = Some(id);
         }
-        #[cfg(target_os = "macos")]
-        if let Some((notice, reveal, undo)) = mac_notice {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some((notice, reveal, undo)) = system_notice {
             let undo =
                 undo.filter(|_| finished_cleanly)
                     .and_then(|(journal, operation, destination)| {
@@ -2251,7 +2251,7 @@ impl Operations {
     }
 
     /// Undo from a notice (MAC-H2): the job's card, or a new one if it was cleared meanwhile.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn undo_noticed(&mut self, undo: crate::notices::Undo, cx: &mut Context<Self>) {
         let id = if self
             .jobs
@@ -2407,7 +2407,7 @@ fn job_state(card: &Card) -> Option<JobState> {
 }
 
 /// The items a finished copy or move wrote, to select in Show; the destination otherwise.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn written_items(card: &Card) -> Vec<PathBuf> {
     match card.operation {
         CardOperation::Transfer(Transfer::Copy | Transfer::Move) if !card.sources.is_empty() => {
