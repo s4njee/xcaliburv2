@@ -188,6 +188,16 @@ impl Trash {
         } else {
             original.parent.open().map_err(unchanged)?
         };
+        if parent
+            .0
+            .inspect_batch_rename(&original.name)
+            .map_err(unchanged)?
+            != original.stamp
+        {
+            return Err(unchanged(io::Error::other(
+                xx_winapi::file_identity::RecheckError::Changed,
+            )));
+        }
         // From where it is, so that Explorer can put it back there too. It is looked at again right
         // before Windows gets it, and what arrives in the bin is compared with it.
         match parent.0.recycle_checked(&original.name, original.stamp) {
