@@ -170,3 +170,81 @@ fn addresses_and_options_that_make_no_sense() {
         assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
     }
 }
+
+fn objects(folder: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return 0;
+    };
+    let count = |entry: fs::DirEntry| match entry.file_type().unwrap().is_dir() {
+        true => objects(&entry.path()),
+        // Not one that is still being written.
+        false => usize::from(!entry.file_name().to_string_lossy().starts_with('.')),
+    };
+    entries.map(|entry| count(entry.unwrap())).sum()
+}
+
+/// XS-4: what a killed replication has brought over does not go again.
+#[test]
+fn a_killed_replication_goes_on_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("password"), "bench\n").unwrap();
+    for folder in ["src", "mine"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = cli(&root, "client.key")
+            .current_dir(&root)
+            .args(["--repo", "repo"])
+            .args(args)
+            .output()
+            .unwrap();
+        good(&out);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&["init", "-q", "--encryption", "off"]);
+    // Each backup makes a part of its own.
+    for number in 0..12u8 {
+        let mut data = vec![0; 1 << 20];
+        blake3::Hasher::new()
+            .update(&[number])
+            .finalize_xof()
+            .fill(&mut data);
+        fs::write(root.join(format!("src/{number}")), data).unwrap();
+        run(&["backup", "-q", "src"]);
+    }
+    let copied = |shown: &str| -> usize {
+        let count = shown.trim_end().strip_suffix(" objects").expect(shown);
+        count.rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    let all = copied(&run(&["replicate", "whole"]));
+
+    let server = Server::start(&root, 0, &["--append-only"]);
+    let there = root.join("mine/copy");
+    let address = format!(
+        "iroh://{}@127.0.0.1:{}{}",
+        id(&root, "server.key"),
+        server.port,
+        there.display()
+    );
+    let mut killed = cli(&root, "client.key")
+        .current_dir(&root)
+        .args(["--repo", "repo", "--limit-upload", "2M"])
+        .args(["replicate", &address, "-q"])
+        .spawn()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    while objects(&there.join("parts")) < 6 {
+        assert!(begun.elapsed().as_secs() < 120, "nothing came");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    // The server still finishes what it has got.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let before = objects(&there.join("parts")) + objects(&there.join("snapshots"));
+    let shown = run(&["replicate", &address]);
+    assert!(before < all, "it was not interrupted");
+    assert_eq!(copied(&shown), all - before, "{shown}");
+    run(&["check", "--read-data", "-q", "--repo", "mine/copy"]);
+}

@@ -1987,7 +1987,7 @@ name-diff + transfer, via xs for ssh/iroh targets).
 **Done when:** replicating 100 GiB to an xs target saturates a 1 Gb/s link; B passes `check
 --read-data` independently.
 
-**Status report · 2026-12-25 · Implemented over xxbackup's own storage; xs targets wait for LIB-5**
+**Status report · 2026-12-25 · Implemented (XS-4 for other computers)**
 
 - `copy DEST [SNAPSHOT...]` reads snapshots and writes them into another repository, which has its
   own keys and shares what it has already. Snapshots that are there with the same time, host, paths
@@ -2106,6 +2106,15 @@ forwarding.
 **XS-4 — Replication via xs** · M3 · S · RET-5, xs LIB-5
 RET-5's transfer step uses xs's engine to ssh/iroh targets (parallel, verified-prefix resume).
 **Done when:** an interrupted replication resumes without resending completed parts.
+
+**Status report · 2026-12-25 · Done with xxbackup's own transport**
+
+- `replicate` compares names and sends what is missing, eight objects at a time, with a digest check at both ends.
+  `ssh://` and `iroh://` targets go through `serve`, which survives lost connections (XS-2, XS-3).
+- xs has `--immutable` for this (LIB-5), but its transfer would go past the rules of `serve`: append-only, one folder,
+  a quota, and part names that match their content. So it is not used.
+- A [test](crates/xxbackup/tests/iroh.rs) kills a replication and counts that the next one sends only what is missing.
+- **Open:** parts that were on their way when the command was killed start again, at most eight of 128 MiB.
 
 **XS-5 — xs-blast for long fat links** · M5 · M · XS-4, xs LIB-4
 Optional UDP rate-based transport for replication over high-BDP WAN links.
@@ -2595,8 +2604,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 ## 11. Milestones
 
 Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
-is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M4 are in `main`, except XS-3, which is
-implemented, and XS-4, which waits for LIB-5 of xs. Replication to a second site works over the storage backends until then.
+is left are SEC-8, SEC-9, STO-9 and XS-5. The stories of M4 are implemented. M1 to M4 are in `main`, except XS-3 and XS-4,
+which are implemented. Replication to a second site works over the storage backends until then.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2771,4 +2780,5 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
 | 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
 | 2026-12-25 | XS-3: the protocol of `serve` goes through one QUIC stream, with a protocol name of its own. The lookup and the relays are those that iroh comes with, and `--direct` does without them. A server that listens needs `--allow` and `--restrict-to-path`, because no ssh account limits what it can touch. |
+| 2026-12-25 | XS-4: `replicate` keeps xxbackup's own protocol and does not call `xs --immutable`, which would go past the rules of `serve` and saves nothing, as finished parts are not sent again either way. |
 | 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |
