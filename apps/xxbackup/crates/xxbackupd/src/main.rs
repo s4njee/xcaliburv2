@@ -24,6 +24,7 @@ use jobs::Jobs;
 use log::{Level, log};
 use metrics::Metrics;
 use notify::Notifier;
+use rustix::fs::Mode;
 use scheduler::{Outlooks, Scheduler};
 use server::{PROGRAM, Server};
 use std::fs::{self, DirBuilder, Permissions};
@@ -140,7 +141,11 @@ fn run(options: Options) -> io::Result<ExitCode> {
     })
     .map_err(io::Error::other)?;
 
-    let listener = UnixListener::bind(&socket)?;
+    // Closed to others from the start. No other thread makes files yet.
+    let usual = rustix::process::umask(Mode::from_raw_mode(0o177));
+    let listener = UnixListener::bind(&socket);
+    rustix::process::umask(usual);
+    let listener = listener?;
     // On the computer's daemon everyone may ask, and polkit decides.
     let mode = if system { 0o666 } else { 0o600 };
     fs::set_permissions(&socket, Permissions::from_mode(mode))?;

@@ -4,9 +4,11 @@
 
 pub mod apartment;
 pub mod awake;
+pub mod cancel;
 pub mod clipboard;
 pub mod cloud;
 pub mod console;
+pub mod crash;
 pub mod directory;
 pub mod drag_out;
 pub mod eject;
@@ -17,6 +19,7 @@ pub mod instance_pipe;
 mod journal_lock;
 pub mod known_folders;
 pub mod limits;
+pub mod message;
 pub mod names;
 pub mod openers;
 pub mod owner;

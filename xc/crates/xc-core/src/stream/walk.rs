@@ -36,6 +36,26 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// A file, folder or link on disk that can go into an archive.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::stream::meta::Keep;
+/// use xc_core::stream::walk::WalkItem;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.txt");
+/// std::fs::write(&path, "text")?;
+/// let mut item = WalkItem::new(&path, "docs/a.txt", Keep::None)?;
+/// let known = false; // Whether an earlier backup has this file, by its size and time.
+/// if !known {
+///     item.read_attributes(Keep::All)?;
+/// }
+/// assert_eq!(item.meta.path, std::path::Path::new("docs/a.txt"));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct WalkItem {
@@ -101,6 +121,20 @@ impl WalkItem {
 ///
 /// `*.o` matches at any depth, `/top` and `a/b` from where the patterns count, and `name/` only a
 /// folder. `**` stands for any number of folders. A pattern after `!` takes back an earlier one.
+///
+/// # Example
+///
+/// ```
+/// use std::path::Path;
+/// use xc_core::stream::walk::Patterns;
+///
+/// let (patterns, problems) = Patterns::parse(b"*.log\n!keep.log\nbuild/\n");
+/// assert!(problems.is_empty() && !patterns.is_empty());
+/// assert_eq!(patterns.leaves_out(Path::new("a.log"), false), Some(true));
+/// assert_eq!(patterns.leaves_out(Path::new("keep.log"), false), Some(false));
+/// assert_eq!(patterns.leaves_out(Path::new("build"), true), Some(true));
+/// assert_eq!(patterns.leaves_out(Path::new("a.txt"), false), None);
+/// ```
 #[derive(Clone, Debug)]
 pub struct Patterns(Gitignore);
 
@@ -252,6 +286,51 @@ type Report<'a> = dyn FnMut(LeftOut<'_>) + Send + 'a;
 /// system. `a-b` therefore comes before `a/c`. This holds within what the walk starts from.
 ///
 /// It keeps the names in the folders above the current place in memory, and nothing else that grows.
+///
+/// # Example
+///
+/// ```
+/// use std::os::unix::fs::MetadataExt;
+/// use xc_core::stream::meta::{Keep, MemberKind};
+/// use xc_core::stream::walk::{Follow, Reason, Walker};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// for (name, contents) in [("a.txt", "text"), ("b.tmp", "text"), ("large", "more text")] {
+///     std::fs::write(folder.path().join(name), contents)?;
+/// }
+/// std::fs::write(folder.path().join(".backupignore"), "*.tmp\n")?;
+/// let archive = std::fs::File::create(folder.path().join("backup.tar"))?.metadata()?;
+///
+/// let mut left_out = Vec::new();
+/// let mut names = Vec::new();
+/// let walker = Walker::new(folder.path(), "")
+///     .keep(Keep::Everyday)
+///     .follow(Follow::Never)
+///     .ignore_file(".backupignore")
+///     .leave_out_caches()
+///     .leave_out_nodump()
+///     .leave_out_larger(8)
+///     .one_file_system()
+///     // The archive that is being written.
+///     .without(archive.dev(), archive.ino())
+///     // Decide by name, or by what is known about a file.
+///     .filter_path(|_, path| path != std::path::Path::new("private"))
+///     .filter_item(|item| item.meta.kind != MemberKind::Fifo)
+///     .on_left_out(|left| left_out.push((left.path.to_owned(), left.reason)));
+/// for item in walker {
+///     match item {
+///         Ok(item) => names.push(item.meta.path),
+///         // The walk goes on after it.
+///         Err(error) => eprintln!("{}: {}", error.path.display(), error.error),
+///     }
+/// }
+/// assert_eq!(names, [".backupignore", "a.txt"].map(std::path::PathBuf::from));
+/// assert!(left_out.contains(&("b.tmp".into(), Reason::IgnoreFile)));
+/// assert!(left_out.contains(&("large".into(), Reason::Size)));
+/// # Ok(())
+/// # }
+/// ```
 pub struct Walker<'a> {
     roots: VecDeque<(PathBuf, PathBuf)>,
     keep: Keep,

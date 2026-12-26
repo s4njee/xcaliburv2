@@ -24,6 +24,19 @@ const LOCK: &str = "lock";
 /// Nothing is created until the first copy is made. The session's
 /// directory is removed when the area and every [`TempMember`] from it are
 /// dropped.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::TempArea;
+/// use xc_core::job::Engine;
+///
+/// let area = TempArea::new(TempArea::default_location());
+/// println!("copies go to {}", area.root().display());
+/// // The jobs of this engine use it too.
+/// let engine = Engine::with_temp_area(area);
+/// assert_eq!(engine.temp_area().root(), TempArea::default_location());
+/// ```
 #[derive(Debug)]
 pub struct TempArea {
     root: PathBuf,

@@ -7,11 +7,11 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use xb_core::files_cache::{Change, FilesCache, Mode, read_stable};
-use xb_core::scan::{InterimScanner, Item, Kind, ScanOptions, Scanner, Stamp, Time};
+use xb_core::scan::{DiskScanner, Item, Kind, ScanOptions, Scanner, Stamp, Time};
 
 fn scan(root: &Path, options: &ScanOptions) -> Vec<(PathBuf, Kind, Stamp)> {
     let mut out = Vec::new();
-    InterimScanner
+    DiskScanner
         .scan(root, options, &mut |item| {
             if let Item::Entry(e) = item {
                 out.push((e.path, e.kind, e.stamp));
@@ -57,8 +57,32 @@ fn scan_finds_everything_without_following_symlinks() {
     }
     assert_eq!(paths.contains(&root.join(&bad_name)), has_bad);
     assert_eq!(paths.len(), 6 + usize::from(has_bad));
+    // What a directory is comes before what is in it.
+    let place = |p: &str| found.iter().position(|e| e.0 == root.join(p)).unwrap();
+    assert!(found[0].0 == root && place("a") < place("a/b") && place("a/b") < place("a/b/f"));
     let loop_kind = found.iter().find(|e| e.0.ends_with("loop")).unwrap().1;
     assert_eq!(loop_kind, Kind::Symlink);
+}
+
+/// XXB_SCAN=FOLDER cargo test --release -p xb-core --test scan -- --ignored --nocapture
+#[test]
+#[ignore = "measures"]
+fn how_long_a_scan_takes() {
+    let folder = PathBuf::from(std::env::var_os("XXB_SCAN").expect("XXB_SCAN names a folder"));
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let mut count = 0;
+        DiskScanner
+            .scan(&folder, &ScanOptions::default(), &mut |_| {
+                count += 1;
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        println!(
+            "{count} entries in {:.3} s",
+            started.elapsed().as_secs_f64()
+        );
+    }
 }
 
 #[test]
@@ -69,7 +93,7 @@ fn scan_stops_when_the_sink_breaks() {
         fs::write(dir.path().join(format!("d{i}/f")), b"x").unwrap();
     }
     let mut seen = 0;
-    InterimScanner
+    DiskScanner
         .scan(dir.path(), &ScanOptions::default(), &mut |_| {
             seen += 1;
             if seen == 10 {
@@ -92,7 +116,7 @@ fn unreadable_directory_is_reported_and_the_rest_scanned() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let mut errors = 0;
     let mut ok = false;
-    InterimScanner
+    DiskScanner
         .scan(dir.path(), &ScanOptions::default(), &mut |item| {
             match item {
                 Item::Error { .. } => errors += 1,
