@@ -52,7 +52,7 @@ try {
     Run "${wix}candle.exe" -nologo -arch x64 "-dVersion=$number" "-dFiles=$files" `
         -out "$files\xxplorer.wixobj" "$root\xxplorer\packaging\windows\xxplorer.wxs"
     # ICE64 and ICE91 warn about folders that differ for each person, which is the point here.
-    Run "${wix}light.exe" -nologo -sice:ICE64 -sice:ICE91 -spdb -out $made "$files\xxplorer.wixobj"
+    Run "${wix}light.exe" -nologo '-sice:ICE64' '-sice:ICE91' -spdb -out $made "$files\xxplorer.wixobj"
     Write-Output $made
 } finally {
     Remove-Item $files -Recurse -Force
