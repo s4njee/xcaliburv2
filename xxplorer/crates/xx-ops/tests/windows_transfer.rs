@@ -404,8 +404,9 @@ fn names_that_differ_in_case_each_folder_by_its_own_rule() -> Result {
     let mut job = copy(std::slice::from_ref(&ours), &fixture.to)?;
     let outcome = run(&mut job)?;
     assert_eq!(outcome.errors.len(), 1);
-    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+    assert!(!fixture.to.join("two").exists());
     job.discard()?;
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
 
     // In a folder that tells them apart, only the same spelling is a conflict.
     let theirs = fixture.to.join("apart");
