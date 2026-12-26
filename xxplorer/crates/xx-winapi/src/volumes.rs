@@ -29,7 +29,11 @@ fn wide(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
 
 /// Bytes the user may still write in `folder`, their quota counted, and the volume's size.
 pub fn free_space(folder: &Path) -> io::Result<(u64, u64)> {
-    let path = wide(folder.as_os_str())?;
+    let mut path = crate::names::verbatim(folder);
+    if path.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    path.push(0);
     let (mut free, mut total) = (0, 0);
     // SAFETY: `path` is NUL-terminated, both results outlive the call, and the third may be null.
     let done = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, null_mut()) };
@@ -200,6 +204,14 @@ mod tests {
         assert_eq!(volume.filesystem, "NTFS");
         assert!(!volume.read_only);
         assert!(volume.name.as_ref().unwrap().starts_with(r"\\?\Volume{"));
+    }
+
+    #[test]
+    fn a_folder_with_a_very_long_path_has_space() {
+        let folder = tempfile::tempdir().unwrap();
+        let deep = folder.path().join("d".repeat(200)).join("e".repeat(200));
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(free_space(&deep).unwrap().0 > 0);
     }
 
     #[test]
