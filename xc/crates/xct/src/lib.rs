@@ -1883,13 +1883,15 @@ fn run_with(args: Vec<OsString>) -> Result<i32> {
     if let Some(show) = options.show {
         match show {
             "help" => {
-                print!("{HELP}");
+                x_term::out::print(HELP);
                 if options.tape_selector.is_some() {
                     println!("  -[0-7][lmh]          Specify drive and density");
                 }
             }
             "usage" => println!("Usage: xct [OPTION...] [FILE]..."),
-            "version" => println!("xct {}", env!("CARGO_PKG_VERSION")),
+            "version" => {
+                x_term::out::print(concat!("xct ", env!("CARGO_PKG_VERSION"), "\n"));
+            }
             "defaults" => println!(
                 "--format=gnu -f{} -b20 --quoting-style=escape",
                 tape::DEFAULT_ARCHIVE

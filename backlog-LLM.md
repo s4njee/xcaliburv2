@@ -233,6 +233,7 @@ tests, and an entry in `plan.md`. Commands that copy rsync, GNU tar or fd keep t
 | LLM-G11 | P1 | S | **`xd --xd-files` with a wrong list:** a list with a path on each line ran nothing and exited 0, and missing files were left out without a word. **Done 2026-12-25.** | The first is refused with a hint. The second is named, the others run, and the exit code is 1. |
 | LLM-G12 | P2 | S | **`xdis run` again after failures** exits 0, because it leaves the failed files alone. | A model can tell from the exit code that some files never worked, or `plan.md` says why not. |
 | LLM-G13 | P2 | S | **`xd` and hard links:** it holds a second link to each local file, so `gzip FILE` refuses ("has 1 other links"). | `xd -e log -x gzip` works on this machine as it does on others. |
+| LLM-G14 | P2 | S | **A closed pipe:** `xdis runs \| head -1` can print a panic and exit 101, because `println!` panics. `xcalibur`, `xtop` and the help of `xct` and `xd` use `x_term::out::print` since 2026-12-26. | No command of a tool panics when its reader stops early. |
 | LLM-G9 | P2 | M | **One exit-code table.** List every place a tool departs from `plan.md` §5.3, then fix it or record why it stays. Includes 20 against 130 for an interrupt. | §1.3's second table gets shorter, and what is left is explained in `plan.md`. |
 
 ---

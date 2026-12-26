@@ -1,7 +1,6 @@
 //! `xcalibur`: the suite's command-line tools in one binary (`docs/portable.md`).
 
 use std::ffi::OsString;
-use std::io::{ErrorKind, Write as _};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
 
@@ -46,14 +45,7 @@ fn main() -> ExitCode {
 
 /// Prints `text`. A reader that has seen enough, such as `head`, is no failure.
 fn say(text: &str) -> ExitCode {
-    let mut out = std::io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
-            eprintln!("xcalibur: {e}");
-            ExitCode::from(1)
-        }
-        _ => ExitCode::SUCCESS,
-    }
+    ExitCode::from(x_term::out::print(text) as u8)
 }
 
 fn run(tool: &str) -> ExitCode {

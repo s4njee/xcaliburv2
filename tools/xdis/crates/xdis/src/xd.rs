@@ -452,8 +452,7 @@ pub fn main() -> ExitCode {
 
 fn run(xa: XdArgs) -> anyhow::Result<u8> {
     if xa.help {
-        print!("{HELP}");
-        return Ok(exit::OK);
+        return Ok(x_term::out::print(HELP) as u8);
     }
     if xa.help_llm {
         return Ok(x_term::llm::print(include_str!("../../../../../docs/llm/xd.md")) as u8);
