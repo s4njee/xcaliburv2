@@ -60,6 +60,22 @@ fn without_xs_helper_it_says_how_to_get_it_and_never_runs_rsync() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The helper says when a copy goes through a relay, unless xs was told to be quiet.
+#[test]
+fn quiet_reaches_the_helper() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("quiet");
+    let (helper, seen) = (root.join("xs-helper"), root.join("seen"));
+    fs::write(&helper, format!("#!/bin/sh\necho \"quiet=$XS_HELPER_QUIET\" > '{}'\nexit 1\n", seen.display())).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let src = format!("{}/", root.join("src").display());
+    for (options, expected) in [("-a", "quiet="), ("-aq", "quiet=1")] {
+        xs(&[options, &src, "iroh:abc/dst/"], &[("XS_HELPER", &helper)]);
+        assert_eq!(fs::read_to_string(&seen).unwrap().trim(), expected, "{options}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A push, a pull and a push on four data streams through a real listener on this machine.
 #[test]
 #[ignore = "needs xs-helper built in release, and reaches n0's relay and discovery servers"]

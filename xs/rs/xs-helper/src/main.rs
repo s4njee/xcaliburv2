@@ -36,6 +36,8 @@
 //! Key exchange: TLS runs on aws-lc-rs, with the post-quantum hybrid X25519MLKEM768 offered first, so two
 //! current helpers agree on it (and fall back to X25519 with an older one). `listen --require-pq` and
 //! XS_HELPER_REQUIRE_PQ=1 for `connect` limit TLS to X25519MLKEM768. Identities and signatures use Ed25519.
+mod relayed;
+
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -819,6 +821,10 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
     }
     let data_conns: Vec<Connection> =
         if extra.is_empty() { vec![conn.clone()] } else { extra.iter().map(|(_, c)| c.clone()).collect() };
+    // Over TCP the data already goes directly.
+    if tcp_addr.is_none() && !std::env::var("XS_HELPER_QUIET").is_ok_and(|value| !value.is_empty() && value != "0") {
+        tokio::spawn(relayed::report(data_conns.clone(), |text| eprintln!("xs-helper: {text}")));
+    }
     let (mut send, recv) = conn.open_bi().await?;
     write_command(&mut send, &token, streams, connections, via, &key, &command).await?;
     let mut send_fds = send_fds;
