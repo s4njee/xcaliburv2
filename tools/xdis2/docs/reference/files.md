@@ -69,7 +69,7 @@ systemd starts; `xdis2 service install` writes the paths that count at that mome
 | Code | Meaning | For example |
 |---|---|---|
 | 0 | Everything was done | |
-| 1 | Something failed; the message says what | `doctor` found a fault, `verify` a changed file, `plan` a file that cannot be encoded, or an encode failed |
+| 1 | Something failed; the message says what | `doctor` found a fault, `verify` a changed file, `plan` a file that cannot be encoded, an encode failed, or `add` found an episode that failed before and is not queued |
 | 2 | The command line is wrong | An option that does not exist |
 | 3 | Refused, so that nothing is lost | The output has a file that xdis2 did not make |
 | 20 | Interrupted | You pressed Ctrl-C |
