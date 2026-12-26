@@ -251,6 +251,16 @@ impl Reader {
             // folds a real AppleDouble file into its item and keeps anything else (MAC-Z2).
             #[cfg(target_os = "macos")]
             archive_read_set_options(a, c"tar:!mac-ext".as_ptr());
+            // Windows' libarchive takes these names to be in the computer's old code page. They
+            // are bytes, and in practice UTF-8. A tar that says what it uses is still believed.
+            #[cfg(windows)]
+            {
+                let _locale = Utf8Locale::enter();
+                let names = c"tar:hdrcharset=UTF-8,cpio:hdrcharset=UTF-8";
+                if archive_read_set_options(a, names.as_ptr()) != ARCHIVE_OK {
+                    return Err(Error::Unsupported("reading names as UTF-8".into()));
+                }
+            }
             if let Some(pw) = &opts.password {
                 let pw = CString::new(pw.as_slice()).map_err(|_| Error::WrongPassword)?;
                 archive_read_add_passphrase(a, pw.as_ptr());
@@ -573,6 +583,33 @@ mod tests {
             read("no.zip", b"just some words", &plain),
             Err(Error::NotAnArchive(_))
         ));
+    }
+
+    /// A tar from Linux: its names are UTF-8, and nothing in it says so.
+    #[test]
+    fn names_in_a_plain_tar_are_utf8() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("x.tar");
+        let (name, target) = ("S\u{f6}mmar \u{2014} \u{65e5}.txt", "\u{fc}ber/\u{672c}");
+        let mut tar = [0; 512 * 3];
+        let mut put = |at: usize, bytes: &[u8]| tar[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, name.as_bytes());
+        put(100, b"0000777\0");
+        put(108, b"0000000\0");
+        put(116, b"0000000\0");
+        put(124, b"00000000000\0");
+        put(136, b"00000000000\0");
+        put(148, b"        ");
+        put(156, b"2");
+        put(157, target.as_bytes());
+        put(257, b"ustar\x0000");
+        let sum: u32 = tar[..512].iter().map(|&b| u32::from(b)).sum();
+        tar[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        std::fs::write(&path, tar).unwrap();
+        let mut reader = open(&path, &OpenOptions::default()).unwrap();
+        let header = reader.next_header().unwrap().unwrap();
+        assert_eq!(String::from_utf8(header.path).unwrap(), name);
+        assert_eq!(String::from_utf8(header.link.unwrap()).unwrap(), target);
     }
 
     /// A volume set is read as one, from folders whose names aren't ASCII.

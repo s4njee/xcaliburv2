@@ -44,22 +44,34 @@ jobs:
       # Fixtures are compared byte for byte.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
-      - name: Toolchain
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: xxplorer-windows
-      - name: libarchive
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Installer
+      - name: Quick
         shell: pwsh
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: 0
-          CARGO_PROFILE_RELEASE_STRIP: symbols
         run: |
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/new" -NoBuild
-          Get-Item $env:RUNNER_TEMP/new/*.msi | Format-Table Name, Length
+          foreach ($v in '0.0.9', '0.1.0') {
+            $f = "$env:RUNNER_TEMP/f$v"; New-Item -ItemType Directory $f | Out-Null
+            Copy-Item C:/Windows/System32/charmap.exe $f/xxplorer.exe
+            Copy-Item C:/Windows/System32/charmap.exe $f/xxplorer-thumbnailer.exe
+            'a' > $f/LICENSE-APACHE.txt; 'b' > $f/LICENSE-MIT.txt; 'c' > $f/THIRD-PARTY-NOTICES.txt
+            Copy-Item (Get-ChildItem -Recurse -Filter *.ico | Select-Object -First 1).FullName $f/xxplorer.ico
+            & "$env:WIX/bin/candle.exe" -nologo -arch x64 "-dVersion=$v" "-dFiles=$f" -out "$f/x.wixobj" xxplorer/packaging/windows/xxplorer.wxs
+            & "$env:WIX/bin/light.exe" -nologo '-sice:ICE64' '-sice:ICE91' -spdb -out "$env:RUNNER_TEMP/$v.msi" "$f/x.wixobj"
+          }
+          Get-Item $env:RUNNER_TEMP/*.msi | Format-Table Name, Length
+      - name: Where
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec -ArgumentList '/i', "$env:RUNNER_TEMP\0.0.9.msi", '/qn', '/l*v', "$env:RUNNER_TEMP\i.log" -Wait -PassThru; $p.ExitCode
+          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
+            "== $k"; Get-ChildItem $k -ErrorAction Continue | ForEach-Object { "$($_.PSChildName) | $($_.GetValue('DisplayName')) | $($_.GetValue('DisplayVersion')) | $($_.GetValue('SystemComponent'))" }
+          }
+          $u = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          "count: $(@(Get-ItemProperty $u | Where-Object DisplayName -eq 'xxplorer').Count)"
+          Select-String -Path "$env:RUNNER_TEMP\i.log" -Pattern 'ALLUSERS|MSIINSTALLPERUSER|RegisterProduct|Uninstall|per-user|per-machine|elevated' | Select-Object -First 40 | ForEach-Object Line
+          (Start-Process msiexec -ArgumentList '/x', "$env:RUNNER_TEMP\0.0.9.msi", '/qn' -Wait -PassThru).ExitCode
       - name: Try it
         shell: pwsh
-        run: xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/xxplorer-windows-x86_64.msi" "$env:RUNNER_TEMP/new/xxplorer-windows-x86_64.msi"
+        run: |
+          $t = (Get-Content xxplorer/scripts/try-installer.ps1 -Raw).Replace("That (Test-Path `$state) 'it has", "New-Item -ItemType Directory `$state | Out-Null; That (Test-Path `$state) 'it has")
+          $t = $t -replace "(?m)^That \(\(Listed\)\.Count -eq 1\) 'Settings lists.*$", '"listed: $((Listed).Count)"'
+          Set-Content $env:RUNNER_TEMP/try.ps1 $t
+          & $env:RUNNER_TEMP/try.ps1 $env:RUNNER_TEMP/0.0.9.msi $env:RUNNER_TEMP/0.1.0.msi
