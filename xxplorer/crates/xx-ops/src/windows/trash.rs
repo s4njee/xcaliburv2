@@ -51,12 +51,10 @@ impl Receipt {
     }
 }
 
-/// The source was restored if possible. On an interrupted handoff, the only
-/// remaining copy can be in the indicated same-volume stage or the system bin.
+/// The item is where it was, or may be in the bin already.
 #[derive(Debug)]
 pub struct TrashFailure {
     pub source: io::Error,
-    pub staged: Option<PathBuf>,
     pub check_recycle_bin: bool,
 }
 
@@ -67,9 +65,7 @@ impl fmt::Display for TrashFailure {
             "Could not move the selection to the Recycle Bin. {}",
             self.source
         )?;
-        if let Some(path) = &self.staged {
-            write!(f, " The item remains in {}.", path.display())?;
-        } else if self.check_recycle_bin {
+        if self.check_recycle_bin {
             f.write_str(" Check the Windows Recycle Bin before trying again.")?;
         }
         Ok(())
@@ -172,7 +168,6 @@ impl Trash {
     pub fn recycle(&self, original: PreparedTrash) -> Result<Receipt, TrashFailure> {
         let unchanged = |source| TrashFailure {
             source,
-            staged: None,
             check_recycle_bin: false,
         };
         let parent = if original.disk_usage {
@@ -193,65 +188,34 @@ impl Trash {
         } else {
             original.parent.open().map_err(unchanged)?
         };
-        let (stage_name, stage) = parent.0.create_recycle_stage(false).map_err(unchanged)?;
-        let stage = Dir(stage);
-        let pin = stage.pin().map_err(unchanged)?;
-        if let Err(error) = stage.0.check_recycle_support(&original.name) {
-            let _ = clean_stage(&parent, stage, &stage_name);
-            return Err(unchanged(error));
+        if parent
+            .0
+            .inspect_batch_rename(&original.name)
+            .map_err(unchanged)?
+            != original.stamp
+        {
+            return Err(unchanged(io::Error::other(
+                xx_winapi::file_identity::RecheckError::Changed,
+            )));
         }
-        if let Err(error) = stage.0.rename_item_from(
-            &parent.0,
-            &original.name,
-            original.stamp,
-            &original.name,
-            true,
-        ) {
-            let _ = clean_stage(&parent, stage, &stage_name);
-            return Err(unchanged(error));
-        }
-        let handoff = (|| {
-            let staged = stage.0.inspect_batch_rename(&original.name)?;
-            preserved(original.stamp, staged, false)?;
-            // The stage basename and its parent preserve the original path even if
-            // the process stops before the Shell can create its session receipt.
-            parent.flush_namespace()?;
-            stage.flush_namespace()?;
-            stage.0.recycle_staged(&original.name, staged)
-        })();
-        match handoff {
-            Ok(recycled) => {
-                let _ = clean_stage(&parent, stage, &stage_name);
-                Ok(Receipt {
-                    original,
-                    recycled,
-                    restored_stage: None,
-                    restored: false,
-                })
-            }
-            Err(source) => match stage.0.inspect_batch_rename(&original.name) {
-                Ok(staged) if preserved(original.stamp, staged, false).is_ok() => {
-                    if publish(&parent, &stage, &original, staged).is_ok() {
-                        let _ = clean_stage(&parent, stage, &stage_name);
-                        Err(unchanged(source))
-                    } else {
-                        Err(TrashFailure {
-                            source,
-                            staged: Some(pin.path.join(&original.name)),
-                            check_recycle_bin: false,
-                        })
-                    }
+        // From where it is, so that Explorer can put it back there too. It is looked at again right
+        // before Windows gets it, and what arrives in the bin is compared with it.
+        match parent.0.recycle_checked(&original.name, original.stamp) {
+            Ok(recycled) => Ok(Receipt {
+                original,
+                recycled,
+                restored_stage: None,
+                restored: false,
+            }),
+            Err(source) => match parent.0.inspect_batch_rename(&original.name) {
+                Ok(current) if preserved(original.stamp, current, false).is_ok() => {
+                    Err(unchanged(source))
                 }
-                _ => {
-                    // Never guess another Recycle Bin item by its name, and never
-                    // remove a nonempty stage.
-                    let _ = clean_stage(&parent, stage, &stage_name);
-                    Err(TrashFailure {
-                        source,
-                        staged: None,
-                        check_recycle_bin: true,
-                    })
-                }
+                // Never guess another Recycle Bin item by its name.
+                _ => Err(TrashFailure {
+                    source,
+                    check_recycle_bin: true,
+                }),
             },
         }
     }
@@ -285,7 +249,7 @@ impl Trash {
             ));
         }
         if entry.restored_stage.is_none() {
-            let (stage_name, stage) = parent.0.create_recycle_stage(true)?;
+            let (stage_name, stage) = parent.0.create_restore_stage()?;
             let stage = Dir(stage);
             let pin = stage.pin()?;
             let result = stage.0.pull_recycled(&entry.recycled, &original.name);

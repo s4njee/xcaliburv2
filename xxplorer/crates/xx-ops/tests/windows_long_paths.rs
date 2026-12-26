@@ -4,12 +4,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
+
 use xx_ops::archive::{
     self, Action, ArchiveJob, Format, MacMetadata, Placement, Progress, ReadOptions,
 };
 use xx_ops::{Job, JobControl, NoTrash, Transfer, Trash, UndoHistory, without_trash};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = anyhow::Result<T>;
 
 /// A folder below `folder` whose path has more than 400 letters.
 fn deep(folder: &Path) -> Result<PathBuf> {
@@ -37,7 +39,7 @@ fn transfer(jobs: &Path, source: &Path, to: &Path, operation: Transfer) -> Resul
     let mut job = Job::create(jobs, &[source.to_owned()], to, operation, |_| Ok(()))?;
     let outcome = job.run(|_| Ok(()))?;
     match outcome.errors.first() {
-        Some(error) => Err(format!("{:#}", error.error).into()),
+        Some(error) => anyhow::bail!("{:#}", error.error),
         None => Ok(()),
     }
 }
@@ -79,8 +81,16 @@ fn the_recycle_bin_takes_what_is_long_only_inside() -> Result {
     assert!(!folder.exists());
     let entries = trash.entries()?;
     let entry = (entries.iter())
-        .find(|entry| entry.original.as_ref() == Some(&folder))
-        .ok_or("it isn't in the bin")?;
+        .find(|entry| {
+            // The folder for temporary files may be given by its short name.
+            let of = |path: &Path| {
+                path.parent()
+                    .and_then(Path::file_name)
+                    .map(ToOwned::to_owned)
+            };
+            (entry.original.as_ref()).is_some_and(|at| of(at) == of(&folder))
+        })
+        .context("it isn't in the bin")?;
     trash.restore(entry)?;
     whole(&folder)
 }
@@ -128,19 +138,22 @@ fn archives_are_made_and_extracted_far_down() -> Result {
     let jobs = f.path().join("jobs");
     let to = deep(&f.path().join("to"))?;
     let quiet = |_: Progress| Ok(());
-    let run = |action: Action, out: &Path| -> Result {
+    let run = |action: Action, out: &Path| -> Result<PathBuf> {
         let mut job = ArchiveJob::create(&jobs, &action, out)?;
         job.run_with(&ReadOptions::default(), &JobControl::default(), quiet)?;
-        Ok(())
+        Ok(job.output_path())
     };
-    for (format, name) in [(Format::Zip, "Album.zip"), (Format::SevenZip, "Album.7z")] {
+    for (format, name) in [
+        (Format::Zip, "Album.zip"),
+        (Format::TarZstd, "Album.tar.zst"),
+    ] {
         let archive = to.join(name);
         let action = Action::Compress {
             sources: vec![album(f.path())?],
             format,
             mac: MacMetadata::Leave,
         };
-        run(action, &archive)?;
+        run(action, &archive).context("compressing")?;
         assert_eq!(
             archive::list(&archive, &JobControl::default())?
                 .iter()
@@ -154,13 +167,9 @@ fn archives_are_made_and_extracted_far_down() -> Result {
             placement: Placement::Smart,
             only: Vec::new(),
         };
-        run(action, &out)?;
-        let found = if out.join("Album").exists() {
-            out.join("Album")
-        } else {
-            out
-        };
-        whole(&found)?;
+        let made = run(action, &out).context("extracting")?;
+        let inside = made.join("Album");
+        whole(if inside.exists() { &inside } else { &made })?;
     }
     Ok(())
 }

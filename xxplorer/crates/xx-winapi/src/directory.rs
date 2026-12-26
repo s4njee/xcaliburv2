@@ -697,17 +697,17 @@ impl Directory {
     fn relative_open(&self, wide: Vec<u16>, request: RelativeOpen) -> io::Result<File> {
         let strict = request.object_attributes & OBJ_DONT_REPARSE != 0;
         if !strict || request.disposition != FILE_OPEN {
-            return self.relative_open_with_security(wide, request, None);
+            return self.relative_open_itself(wide, request);
         }
         let mut again = request;
-        let result = self.relative_open_with_security(wide.clone(), again, None);
+        let result = self.relative_open_itself(wide.clone(), again);
         if !matches!(&result, Err(error) if is_link_refusal(error)) {
             return result;
         }
         // Windows also refuses what a cloud provider keeps. Open the item itself, which follows
         // nothing either, and accept only that kind.
         again.object_attributes &= !OBJ_DONT_REPARSE;
-        let file = MetadataHandle(self.relative_open_with_security(wide, again, None)?);
+        let file = MetadataHandle(self.relative_open_itself(wide, again)?);
         if file.is_cloud_item()? {
             Ok(file.0)
         } else {
@@ -715,12 +715,7 @@ impl Directory {
         }
     }
 
-    fn relative_open_with_security(
-        &self,
-        mut wide: Vec<u16>,
-        request: RelativeOpen,
-        security: Option<&crate::private_directory::PrivateDirectory>,
-    ) -> io::Result<File> {
+    fn relative_open_itself(&self, mut wide: Vec<u16>, request: RelativeOpen) -> io::Result<File> {
         let RelativeOpen {
             access,
             share,
@@ -744,16 +739,15 @@ impl Directory {
             RootDirectory: self.0.0.as_raw_handle(),
             ObjectName: &unicode,
             Attributes: object_attributes,
-            SecurityDescriptor: security
-                .map_or(ptr::null(), |descriptor| descriptor.as_ptr().cast()),
+            SecurityDescriptor: ptr::null(),
             SecurityQualityOfService: ptr::null(),
         };
         let open = || {
             let mut handle: HANDLE = ptr::null_mut();
             let mut status_block = IO_STATUS_BLOCK::default();
             // SAFETY: the directory owns the live root handle, the name points to a stable counted
-            // UTF-16 buffer, and handle/status_block are writable native output objects. Any optional
-            // security descriptor is kept live by the caller, and no EA buffer is supplied.
+            // UTF-16 buffer, and handle/status_block are writable native output objects. No
+            // security descriptor or EA buffer is supplied.
             let status = unsafe {
                 NtCreateFile(
                     &mut handle,
