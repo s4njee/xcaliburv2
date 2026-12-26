@@ -142,6 +142,7 @@ mod tests {
 
     #[test]
     fn what_the_permissions_refuse_is_given_back_by_the_command() {
+        refusal::without_backup_rights().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("Our things & more");
         std::fs::create_dir(&folder).unwrap();
@@ -173,6 +174,7 @@ mod tests {
 
     #[test]
     fn what_belongs_to_windows_is_left_to_it() {
+        refusal::without_backup_rights().unwrap();
         let system = std::env::var("SystemRoot").unwrap();
         let program = Path::new(&system).join(r"System32\kernel32.dll");
         let found = diagnose(&program, Need::Write);
