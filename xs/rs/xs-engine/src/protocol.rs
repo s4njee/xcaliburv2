@@ -752,6 +752,8 @@ pub struct Options {
     pub fsync: bool,
     pub preallocate: bool,
     pub am_server: bool,
+    /// The server named its destination with its HELLO, a round trip before the usual place.
+    pub dest_told: bool,
     pub pushing: bool,
     pub local_peer: bool,
     pub(crate) receiver_namespace: Option<crate::source_guard::ReceiverNamespace>,
@@ -960,6 +962,7 @@ impl Default for Options {
             fsync: false,
             preallocate: false,
             am_server: false,
+            dest_told: false,
             pushing: false,
             local_peer: false,
             receiver_namespace: None,

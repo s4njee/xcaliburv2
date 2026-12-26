@@ -14,6 +14,7 @@ service keep them. A backup by the daemon needs them in the environment of `xxba
 | `webdav+https://HOST/PATH` | `XXB_WEBDAV_USER` and `XXB_WEBDAV_PASSWORD`, or `XXB_WEBDAV_TOKEN` | Refused |
 | `sftp://USER@HOST/PATH` | SSH | Refused |
 | `ssh://USER@HOST/PATH` | SSH, with xxbackup on the server | Refused |
+| `iroh://ID/PATH` | The key of this computer, with xxbackup on the server | Refused |
 | `rclone://REMOTE/PATH` | rclone's config | A look first |
 
 - **Two writers at once:** no object of a repository may replace another. Where storage cannot refuse that, xxbackup
@@ -30,6 +31,59 @@ service keep them. A backup by the daemon needs them in the environment of `xxba
   absolute, as in `rclone://nas//srv/backups`. xxbackup starts it as a server that only this computer can reach, with a
   new password, and ends it after the command. `XXB_RCLONE` names another program. The remote has to be able to
   move or copy files.
+
+## A server behind a router
+
+A computer at home can keep the backups of others that are elsewhere, without ssh, an open port or an address that
+stays the same. Each computer has a key of its own, and its ID is made of that key.
+
+1. On the computer that is to be backed up, `xxbackup serve --id` prints its ID.
+2. On the server, let this ID in, and only to one folder:
+
+   ```
+   xxbackup serve --listen --append-only --restrict-to-path /srv/backups --allow ID-OF-THE-LAPTOP
+   ```
+
+   It prints the server's own ID and runs until you end it. Let your system start it, for example with a systemd
+   service of a user who owns `/srv/backups`.
+3. Back up to `iroh://ID-OF-THE-SERVER/srv/backups/laptop`.
+
+- **Rights:** all computers that one server lets in have the same rights and the same `--quota`. Start another server
+  with another key, user and folder for others. Without `--allow` and `--restrict-to-path` it does not start.
+- **Keys:** the key is in `~/.config/xxbackup/computer.key`, for root in `/etc/xxbackup/computer.key`, or where
+  `XXB_COMPUTER_KEY` says. Only its owner can read it. Whoever has it can connect as this computer. A server without its
+  key gets a new ID, so keep a copy.
+- **What others see:** the two computers find each other through the servers of [iroh](https://www.iroh.computer), which
+  learn their IDs and network addresses. If no direct way through the routers is found, the data goes through a relay of
+  theirs. It is encrypted between the two computers, and the repository is encrypted as well.
+- **Speed:** a direct way is as fast as the line. The relays are shared by many and let through little: about 50 KB/s
+  in a test, or 4 GB a day. That is enough to look at snapshots, not to back up. `xxbackup` warns after 15 seconds, and
+  the server prints for each computer whether it is reached directly or through a relay. If it stays with the relay,
+  open a UDP port for the server as below.
+- **Without these servers:** `serve --listen --direct --port 4777` uses none of them. The address is then
+  `iroh://ID@HOST:4777/srv/backups/laptop`, and UDP port 4777 of the server has to be reachable.
+
+`scripts/test-iroh.sh` tries this between two networks that cannot see each other.
+
+## Long lines
+
+A long line loses some packets, and SSH then never gets fast. For large copies to a server far away, xxbackup can send
+the data over UDP at a rate that it finds out itself, while SSH or iroh stays in charge.
+
+1. On the server, open some UDP ports in the firewall, one for each computer that sends at the same time.
+2. Allow them for `serve`. With SSH this is the line of the computer in `authorized_keys`, which `xxbackup role print`
+   makes: `command="xxbackup serve --append-only --restrict-to-path /srv/backups --udp-ports 47100-47109"`.
+   With iroh add `--udp-ports 47100-47109` to `serve --listen`.
+3. Use `ssh+udp://USER@HOST/PATH` or `iroh+udp://ID@HOST:PORT/PATH` as the address. It is the same repository.
+
+- **What it gains:** on an imitated line of 1 Gbit/s with 100 ms there and back that lost 0.5 % of the packets, 200 MB
+  took 8 s. Over SSH they took 10 minutes, or 18 s with the BBR congestion control of Linux
+  (`scripts/test-udp.sh`). On a short line without losses there is little to gain.
+- **If it does not work:** xxbackup says so and sends all data over the connection.
+- **What goes this way:** objects of 1 MiB and more that are stored, encrypted with a key for this one stream. Restores
+  and everything small use the connection.
+- **When not to use it:** it takes what the line has, and yields to others less than SSH does. `--limit-upload` holds
+  it back. If more than 2 % of the packets are lost, it can be slower than SSH.
 
 ## Storage classes and cold storage
 

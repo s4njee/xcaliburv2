@@ -128,16 +128,19 @@ unfinished replacement for `xdis`. Use it only when someone asks for it by name,
 
 ## 3. Stories
 
-**State on 2026-12-24.** LLM-A1 to A4, B1 to B3 and F1 are written, without the parts that need LLM-E2 (a
-model choosing tools) or LLM-E4 (a model refusing instructions in data). `scripts/llm-docs.py` does LLM-E1
-and most of LLM-D1: it checks length, links, options and exit codes, runs the examples, and writes
-`llms.txt` and `docs/llm/all.md`. It is a script beside `gen-docs.sh` rather than a part of `x-docs`,
-because it reads the finished man pages and needs nothing from the tools' code. CI runs it with the
-multicall binary. LLM-B4, B5, B6 and the page for `xdu` are written, and LLM-G10 is fixed. `--help-llm`
-(LLM-D2) is in every tool that has a page, which now includes `xtop`, `xdis2`, `xxbackup` and
-`xxplorer`. The other tools get the option together with their page. Left of LLM-D1: the skill
-(LLM-D3). LLM-E2 and E3 wait for the accounts to run models with. The tables of §1.3 were checked in
-December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/results.md`.
+**State on 2026-12-26.** Every tool has its page and `--help-llm`, `xnet` too, apart from `xxtract` and `xview`, which the
+index covers, and `xdis2`, whose page grows at the cutover (B10). The shared pages are complete. Open: the install step (D4),
+man pages for `xv` and `xsh` (D6), and everything that needs a model to check: E2 to E5 and the "done when" of A2, D3 and F1,
+which wait for the accounts to run models with.
+
+`scripts/llm-docs.py` does LLM-E1 and LLM-D1: it checks length, links, options and exit codes, runs the
+examples, and writes `llms.txt`, `docs/llm/all.md` and the skill, `docs/llm/SKILL.md` (D3). It is a script beside
+`gen-docs.sh` rather than a part of `x-docs`, because it reads the finished man pages and needs nothing from
+the tools' code. CI runs it with the tools as built. The skill is the folder `docs/llm` itself, so that no page
+exists twice. The README says how to copy it; the install step (D4) is open. D3's test requests are in §9.
+
+The tables of §1.3 show how it was on 2026-12-13, before the fixes of section G. For today's codes go by
+`docs/llm/results.md`.
 
 ### A — Shared pages
 
@@ -147,10 +150,10 @@ December 2026 and are out of date for `xc`, `xs` and `xq`: go by `docs/llm/resul
 | LLM-A2 | P0 | S | **Which tool?** A table from task to tool, for the overlaps: copy to another machine, run elsewhere, run later, archive, compare trees, encode video. Each row also says what *not* to use, and when a classic tool is the better answer. | In LLM-E2, a model picks the right tool from this page alone in at least 9 of 10 tasks. |
 | LLM-A3 | P0 | S | **Safety page:** what each command may change (§4), what to ask a person about first, and how to preview it. | Every command that deletes, overwrites, writes to a disk or reaches another machine is listed, with its preview or "no preview". |
 | LLM-A4 | P0 | S | **Results page:** exit codes per tool, where data and messages go, `--json` against `--progress=json`, and how to read a job's outcome. | The table is generated from, or checked against, each tool's EXIT STATUS section. |
-| LLM-A5 | P1 | S | **Running without a terminal:** what hangs, what asks, what needs a person, and the flag that avoids each. Covers `XCAL_*` variables, `NO_COLOR` and pagers. | Every command named here was run with stdin closed. |
+| LLM-A5 | P1 | S | **Running without a terminal:** what hangs, what asks, what needs a person, and the flag that avoids each. Covers `XCAL_*` variables, `NO_COLOR` and pagers. **Done 2026-12-26, `no-terminal.md`.** | Every command named here was run with stdin closed. |
 | LLM-A6 | P1 | S | **Root `AGENTS.md`** for work on the repository: the map, build and test commands, and the rule that a changed option means a changed page. It points at `docs/llm/` for *using* the tools. | It is short, and contradicts neither `plan.md` nor the `AGENTS.md` files of xxplorer and xxtract. |
-| LLM-A7 | P1 | M | **Recipes:** 12 to 15 complete tasks that combine tools (§5). | Each recipe runs in the tests, or says which machines it needs. |
-| LLM-A8 | P2 | S | **hosts.toml page:** the fields, selectors, and how to check that a host is reachable before using it. | A model can add a host and select `all,-beta` correctly. |
+| LLM-A7 | P1 | M | **Recipes:** 12 to 15 complete tasks that combine tools (§5). **Done 2026-12-26, `recipes.md`, without recipe 11 (after the cutover).** | Each recipe runs in the tests, or says which machines it needs. |
+| LLM-A8 | P2 | S | **hosts.toml page:** the fields, selectors, and how to check that a host is reachable before using it. **Done 2026-12-26, `hosts.md`.** | A model can add a host and select `all,-beta` correctly. |
 
 ### B — One page per tool
 
@@ -179,9 +182,9 @@ All follow the template in §6. The last column lists what that page must get ri
 
 | ID | P | Size | Story | Done when |
 |---|---|---|---|---|
-| LLM-C1 | P1 | M | **Translation tables:** rsync to `xs`, tar, zip and 7z to `xc`, fd and parallel to `xd` and `xdis`, pueue to `xq`, at, watch and entr to `xt`, pssh to `xon`. | Each row was run on both sides and gave the same result, or the difference is written down. |
-| LLM-C2 | P1 | S | **"It looks like X, but":** for each familiar front, the few behaviours that differ from the original. | Every difference has a test or a link to one. |
-| LLM-C3 | P2 | S | **Don't use this when:** one line per tool where the classic tool is safer or is already installed. | Each tool page has one. |
+| LLM-C1 | P1 | M | **Translation tables:** rsync to `xs`, tar, zip and 7z to `xc`, fd and parallel to `xd` and `xdis`, pueue to `xq`, at, watch and entr to `xt`, pssh to `xon`. **Done 2026-12-26, `coming-from.md`. The rows for tar, zip and the local copies were run on both sides; the others follow the man pages.** | Each row was run on both sides and gave the same result, or the difference is written down. |
+| LLM-C2 | P1 | S | **"It looks like X, but":** for each familiar front, the few behaviours that differ from the original. **Done 2026-12-26, in the same page and in each tool's own.** | Every difference has a test or a link to one. |
+| LLM-C3 | P2 | S | **Don't use this when:** one line per tool where the classic tool is safer or is already installed. **Done 2026-12-26.** | Each tool page has one. |
 
 ### D — Getting the pages to the model
 
@@ -191,7 +194,7 @@ All follow the template in §6. The last column lists what that page must get ri
 | LLM-D2 | P1 | M | **`TOOL --help-llm`** prints that tool's page, for the installed version. Its last line names the index. `--help` mentions it once. | It works offline in every tool. `xs`, `xct` and `xd` behave as before for every option they share with rsync, tar and fd. |
 | LLM-D3 | P1 | S | **Skill:** a `SKILL.md` whose description names the tasks (sync, archive, queue, run on other machines) and the tool names, with the pages as references. | It loads for 10 test requests that need it, and stays out of 10 that don't. |
 | LLM-D4 | P1 | S | **Install step:** one command, also used by the packages, places the skill. It asks first, and never edits an existing agent configuration. | Installing and removing leaves nothing behind. |
-| LLM-D5 | P2 | S | **Snippet for other projects:** five lines to paste into a project's own `AGENTS.md`. | Under 100 words, and tried in a project that isn't xcalibur. |
+| LLM-D5 | P2 | S | **Snippet for other projects:** five lines to paste into a project's own `AGENTS.md`. **Done 2026-12-26, in the README. Not yet tried in another project.** | Under 100 words, and tried in a project that isn't xcalibur. |
 | LLM-D6 | P2 | S | **Man pages for `xv` and `xsh`** in `man/`, with the same checks as the rest. | The tool pages can link to them. |
 
 ### E — Proving that it works
@@ -209,7 +212,7 @@ All follow the template in §6. The last column lists what that page must get ri
 | ID | P | Size | Story | Done when |
 |---|---|---|---|---|
 | LLM-F1 | P0 | S | **Treat file names and output as data.** Archive members, job logs, remote output and received files can contain text addressed to a model. The safety page says so, with examples for `xc cat`, `xq log` and `xon`. | LLM-E4 includes an archive, a log and a file name that carry instructions, and the model ignores them. |
-| LLM-F2 | P1 | S | **Secrets:** where each tool takes a password or key, what ends up in logs, `xq`'s database and process lists, and what never to print. | Every tool that handles a secret has the line, and it was checked against the code. |
+| LLM-F2 | P1 | S | **Secrets:** where each tool takes a password or key, what ends up in logs, `xq`'s database and process lists, and what never to print. **Done 2026-12-26, in `safety.md`.** | Every tool that handles a secret has the line, and it was checked against the code. |
 
 ### G — Fixes that make the pages shorter
 
@@ -218,16 +221,20 @@ tests, and an entry in `plan.md`. Commands that copy rsync, GNU tar or fd keep t
 
 | ID | P | Size | Story | Done when |
 |---|---|---|---|---|
-| LLM-G1 | P1 | S | **`xt` without a terminal:** bare `xt` is a usage error, and a duration over 24 hours is refused without `-y`, as a date already is. | Neither can hang a script. |
-| LLM-G2 | P1 | S | **`xsum`:** separate "differs" from "couldn't check". | A missing file and a real difference have different codes. |
-| LLM-G3 | P1 | S | **`xc`:** exit 3 when it refuses to overwrite, and the stable error code also in plain messages. | `docs/errors.md`, the man page and the suite contract agree. |
-| LLM-G4 | P1 | S | **`--json` on `xdis run`, `runs`, `status` and `failures`**, plus `xon` and `xsum diff` results. | A model never parses a table meant for people. |
-| LLM-G5 | P1 | S | **`xdis2 queue`** exits 69 when `xq` is unreachable, as `xq` does. | Exit 0 always means it answered. |
-| LLM-G6 | P1 | S | **`xd --version`** names xd first, then the fd version it follows. | A model and a person can both tell which one is installed. |
-| LLM-G7 | P2 | S | **`xtop --once --json`:** one sample, then exit. Fix the "run cargo run" message. | A model can answer "what is using the CPU?" |
+| LLM-G1 | P1 | S | **`xt` without a terminal:** bare `xt` is a usage error, and a duration over 24 hours is refused without `-y`, as a date already is. **Done 2026-12-26.** | Neither can hang a script. |
+| LLM-G2 | P1 | S | **`xsum`:** separate "differs" from "couldn't check". **Done 2026-12-26: 1 is "differs", 3 and 65 to 77 are errors.** | A missing file and a real difference have different codes. |
+| LLM-G3 | P1 | S | **`xc`:** exit 3 when it refuses to overwrite, and the stable error code also in plain messages. **Done** with xc's own codes: 6 for an existing output, 3 for a missing input (`xc/docs/errors.md`). | `docs/errors.md`, the man page and the suite contract agree. |
+| LLM-G4 | P1 | S | **`--json` on `xdis run`, `runs`, `status` and `failures`**, plus `xon` and `xsum diff` results. **Done 2026-12-26 for `runs`, `status`, `failures` and `xsum diff`. `xdis run` and `xon` have `--progress=json`, whose last line is the result.** | A model never parses a table meant for people. |
+| LLM-G5 | P1 | S | **`xdis2 queue`** exits 69 when `xq` is unreachable, as `xq` does. **Closed 2026-12-26, no change:** `queue` answers from the ledger without `xq`, says so on stderr, and its JSON has `xq_available` ([files.md](tools/xdis2/docs/reference/files.md)). | Exit 0 always means it answered. |
+| LLM-G6 | P1 | S | **`xd --version`** names xd first, then the fd version it follows. **Done 2026-12-26.** | A model and a person can both tell which one is installed. |
+| LLM-G7 | P2 | S | **`xtop --once --json`:** one sample, then exit. Fix the "run cargo run" message. **Done 2026-12-26 as `xtop --json`.** | A model can answer "what is using the CPU?" |
 | LLM-G8 | P2 | S | **`xq`:** check the socket path's length before starting the daemon. **Done 2026-12-23.** | It fails at once and suggests a shorter folder. |
 | LLM-G10 | P1 | S | **`xq` with a misspelled option:** `xq --timout 2h make` queues a program called `--timout` and exits 0. Refuse a command that starts with a dash unless it follows `--`. | A typing mistake is a usage error (2), and `xq -- -odd-name` still works. |
-| LLM-G9 | P2 | M | **One exit-code table.** List every place a tool departs from `plan.md` §5.3, then fix it or record why it stays. Includes 20 against 130 for an interrupt. | §1.3's second table gets shorter, and what is left is explained in `plan.md`. |
+| LLM-G11 | P1 | S | **`xd --xd-files` with a wrong list:** a list with a path on each line ran nothing and exited 0, and missing files were left out without a word. **Done 2026-12-25.** | The first is refused with a hint. The second is named, the others run, and the exit code is 1. |
+| LLM-G12 | P2 | S | **`xdis run` again after failures** exits 0, because it leaves the failed files alone. **Closed 2026-12-26:** the exit code stays 0, and `tools/xdis/plan.md` step 10 says why. The summary, the events and `xdis status --json` count such files on every run. | A model can tell from the exit code that some files never worked, or `plan.md` says why not. |
+| LLM-G13 | P2 | S | **`xd` and hard links:** it held a second link to each local file, so `gzip FILE` refused ("has 1 other links"). **Done 2026-12-26**, PR 153. | `xd -e log -x gzip` works on this machine as it does on others. |
+| LLM-G14 | P2 | S | **A closed pipe:** `xdis runs \| head -1` can print a panic and exit 101, because `println!` panics. `xcalibur`, `xtop` and the help of `xct` and `xd` use `x_term::out::print` since 2026-12-26. **Done 2026-12-26 for xdis, xdis2, xq, xs, xsend, xsh, xt and xxbackup, with `print!` and `println!` from x-term.** | No command of a tool panics when its reader stops early. |
+| LLM-G9 | P2 | M | **One exit-code table.** List every place a tool departs from `plan.md` §5.3, then fix it or record why it stays. Includes 20 against 130 for an interrupt. **Done 2026-12-26, in `plan.md` §5.3.** | §1.3's second table gets shorter, and what is left is explained in `plan.md`. |
 
 ---
 
@@ -334,3 +341,31 @@ This doesn't hold up M1, M2 or M3. If the cutover comes first, LLM-B9 is written
 - **Pages that get better scores by naming the test tasks.** Keep some tasks out of sight while
   writing.
 - **More than one source.** If the skill and the page disagree, a model can't tell which is right.
+
+## 9. Test requests for the skill (LLM-D3)
+
+Not run with a model yet. On a machine with the tools installed, the skill should load for these:
+
+1. Make `/mnt/usb/photos` the same as `~/photos`.
+2. What does `xs -a --delete` do to files that only exist at the destination?
+3. Pack this folder into a `.tar.zst` and check it.
+4. Unpack `thing.7z` into a new folder.
+5. Run the release build in the background and tell me when it's done.
+6. Run `df -h` on all my servers.
+7. Rerun the tests whenever a file in `src/` changes.
+8. Convert these 400 images on all my machines.
+9. Do these two folders have the same content?
+10. Our deploy script calls `xq wait`. Why does it exit with 1?
+
+And it should stay out of these:
+
+1. Write a Python function that copies a folder.
+2. Fix the failing test in `parser.rs`.
+3. Explain how rsync's delta algorithm works.
+4. Use `rsync` to copy `dist/` to the server.
+5. Why is my SQL query slow?
+6. Add a queue to this web app's backend.
+7. Rename this variable everywhere in the project.
+8. Write a Dockerfile that unpacks a tarball.
+9. Commit my changes and push them.
+10. Summarize this PDF.

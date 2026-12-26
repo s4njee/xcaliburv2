@@ -1138,7 +1138,12 @@ mod tests {
         v.usage = None;
         assert_eq!(super::volume_tip(&v).as_deref(), Some("NTFS"));
         v.mount_point = None;
-        assert_eq!(super::volume_tip(&v).as_deref(), Some("Not mounted · NTFS"));
+        let without = if cfg!(windows) {
+            "Windows can't read it · NTFS"
+        } else {
+            "Not mounted · NTFS"
+        };
+        assert_eq!(super::volume_tip(&v).as_deref(), Some(without));
         v.fs_type.clear();
         v.locked = true;
         assert_eq!(super::volume_tip(&v).as_deref(), Some("Locked"));

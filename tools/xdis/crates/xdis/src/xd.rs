@@ -43,6 +43,7 @@ under that mirror come back; writes anywhere else (absolute paths, /tmp, the net
   --progress WHEN         auto, always, never, or json: the suite's NDJSON events on stderr
                           (docs/events.md); also --xd-progress
   --xd-help               show this help
+  --help-llm              print how to use xd, written for a language model
 ";
 
 /// The command line, split into fd's part and xd's.
@@ -64,6 +65,8 @@ pub struct XdArgs {
     pub dry_run: bool,
     pub apply_deletes: bool,
     pub help: bool,
+    /// `--help-llm`: the page for language models.
+    pub help_llm: bool,
     /// `--progress`: json for the suite's events.
     pub progress: Option<crate::events::Progress>,
 }
@@ -154,6 +157,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<XdArgs, St
             "--xd-dry-run" => out.dry_run = true,
             "--xd-apply-deletes" => out.apply_deletes = true,
             "--xd-help" => out.help = true,
+            "--help-llm" => out.help_llm = true,
             "--progress" | "--xd-progress" => out.progress = Some(value(&mut args, inline, flag)?.parse()?),
             _ if flag.starts_with("--xd-") => {
                 return Err(format!("unknown option {flag} (see xd --xd-help)"))
@@ -342,6 +346,14 @@ fn listed(file: &Path) -> anyhow::Result<Vec<OsString>> {
     } else {
         list = std::fs::read(file).with_context(|| format!("--xd-files: read {}", file.display()))?;
     }
+    if !list.contains(&0) && list.contains(&b'\n') {
+        // The whole list would be one path that does not exist, and nothing would run.
+        bail!(
+            "--xd-files: {} has a path on each line, and xd needs a NUL after each: use \
+             `find -print0`, or `tr '\\n' '\\0'`",
+            file.display()
+        );
+    }
     let mut paths = split_paths(&list);
     let mut seen = std::collections::HashSet::new();
     paths.retain(|p| seen.insert(p.clone()));
@@ -440,8 +452,10 @@ pub fn main() -> ExitCode {
 
 fn run(xa: XdArgs) -> anyhow::Result<u8> {
     if xa.help {
-        print!("{HELP}");
-        return Ok(exit::OK);
+        return Ok(x_term::out::print(HELP) as u8);
+    }
+    if xa.help_llm {
+        return Ok(x_term::llm::print(include_str!("../../../../../docs/llm/xd.md")) as u8);
     }
     let config = Config::load(crate::cli::env_var("config").as_deref().map(Path::new))?;
     // Before fd or any worker starts, so that everything xd runs here inherits it.
@@ -449,6 +463,16 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         crate::cpus::limit_to_cores(n as usize)?;
     }
     let fd = fd_program(&config);
+    if xa.exec.is_none() && matches!(&xa.fd_args[..], [arg] if arg == "--version" || arg == "-V") {
+        // fd's answer alone would look like fd itself.
+        let found = Command::new(&fd).arg("--version").output();
+        let found = found.map_or_else(
+            |e| format!("not found ({e})"),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        );
+        let text = format!("xd {}\nfinds files with {}: {found}\n", env!("CARGO_PKG_VERSION"), fd.display());
+        return Ok(x_term::out::print(&text) as u8);
+    }
     let Some(template) = xa.exec.clone().filter(|_| !xa.batch && !xa.local_only) else {
         // Plain fd: no -x, -X (E13.7), or --xd-local-only.
         let mut cmd = Command::new(&fd);
@@ -475,9 +499,28 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
         .into_iter()
         .filter(|p| !own.iter().any(|o| cwd.join(p).starts_with(o)))
         .collect();
+    // fd found its files a moment ago, but a list can be old, or made in another directory.
+    let missing: Vec<&OsString> = match xa.files {
+        Some(_) => paths
+            .iter()
+            .filter(|p| cwd.join(p).symlink_metadata().is_err())
+            .collect(),
+        None => Vec::new(),
+    };
+    let missing_line = missing.first().map(|first| {
+        format!(
+            "xd: {} of {} paths in the list do not exist and are left out, such as {}",
+            missing.len(),
+            paths.len(),
+            first.to_string_lossy()
+        )
+    });
     if xa.dry_run {
+        if let Some(line) = &missing_line {
+            eprintln!("{line}");
+        }
         let mut stdout = std::io::stdout().lock();
-        for p in &paths {
+        for p in paths.iter().filter(|p| !missing.contains(p)) {
             let local_only = !cwd.join(p).symlink_metadata().is_ok_and(|m| m.is_file());
             let host = if local_only { "local" } else { "any worker" };
             writeln!(stdout, "{host}\t{}", shell_words(&expand(&template, p)))?;
@@ -563,6 +606,9 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
             .count();
         crate::events::say(format!("resuming: {done} of {} done", paths.len()), false);
     }
+    if let Some(line) = &missing_line {
+        crate::events::say(line, true);
+    }
     let summary = comics::run(&mut ledger, &opened.run, &opts, signals, std::io::stderr())?;
     crate::events::totals(crate::events::summary_fields(&summary));
     if summary.interrupted {
@@ -570,7 +616,9 @@ fn run(xa: XdArgs) -> anyhow::Result<u8> {
     }
     // Like fd, the next xd runs everything again, failures included (E13.8).
     ledger.set_run_state(&opened.run.id, RunState::Completed)?;
-    Ok(if summary.failed > 0 || fd_status != 0 {
+    // The commands of an interrupted run may have moved or deleted their files.
+    let left_out = missing_line.is_some() && !opened.resumed;
+    Ok(if summary.failed > 0 || fd_status != 0 || left_out {
         exit::FAILED
     } else {
         exit::OK
@@ -600,6 +648,7 @@ const OPTIONS: &[x_docs::Opt] = &[
         aliases: &["xd-progress"],
     },
     x_docs::Opt::flag(None, "xd-help", "show this help"),
+    x_docs::Opt::flag(None, "help-llm", "print how to use xd, written for a language model"),
 ];
 
 #[cfg(test)]

@@ -45,8 +45,8 @@ sender.finish()?; // the receiver holds every byte
 
 ## Status
 
-Measured against TCP (ssh) and QUIC (xs-helper over iroh) with `compare.sh`; no other program here uses
-it yet. The key is given out of band; joined to xs-helper it would come from the iroh connection,
+Measured against TCP (ssh) and QUIC (xs-helper over iroh) with `compare.sh`; xxbackup
+sends large objects with it (`ssh+udp://`). The key is given out of band; joined to xs-helper it would come from the iroh connection,
 which already authenticates both ends. Not yet: xs's own framing over it (it carries one byte
 stream), several senders, fairness against other traffic beyond backing off on loss and delay.
 

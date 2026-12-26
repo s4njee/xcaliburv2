@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use xs_wire::frame::{Frame, read_frame_with_limit, write_frame, write_frame_parts};
@@ -19,6 +19,8 @@ const ATTEMPTS: u32 = 8;
 /// Chunks of one object that are on their way at a time, in either
 /// direction. A line of 400 MB/s with 40 ms there and back holds this much.
 const AHEAD: usize = 16;
+/// So often may a UDP stream break off before all goes over the connection.
+const BREAKS: u32 = 3;
 
 /// A stream to a server, and the process that carries it.
 pub struct Connection {
@@ -34,8 +36,40 @@ type Answer = mpsc::Receiver<(u8, Vec<u8>)>;
 /// `None` once the connection is lost.
 type Waiting = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<(u8, Vec<u8>)>>>>>;
 
+/// The way of large objects over UDP, for a store that wants it.
+struct Udp {
+    host: Box<dyn Fn() -> String + Send + Sync>,
+    /// How often it failed. After [`BREAKS`] it is not tried again.
+    failed: AtomicU32,
+}
+
+impl Udp {
+    fn give_up(&self, why: &str) {
+        if self.failed.swap(BREAKS, Ordering::Relaxed) < BREAKS {
+            eprintln!("xxbackup: sending without UDP: {why}");
+        }
+    }
+
+    fn broke(&self) {
+        if self.failed.fetch_add(1, Ordering::Relaxed) + 1 == BREAKS {
+            eprintln!("xxbackup: sending without UDP, because it broke off {BREAKS} times");
+        }
+    }
+}
+
+enum Fast {
+    /// Not needed so far.
+    Unasked,
+    Open(xs_blast::Sender),
+    Closed,
+}
+
 struct Link {
     output: Mutex<Box<dyn Write + Send>>,
+    features: u64,
+    fast: Mutex<Fast>,
+    /// Something went over UDP, so the end of that stream is the end of the link.
+    fast_used: Arc<AtomicBool>,
     waiting: Waiting,
     next: AtomicU64,
     process: Option<Mutex<Child>>,
@@ -43,6 +77,13 @@ struct Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
+        let fast = std::mem::replace(self.fast.get_mut().unwrap(), Fast::Closed);
+        if let Fast::Open(stream) = fast
+            && self.waiting.lock().unwrap().is_some()
+        {
+            // Tells the server that no more comes.
+            let _ = stream.finish();
+        }
         if let Some(process) = &self.process {
             let mut process = process.lock().unwrap();
             // It has nothing more to do, and could wait for a dead line.
@@ -61,13 +102,14 @@ fn lost() -> io::Error {
 
 impl Link {
     /// Greet the server.
-    fn open(mut connection: Connection, path: &str) -> io::Result<Self> {
+    fn open(mut connection: Connection, path: &str, udp: Option<Arc<Udp>>) -> io::Result<Self> {
         let mut hello = Encoder::new();
         hello.str(PROTOCOL).var(VERSION).str(path);
         let output = &mut connection.output;
         let sent = write_frame(output, HELLO, &hello.into_bytes()).and_then(|()| output.flush());
         let answer = sent
             .and_then(|()| read_frame_with_limit(&mut connection.input, 64 << 10).map_err(broken));
+        let process_free = connection.process.is_none();
         let process = connection.process.map(Mutex::new);
         let made = |input, waiting: Waiting| {
             let link = Self {
@@ -75,10 +117,14 @@ impl Link {
                 waiting,
                 next: AtomicU64::new(0),
                 process,
+                features: 0,
+                fast: Mutex::new(Fast::Unasked),
+                fast_used: Arc::default(),
             };
             (link, input)
         };
-        let (link, mut input) = made(connection.input, Arc::new(Mutex::new(Some(HashMap::new()))));
+        let (mut link, mut input) =
+            made(connection.input, Arc::new(Mutex::new(Some(HashMap::new()))));
         let refused = |message: &str| io::Error::new(ErrorKind::ConnectionRefused, message);
         match answer {
             Ok(Some(Frame {
@@ -91,11 +137,21 @@ impl Link {
                 {
                     return Err(refused("the server speaks another protocol"));
                 }
+                link.features = hello.var().map_err(bad)?;
             }
             Ok(Some(Frame {
                 kind: REFUSED,
                 payload,
             })) => return Err(refused(&String::from_utf8_lossy(&payload))),
+            // A way without ssh knows why.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted
+                ) && process_free =>
+            {
+                return Err(error);
+            }
             _ => {
                 return Err(refused(
                     "the server did not start `xxbackup serve`. Is xxbackup installed there?",
@@ -103,10 +159,20 @@ impl Link {
             }
         }
         let waiting = Arc::clone(&link.waiting);
+        let fast_used = Arc::clone(&link.fast_used);
         thread::Builder::new()
             .name("xb-serve".into())
             .spawn(move || {
                 while let Ok(Some(frame)) = read_frame_with_limit(&mut input, MAX_FRAME) {
+                    if frame.kind == BROKEN {
+                        if !fast_used.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        if let Some(udp) = &udp {
+                            udp.broke();
+                        }
+                        break;
+                    }
                     let mut content = Decoder::new(&frame.payload);
                     let Ok(number) = content.var() else { break };
                     let rest = content.rest().to_vec();
@@ -123,7 +189,62 @@ impl Link {
         Ok(link)
     }
 
-    fn send(&self, op: Op, head: &[u8], data: &[u8]) -> io::Result<Answer> {
+    /// Ask for a UDP stream and begin it.
+    fn open_fast(&self, udp: &Udp) -> io::Result<xs_blast::Sender> {
+        if self.features & UDP == 0 {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "the server allows none. Give `xxbackup serve` --udp-ports there",
+            ));
+        }
+        let answer = self.send(Op::Udp, &fast::request(), &[])?;
+        match answer.recv() {
+            Ok((DONE, answer)) => fast::connect(&(udp.host)(), &answer),
+            Ok((_, error)) => Err(failure(&error)),
+            Err(mpsc::RecvError) => Err(lost()),
+        }
+    }
+
+    /// Send part of a large object over UDP, or else over the connection.
+    fn send_large(&self, udp: &Udp, op: Op, head: &[u8], data: &[u8]) -> io::Result<Answer> {
+        let mut fast = self.fast.lock().unwrap();
+        if matches!(*fast, Fast::Unasked) {
+            *fast = Fast::Closed;
+            if udp.failed.load(Ordering::Relaxed) < BREAKS {
+                match self.open_fast(udp) {
+                    Ok(stream) => {
+                        *fast = Fast::Open(stream);
+                        self.fast_used.store(true, Ordering::Relaxed);
+                    }
+                    Err(error) if error.kind() == ErrorKind::ConnectionAborted => {
+                        return Err(error);
+                    }
+                    // All ports are taken for now.
+                    Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+                    Err(error) => udp.give_up(&error.to_string()),
+                }
+            }
+        }
+        let Fast::Open(stream) = &mut *fast else {
+            drop(fast);
+            return self.send(op, head, data);
+        };
+        let (number, answer) = self.expect()?;
+        let sent = write_frame_parts(stream, op as u8, &[&number, head, data])
+            .and_then(|()| stream.flush());
+        if sent.is_err() {
+            // Others wait for what was on its way. They must send it again.
+            *fast = Fast::Closed;
+            if self.waiting.lock().unwrap().take().is_some() {
+                udp.broke();
+            }
+            return Err(lost());
+        }
+        Ok(answer)
+    }
+
+    /// A number for a request, and where its answer comes.
+    fn expect(&self) -> io::Result<(Vec<u8>, Answer)> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, answer) = mpsc::channel();
         match &mut *self.waiting.lock().unwrap() {
@@ -132,17 +253,30 @@ impl Link {
         };
         let mut number = Encoder::new();
         number.var(id);
+        Ok((number.into_bytes(), answer))
+    }
+
+    fn send(&self, op: Op, head: &[u8], data: &[u8]) -> io::Result<Answer> {
+        let (number, answer) = self.expect()?;
         let mut output = self.output.lock().unwrap();
-        write_frame_parts(&mut *output, op as u8, &[&number.bytes, head, data])
+        write_frame_parts(&mut *output, op as u8, &[&number, head, data])
             .and_then(|()| output.flush())
             .map_err(|_| lost())?;
         Ok(answer)
     }
 }
 
+/// The error in an answer.
+fn failure(answer: &[u8]) -> io::Error {
+    let (kind, message) = answer.split_first().unwrap_or((&0, &[]));
+    let message = String::from_utf8_lossy(message).into_owned();
+    io::Error::new(kind_of(*kind), message)
+}
+
 struct Shared {
     connect: Box<Connect>,
     path: String,
+    udp: Option<Arc<Udp>>,
     link: Mutex<Option<Arc<Link>>>,
     /// The first connection is not tried again: the address can be wrong, or
     /// the user has just refused to give a password.
@@ -164,7 +298,7 @@ impl Shared {
         if let Some(link) = &*link {
             return Ok(Arc::clone(link));
         }
-        let made = Arc::new(Link::open((self.connect)()?, &self.path)?);
+        let made = Arc::new(Link::open((self.connect)()?, &self.path, self.udp.clone())?);
         self.connected.store(true, Ordering::Relaxed);
         *link = Some(Arc::clone(&made));
         Ok(made)
@@ -177,12 +311,19 @@ impl Shared {
         }
     }
 
+    fn send(&self, link: &Link, op: Op, head: &[u8], data: &[u8]) -> io::Result<Answer> {
+        match &self.udp {
+            Some(udp) if op == Op::Write => link.send_large(udp, op, head, data),
+            _ => link.send(op, head, data),
+        }
+    }
+
     /// Send without waiting for the answer. If this fails, [`Self::wait`]
     /// sends it again.
     fn start(&self, op: Op, head: Encoder, data: Vec<u8>) -> Sent {
         let head = head.into_bytes();
         let answer = self.link().ok().and_then(|link| {
-            let answer = link.send(op, &head, &data).ok()?;
+            let answer = self.send(&link, op, &head, &data).ok()?;
             Some((link, answer))
         });
         Sent {
@@ -200,11 +341,7 @@ impl Shared {
             let error = match sent.answer.take() {
                 Some((link, answer)) => match answer.recv() {
                     Ok((DONE, result)) => return Ok(result),
-                    Ok((_, error)) => {
-                        let (kind, message) = error.split_first().unwrap_or((&0, &[]));
-                        let message = String::from_utf8_lossy(message).into_owned();
-                        return Err(io::Error::new(kind_of(*kind), message));
-                    }
+                    Ok((_, error)) => return Err(failure(&error)),
                     Err(mpsc::RecvError) => {
                         self.drop_link(&link);
                         lost()
@@ -215,14 +352,15 @@ impl Shared {
                         Err(error) if !self.connected.load(Ordering::Relaxed) => return Err(error),
                         link => link,
                     };
-                    let answer =
-                        link.and_then(|link| match link.send(sent.op, &sent.head, &sent.data) {
+                    let answer = link.and_then(|link| {
+                        match self.send(&link, sent.op, &sent.head, &sent.data) {
                             Ok(answer) => Ok((link, answer)),
                             Err(error) => {
                                 self.drop_link(&link);
                                 Err(error)
                             }
-                        });
+                        }
+                    });
                     match answer {
                         Ok(answer) => {
                             sent.answer = Some(answer);
@@ -359,8 +497,10 @@ impl ServeStore {
     }
 
     pub fn with_program(address: &str, program: OsString) -> io::Result<Self> {
-        let target = Target::parse("ssh://", address)?;
+        let (address, udp) = crate::over_udp(address);
+        let target = Target::parse("ssh://", &address)?;
         let path = target.root.clone();
+        let (alias, asked) = (target.clone(), program.clone());
         let connect = move || {
             let mut process = Command::new(&program)
                 .args(target.arguments())
@@ -377,7 +517,24 @@ impl ServeStore {
                 process: Some(process),
             })
         };
-        Ok(Self::with_connection(&path, connect))
+        let store = Self::with_connection(&path, connect);
+        Ok(if udp {
+            store.with_udp(move || alias.real_host(&asked))
+        } else {
+            store
+        })
+    }
+
+    /// Send large objects over UDP if the server allows it. `host` tells where the server is.
+    pub fn with_udp(self, host: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        let mut shared = Arc::into_inner(self.shared).expect("nothing is open yet");
+        shared.udp = Some(Arc::new(Udp {
+            host: Box::new(host),
+            failed: AtomicU32::new(0),
+        }));
+        Self {
+            shared: Arc::new(shared),
+        }
     }
 
     /// Use another way to a server. `connect` is called again when the
@@ -390,6 +547,7 @@ impl ServeStore {
             shared: Arc::new(Shared {
                 connect: Box::new(connect),
                 path: path.to_owned(),
+                udp: None,
                 link: Mutex::new(None),
                 connected: AtomicBool::new(false),
             }),

@@ -8,7 +8,7 @@ xxbackup\-serve \- Serve repositories to a client over standard input and output
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup serve\fR [\fB\-\-append\-only\fR] [\fB\-\-read\-only\fR] [\fB\-\-restrict\-to\-path\fR] [\fB\-\-quota\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
+\fBxxbackup serve\fR [\fB\-\-append\-only\fR] [\fB\-\-read\-only\fR] [\fB\-\-restrict\-to\-path\fR] [\fB\-\-quota\fR] [\fB\-\-udp\-ports\fR] [\fB\-\-id\fR] [\fB\-\-listen\fR] [\fB\-\-allow\fR] [\fB\-\-port\fR] [\fB\-\-direct\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-limit\-download\fR] [\fB\-\-requests\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -29,8 +29,26 @@ Serve only repositories in DIR. Can be given several times
 \fB\-\-quota\fR \fI<SIZE>\fR
 Refuse new data when the repository has SIZE (500G, 2T)
 .TP
+\fB\-\-udp\-ports\fR \fI<FIRST[\-LAST]>\fR
+Also take data over UDP on one of these ports (47100\-47109), one for each client. Clients ask for it with ssh+udp:// or iroh+udp:// in the address
+.TP
+\fB\-\-id\fR
+Print the ID by which other computers know this one, and end
+.TP
+\fB\-\-listen\fR
+Wait for computers that connect by the ID of this one, also through routers and without ssh. Their address is iroh://ID/PATH
+.TP
+\fB\-\-allow\fR \fI<ID>\fR
+Let the computer with this ID in. Can be given several times
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+The UDP port to listen on, if not any
+.TP
+\fB\-\-direct\fR
+Use no lookup and no relay of others. The address is iroh://ID@HOST:PORT/PATH then
+.TP
 \fB\-\-repo\fR \fI<REPO>\fR
-Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
+Repository: a directory, s3://BUCKET/PREFIX, azure://ACCOUNT/CONTAINER/PREFIX, gs://BUCKET/PREFIX, b2://BUCKET/PREFIX?id=ID, swift://CONTAINER/PREFIX, webdav+https://HOST/PATH, rclone://REMOTE/PATH, sftp://USER@HOST/PATH, ssh://USER@HOST/PATH or iroh://ID/PATH with xxbackup there [environment: XXB_REPO]
 .TP
 \fB\-\-password\-file\fR \fI<FILE>\fR
 Read the password from the one line of FILE [environment: XXB_PASSWORD_FILE]

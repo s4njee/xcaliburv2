@@ -22,6 +22,7 @@ _xnet() {
 '--names[Resolve peer names with reverse DNS (sends PTR queries; process view)]' \
 '--interfaces[Show per-interface byte rates instead of the process view]' \
 '(--samples)--once[Print one sample and exit]' \
+'--help-llm[Print this tool'\''s page for language models]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

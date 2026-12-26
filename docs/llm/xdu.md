@@ -13,6 +13,7 @@ Use `xdu` when a person will browse the result, or when you want sizes as JSON.
 - **Changes:** with `-o`, only the file you name. In its browser a person can delete.
 - **Needs:** a terminal, unless you use `-o`. For another machine, `xdu` there too.
 - **Can wait for input:** in a terminal, yes. It opens a browser and stays there.
+- **Don't use it when** you want the answer yourself. Use `du`.
 
 ## Most common commands
 

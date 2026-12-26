@@ -18,6 +18,7 @@ libc.workspace = true
 rand.workspace = true
 rayon.workspace = true
 rustix = { workspace = true, features = ["fs"] }
+serde_json.workspace = true
 shake.workspace = true
 slh-dsa = { workspace = true, features = ["zeroize"] }
 tempfile.workspace = true

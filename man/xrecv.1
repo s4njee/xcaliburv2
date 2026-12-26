@@ -8,7 +8,7 @@ xrecv \- Receive files or clipboard contents from another machine
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxrecv\fR [\fB\-\-lan\-only\fR] [\fB\-\-xv\-config\-dir\fR] [\fB\-\-listen\fR] [\fB\-\-pair\fR] [\fB\-\-name\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-bind\fR] [\fB\-\-no\-mdns\fR] [\fB\-\-no\-clipboard\fR] [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBxrecv\fR [\fB\-\-lan\-only\fR] [\fB\-\-xv\-config\-dir\fR] [\fB\-\-listen\fR] [\fB\-\-pair\fR] [\fB\-\-name\fR] [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-bind\fR] [\fB\-\-no\-mdns\fR] [\fB\-\-no\-clipboard\fR] [\fB\-\-json\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -52,6 +52,9 @@ Accept files only in paired listener mode
 .TP
 \fB\-\-json\fR
 Emit receiver events as JSON, including the full receiver public key
+.TP
+\fB\-\-help\-llm\fR
+Print how to use xsend and xrecv, written for a language model
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

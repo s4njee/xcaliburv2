@@ -105,7 +105,9 @@ enum Intent {
     },
     /// An alias whose original can't be found (MAC-F10).
     BrokenAlias(PathBuf),
-    /// LUKS passphrase for a udisks2 block (masked; passed straight to udisks2).
+    /// LUKS passphrase for a udisks2 block (masked; passed straight to udisks2). Windows asks for
+    /// BitLocker's itself.
+    #[cfg_attr(windows, allow(dead_code))]
     Unlock {
         block: String,
         label: String,
@@ -1846,6 +1848,7 @@ impl Shell {
         self.prompt(Intent::SaveSearch { folder, query }, window, cx);
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn prompt_unlock(
         &mut self,
         block: String,

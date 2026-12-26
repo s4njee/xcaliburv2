@@ -1,12 +1,13 @@
 # xs: copy and sync files, with rsync's command line
 
 Use it to copy or mirror folders on this machine or over ssh, and to download large files.
-Use [`xsum`](which-tool.md) to compare two trees without copying, and `cp` for a file or two.
+Use [`xsum`](xsum.md) to compare two trees without copying.
 
 - **Like:** rsync. Most rsync options work the same. What differs is below.
 - **Changes:** files at the destination, here or on another machine.
 - **Needs:** ssh with keys for `HOST:PATH`. xs on the other machine too, or it uses rsync there.
 - **Can wait for input:** ssh can ask for a password or a host key. xs itself asks only with `--confirm`.
+- **Don't use it when** you copy a file or two (`cp`), or a script already works with `rsync`.
 
 It may be installed as `xs-rs` on older machines. The two names are the same program.
 

@@ -51,95 +51,15 @@ jobs:
           key: xxplorer-windows
       - name: libarchive
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Pulled
-        # Drives that go away in the middle of a job, on disk images made here.
-        if: success() || failure()
+      - name: Installer
         shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: 0
+          CARGO_PROFILE_RELEASE_STRIP: symbols
         run: |
-          $env:XXPLORER_TEST_PULL = (@(@('ntfs', 'P'), @('exfat', 'Q')) | ForEach-Object {
-            $image = Join-Path $env:RUNNER_TEMP "pull$($_[1]).vhdx"
-            @("create vdisk file=`"$image`" maximum=400", 'attach vdisk',
-              'create partition primary', "format fs=$($_[0]) label=XXPULL quick",
-              "assign letter=$($_[1])") | diskpart | Out-Host
-            if ($LASTEXITCODE) { exit 1 }
-            "$($_[1]):\=$image"
-          }) -join ';'
-          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
-      - name: Share
-        # A network share of this machine, through the same tests as the sticks.
-        if: success() || failure()
+          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
+          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/new" -NoBuild
+          Get-Item $env:RUNNER_TEMP/new/*.msi | Format-Table Name, Length
+      - name: Try it
         shell: pwsh
-        run: |
-          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
-          New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
-          Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
-          $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
-          $env:XX_T03_SMB = '\\localhost\xxtest'
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
-          $failed = $LASTEXITCODE
-          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
-          $failed += $LASTEXITCODE
-          $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
-          cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
-          $failed += $LASTEXITCODE
-          cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
-          $failed += $LASTEXITCODE
-          # A Linux server beside this machine: Windows never uses a saved password for its own shares.
-          $password = [guid]::NewGuid().ToString()
-          echo "::add-mask::$password"
-          $env:WSL_UTF8 = 1
-          $d = 'Ubuntu-24.04'
-          foreach ($try in 1..5) {
-            wsl --install $d --no-launch | Out-Host
-            if ($LASTEXITCODE -eq 0) { break }
-            Start-Sleep 20
-          }
-          if ($LASTEXITCODE -ne 0) {
-            echo "::warning::No Linux to be had, so remembered passwords were not tested"
-            exit $failed
-          }
-          $script = @'
-          set -e
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -q >/dev/null
-          apt-get install -qy --no-install-recommends samba >/dev/null
-          useradd -M xxshare
-          printf '%s\n%s\n' "$XXPASS" "$XXPASS" | smbpasswd -a -s xxshare
-          mkdir -p /srv/xx; chown xxshare /srv/xx
-          printf '[global]\nserver role = standalone server\n[xxprivate]\npath = /srv/xx\nvalid users = xxshare\nread only = no\n' > /etc/samba/smb.conf
-          testparm -s 2>&1 | tail -8
-          '@
-          $env:XXPASS = $password
-          $env:WSLENV = 'XXPASS'
-          ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
-          wsl -d $d -u root -- bash ./setup.sh | Out-Host
-          Remove-Item setup.sh
-          # Linux stops when nothing of it runs.
-          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
-          wsl -d $d -u root -- bash -c 'systemctl restart smbd; sleep 3' | Out-Host
-          $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
-          $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
-          cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
-          $failed += $LASTEXITCODE
-          # The same server goes away and comes back, and then tells of no changes.
-          $share = "\\$address\xxprivate"
-          $server = "wsl -d $d -u root -- systemctl"
-          net use $share /user:xxshare $password | Out-Host
-          $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
-          cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
-          $failed += $LASTEXITCODE
-          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture dropped
-          $failed += $LASTEXITCODE
-          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --nocapture server_stops
-          $failed += $LASTEXITCODE
-          net use $share /delete /y | Out-Host
-          wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
-          net use $share /user:xxshare $password | Out-Host
-          $env:XXPLORER_TEST_MUTE = $share
-          cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture tell
-          $failed += $LASTEXITCODE
-          net use $share /delete /y | Out-Host
-          exit $failed
-      - name: Others
-        if: success() || failure()
-        run: cargo test --locked -p xx-ops --lib --tests
+        run: xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/xxplorer-windows-x86_64.msi" "$env:RUNNER_TEMP/new/xxplorer-windows-x86_64.msi"

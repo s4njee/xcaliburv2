@@ -64,6 +64,10 @@ struct Cli {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     samples: Option<u64>,
 
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -151,6 +155,9 @@ fn proc_root() -> PathBuf {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    if cli.help_llm {
+        return ExitCode::from(x_term::llm::print(include_str!("../../../docs/llm/xnet.md")) as u8);
+    }
     match cli.command.take() {
         Some(Command::Peer) => match linktest::run_peer() {
             Ok(()) => ExitCode::SUCCESS,

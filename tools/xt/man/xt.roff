@@ -1,7 +1,7 @@
 .SH TIME AND COMMANDS
 A clock time means its next occurrence in the local time zone. Dates, weekdays,
 durations such as 1h30m, and explicit UTC offsets on dated times use the same
-syntax as x-time. An absolute timer more than 24 hours away requires confirmation
+syntax as x-time. A timer more than 24 hours away requires confirmation
 or \fB\-\-yes\fR. Linux duration timers include suspended time unless
 \fB\-\-awake\fR is given. A missed absolute timer runs late unless
 \fB\-\-skip\-missed\fR is set.
@@ -40,6 +40,7 @@ Keep the xt or xcalibur executable at the location where it was scheduled.
 Set \fBXCAL_XT_NTFY_URL\fR to use another ntfy server.
 Standalone countdowns ring the terminal bell and use a desktop notification
 by default. In the stopwatch, Space records a lap and q quits.
+The stopwatch needs a terminal; without one, xt with no arguments is a usage error.
 .SH EXIT STATUS
 A command returns its exit status. With multiple launches, the last completed
 run determines the status. xt returns 1 for runtime errors, 2 for usage errors,

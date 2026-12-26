@@ -1,9 +1,11 @@
 //! Addresses of repositories that are reached through the system's `ssh`.
 
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
+use std::process::{Command, Stdio};
 
 /// `sftp://[USER@]HOST[:PORT]/PATH`, or the same with `ssh://`. `/~/PATH` is below the home directory.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) user: Option<String>,
     pub(crate) host: String,
@@ -90,6 +92,27 @@ impl Target {
         arguments.extend(self.port.map(|port| format!("-p{port}")));
         arguments.extend(self.user.as_ref().map(|user| format!("-l{user}")));
         arguments
+    }
+
+    /// Where ssh goes for this host, which can be a name in its settings.
+    pub(crate) fn real_host(&self, program: &OsStr) -> String {
+        let settings = Command::new(program)
+            .args(self.arguments())
+            .args(["-G", "--", &self.host])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        settings
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| {
+                let text = String::from_utf8(out.stdout).ok()?;
+                let mut hosts = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("hostname "));
+                hosts.next().map(str::to_owned)
+            })
+            .unwrap_or_else(|| self.host.clone())
     }
 }
 

@@ -82,4 +82,9 @@ Interactive creation across two drives was checked by restoring only
 the approved member with GNU tar.
 No physical tape hardware was used.
 
+Other Rust programs can use a drive through `xc_core::stream::tape`: it
+writes one tape file in records of a given size, ends it with a
+filemark, and reads one back up to its filemark. Its tests use a drive
+simulated in memory.
+
 [Linux SCSI tape driver documentation](https://www.kernel.org/doc/html/latest/scsi/st.html)

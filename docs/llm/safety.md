@@ -21,9 +21,14 @@ that starts with a dash, and use JSON output where a tool has it.
 | `xc` | `xc list`, `xc info`, `xc cat`, `xc grep`, `xc diff`, `xc test`, `xc verify`, any `--dry-run` |
 | `xq` | `xq list`, `xq show`, `xq log`, `xq wait`, `xq grep`, `xq stats` |
 | `xt` | `xt ls`, `xt log ID`, `--dry-run` |
+| `xtop` | `xtop --json` |
+| `xnet` | `xnet --json`, without `--names` |
 | `xsum` | `xsum -r`, `xsum -c`, `xsum diff` between local folders |
 | `xdis` | `xdis runs`, `xdis status`, `xdis failures`, `xdis plan`, `xdis report` |
 | `xon` | `xon --dry-run` |
+| `xd` | `xd` without `-x`, `xd --xd-dry-run` |
+| `xv` | `xv list`, `xv hosts`, `xv last`, `xv doctor --no-stream` |
+| `xsh` | `xsh peers`, `xsh status`, `xsh ping` |
 | `xdu` | `xdu -o -` |
 
 `xs --plan=FILE` and `xsum -r DIR > FILE` write only the file you name.
@@ -53,12 +58,13 @@ queueing it.
 | `xc rekey` | Changes who can open an archive | No preview |
 | `xc compress --rm`, `xc decompress --rm` | Removes the input | No preview |
 | `xc extract --no-limits`, `--no-sandbox` | Turns off protection against hostile archives | No preview |
+| `xct -x` into a folder with files in it | Replaces files | `xct -t` |
 | `xct` with `--delete`, `-r`, `-u` or `--remove-files` | Changes the archive, or deletes files | No preview |
 | `xq kill`, `xq pause`, `xq remove`, `xq clean`, `xq shutdown --force` | Stops or forgets jobs | `xq list` |
 | `xq -j`, `xq move`, `xq priority` | Changes how other jobs run | `xq list` |
 | `xt cancel ID` | Stops a timer and its command | `xt ls` |
 | `xt --detach`, `xq --every`, `xq --cron`, `xq start` | Keeps running after you are gone | `xt --dry-run`; `xq` has no preview |
-| `xd ... -x`, `xdis run`, `xdis av1`, `xdis ladder` | Runs commands on several machines | `xd` without `-x` lists the files. `xdis av1 --dry-run` |
+| `xd ... -x`, `xdis run`, `xdis av1`, `xdis ladder` | Runs commands on several machines | `xd --xd-dry-run`, `xdis av1 --dry-run` |
 | `xdis run comics-avif --in-place` | Replaces the originals | No preview. Prefer `--output DIR` |
 | `xdis clean` | Deletes a run's unfinished work | `xdis status` |
 | `xon HOSTS -- COMMAND`, `xq --on HOST` | Runs a command on other machines | `xon --dry-run` |
@@ -66,6 +72,7 @@ queueing it.
 | `xnet test HOST` | Runs a program on another machine for a moment, and fills the link between you. `--limit` holds it back | No preview |
 | `xs` to `HOST:PATH` | Writes to another machine | `xs -ani` |
 | `xsend` | Gives a file to someone else | No preview |
+| `xv HOST`, `xv shot`, `xv record` | Looks at another machine's screen, or takes it over | No preview |
 
 ## Ask, and name the exact target
 
@@ -96,5 +103,7 @@ so that you can find them.
 - `xq` saves a job's whole environment in its database, and `-e NAME=VALUE` always. For a secret, use
   `--env-pass NAME` or `--env-file FILE`. A command's arguments are saved and shown in the list.
 - `xt --detach` saves the environment and the arguments with the timer.
+- `xxbackup` reads its password from the file in `XXB_PASSWORD_FILE` or `--password-file`, never from an argument.
+- `xsend` prints a code. Whoever has it gets the item, so give it only to the person who should.
 - Arguments of any command are visible in the process list. Don't put a key in one.
 - Don't print private keys: `xc key export`, the file from `xsum keygen --out`, `xq show --env --reveal`.

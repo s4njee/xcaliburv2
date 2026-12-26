@@ -10,6 +10,10 @@ macro_rules! eprintln {
     };
 }
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod acls;
 mod after;
 pub mod api;
@@ -863,6 +867,15 @@ fn options_from_flags(flags: &[bool; 32], ints: &[i64; 7]) -> Options {
     }
 }
 
+/// Features whose setup comes before the destination's name, or is answered.
+const DEST_AFTER_CONFIG: u64 = feature::LIST
+    | feature::JOURNAL
+    | feature::DEST_INDEX
+    | feature::FILES_FROM
+    | feature::LINK_DEST
+    | feature::DIRECT_TCP
+    | feature::DIRECT_RELAY;
+
 fn read_hello(payload: &[u8]) -> io::Result<(u64, Hello)> {
     let mut d = Decoder::new(payload);
     if d.raw(MAGIC.len()).map_err(protocol::decode_err)? != MAGIC {
@@ -1187,6 +1200,17 @@ fn server<R: Read, W: Write + Send + 'static>(
         answer.var(server_extended(server_options.local_peer, sandbox_root.is_some())).str(version_line());
     }
     xs_wire::write_frame(&mut writer, frame_type::HELLO, &answer.bytes)?;
+    // The sender lists nothing before it knows the destination. It is told now if nothing in the
+    // configuration can change that or is answered: a round trip less. Older clients read on
+    // until this frame and find it as well.
+    if hello.role == b'R' && sandbox_root.is_none() && !server_options.object_store && features & DEST_AFTER_CONFIG == 0 {
+        let path =
+            std::path::PathBuf::from(OsString::from_vec(cli::expand_home(hello.paths.first().map_or(b".", Vec::as_slice))));
+        if let Ok(identity) = source_guard::destination_payload(&path, None) {
+            xs_wire::write_frame(&mut writer, frame_type::DEST, &identity)?;
+            hello.options.dest_told = true;
+        }
+    }
     writer.flush()?;
     control.note_write(true);
     if let Err((code, text)) = read_configuration(&mut input, &mut writer, &mut hello.options, features, hello.role, &control) {
@@ -3805,6 +3829,47 @@ mod worker_tests {
         assert_eq!(flags[27], 1, "the partial option is the 28th HELLO byte");
         let cli = cli::parse(["-a", "--whole-file", "src", "dst"].iter().map(OsString::from).collect()).unwrap();
         assert_eq!(client_advertised(&cli.options, cli.verbose, b'R') & feature::RESUME, 0);
+    }
+
+    /// OPT-L3: a push waits for the destination's name, so it comes with the greeting, before the
+    /// client has sent its configuration, unless that could change it.
+    #[test]
+    fn a_receiving_server_names_its_destination_at_once() {
+        #[derive(Clone, Default)]
+        struct Wire(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Wire {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let dest = tempfile::tempdir().unwrap();
+        let kinds = |args: &[&str], role: u8| {
+            let cli = cli::parse(args.iter().map(OsString::from).collect()).unwrap();
+            let features = client_advertised(&cli.options, cli.verbose, role);
+            let mut hello = Vec::new();
+            let paths = [dest.path().as_os_str().to_owned()];
+            xs_wire::write_frame(&mut hello, frame_type::HELLO, &client_hello(&cli, role, &paths, features)).unwrap();
+            let wire = Wire::default();
+            // The input ends after the greeting, so the server gives up while it reads the rest.
+            let mut input = WireInput::new(&hello[..], 8 << 10, true);
+            let _ =
+                server(&mut input, BufWriter::new(wire.clone()), &Options::default(), Arc::new(IoControl::new()), false, None);
+            let sent = wire.0.lock().unwrap().clone();
+            let mut sent = &sent[..];
+            let mut kinds = Vec::new();
+            while let Ok(Some(frame)) = xs_wire::frame::read_frame_with_limit(&mut sent, 1 << 20) {
+                kinds.push(frame.kind);
+            }
+            kinds
+        };
+        assert!(kinds(&["-a", "src", "h:dst"], b'R').starts_with(&[frame_type::HELLO, frame_type::DEST]));
+        assert!(kinds(&["-a", "--delete", "-z", "src", "h:dst"], b'R').starts_with(&[frame_type::HELLO, frame_type::DEST]));
+        assert!(!kinds(&["-a", "--link-dest=../old", "src", "h:dst"], b'R').contains(&frame_type::DEST));
+        assert!(!kinds(&["-a", "h:src", "dst"], b'S').contains(&frame_type::DEST));
     }
 
     #[test]
