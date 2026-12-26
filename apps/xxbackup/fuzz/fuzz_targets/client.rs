@@ -10,6 +10,7 @@ use xb_store::{Backend, ServeStore, Store};
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     // One connection gets the input, and there is no other.
     let first = Mutex::new(Some(bytes.to_vec()));
     let store = ServeStore::with_connection("/repo", move || {

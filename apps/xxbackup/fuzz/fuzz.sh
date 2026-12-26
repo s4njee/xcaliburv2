@@ -38,13 +38,11 @@ trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir -p corpus artifacts "$work/tmp"
 export XXB_FUZZ_WORK="$work" HOME="$work" TMPDIR="$work/tmp"
 if [ "$(uname)" = Linux ]; then
-  # leaks.txt has names of functions, and only this program finds them. It is part of LLVM.
+  # With this program of LLVM the reports have names of functions instead of addresses.
   for name in llvm-symbolizer llvm-symbolizer-{22..18}; do
     ! command -v "$name" >/dev/null || break
   done
   export ASAN_SYMBOLIZER_PATH=${ASAN_SYMBOLIZER_PATH:-$(command -v "$name" || true)}
-  export LSAN_OPTIONS="suppressions=$here/leaks.txt"
-  [ -n "$ASAN_SYMBOLIZER_PATH" ] || echo "fuzz.sh: without llvm-symbolizer there can be false reports of leaks" >&2
 fi
 run=()
 if [ "$(uname)" = Darwin ]; then

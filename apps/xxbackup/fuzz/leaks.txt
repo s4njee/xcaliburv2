@@ -1,4 +1,0 @@
-# LeakSanitizer sometimes looks while a thread of `thread::scope` ends: its work is done, and libc still has
-# to free the list of what to clean up at the end of the thread. Each thread of Rust has such a list. Nothing
-# else is allocated by this function.
-leak:__cxa_thread_atexit_impl
