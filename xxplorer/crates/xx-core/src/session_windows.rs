@@ -2,15 +2,18 @@
 
 use super::{SCHEMA, SessionStore};
 use crate::{path_codec, windows_path::validate_persisted_path};
-use rusqlite::{Connection, OpenFlags, types::Type};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, types::Type};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = 0x58585053;
 const FORMAT_VERSION: u32 = 1;
+/// The tables of the others that keep something in this database (see [`super::prepare`]).
+const QUEUES: [&str; 2] = ["session_conversion_waiting", "session_download"];
 
-pub(super) fn open(path: &Path) -> anyhow::Result<SessionStore> {
+/// Make the database if there is none, and mark one as ours that has only the queues in it.
+pub(super) fn prepare(path: &Path) -> anyhow::Result<()> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -40,7 +43,38 @@ pub(super) fn open(path: &Path) -> anyhow::Result<SessionStore> {
         {
             return Err(error.into());
         }
+        return Ok(());
     }
+    if marks(path)? == Some((0, 0)) {
+        adopt(path)?;
+    }
+    Ok(())
+}
+
+/// Until 2026-12-26 a queue that opened first made the database without the marks, and no
+/// workspace was ever saved there. What isn't only the queues' is left alone.
+fn adopt(path: &Path) -> anyhow::Result<()> {
+    let mut conn = connect(path)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id: u32 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let others: i64 = tx.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+         AND name NOT IN (?, ?)",
+        QUEUES,
+        |row| row.get(0),
+    )?;
+    if id != 0 || others > 0 {
+        return Ok(());
+    }
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+    tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn open(path: &Path) -> anyhow::Result<SessionStore> {
+    prepare(path)?;
     check_header(path)?;
     let conn = connect(path)?;
     verify_format(&conn)?;
@@ -68,23 +102,29 @@ fn unsupported() -> rusqlite::Error {
     )
 }
 
-fn check_header(path: &Path) -> anyhow::Result<()> {
+/// The version and application of a database, or None for a file that is none. An empty file is
+/// a new database.
+fn marks(path: &Path) -> io::Result<Option<(u32, u32)>> {
     // SQLite's file header stores user_version at 60 and application_id at 68 (big endian).
     // Check before SQLite can try to recover a hot rollback journal in a foreign database.
     // SQLite itself still validates and recovers a recognized database when it is opened.
     let mut file = std::fs::File::open(path)?;
-    let mut header = [0; 72];
-    if let Err(error) = file.read_exact(&mut header) {
-        return Err(if error.kind() == io::ErrorKind::UnexpectedEof {
-            unsupported().into()
-        } else {
-            error.into()
-        });
+    if file.metadata()?.len() == 0 {
+        return Ok(Some((0, 0)));
     }
-    if !header.starts_with(b"SQLite format 3\0")
-        || header[60..64] != FORMAT_VERSION.to_be_bytes()
-        || header[68..72] != APPLICATION_ID.to_be_bytes()
-    {
+    let mut header = [0; 72];
+    match file.read_exact(&mut header) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        done => done?,
+    }
+    let number = |at: usize| u32::from_be_bytes([0, 1, 2, 3].map(|i| header[at + i]));
+    Ok(header
+        .starts_with(b"SQLite format 3\0")
+        .then(|| (number(60), number(68))))
+}
+
+fn check_header(path: &Path) -> anyhow::Result<()> {
+    if marks(path)? != Some((FORMAT_VERSION, APPLICATION_ID)) {
         return Err(unsupported().into());
     }
     Ok(())
@@ -221,6 +261,35 @@ mod tests {
         std::fs::write(&path, legacy)?;
         assert!(SessionStore::open_in(tmp.path()).is_err());
         assert_eq!(std::fs::read(&path)?, legacy);
+        Ok(())
+    }
+
+    #[test]
+    fn a_database_the_queues_made_is_taken_over() -> anyhow::Result<()> {
+        let state = [WindowState::single(r"C:\base".into())];
+        // One of an earlier version, one whose maker was stopped at once, and none at all.
+        for made in [Some(true), Some(false), None] {
+            let tmp = tempfile::tempdir()?;
+            let path = tmp.path().join(SessionStore::FILE);
+            if let Some(filled) = made {
+                std::fs::write(&path, b"")?;
+                if filled {
+                    Connection::open(&path)?.execute_batch(
+                        "CREATE TABLE session_download (id INTEGER PRIMARY KEY AUTOINCREMENT);
+                         INSERT INTO session_download VALUES (7);",
+                    )?;
+                }
+            }
+            super::super::prepare(&path)?;
+            SessionStore::open(&path)?.save(&state)?;
+            let store = SessionStore::open(&path)?;
+            assert_eq!(store.load()?, state, "{made:?}");
+            if made == Some(true) {
+                let kept: i64 =
+                    (store.0).query_row("SELECT id FROM session_download", [], |r| r.get(0))?;
+                assert_eq!(kept, 7);
+            }
+        }
         Ok(())
     }
 

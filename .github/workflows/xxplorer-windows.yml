@@ -265,6 +265,28 @@ jobs:
           $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
           exit $failed
+
+  app:
+    # By itself: together with the other packages the app would be built with GPUI's test features,
+    # which nobody runs.
+    name: Windows app
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows-app
+      - name: libarchive
+        # Built from source into the app (WIN-B05).
+        run: xxplorer/scripts/fetch-libarchive.sh
       - name: Text
         # Our change to GPUI (xxplorer/patches).
         if: success() || failure()
@@ -276,8 +298,7 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        # With all packages, so that what the steps before built is used again.
-        run: cargo test --locked $PACKAGES --test windows_start -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4
