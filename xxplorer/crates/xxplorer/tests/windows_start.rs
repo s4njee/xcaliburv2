@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
 };
 use windows_sys::core::BOOL;
+use xx_core::session::SessionStore;
 use xx_sys::windows_app::{Instance, Service};
 use xx_winapi::{taskbar, virtual_files};
 
@@ -647,6 +648,10 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     });
     assert!(ended.success(), "{ended}");
     drop(app);
+    let state = xx_core::paths::state_home().join("xxplorer");
+    let saved = SessionStore::open(&state.join(SessionStore::FILE)).unwrap();
+    let saved = saved.load().unwrap();
+    assert_eq!(saved.last().unwrap().tabs[0].left, left, "{saved:?}");
     let mut app = with_the_keyboard_and_pipe(&left, key);
     expect("after the restart", &[line(&left, 4, None)]);
     press_with_ctrl(b'Z'.into());

@@ -117,6 +117,15 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_window (
                  PRIMARY KEY (window_position, tab_position)
              );";
 
+/// Call before another store opens the session's database at `path` for its own tables: on
+/// Windows a database made without its marks is refused by [`SessionStore::open`].
+pub fn prepare(path: &Path) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    windows::prepare(path)?;
+    let _ = path;
+    Ok(())
+}
+
 impl SessionStore {
     /// The database's name in the state folder.
     pub const FILE: &str = if cfg!(windows) {
