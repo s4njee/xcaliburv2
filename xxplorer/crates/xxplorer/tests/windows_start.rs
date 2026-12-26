@@ -946,7 +946,7 @@ fn files_are_dragged_to_explorer_and_back() {
             let (source, target, point) = if to_explorer {
                 (own, explorer.0, (260, 133))
             } else {
-                (explorer.0, own, (240, 180))
+                (explorer.0, own, (350, 180))
             };
             // SAFETY: plain calls with windows that are open.
             unsafe {
@@ -954,7 +954,14 @@ fn files_are_dragged_to_explorer_and_back() {
                 SetWindowPos(source, HWND_TOPMOST, 0, 0, 680, 600, 0);
             }
             thread::sleep(Duration::from_secs(2));
-            // While the button is down, as a person would.
+            if !to_explorer {
+                // Explorer drags a row by any part of it once it is selected.
+                // SAFETY: it only moves the pointer.
+                unsafe { SetCursorPos(point.0, point.1) };
+                button(MOUSEEVENTF_LEFTDOWN);
+                button(MOUSEEVENTF_LEFTUP);
+                thread::sleep(Duration::from_secs(1));
+            }
             let hold = |flags| {
                 if let Some(key) = held {
                     key_goes(key, flags);
@@ -969,7 +976,10 @@ fn files_are_dragged_to_explorer_and_back() {
             }
             thread::sleep(Duration::from_millis(500));
             picture(&format!("after {what}"));
-            println!("DRAG {what}: from {:?} to {:?}", names(from), names(to));
+            println!("{what}: from {:?} to {:?}", names(from), names(to));
+            assert_eq!(names(to), ["a file.txt"], "{what}");
+            // On the same drive it is moved, as Explorer does, unless Ctrl is down.
+            assert_eq!(names(from).len(), usize::from(name == "ctrl"), "{what}");
             press(VK_ESCAPE);
         }
     }
