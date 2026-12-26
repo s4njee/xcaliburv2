@@ -29,16 +29,7 @@ fn events(out: &Output) -> Vec<Event> {
 #[test]
 fn help_lists_the_commands_and_each_stub_fails_closed() {
     let help = String::from_utf8(run(&["--help"], 0).stdout).unwrap();
-    for name in [
-        "mount",
-        "repair",
-        "copy",
-        "replicate",
-        "rewrite",
-        "drill",
-        "daemon",
-        "plan",
-    ] {
+    for name in ["mount", "drill", "plan"] {
         let line = help
             .lines()
             .find(|line| line.split_whitespace().next() == Some(name))
@@ -50,9 +41,14 @@ fn help_lists_the_commands_and_each_stub_fails_closed() {
     }
     for name in [
         "init",
+        "daemon",
         "backup",
         "export",
         "import-tar",
+        "copy",
+        "replicate",
+        "repair",
+        "rewrite",
         "snapshots",
         "ls",
         "find",
@@ -217,4 +213,14 @@ fn quiet_and_verbose_control_human_output() {
     let verbose = String::from_utf8(run(&["fake-job", "-vv"], 0).stdout).unwrap();
     assert!(verbose.contains("Scanning") && verbose.contains("example.txt"));
     assert!(verbose.contains("1 entry processed"));
+}
+
+/// `--help-llm` (backlog-LLM.md, LLM-D2).
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let output = cli().arg("--help-llm").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xxbackup: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
 }

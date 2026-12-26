@@ -138,5 +138,152 @@ fn an_index_does_not_go_with_creation_times() {
     source(root.path());
     let output = xs(root.path(), &["-aN", "--dest-index", "src/", "dst/"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let output = xs(root.path(), &["-a", "--fileflags", "--dest-index", "src/", "dst/"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(!root.path().join("dst").exists());
+}
+
+const HIDDEN: u32 = 0x8000;
+const LOCKED: u32 = 2;
+
+fn flags(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().st_flags() & !0x40
+}
+
+fn chflags(flags: &str, path: &Path) {
+    run("/usr/bin/chflags", &["-h", flags], path);
+}
+
+/// Locked files cannot be removed: unlocks them when the test ends, however it does.
+struct Unlock(std::path::PathBuf);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/chflags").args(["-RP", "0"]).arg(&self.0).status();
+    }
+}
+
+#[test]
+fn file_flags_are_kept_however_a_file_is_written() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::create_dir_all(root.join("src/dir/inner")).unwrap();
+    let _unlock = Unlock(root.to_path_buf());
+    let src = root.join("src");
+    fs::write(src.join("plain"), b"plain").unwrap();
+    fs::write(src.join("small"), b"small").unwrap();
+    fs::write(src.join("dir/large"), vec![7u8; 9 << 20]).unwrap();
+    fs::write(src.join("dir/inner/file"), b"in a locked folder").unwrap();
+    fs::hard_link(src.join("small"), src.join("dir/twin")).unwrap();
+    std::os::unix::fs::symlink("small", src.join("link")).unwrap();
+    run("/usr/bin/mkfifo", &[], &src.join("pipe"));
+    for (flags, name) in [
+        ("uchg", "small"),
+        ("hidden,uappnd", "dir/large"),
+        ("nodump", "pipe"),
+        ("hidden", "link"),
+        ("uchg", "dir/inner"),
+        ("uchg,hidden", "dir"),
+    ] {
+        chflags(flags, &src.join(name));
+    }
+    let names = ["plain", "small", "dir/large", "dir/inner/file", "dir/twin", "pipe", "dir/inner", "dir"];
+    for (number, more) in [&[][..], &["--inplace"], &["--delay-updates"], &["--no-whole-file", "-c"]].iter().enumerate() {
+        for way in ways(root, &format!("dst{number}")) {
+            let dest = way.last().unwrap();
+            let dest = root.join(dest.rsplit_once('/').unwrap().0.rsplit('/').next().unwrap());
+            let mut args = vec!["-aiH", "--fileflags"];
+            args.extend(*more);
+            args.extend(way.iter().map(String::as_str));
+            let first = xs(root, &args);
+            assert!(first.status.success(), "{args:?}: {first:?}");
+            let shown = String::from_utf8(first.stdout).unwrap();
+            assert!(shown.contains("f++++++++++ plain\n"), "a column more: {shown}");
+            for name in names {
+                assert_eq!(flags(&dest.join(name)), flags(&src.join(name)), "{args:?}: {name}");
+            }
+            assert_eq!(flags(&dest.join("link")), 0, "a link's own are left alone");
+            assert_eq!(fs::read(dest.join("dir/large")).unwrap(), fs::read(src.join("dir/large")).unwrap());
+            assert_eq!(fs::metadata(dest.join("small")).unwrap().st_ino(), fs::metadata(dest.join("dir/twin")).unwrap().st_ino());
+            // Nothing to do, though most of it is locked.
+            let again = xs(root, &args);
+            assert!(again.status.success() && again.stdout.is_empty(), "{args:?}: {again:?}");
+
+            // Flags alone, on and off.
+            chflags("0", &dest.join("dir"));
+            chflags("0", &dest.join("small"));
+            chflags("uchg", &dest.join("plain"));
+            let mut dry = vec!["-n"];
+            dry.extend(&args);
+            let before = xs(root, &dry);
+            assert_eq!((flags(&dest.join("small")), flags(&dest.join("plain"))), (0, LOCKED), "{before:?}");
+            let mended = xs(root, &args);
+            assert!(mended.status.success(), "{args:?}: {mended:?}");
+            // As rsync, a dry run also names what is linked to a file that changes.
+            let lines = |output: &Output| -> Vec<String> {
+                let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+                shown.lines().filter(|line| line.starts_with('.')).map(String::from).collect()
+            };
+            assert_eq!(lines(&before), lines(&mended), "{args:?}");
+            let lines = lines(&mended);
+            assert!(
+                [".d.........f dir/", ".f.........f plain", ".f.........f small"]
+                    .iter()
+                    .all(|line| lines.iter().any(|shown| shown == line)),
+                "{args:?}: {lines:?}"
+            );
+            for name in names {
+                assert_eq!(flags(&dest.join(name)), flags(&src.join(name)), "{args:?}: {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn locked_files_stay_locked_and_no_other_copy_gets_flags() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    let _unlock = Unlock(root.to_path_buf());
+    let (src, dst) = (root.join("src"), root.join("dst"));
+    fs::write(src.join("file"), b"one").unwrap();
+    chflags("uchg,hidden", &src.join("file"));
+    for args in [&["-a"][..], &["-a", "--fileflags", "--no-fileflags"]] {
+        assert!(xs(root, &[args, &["src/", "dst/"]].concat()).status.success());
+        assert_eq!(flags(&dst.join("file")), 0, "{args:?}: archive mode does not ask for flags");
+    }
+    assert!(xs(root, &["-a", "--fileflags", "src/", "dst/"]).status.success());
+    assert_eq!(flags(&dst.join("file")), LOCKED | HIDDEN);
+
+    // New contents do not go into a locked file. It is said, and the file is as it was.
+    chflags("0", &src.join("file"));
+    fs::write(src.join("file"), b"another").unwrap();
+    let refused = xs(root, &["-a", "--fileflags", "src/", "dst/"]);
+    assert_eq!(refused.status.code(), Some(23), "{refused:?}");
+    assert_eq!((fs::read(dst.join("file")).unwrap(), flags(&dst.join("file"))), (b"one".to_vec(), LOCKED | HIDDEN));
+    assert_eq!(fs::read_dir(&dst).unwrap().count(), 1, "nothing half made is left");
+    chflags("0", &dst.join("file"));
+    assert!(xs(root, &["-a", "--fileflags", "src/", "dst/"]).status.success());
+    assert_eq!((fs::read(dst.join("file")).unwrap(), flags(&dst.join("file"))), (b"another".to_vec(), 0));
+
+    // --link-dest: a file with other flags is not shared, nor are the older copy's changed.
+    chflags("hidden", &src.join("file"));
+    for (new, linked) in [("new1", false), ("new2", true)] {
+        let older = if linked { root.join("new1") } else { dst.clone() };
+        let link = format!("--link-dest={}", older.display());
+        let output = xs(root, &["-a", "--fileflags", &link, "src/", &format!("{new}/")]);
+        assert!(output.status.success(), "{output:?}");
+        let (new, old) = (fs::metadata(root.join(new).join("file")).unwrap(), fs::metadata(older.join("file")).unwrap());
+        assert_eq!((new.st_flags() & HIDDEN, new.st_ino() == old.st_ino()), (HIDDEN, linked));
+    }
+    assert_eq!(flags(&dst.join("file")), 0);
+    // A locked file cannot be linked to, so it is copied.
+    chflags("uchg", &src.join("file"));
+    for (older, new) in [("new2", "new3"), ("new3", "new4")] {
+        let link = format!("--link-dest={}", root.join(older).display());
+        let output = xs(root, &["-a", "--fileflags", &link, "src/", &format!("{new}/")]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(flags(&root.join(new).join("file")), LOCKED | HIDDEN, "{new}");
+        assert_eq!(fs::read(root.join(new).join("file")).unwrap(), b"another");
+    }
 }

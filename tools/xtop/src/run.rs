@@ -9,15 +9,14 @@ use crate::{
     ui,
 };
 use crossterm::event;
-use futures_core::Stream;
 use std::{
     io,
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Wake, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -39,6 +38,10 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
     match Config::parse(std::env::args().skip(1))? {
         Command::Help => {
             print!("{HELP}");
+            Ok(())
+        }
+        Command::HelpLlm => {
+            x_term::llm::print(include_str!("../../../docs/llm/xtop.md"));
             Ok(())
         }
         Command::Version => {
@@ -99,29 +102,57 @@ pub fn show(config: Config, fixture: Option<Snapshot>) -> io::Result<()> {
     if signals.hung_up() { Ok(()) } else { result }
 }
 
-/// The keyboard and mouse. One for the whole run: a reader that closes can take with it the news
-/// of a key meant for the next one.
+/// The keyboard and mouse. One for the whole run: a second one would compete with it for keys.
+///
+/// Only a thread of its own reads the terminal. crossterm tries again for ever, at full speed, once
+/// a terminal that is gone answers "end of file", even when asked not to wait. That must not happen
+/// to the thread that notices the loss and ends xtop.
 pub(crate) struct Input {
-    events: event::EventStream,
+    /// Asks for one event. Nothing is read ahead: what is typed after `q` is for the shell.
+    ask: mpsc::Sender<()>,
+    events: mpsc::Receiver<io::Result<event::Event>>,
+    asked: bool,
     /// Unparks the thread that made this, for a key or whatever else it waits for.
     wake: Waker,
 }
 
 impl Input {
     pub(crate) fn new() -> Self {
+        let wake = Waker::from(Arc::new(UiWake(thread::current())));
+        let (ask, asked) = mpsc::channel();
+        let (sender, events) = mpsc::channel();
+        let ready = wake.clone();
+        // It ends with xtop: nothing can interrupt a read that waits for a key.
+        thread::spawn(move || {
+            while asked.recv().is_ok() {
+                if sender.send(event::read()).is_err() {
+                    break;
+                }
+                ready.wake_by_ref();
+            }
+        });
         Self {
-            events: event::EventStream::new(),
-            wake: Waker::from(Arc::new(UiWake(thread::current()))),
+            ask,
+            events,
+            asked: false,
+            wake,
         }
     }
 
     /// What was pressed, if anything. If not, pressing something unparks the thread.
     pub(crate) fn next(&mut self) -> io::Result<Option<event::Event>> {
-        let mut context = Context::from_waker(&self.wake);
-        match Pin::new(&mut self.events).poll_next(&mut context) {
-            Poll::Ready(Some(event)) => event.map(Some),
-            Poll::Ready(None) => Err(io::Error::other("terminal input closed")),
-            Poll::Pending => Ok(None),
+        let closed = || io::Error::other("terminal input closed");
+        if !self.asked {
+            self.ask.send(()).map_err(|_| closed())?;
+            self.asked = true;
+        }
+        match self.events.try_recv() {
+            Ok(event) => {
+                self.asked = false;
+                event.map(Some)
+            }
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => Err(closed()),
         }
     }
 }
@@ -356,5 +387,104 @@ impl Drop for Signals {
         for id in &self.ids {
             signal_hook::low_level::unregister(*id);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        fs::File,
+        os::fd::{AsRawFd, FromRawFd},
+        process::{Command, Stdio},
+    };
+
+    fn hung_up() -> bool {
+        let mut input = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll writes only the structure it is given.
+        unsafe { libc::poll(&mut input, 1, 0) == 1 && input.revents & libc::POLLHUP != 0 }
+    }
+
+    /// Not a test of its own: the process that the next one starts in a terminal.
+    #[test]
+    fn input_probe_child() {
+        if std::env::var_os("XTOP_INPUT_PROBE").is_none() {
+            return;
+        }
+        let mut input = Input::new();
+        println!("probe ready");
+        while !hung_up() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Whatever these say, they have to return.
+        for _ in 0..3 {
+            let _ = input.next();
+            thread::sleep(Duration::from_millis(20));
+        }
+        std::process::exit(7);
+    }
+
+    #[test]
+    fn looking_for_a_key_returns_when_the_terminal_is_gone() {
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty fills in both descriptors, which are then owned here alone.
+        let (mut master, slave) = unsafe {
+            let none = std::ptr::null_mut();
+            #[allow(clippy::unnecessary_mut_passed)]
+            let opened = libc::openpty(&mut master, &mut slave, none, none.cast(), none.cast());
+            assert_eq!(opened, 0);
+            libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        };
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "run::tests::input_probe_child", "--nocapture"])
+            .env("XTOP_INPUT_PROBE", "1")
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::null());
+        // As a terminal's own program, and raw, so that a read does not wait for a line.
+        // SAFETY: setsid is async-signal-safe; the others get a valid structure.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+            let mut modes = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut modes), 0);
+            libc::cfmakeraw(&mut modes);
+            assert_eq!(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &modes), 0);
+        }
+        let mut child = command.spawn().unwrap();
+        // The command keeps its copies of the terminal until it is dropped.
+        drop(command);
+        drop(slave);
+        let mut said = Vec::new();
+        while !String::from_utf8_lossy(&said).contains("probe ready") {
+            let mut bytes = [0; 1024];
+            let size = io::Read::read(&mut master, &mut bytes).unwrap();
+            assert!(size > 0, "the probe ended");
+            said.extend_from_slice(&bytes[..size]);
+        }
+        drop(master);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the probe never came back from looking for a key");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(7), "{status}");
     }
 }

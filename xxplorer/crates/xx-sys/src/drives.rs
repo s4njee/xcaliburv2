@@ -35,6 +35,66 @@ fn unavailable<T>() -> Result<T> {
     })
 }
 
+/// Drives by their letters, `E:`.
+#[cfg(windows)]
+mod windows {
+    use super::{DriveError, Result};
+    use std::time::Duration;
+    use xx_winapi::eject::{Refused, eject as let_go, hardware, holders};
+
+    fn error(message: String) -> DriveError {
+        DriveError {
+            message,
+            busy: None,
+        }
+    }
+
+    fn letter(block: &str) -> Result<char> {
+        (block.chars().next())
+            .filter(char::is_ascii_alphabetic)
+            .ok_or_else(|| error("It has no drive letter".into()))
+    }
+
+    pub(super) fn rename(block: &str, label: &str) -> Result<()> {
+        xx_winapi::volumes::set_label(letter(block)?, label).map_err(|e| {
+            error(match e.kind() {
+                std::io::ErrorKind::PermissionDenied => {
+                    "Windows lets only an administrator rename this drive".into()
+                }
+                _ => e.to_string(),
+            })
+        })?;
+        crate::mounts::CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(super) fn eject(block: &str) -> Result<()> {
+        let letter = letter(block)?;
+        // Asked while it is there.
+        let same = hardware(letter).map_err(|e| error(e.to_string()))?.id;
+        for tried in 1.. {
+            match let_go(letter) {
+                Ok(()) => return Ok(()),
+                Err(Refused::Failed(e)) => return Err(error(e.to_string())),
+                // Often a program that only looks at each new file for a moment.
+                Err(Refused::Busy) if tried < 5 => {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                Err(Refused::Busy) => break,
+            }
+        }
+        let folders: Vec<_> = (xx_winapi::volumes::drive_letters().into_iter())
+            .filter(|drive| drive.volume.is_some())
+            .filter(|drive| hardware(drive.letter).is_ok_and(|found| found.id == same))
+            .map(|drive| format!("{}:\\", drive.letter).into())
+            .collect();
+        Err(DriveError {
+            message: "It is in use".into(),
+            busy: Some(holders(&folders, Duration::from_secs(5))),
+        })
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn with<T>(
     mount: Option<&Path>,
@@ -96,8 +156,8 @@ pub fn unlock_and_mount(block: &str, passphrase: &str) -> Result<PathBuf> {
 pub fn rename(block: &str, label: &str, mount: Option<&Path>) -> Result<Option<PathBuf>> {
     #[cfg(windows)]
     {
-        let _ = (block, label, mount);
-        unavailable()
+        let _ = mount;
+        windows::rename(block, label).map(|()| None)
     }
     #[cfg(target_os = "linux")]
     return with(mount, |udisks| {
@@ -130,8 +190,8 @@ pub fn unmount(block: &str, mount: &Path) -> Result<()> {
 pub fn eject(block: &str, mount: Option<&Path>) -> Result<()> {
     #[cfg(windows)]
     {
-        let _ = (block, mount);
-        unavailable()
+        let _ = mount;
+        windows::eject(block)
     }
     #[cfg(target_os = "linux")]
     return with(mount, |udisks| udisks.eject(block));

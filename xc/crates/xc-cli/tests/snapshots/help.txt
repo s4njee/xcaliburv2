@@ -45,6 +45,7 @@ Options:
       --no-config              Ignore the configuration file. XC_* variables still apply
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --help-llm               Print how to use xc, written for a language model
   -h, --help                   Print help (see more with '--help')
   -V, --version                Print version
 
@@ -123,6 +124,9 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+      --help-llm
+          Print how to use xc, written for a language model
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1370,17 +1374,21 @@ Arguments:
 Options:
       --level <LEVEL>          Zstandard level for the new frames
   -q, --quiet                  Hide progress and routine messages. Errors and warning summaries still print
-      --fast                   Compress quickly, for a larger result
+      --password-file <FILE>   Read one password from a file. A final newline is optional
   -v, --verbose...             Print processed entries to stderr. Repeat to explain decisions
-      --balanced               Compress well in reasonable time
+      --password-fd <FD>       Read the password from an already-open descriptor
       --strict                 Fail if the operation encounters any warnings
-      --smallest               Compress as small as is practical, which can take long. See xc help presets
+      --identity <NAME|FILE>   Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
       --warnings-file <FILE>   Write every warning to a new file
       --color <WHEN>           Control terminal color (default: auto) [possible values: auto, always, never]
+      --identity-fd <FD>       Read age identities from an already-open descriptor
+      --fast                   Compress quickly, for a larger result
+      --no-config              Ignore the configuration file. XC_* variables still apply
+      --balanced               Compress well in reasonable time
+      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
+      --smallest               Compress as small as is practical, which can take long. See xc help presets
   -T, --threads <N>            Use at most N compression and hashing workers (default: one per processor)
       --memory-limit <SIZE>    Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
-      --no-config              Ignore the configuration file. XC_* variables still apply
-      --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --json                   Write what was done as one JSON document on stdout. See docs/json.md
       --jsonl                  Write a JSON line for each entry and warning, and one for the whole at the end
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
@@ -1407,20 +1415,20 @@ Options:
   -q, --quiet
           Hide progress and routine messages. Errors and warning summaries still print
 
-      --fast
-          Compress quickly, for a larger result
+      --password-file <FILE>
+          Read one password from a file. A final newline is optional
 
   -v, --verbose...
           Print processed entries to stderr. Repeat to explain decisions
 
-      --balanced
-          Compress well in reasonable time
+      --password-fd <FD>
+          Read the password from an already-open descriptor
 
       --strict
           Fail if the operation encounters any warnings
 
-      --smallest
-          Compress as small as is practical, which can take long. See xc help presets
+      --identity <NAME|FILE>
+          Open an age-encrypted archive with this key: a name from xc key list, or a file of age identities as age-keygen writes it. Repeat for more. By default xc tries its own keys
 
       --warnings-file <FILE>
           Write every warning to a new file
@@ -1430,19 +1438,31 @@ Options:
 
           [possible values: auto, always, never]
 
-  -T, --threads <N>
-          Use at most N compression and hashing workers (default: one per processor)
+      --identity-fd <FD>
+          Read age identities from an already-open descriptor
 
-      --memory-limit <SIZE>
-          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
+      --fast
+          Compress quickly, for a larger result
 
       --no-config
           Ignore the configuration file. XC_* variables still apply
+
+      --balanced
+          Compress well in reasonable time
 
       --error-format <FORMAT>
           Write the error that ends a command as text or as a line of JSON
 
           [possible values: text, json]
+
+      --smallest
+          Compress as small as is practical, which can take long. See xc help presets
+
+  -T, --threads <N>
+          Use at most N compression and hashing workers (default: one per processor)
+
+      --memory-limit <SIZE>
+          Keep compression memory under SIZE, such as 512M (default: half the memory limit, at most 2G)
 
       --json
           Write what was done as one JSON document on stdout. See docs/json.md

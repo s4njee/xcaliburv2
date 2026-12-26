@@ -288,8 +288,23 @@ pub fn list(repo: &Repository, caches: Option<&Caches>) -> Result<Vec<Summary>> 
             left.map(Summary::from).collect()
         }
     };
-    snapshots.sort_by_cached_key(|snapshot| (snapshot.instant(), snapshot.id.clone()));
+    sort(&mut snapshots);
     Ok(snapshots)
+}
+
+/// Oldest first. A snapshot that replaces another has its time, and comes
+/// after it, so that `latest` is the repaired one.
+fn sort(snapshots: &mut [Summary]) {
+    let marks: HashSet<String> = snapshots
+        .iter()
+        .filter_map(|snapshot| Some(snapshot.id.parse::<SnapshotId>().ok()?.successor_prefix()))
+        .collect();
+    snapshots.sort_by_cached_key(|snapshot| {
+        let id = &snapshot.id;
+        let mark = id.len().checked_sub(8).and_then(|end| id.get(..end));
+        let replaces = mark.is_some_and(|mark| marks.contains(mark));
+        (snapshot.instant(), replaces, id.clone())
+    });
 }
 
 fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {

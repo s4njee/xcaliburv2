@@ -10,6 +10,7 @@ pub mod cloud;
 pub mod config;
 #[cfg(unix)]
 pub mod copied;
+pub mod data_format;
 pub mod dates;
 pub mod destinations;
 pub mod diagnostics;
@@ -75,3 +76,8 @@ pub use sort::natural_cmp;
 pub use view::{
     Column, FolderType, IconStyle, Rows, SortKey, SortSpec, ViewMode, ViewSettings, ViewStore,
 };
+
+/// The version of SQLite in this program, or of the system's.
+pub fn sqlite_version() -> &'static str {
+    rusqlite::version()
+}

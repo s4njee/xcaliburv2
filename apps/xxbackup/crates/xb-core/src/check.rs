@@ -10,8 +10,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use xb_format::TrustedKeys;
 use xb_format::snapshot::{PartRef, RecordStore, References, SnapshotId, Store};
+use xb_format::{IndexSource, TrustedKeys};
 use xb_store::Backend;
 
 /// Which parts to read in full.
@@ -171,6 +171,7 @@ pub fn check_signed(
     let mut store = RecordStore::default();
     let mut records: HashMap<&str, Range<u64>> = HashMap::new();
     let mut known = HashSet::new();
+    let mut lost_indexes = 0u64;
     for part in parts.values() {
         checker.reporter.cancelled()?;
         let keys = [
@@ -178,14 +179,28 @@ pub fn check_signed(
             part.index_key_for(repo.config())?,
         ];
         let missing: Vec<_> = keys.iter().filter(|key| !objects.contains(*key)).collect();
-        for key in &missing {
-            checker.problem(format!("{key}: the object is missing"))?;
-        }
         // A part has a copy of its index, so it is still of use without one.
+        // Nothing can bring back the lost index of an encrypted part.
+        let encrypted = !repo.config().age_suffix().is_empty();
+        for key in &missing {
+            if encrypted && **key == keys[1] {
+                lost_indexes += 1;
+            } else {
+                checker.problem(format!("{key}: the object is missing"))?;
+            }
+        }
         if !missing.contains(&&keys[0]) {
-            match repo.part_records(part) {
-                Ok(rows) => {
-                    records.insert(&part.id, store.put(&rows)?);
+            match repo.part_reader(part) {
+                Ok(reader) => {
+                    if reader.index_source() != IndexSource::Detached
+                        && !missing.contains(&&keys[1])
+                    {
+                        checker.problem(format!("{}: the index is damaged", keys[1]))?;
+                    }
+                    if reader.index_source() == IndexSource::Scan {
+                        checker.problem(format!("{}: the index in it is damaged", keys[0]))?;
+                    }
+                    records.insert(&part.id, store.put(reader.records())?);
                 }
                 Err(error) => checker.problem(format!("{}: {error}", keys[0]))?,
             }
@@ -209,6 +224,15 @@ pub fn check_signed(
                 ),
             }))?;
         }
+    }
+    if lost_indexes > 0 {
+        checker.reporter.report(Event::Warning(job::Warning {
+            path: None,
+            message: format!(
+                "{lost_indexes} indexes of parts are missing. The copy in each part serves instead, \
+                 so nothing is lost"
+            ),
+        }))?;
     }
     let total = snapshots.len() as u64 + parts.len() as u64;
     checker.reporter.report(Event::Totals {

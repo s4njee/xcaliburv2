@@ -1,6 +1,8 @@
-//! The iroh endpoint shared by xs-helper and the xsend inbox protocol.
+//! The iroh endpoint shared by xs-helper and the xsend inbox protocol, and what other programs need
+//! to reach a computer by its ID ([`session`]).
 
 pub mod lan;
+pub mod session;
 
 use std::sync::Arc;
 

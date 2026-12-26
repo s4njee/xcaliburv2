@@ -1,0 +1,70 @@
+# The backup service of the whole computer: /etc/systemd/system or /usr/lib/systemd/system.
+# It reads all files and writes only its own folders. What else it may write has to be named, in
+# /etc/systemd/system/xxbackupd.service.d/local.conf:
+#
+#   [Service]
+#   ReadWritePaths=/mnt/backup                                  a repository in a folder, or where to restore
+#   LoadCredential=xxbackup.NAME:/etc/xxbackup/NAME.password     the password of the repository NAME
+#
+# Snapshots of file systems (--fs-snapshot) need to mount, which this does not allow. Add
+# CapabilityBoundingSet=CAP_SYS_ADMIN, PrivateDevices=no and SystemCallFilter=@mount for them.
+[Unit]
+Description=xxbackup backup service
+Documentation=man:xxbackupd(1)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/xxbackupd --system
+Restart=on-failure
+RestartSec=10
+WatchdogSec=60
+# The service asks for more while jobs end.
+TimeoutStopSec=90
+# Commands before and after a backup get the signal from the service, not from systemd.
+KillMode=mixed
+RuntimeDirectory=xxbackup
+StateDirectory=xxbackup
+CacheDirectory=xxbackup
+CacheDirectoryMode=0700
+StateDirectoryMode=0700
+ConfigurationDirectory=xxbackup
+ConfigurationDirectoryMode=0700
+ReadWritePaths=/etc/xxbackup
+# Parts wait here for their upload. /tmp may be in memory.
+Environment=TMPDIR=/var/cache/xxbackup
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# To read files of all users, and to give restored files their owner and mode.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

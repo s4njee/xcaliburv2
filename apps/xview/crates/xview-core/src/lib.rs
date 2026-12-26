@@ -3,6 +3,7 @@ use std::io::{self, Read, Write};
 
 use image::RgbaImage;
 pub mod document;
+pub mod frames;
 pub mod image_edit;
 pub mod organize;
 pub mod pdf;
@@ -12,6 +13,37 @@ pub const MAX_PIXELS: u64 = 64_000_000;
 pub const MAX_EDGE: u32 = 32_768;
 pub const MAX_INPUT: u64 = 128 << 20;
 pub const PREVIEW_EDGE: u32 = 2048;
+/// Pages or images counted in one file.
+pub const MAX_VIEWS: u32 = 10_000;
+
+/// What a file holds besides the image that is shown.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Views {
+    #[default]
+    Single,
+    /// Frames to play.
+    Animation,
+    /// This many pages or separate images.
+    Pages(u32),
+}
+
+impl Views {
+    fn to_number(self) -> u32 {
+        match self {
+            Self::Single => 1,
+            Self::Animation => 0,
+            Self::Pages(count) => count,
+        }
+    }
+
+    pub fn from_number(number: u32) -> Self {
+        match number {
+            0 => Self::Animation,
+            1 => Self::Single,
+            count => Self::Pages(count.min(MAX_VIEWS)),
+        }
+    }
+}
 
 pub struct Preview {
     pub image: RgbaImage,
@@ -22,7 +54,7 @@ pub struct Overview {
     pub bitmap: RgbaImage,
     pub dimensions: (u32, u32),
     pub kind: String,
-    pub first_only: bool,
+    pub views: Views,
     pub file_bytes: u64,
 }
 
@@ -30,7 +62,8 @@ impl Preview {
     pub fn write(&self, mut out: impl Write) -> io::Result<()> {
         let overview = &self.overview;
         out.write_all(&overview.file_bytes.to_le_bytes())?;
-        out.write_all(&[overview.kind.len() as u8, u8::from(overview.first_only)])?;
+        out.write_all(&[overview.kind.len() as u8])?;
+        out.write_all(&overview.views.to_number().to_le_bytes())?;
         out.write_all(overview.kind.as_bytes())?;
         out.write_all(&overview.dimensions.0.to_le_bytes())?;
         out.write_all(&overview.dimensions.1.to_le_bytes())?;
@@ -52,9 +85,11 @@ impl Overview {
         let mut bytes = [0; 8];
         input.read_exact(&mut bytes)?;
         let file_bytes = u64::from_le_bytes(bytes);
-        let mut metadata = [0; 2];
-        input.read_exact(&mut metadata)?;
-        let mut kind = vec![0; metadata[0] as usize];
+        let mut length = [0; 1];
+        input.read_exact(&mut length)?;
+        let mut views = [0; 4];
+        input.read_exact(&mut views)?;
+        let mut kind = vec![0; length[0] as usize];
         input.read_exact(&mut kind)?;
         let kind = String::from_utf8(kind).map_err(io::Error::other)?;
         let dimensions = read_dimensions(&mut input, MAX_EDGE)?;
@@ -63,7 +98,7 @@ impl Overview {
             dimensions,
             bitmap: read_bitmap(&mut input, width, height)?,
             kind,
-            first_only: metadata[1] != 0,
+            views: Views::from_number(u32::from_le_bytes(views)),
             file_bytes,
         })
     }
@@ -150,7 +185,7 @@ mod tests {
 
     #[test]
     fn damaged_transport_is_rejected() {
-        let mut header = vec![0; 10];
+        let mut header = vec![0; 13];
         header.extend(u32::MAX.to_le_bytes());
         header.extend(4_u32.to_le_bytes());
         assert!(Preview::read(header.as_slice()).is_err());

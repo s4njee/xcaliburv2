@@ -414,6 +414,8 @@ pub struct Shell {
     /// `location` is on a network share: its listing and free space run on threads of their
     /// own with deadlines, so a server that stops answering can't stall the window (N9).
     on_share: bool,
+    /// The listing of a share. Going elsewhere gives up on it.
+    share_call: Option<xx_core::worker::Call>,
     attached: bool,
     /// The page a tab shows over this pane, where it isn't a folder: the location bar says so.
     page_name: Option<&'static str>,
@@ -656,6 +658,7 @@ impl Shell {
             location: location.clone(),
             share_root: None,
             on_share: false,
+            share_call: None,
             attached,
             page_name: None,
             visible,
@@ -1300,6 +1303,7 @@ impl Shell {
             .is_some();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
+        self.share_call = None;
         self.generation += 1;
         let generation = self.generation;
         let same_place = location == self.location && self.generation > 1;
@@ -1443,9 +1447,7 @@ impl Shell {
             if cfg!(test) {
                 cx.background_spawn(async move { work() }).detach();
             } else {
-                let _ = std::thread::Builder::new()
-                    .name("xxplorer-share-listing".into())
-                    .spawn(work);
+                self.share_call = xx_core::worker::start("xxplorer-share-listing", work).ok();
             }
             self.watch_for_silence(generation, cx);
         } else {
@@ -3332,11 +3334,11 @@ impl Shell {
                         .shortcut(pick("Ctrl+Alt+N", "")),
                 );
             }
-            if cfg!(target_os = "macos") && !self.is_searching() && !self.covered() {
+            if cfg!(any(target_os = "macos", windows)) && !self.is_searching() && !self.covered() {
                 items.push(
                     MenuItem::new("make-alias", alias::MAKE)
                         .icon("icons/link.svg")
-                        .shortcut(pick("Ctrl+Cmd+A", "")),
+                        .shortcut(""),
                 );
             }
             items.push(archives::compress_menu());
@@ -4069,7 +4071,7 @@ impl Shell {
                     if operation == xx_ops::Transfer::Move {
                         self.move_files(targets, destination, window, cx);
                     } else if !self.held_by_draft("Copying and linking", cx) {
-                        crate::operations::enqueue(targets, destination, operation, cx);
+                        self.copy_or_link(targets, destination, operation, cx);
                     }
                 }
             }
@@ -4347,6 +4349,11 @@ impl Shell {
                 format!("Unknown name xdg:{name} (try xdg:downloads, xdg:config, …)"),
                 cx,
             );
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(Err(error)) = xx_desktop::address::resolve_shell(&typed) {
+            self.status_notice(format!("{typed} · {error}"), cx);
             return;
         }
         // Spelled as on disk: "/users" on a disk that ignores case is the folder "/Users".
@@ -6541,6 +6548,10 @@ pub fn expand_user_path(typed: &str, base: &Path) -> PathBuf {
         if let Some(Ok(p)) = xx_desktop::address::resolve_xdg(typed, &home, user_dirs.as_deref()) {
             return normalize(&p);
         }
+    }
+    #[cfg(windows)]
+    if let Some(Ok(path)) = xx_desktop::address::resolve_shell(typed) {
+        return path;
     }
     if let Ok(u) = url::Url::parse(typed)
         && u.scheme() == "file"

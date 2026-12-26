@@ -4,7 +4,8 @@
 //! 2. the intent (part, target, size, xxh3) is recorded;
 //! 3. the source is checked once more;
 //! 4. a file that this job replaces is moved away ([`crate::replace`]);
-//! 5. the part is linked to the target, which never replaces a file, and the folder fsynced;
+//! 5. the part is linked to the target, which never replaces a file, and the folder fsynced
+//!    (without hard links, an empty file takes the name first, and the part is renamed over it);
 //! 6. the part is removed and the job is marked published with its receipt.
 //!
 //! A crash anywhere is finished or rolled back by [`recover`] at the next run.
@@ -13,21 +14,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use xdis_core::Spec;
-use xdis_pipeline::{files, probe::source_id};
+use xdis_pipeline::{files, probe};
 use xdis_store::{Intent, Replaced, Store};
 
 use crate::replace::{self, Old};
 
 pub fn source_unchanged(spec: &Spec) -> Result<(), String> {
-    let meta =
-        std::fs::metadata(&spec.source).map_err(|e| format!("{}: {e}", spec.source.display()))?;
-    let sample_matches = match &spec.source_sample {
-        Some(sample) if source_id(&meta) == spec.source_id => files::source_sample(&spec.source)
-            .map(|actual| actual == *sample)
-            .map_err(|error| format!("{}: {error}", spec.source.display()))?,
-        _ => true,
-    };
-    if source_id(&meta) != spec.source_id || !sample_matches {
+    let same = probe::is_source(&spec.source, spec, false)
+        .map_err(|error| format!("{}: {error}", spec.source.display()))?;
+    if !same {
         return Err(format!(
             "{} has changed since the job was added; add it again to encode the new file",
             spec.source.display()
@@ -87,9 +82,9 @@ fn make_part(
     wanted: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     files::remove_durably(part)?;
-    match std::fs::hard_link(mux, part) {
+    match files::hard_link(mux, part) {
         Ok(()) => std::fs::File::open(part)?.sync_all(),
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices || files::no_hard_links(&e) => {
             files::copy_checked_while(mux, part, size, xxh3, wanted)
         }
         Err(e) => Err(e),
@@ -182,7 +177,7 @@ pub fn commit(spec: &Spec, intent: &Intent, old: Option<&Old>) -> Result<(), Com
             rolled_back: true,
         });
     }
-    files::link_no_replace(part, target)
+    files::rename_no_replace(part, target)
         .map_err(|e| CommitError::interrupted(format!("{}: {e}", target.display())))?;
     files::remove_durably(part).map_err(|e| CommitError::interrupted(e.to_string()))
 }
@@ -244,6 +239,10 @@ pub fn recover(store: &mut Store, job: i64) -> Result<Option<PathBuf>, String> {
     }
     match std::fs::symlink_metadata(&i.target) {
         Ok(_) if matches(&i.target) => {}
+        // Without hard links: the name was taken, and the part had not come yet.
+        Ok(meta) if meta.is_file() && meta.len() == 0 && matches(&i.part) => {
+            std::fs::rename(&i.part, &i.target).map_err(|e| e.to_string())?;
+        }
         Ok(_) => {
             files::remove_durably(&i.part).map_err(|e| e.to_string())?;
             store.abandon_publish(job).map_err(|e| e.to_string())?;
@@ -260,7 +259,7 @@ pub fn recover(store: &mut Store, job: i64) -> Result<Option<PathBuf>, String> {
                     store.abandon_publish(job.id).map_err(|e| e.to_string())?;
                     return Err(reason);
                 }
-                files::link_no_replace(&i.part, &i.target).map_err(|e| e.to_string())?;
+                files::rename_no_replace(&i.part, &i.target).map_err(|e| e.to_string())?;
             } else {
                 files::remove_durably(&i.part).map_err(|e| e.to_string())?;
                 store.abandon_publish(job).map_err(|e| e.to_string())?;

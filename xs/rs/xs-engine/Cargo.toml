@@ -31,6 +31,10 @@ url.workspace = true
 ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 zeroize.workspace = true
 
+# getattrlistbulk, which only macOS has.
+[target.'cfg(target_os = "macos")'.dependencies]
+xs-scan.workspace = true
+
 [dev-dependencies]
 x-docs.workspace = true
 # Checks that xs-download's Rust stage hash matches the C library's.

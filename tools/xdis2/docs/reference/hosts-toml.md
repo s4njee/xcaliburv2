@@ -4,7 +4,8 @@ The machines of the fleet and their limits. It is `~/.config/xcalibur/hosts.toml
 `XCAL_HOSTS` names. Other tools of the suite read the same file. `xdis2 setup` and `xdis2 fleet add` write it for you.
 
 The coordinator reads it again a moment after you save it. With a mistake in it nothing changes, and `xdis2 fleet` says
-what is wrong. **A misspelled key in `[host.xdis]` is not reported**, so check the spelling when a setting does nothing.
+what is wrong. A key in `[host.xdis]` that xdis2 does not know, such as a misspelled one, has no effect. The rest of the
+file counts, and `xdis2 fleet` and the monitor name the key.
 
 ## `[[host]]`
 
@@ -50,6 +51,7 @@ chunks finish as they are. **Reconnect**: the coordinator connects again, and ru
 | `agent` | copied there by the coordinator | The path of the program on the worker. `fleet add` writes it | Reconnect |
 | `runtime` | `~/.local/share/xdis-runtime` | The folder of the runtime there | Reconnect |
 | `xs` | `"xs-rs"` | The program that receives files there. xdis2 itself can do it: give the same path as for `agent` | Reconnect |
+| `monitor` | `["xdis2"]` | How [`monitor --on`](../guides/monitor.md#from-another-computer) starts xdis2 on this machine, as a list. It is read on the computer that you sit at | Next `monitor --on` |
 | `keepalive` | none | A command that the coordinator keeps running while the machine is in the fleet, as a list. It keeps a WSL2 machine from stopping | Reconnect |
 
 `xdis2 fleet set` and `xdis2 fleet slots` change some of these without the file. Such a change goes on top of the file

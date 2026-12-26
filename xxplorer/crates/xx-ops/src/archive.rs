@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -13,17 +15,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::JobControl;
 use crate::control::Reservation;
-use crate::tree::{self, Bytes, Dir, Kind, PinnedDir, Stamp, component};
+#[cfg(unix)]
+use crate::tree;
+#[cfg(windows)]
+use crate::windows::tree;
+use tree::{Bytes, Dir, Kind, Meta, PinnedDir, Stamp, component};
 
 mod job;
 mod mac;
 mod types;
+#[cfg(unix)]
 pub(crate) use job::is_archive_journal;
 pub use job::{ArchiveJob, pending_archives};
 use types::read_suffix;
 pub use types::*;
 
 const CHUNK: usize = 128 * 1024;
+
+/// Links in an archive are made. On Windows they are left out: what follows one there can be
+/// led out of the folder by a program that doesn't look, and making one takes a right that most
+/// people don't have (WIN-A02).
+const MAKES_LINKS: bool = cfg!(unix);
 
 struct Member {
     entry: Entry,
@@ -48,11 +60,15 @@ impl Member {
 fn normalized_path(bytes: &[u8]) -> anyhow::Result<PathBuf> {
     ensure!(bytes.len() < 4096, "Archive member path is too long");
     ensure!(!bytes.contains(&0), "Archive path contains a NUL byte");
-    let path = Path::new(OsStr::from_bytes(bytes));
+    let path = stored_path(bytes.to_vec());
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
+            #[cfg(unix)]
             Component::Normal(name) => clean.push(name),
+            // Also what would be a stream of a file (`a:b`) or a device (`NUL`).
+            #[cfg(windows)]
+            Component::Normal(name) => clean.push(xx_core::windows_path::usable_name(name)?),
             Component::CurDir => {}
             _ => bail!("Archive path leaves the output folder: {}", path.display()),
         }
@@ -62,6 +78,15 @@ fn normalized_path(bytes: &[u8]) -> anyhow::Result<PathBuf> {
         "Archive folders are nested too deeply"
     );
     Ok(clean)
+}
+
+/// A path as an archive has it. What isn't a path there is refused by [`normalized_path`].
+fn stored_path(bytes: Vec<u8>) -> PathBuf {
+    #[cfg(unix)]
+    return OsString::from_vec(bytes).into();
+    // The reader gives UTF-8 here, whatever the archive has.
+    #[cfg(windows)]
+    String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
 impl Progress {
@@ -112,7 +137,7 @@ pub fn test(
             })?;
             opened = true;
         }
-        let path = PathBuf::from(OsString::from_vec(header.path.clone()));
+        let path = stored_path(header.path.clone());
         summary.members += 1;
         let mut size = 0u64;
         let outcome = loop {
@@ -161,20 +186,19 @@ pub fn test(
 /// `name`, or the first of "name (2)", "name (3)"… not taken in `dir`. The number goes before
 /// a file's extension ("notes (2).txt").
 fn unique_name(dir: &Dir, name: &OsStr) -> io::Result<OsString> {
-    if dir.stamp(name)?.is_none() {
+    if !dir.taken(name)? {
         return Ok(name.to_owned());
     }
-    let bytes = name.as_bytes();
-    let (stem, ext) = match bytes.iter().rposition(|&b| b == b'.') {
-        Some(dot) if dot > 0 => (&bytes[..dot], &bytes[dot..]),
-        _ => (bytes, &b""[..]),
-    };
+    let whole = Path::new(name);
+    let stem = whole.file_stem().unwrap_or(name);
     for n in 2..10_000 {
-        let mut candidate = stem.to_vec();
-        candidate.extend_from_slice(format!(" ({n})").as_bytes());
-        candidate.extend_from_slice(ext);
-        let candidate = OsString::from_vec(candidate);
-        if dir.stamp(&candidate)?.is_none() {
+        let mut candidate = stem.to_owned();
+        candidate.push(format!(" ({n})"));
+        if let Some(extension) = whole.extension() {
+            candidate.push(".");
+            candidate.push(extension);
+        }
+        if !dir.taken(&candidate)? {
             return Ok(candidate);
         }
     }
@@ -216,7 +240,7 @@ impl Source {
         );
         let file = self.parent.open()?.open_file(component(&self.name.0)?)?;
         ensure!(
-            Stamp::of(&file.metadata()?)? == self.stamp,
+            Stamp::of_file(&file)? == self.stamp,
             "Archive changed before it was opened"
         );
         Ok(file)
@@ -238,7 +262,17 @@ impl ReadOptions {
         self.only.is_empty()
             || chosen(path)
             // A chosen item's Mac metadata comes with it, to be folded back (MAC-Z2).
-            || (cfg!(target_os = "macos") && mac::described_by(path).is_some_and(|i| chosen(&i)))
+            || Self::describes_chosen(path, chosen)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn describes_chosen(path: &Path, chosen: impl Fn(&Path) -> bool) -> bool {
+        mac::described_by(path).is_some_and(|item| chosen(&item))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn describes_chosen(_: &Path, _: impl Fn(&Path) -> bool) -> bool {
+        false
     }
 
     /// Whether `path` is a folder holding something wanted (created for it, not for itself).
@@ -268,8 +302,15 @@ pub fn reader_error(error: &anyhow::Error) -> Option<&xx_archive::Error> {
 }
 
 fn open_reader(file: &mut File, options: &ReadOptions) -> anyhow::Result<xx_archive::Reader> {
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
     file.rewind()?;
+    #[cfg(windows)]
+    return Ok(xx_archive::Reader::open_file(
+        file.try_clone()?,
+        &options.open(),
+    )?);
+    #[cfg(unix)]
     Ok(xx_archive::Reader::open_fd(
         file.as_raw_fd(),
         &options.open(),
@@ -324,10 +365,7 @@ fn member_of(header: &xx_archive::Header) -> anyhow::Result<Member> {
         header.size.unwrap_or(0),
         Some(header.perm),
     )?;
-    member.target = header
-        .link
-        .as_ref()
-        .map(|t| PathBuf::from(OsString::from_vec(t.clone())));
+    member.target = header.link.as_ref().map(|t| stored_path(t.clone()));
     Ok(member)
 }
 
@@ -503,6 +541,17 @@ fn archive_location(path: &Path, require_free: bool) -> anyhow::Result<(PinnedDi
         .context("Missing archive destination name")?
         .to_owned();
     component(Path::new(&name))?;
+    // "Report .zip" gives a folder that Windows can't have. A name the user typed is refused.
+    #[cfg(windows)]
+    let name = {
+        let usable = xx_core::windows_path::usable_name(&name)?;
+        ensure!(
+            !require_free || usable == name,
+            "“{}” can't be a name on Windows",
+            name.display()
+        );
+        usable
+    };
     if require_free {
         require_free_name(&parent.open()?, &name)?;
     }
@@ -510,7 +559,7 @@ fn archive_location(path: &Path, require_free: bool) -> anyhow::Result<(PinnedDi
 }
 
 fn require_free_name(dir: &Dir, name: &OsStr) -> io::Result<()> {
-    if dir.stamp(name)?.is_some() {
+    if dir.taken(name)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "Destination already exists",
@@ -522,10 +571,24 @@ fn require_free_name(dir: &Dir, name: &OsStr) -> io::Result<()> {
 struct Stage {
     parent: PinnedDir,
     directory: Dir,
+    #[cfg(unix)]
     temp: tempfile::TempDir,
+    #[cfg(windows)]
+    temp: tree::StageFolder,
 }
 
 impl Stage {
+    #[cfg(windows)]
+    fn new(parent: PinnedDir) -> anyhow::Result<Self> {
+        let (temp, directory) = tree::StageFolder::new(&parent)?;
+        Ok(Self {
+            parent,
+            directory,
+            temp,
+        })
+    }
+
+    #[cfg(unix)]
     fn new(parent: PinnedDir) -> anyhow::Result<Self> {
         let dir = parent.open()?;
         let temp = tempfile::Builder::new()
@@ -624,7 +687,7 @@ fn safe_symlink(path: &Path, links: &BTreeMap<PathBuf, PathBuf>) -> anyhow::Resu
         hops: &mut u8,
     ) -> anyhow::Result<()> {
         ensure!(
-            !target.as_os_str().is_empty() && !target.as_os_str().as_bytes().contains(&0),
+            !target.as_os_str().is_empty() && !target.as_os_str().as_encoded_bytes().contains(&0),
             "Invalid archive link"
         );
         for part in target.components() {
@@ -810,6 +873,7 @@ fn validate_staged(
     limit: u64,
     report: &mut impl FnMut(Progress) -> io::Result<()>,
 ) -> anyhow::Result<u64> {
+    #[cfg(unix)]
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     let mut links = BTreeMap::new();
     let mut total = 0u64;
@@ -823,14 +887,17 @@ fn validate_staged(
             let ft = meta.file_type();
             if ft.is_dir() {
                 stack.push(relative);
+                continue;
             } else if ft.is_symlink() {
                 links.insert(relative, fs::read_link(&full)?);
+                continue;
             } else if ft.is_file() {
                 total += meta.len();
                 ensure!(
                     total <= limit,
                     "This archive expands far beyond its size; stopped as a safety measure"
                 );
+                #[cfg(unix)]
                 if meta.mode() & 0o7000 != 0 {
                     fs::set_permissions(&full, fs::Permissions::from_mode(meta.mode() & 0o777))?;
                     report(Progress::Member {
@@ -839,8 +906,10 @@ fn validate_staged(
                         outcome: MemberOutcome::Warning("setuid/setgid/sticky bits removed".into()),
                     })?;
                 }
-            } else if ft.is_fifo() || ft.is_socket() || ft.is_block_device() || ft.is_char_device()
-            {
+                continue;
+            }
+            #[cfg(unix)]
+            if ft.is_fifo() || ft.is_socket() || ft.is_block_device() || ft.is_char_device() {
                 fs::remove_file(&full)?;
                 report(Progress::Member {
                     path: relative,
@@ -851,8 +920,16 @@ fn validate_staged(
         }
     }
     for path in links.keys().cloned().collect::<Vec<_>>() {
-        if let Err(e) = safe_symlink(&path, &links) {
-            fs::remove_file(root.join(&path))?;
+        if let Err(e) = safe_symlink(&path, &links).and_then(|()| links_are_made()) {
+            let full = root.join(&path);
+            // On Windows a link to a folder goes the way a folder does.
+            fs::remove_file(&full).or_else(|error| {
+                if cfg!(windows) {
+                    fs::remove_dir(&full)
+                } else {
+                    Err(error)
+                }
+            })?;
             report(Progress::Member {
                 path,
                 size: 0,
@@ -861,6 +938,11 @@ fn validate_staged(
         }
     }
     Ok(total)
+}
+
+fn links_are_made() -> anyhow::Result<()> {
+    ensure!(MAKES_LINKS, "a link, which isn't made on Windows");
+    Ok(())
 }
 
 /// Check a gzip stream's CRC32 and length trailers with an independent decoder. libarchive
@@ -970,7 +1052,12 @@ fn extract_external(
     };
     let Some(tool) = xx_archive::external::Tool::for_archive(&archive) else {
         return Err(xx_archive::Error::Unsupported(format!(
-            "{reason}. Install 7-Zip (the 7zip package) to extract it"
+            "{reason}. Install 7-Zip{} to extract it",
+            if cfg!(target_os = "linux") {
+                " (the 7zip package)"
+            } else {
+                ""
+            }
         ))
         .into());
     };
@@ -1265,13 +1352,15 @@ fn extract_impl(
             verify_gzip(&mut file, control)?;
         }
         // A share that keeps no modes (GVfs SMB) still gets the data.
-        crate::tree::set_mode(&item, 0o644)?;
+        tree::set_mode(&item, 0o644)?;
         mac::finish_stage(
             &stage.temp.path().join("item"),
             mac::quarantine_of(&file).as_deref(),
             &mut report,
         )?;
         item.sync_all()?;
+        // Windows sets a file's times when it is closed.
+        drop(item);
         report(Progress::Member {
             path: PathBuf::from(&name),
             size: written,
@@ -1304,6 +1393,16 @@ fn extract_impl(
         }
         let member = member_of(&header)?;
         let entry = member.entry.clone();
+        #[cfg(windows)]
+        if let stored = stored_path(header.path.clone())
+            && stored.file_name() != entry.path.file_name()
+        {
+            report(Progress::Note(format!(
+                "“{}” is called “{}” here: Windows can't have such a name",
+                stored.display(),
+                entry.path.display()
+            )))?;
+        }
         if !seen.add(&entry)? {
             continue;
         }
@@ -1415,8 +1514,8 @@ fn extract_impl(
                 if mode & 0o7000 != 0 {
                     outcome = MemberOutcome::Warning("setuid/setgid/sticky bits removed".into());
                 }
-                crate::tree::set_mode(&output, mode & 0o777)?;
-                crate::tree::hand_over(&output)?;
+                tree::set_mode(&output, mode & 0o777)?;
+                tree::hand_over(&output)?;
                 #[cfg(target_os = "linux")]
                 parent.sync()?;
                 files.insert(entry.path.clone());
@@ -1440,7 +1539,7 @@ fn extract_impl(
                         .take(4097)
                         .read_to_end(&mut bytes)?;
                         ensure!(bytes.len() <= 4096, "Archive link target is too long");
-                        PathBuf::from(OsString::from_vec(bytes))
+                        stored_path(bytes)
                     }
                 };
                 symlinks.insert(entry.path.clone(), target);
@@ -1451,7 +1550,7 @@ fn extract_impl(
                     .context("Archive hardlink is missing its target")?;
                 hardlinks.insert(
                     entry.path.clone(),
-                    normalized_path(target.as_os_str().as_bytes())?,
+                    normalized_path(target.as_os_str().as_encoded_bytes())?,
                 );
             }
             EntryKind::Special => {
@@ -1515,7 +1614,7 @@ fn extract_impl(
     }
     for (path, target) in &symlinks {
         control.check()?;
-        if let Err(e) = safe_symlink(path, &symlinks) {
+        if let Err(e) = safe_symlink(path, &symlinks).and_then(|()| links_are_made()) {
             // A link pointing outside the output is left out, not created (plan-extract §6).
             report(Progress::Member {
                 path: path.clone(),
@@ -1524,9 +1623,14 @@ fn extract_impl(
             })?;
             continue;
         }
-        let parent = make_parents(&root, path)?;
-        parent.symlink(path.file_name().unwrap(), target)?;
-        parent.hand_over()?;
+        #[cfg(unix)]
+        {
+            let parent = make_parents(&root, path)?;
+            parent.symlink(path.file_name().unwrap(), target)?;
+            parent.hand_over()?;
+        }
+        #[cfg(windows)]
+        unreachable!("{} was left out", target.display());
     }
     for entry in seen
         .entries
@@ -1563,7 +1667,7 @@ fn extract_impl(
 fn visit_sources(
     sources: &[Source],
     control: &JobControl,
-    mut item: impl FnMut(&Dir, &OsStr, &Path, Stamp, fs::Metadata) -> anyhow::Result<()>,
+    mut item: impl FnMut(&Dir, &OsStr, &Path, Stamp, Meta) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     fn walk(
         dir: &Dir,
@@ -1571,7 +1675,7 @@ fn visit_sources(
         path: &Path,
         stamp: Stamp,
         control: &JobControl,
-        item: &mut impl FnMut(&Dir, &OsStr, &Path, Stamp, fs::Metadata) -> anyhow::Result<()>,
+        item: &mut impl FnMut(&Dir, &OsStr, &Path, Stamp, Meta) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         control.check()?;
         let meta = dir.entry_metadata(name)?;
@@ -1619,7 +1723,7 @@ fn visit_sources(
 fn file_for_archive(dir: &Dir, name: &OsStr, stamp: Stamp) -> anyhow::Result<File> {
     let file = dir.open_file(name)?;
     ensure!(
-        Stamp::of(&file.metadata()?)? == stamp,
+        Stamp::of_file(&file)? == stamp,
         "Source changed before compression"
     );
     Ok(file)
@@ -1695,10 +1799,10 @@ fn mac_only(dir: &Dir, name: &OsStr, stamp: Stamp) -> anyhow::Result<bool> {
     if stamp.kind != Kind::Regular {
         return Ok(false);
     }
-    if mac::is_finder_file(name.as_bytes()) {
+    if mac::is_finder_file(name.as_encoded_bytes()) {
         return Ok(true);
     }
-    if mac::sidecar_name(name.as_bytes()).is_none() {
+    if mac::sidecar_name(name.as_encoded_bytes()).is_none() {
         return Ok(false);
     }
     let mut head = [0u8; 8];
@@ -1722,6 +1826,8 @@ fn write_zip(
         let label = path.to_str().context(
             "ZIP creation requires UTF-8 filenames. Use a TAR format for this selection.",
         )?;
+        #[cfg(windows)]
+        let label = &label.replace('\\', "/");
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .large_file(stamp.len >= u32::MAX as u64)
@@ -1740,6 +1846,8 @@ fn write_zip(
             Kind::Symlink => {
                 let target = dir.read_link(name)?;
                 let target = target.to_str().context("ZIP creation requires UTF-8 link targets. Use a TAR format for this selection.")?;
+                #[cfg(windows)]
+                let target = &target.replace('\\', "/");
                 zip.add_symlink(label, target, options)?;
             }
         }
@@ -1913,6 +2021,9 @@ fn compress_impl(
         Format::SevenZip => unreachable!(),
     };
     file.sync_all()?;
+    drop(file);
+    #[cfg(windows)]
+    mac::finish_stage(&stage.temp.path().join("item"), None, &mut report)?;
     report(Progress::Publishing)?;
     stage
         .publish(&name, Placement::Exact, control, job)

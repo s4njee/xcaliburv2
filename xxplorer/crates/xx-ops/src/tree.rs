@@ -303,6 +303,11 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
+    #[cfg(feature = "archives")]
+    pub(crate) fn of_file(file: &File) -> io::Result<Self> {
+        Self::of(&file.metadata()?)
+    }
+
     pub(crate) fn of(meta: &Metadata) -> io::Result<Self> {
         let ty = meta.file_type();
         let kind = if ty.is_file() {
@@ -648,6 +653,12 @@ impl Dir {
     #[cfg(target_os = "linux")]
     fn path(&self, name: &OsStr) -> PathBuf {
         self.anchor().join(name)
+    }
+
+    /// Something has this name here.
+    #[cfg(feature = "archives")]
+    pub fn taken(&self, name: &OsStr) -> io::Result<bool> {
+        Ok(self.stamp(name)?.is_some())
     }
 
     pub fn entry_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
@@ -1002,6 +1013,10 @@ impl Dir {
         }
     }
 }
+
+/// What a folder says of an item in it.
+#[cfg(feature = "archives")]
+pub(crate) type Meta = Metadata;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Counts {

@@ -1,15 +1,24 @@
 //! Owners, permission bits and the administrator helper belong to Linux and the Mac. Windows has
 //! access lists instead, which nothing here changes yet: these say so, under the names the shell
-//! uses. A file's Windows attributes are in [`attributes`](super::attributes).
+//! uses. What is changed under those names is a file's Windows attributes, by the jobs of
+//! [`attributes`].
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
+use std::os::windows::fs::MetadataExt;
 
+use super::Dir;
+use super::attributes::{self, AttributeCheckpoint, AttributePatch};
 use crate::JobControl;
+
+fn changed() -> io::Error {
+    io::Error::other("The item changed after it was opened here")
+}
 
 fn unsupported() -> io::Error {
     io::Error::new(
@@ -25,6 +34,8 @@ pub struct EntryAttributes {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
+    /// Windows' own: read-only, hidden and so on.
+    pub attributes: u32,
 }
 
 impl From<&fs::Metadata> for EntryAttributes {
@@ -44,11 +55,40 @@ impl From<&fs::Metadata> for EntryAttributes {
             mode: kind | access,
             uid: 0,
             gid: 0,
+            attributes: meta.file_attributes(),
         }
     }
 }
 
 impl EntryAttributes {
+    /// Set the attributes in `mask` to `desired` on the item itself, if it still has the ones
+    /// known here.
+    pub fn set(self, path: &Path, mask: u32, desired: u32) -> io::Result<Self> {
+        let (parent, name) = parent_of(path)?;
+        let before = self.unchanged(&parent, name)?;
+        parent.0.update_attributes(
+            name,
+            AttributePatch::from_bits(mask, desired)?,
+            self.attributes & mask,
+            |now| {
+                if (now.file_id, now.created) == (before.file_id, before.created) {
+                    Ok(())
+                } else {
+                    Err(changed())
+                }
+            },
+        )?;
+        Ok(Self::from(&fs::symlink_metadata(path)?))
+    }
+
+    fn unchanged(self, parent: &Dir, name: &OsStr) -> io::Result<xx_winapi::file_identity::Stamp> {
+        let stamp = parent.0.observe_attributes(name)?;
+        if stamp.attributes != self.attributes {
+            return Err(changed());
+        }
+        Ok(stamp)
+    }
+
     pub fn chmod(self, _path: &Path, _mode: u32) -> io::Result<Self> {
         Err(unsupported())
     }
@@ -85,8 +125,19 @@ pub struct AttributeReport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttributeChange {
-    Permissions { mask: u32, mode: u32 },
-    Ownership { uid: Option<u32>, gid: Option<u32> },
+    Permissions {
+        mask: u32,
+        mode: u32,
+    },
+    Ownership {
+        uid: Option<u32>,
+        gid: Option<u32>,
+    },
+    /// Of the folder and what is in it: see [`AttributePatch::from_bits`].
+    Windows {
+        mask: u32,
+        desired: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -111,61 +162,139 @@ pub struct PendingAttributeJob {
     pub items: usize,
 }
 
-pub fn pending_attribute_jobs(_job_dir: &Path) -> Vec<PendingAttributeJob> {
-    Vec::new()
+pub fn pending_attribute_jobs(job_dir: &Path) -> Vec<PendingAttributeJob> {
+    let pending =
+        Dir::open_shown(job_dir).and_then(|jobs| attributes::pending_attribute_jobs(&jobs));
+    // One that another window works on, or that is damaged, isn't offered.
+    (pending
+        .map(|jobs| jobs.pending)
+        .unwrap_or_default()
+        .into_iter())
+    .map(|job| PendingAttributeJob {
+        journal: job_dir.join(&job.name),
+        root: job.root_hint,
+        done: job.outcome.applied + job.outcome.skipped,
+        items: job.items,
+    })
+    .collect()
 }
 
-/// There is none of these.
-pub enum AttributeJob {}
+/// The [`attributes::AttributeJob`] of a folder and what is in it, by the paths the shell uses.
+pub struct AttributeJob {
+    job: attributes::AttributeJob,
+    path: PathBuf,
+    root: PathBuf,
+}
 
 impl AttributeJob {
     pub fn create(
-        _job_dir: &Path,
-        _root: &Path,
-        _expected: EntryAttributes,
-        _edit: AttributeChange,
+        job_dir: &Path,
+        root: &Path,
+        expected: EntryAttributes,
+        edit: AttributeChange,
     ) -> anyhow::Result<Self> {
-        Err(unsupported().into())
+        let AttributeChange::Windows { mask, desired } = edit else {
+            return Err(unsupported().into());
+        };
+        let (parent, name) = parent_of(root)?;
+        expected.unchanged(&parent, name)?;
+        fs::create_dir_all(job_dir)?;
+        // An existing name is refused.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let file = format!(
+            "attr-{:x}-{}.jsonl",
+            now.unwrap_or_default().as_nanos(),
+            std::process::id()
+        );
+        let job = attributes::AttributeJob::create(
+            &Dir::open_shown(job_dir)?,
+            &file,
+            &parent,
+            name,
+            AttributePatch::from_bits(mask, desired)?,
+        )?;
+        Ok(Self {
+            job,
+            path: job_dir.join(file),
+            root: root.to_owned(),
+        })
     }
 
-    pub fn open(_path: &Path) -> anyhow::Result<Self> {
-        Err(unsupported().into())
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let (jobs, name) = parent_of(path)?;
+        let name = name.to_str().context("Not an attribute job")?;
+        let job = attributes::AttributeJob::open(&jobs, name)?;
+        Ok(Self {
+            root: job.root_hint(),
+            job,
+            path: path.to_owned(),
+        })
     }
 
     pub fn path(&self) -> &Path {
-        match *self {}
+        &self.path
     }
 
     pub fn root(&self) -> &Path {
-        match *self {}
+        &self.root
     }
 
     pub fn item_count(&self) -> usize {
-        match *self {}
+        self.job.item_count()
     }
 
     pub fn run(
         &mut self,
-        _progress: impl FnMut(usize, usize) -> io::Result<()>,
+        mut progress: impl FnMut(usize, usize) -> io::Result<()>,
     ) -> anyhow::Result<AttributeOutcome> {
-        match *self {}
+        let total = self.job.item_count();
+        let outcome = self.job.run(|at| match at {
+            AttributeCheckpoint::Before { index } => progress(index, total),
+            AttributeCheckpoint::Applied { .. } => Ok(()),
+        })?;
+        let folder = self.root.parent().unwrap_or(&self.root);
+        Ok(AttributeOutcome {
+            updated: outcome.applied,
+            skipped: outcome.skipped,
+            failed: (outcome.failed.into_iter())
+                .map(|failure| AttributeFailure {
+                    index: failure.index,
+                    path: folder.join(failure.path),
+                    error: failure.error,
+                })
+                .collect(),
+        })
     }
 
-    pub fn retry(&mut self, _index: usize) -> anyhow::Result<()> {
-        match *self {}
+    pub fn retry(&mut self, index: usize) -> anyhow::Result<()> {
+        Ok(self.job.retry(index)?)
     }
 
     pub fn failed_indexes(&self) -> Vec<usize> {
-        match *self {}
+        let failed = self.job.outcome().failed;
+        failed.into_iter().map(|failure| failure.index).collect()
     }
 
-    pub fn skip(&mut self, _index: usize) -> anyhow::Result<()> {
-        match *self {}
+    pub fn skip(&mut self, index: usize) -> anyhow::Result<()> {
+        Ok(self.job.skip(index)?)
     }
 
     pub fn discard(&mut self) -> anyhow::Result<()> {
-        match *self {}
+        if self.job.outcome().finished {
+            return Ok(());
+        }
+        Ok(self.job.discard()?)
     }
+}
+
+fn parent_of(path: &Path) -> io::Result<(Dir, &OsStr)> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "A drive has no attributes of its own",
+        ));
+    };
+    Ok((Dir::open_shown(parent)?, name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

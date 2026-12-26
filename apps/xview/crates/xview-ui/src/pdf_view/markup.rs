@@ -1,5 +1,8 @@
 use gpui::{MouseMoveEvent, PathBuilder, Pixels, Point, canvas, point, rgba};
-use xview_core::pdf::{Annotation, AnnotationKind};
+use xview_core::{
+    organize::ImportedPdf,
+    pdf::{Annotation, AnnotationKind},
+};
 
 use super::*;
 
@@ -23,6 +26,15 @@ pub(super) fn bind(cx: &mut App) {
 pub struct Edits {
     pub(super) current: Vec<Annotation>,
     redo: Vec<Annotation>,
+    pub(super) organized: Option<organizer::Organized>,
+    /// Changed since the last saved copy.
+    pub(super) unsaved: bool,
+}
+
+impl Edits {
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -79,12 +91,14 @@ impl PdfReader {
         .on_action(cx.listener(|this, _: &Undo, _, cx| {
             if let Some(mark) = this.markup.edits.current.pop() {
                 this.markup.edits.redo.push(mark);
+                this.markup.edits.unsaved = !this.markup.edits.current.is_empty();
                 cx.notify();
             }
         }))
         .on_action(cx.listener(|this, _: &Redo, _, cx| {
             if let Some(mark) = this.markup.edits.redo.pop() {
                 this.markup.edits.current.push(mark);
+                this.markup.edits.unsaved = true;
                 cx.notify();
             }
         }))
@@ -215,6 +229,7 @@ impl PdfReader {
         } else {
             self.markup.edits.current.push(annotation);
             self.markup.edits.redo.clear();
+            self.markup.edits.unsaved = true;
             self.message = None;
         }
         cx.notify();
@@ -243,6 +258,8 @@ impl PdfReader {
                         .read(cx)
                         .focus_handle(cx)
                         .focus(window, cx);
+                    // Otherwise this press moves the focus to the page.
+                    window.prevent_default();
                 }
                 Tool::Select => {}
             }
@@ -356,17 +373,34 @@ impl PdfReader {
         }
     }
 
-    fn save_marks(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_word() || self.pages.is_empty() {
             return;
         }
         let Some(worker) = &self.worker else { return };
-        let response = worker.request(Request::Annotate(self.markup.edits.current.clone()));
-        let source = self.source.clone();
+        let edits = self.markup.edits.current.clone();
+        let mut sources = vec![self.source.clone()];
+        let organized = self.markup.edits.organized.as_ref();
+        let request = match organized.filter(|_| self.is_reorganized()) {
+            Some(organized) => {
+                let (imports, order) = organized.request();
+                // The copy must not replace a file that it takes pages from.
+                sources.extend(imports.iter().map(ImportedPdf::path));
+                Request::Organize {
+                    imports,
+                    order,
+                    edits,
+                }
+            }
+            None => Request::Annotate(edits),
+        };
+        let response = worker.request(request);
+        // Edits made while the dialog is open count as unsaved again.
+        let was_unsaved = std::mem::take(&mut self.markup.edits.unsaved);
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let mut pdf = crate::printing::receive(response).await?;
-                crate::save_copy::save(&source, "pdf", cx, move |file| {
+                crate::save_copy::save_from_sources(&sources, "pdf", cx, move |file| {
                     std::io::copy(&mut pdf, file).map(|_| ())
                 })
                 .await
@@ -374,6 +408,9 @@ impl PdfReader {
             .await;
             let _ = this.update_in(cx, |reader, window, cx| {
                 reader.focus.focus(window, cx);
+                if !matches!(result, Ok(Some(_))) {
+                    reader.markup.edits.unsaved |= was_unsaved;
+                }
                 if let Err(error) = result {
                     drop(window.prompt(
                         gpui::PromptLevel::Warning,

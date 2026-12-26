@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+libloading.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 tiff = "0.11"
 xview-core = { path = "../xview-core" }

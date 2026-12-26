@@ -160,10 +160,7 @@ impl<S: Store> Run<'_, S> {
         self.counters.entries += 1;
         self.counters.files += 1;
         let mut reporter = reporter.borrow_mut();
-        reporter.report(Event::Bytes {
-            input: self.counters.logical_bytes,
-            output: self.counters.new_bytes,
-        })?;
+        self.progress(&mut **reporter)?;
         reporter.report(Event::EntryFinished {
             id: 0,
             outcome: EntryOutcome::Done,
@@ -267,10 +264,7 @@ impl<S: Store> Run<'_, S> {
             }
             if last.elapsed() >= TICK {
                 last = Instant::now();
-                reporter.borrow_mut().report(Event::Bytes {
-                    input: self.counters.logical_bytes,
-                    output: self.counters.new_bytes,
-                })?;
+                self.progress(&mut **reporter.borrow_mut())?;
             }
         }
         let loc = Location::Chunks { chunks: ids };

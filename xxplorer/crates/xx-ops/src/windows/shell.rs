@@ -13,6 +13,7 @@ use xx_winapi::directory::delete::HeldRemoteDelete;
 use xx_winapi::directory::trash::RecycleRefused;
 
 use super::Dir;
+use super::blame::Blame;
 use super::delete::{PreparedDelete, ReadOnlyPolicy};
 use super::trash::bin::{BinItem, EmptyPlan};
 use super::trash::{Trash, TrashFailure};
@@ -71,7 +72,7 @@ impl Trash {
         let parent = path.parent().context("A whole drive can't be recycled")?;
         let name = path.file_name().context("Missing source filename")?;
         let entry = self
-            .recycle(Dir::open_absolute(parent)?.prepare_trash(name)?)
+            .recycle(Dir::open_shown(parent)?.prepare_trash(name)?)
             .map_err(|failure| refusal(failure, path))?;
         Ok(entry.recycled.path().to_owned())
     }
@@ -143,7 +144,7 @@ pub fn without_trash(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut lacks = |path: &Path| {
         let (folder, name) = (path.parent()?, path.file_name()?);
         Some(*folders.entry(folder.to_owned()).or_insert_with(|| {
-            Dir::open_absolute(folder).is_ok_and(|dir| dir.lacks_recycle_bin(name))
+            Dir::open_shown(folder).is_ok_and(|dir| dir.lacks_recycle_bin(name))
         }))
     };
     (paths.iter())
@@ -194,7 +195,7 @@ impl ErasePlan {
     pub(crate) fn prepare_with(path: &Path, control: &JobControl) -> anyhow::Result<Self> {
         let parent = path.parent().context("A whole drive can't be deleted")?;
         let name = path.file_name().context("A whole drive can't be deleted")?;
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         let read_only = read_only_files(path, control)?;
         let target = if dir.is_remote_delete_location()? {
             let held = dir.0.hold_remote_delete(name)?;
@@ -251,7 +252,8 @@ impl ErasePlan {
                 } else {
                     ReadOnlyPolicy::Keep
                 };
-                item.clone().confirm(read_only, report)?;
+                (item.clone().confirm(read_only, report))
+                    .map_err(|error| Blame::default().name(error.into(), &[&self.path]))?;
             }
             Target::Remote(held) => {
                 let held = held

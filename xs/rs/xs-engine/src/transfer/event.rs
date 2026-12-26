@@ -139,6 +139,11 @@ fn time_column(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> 
     }
 }
 
+/// `--fileflags`: whether the flags differ. A symlink's are left alone.
+pub(super) fn flags_differ(opts: &Options, kind: u8, before: &file::Stat, attrs: &Attrs) -> bool {
+    opts.fileflags && kind != T_LNK && before.flags() != attrs.flags
+}
+
 /// The event for a directory, if the output asks for one.
 pub(super) fn directory_event(
     opts: &Options,
@@ -150,6 +155,7 @@ pub(super) fn directory_event(
 ) -> Option<OutputEvent> {
     let mut code = *b".d.........";
     let mut changed = created;
+    let flags = !created && before.is_some_and(|before| flags_differ(opts, T_DIR, before, attrs));
     if created {
         code = *b"cd+++++++++";
     } else if let Some(before) = before {
@@ -172,6 +178,7 @@ pub(super) fn directory_event(
         code[8] = time_column(opts, T_DIR, before, attrs);
         changed |= code[8] != b'.';
         changed |= metadata_columns(&mut code, before);
+        changed |= flags;
     }
     if !changed && !opts.output_unchanged {
         return None;
@@ -180,6 +187,10 @@ pub(super) fn directory_event(
         code[2..].fill(b' ');
     } else if !created && !opts.output_attrs {
         return None;
+    }
+    let mut code = code.to_vec();
+    if flags {
+        code.push(b'f');
     }
     Some(taken_event(&code, path, source, file_type::DIR, attrs.size, 0))
 }
@@ -216,6 +227,9 @@ pub(super) fn transferred_code(opts: &Options, before: Option<&file::Stat>, entr
         }
         code[8] = time_column(opts, T_REG, before, &entry.attrs);
         metadata_columns(&mut code, before);
+        if flags_differ(opts, T_REG, before, &entry.attrs) {
+            return [&code[..], b"f"].concat();
+        }
     }
     code.to_vec()
 }
@@ -246,7 +260,7 @@ pub(super) fn link_code(opts: &Options, before: Option<&file::Stat>, entry: &Ent
 }
 
 /// The columns for what differs besides the contents, and whether anything does.
-fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> ([u8; 11], bool) {
+fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> (Vec<u8>, bool) {
     let letter = match kind {
         T_REG => b'f',
         T_LNK => b'L',
@@ -276,6 +290,11 @@ fn metadata_changes(opts: &Options, kind: u8, before: &file::Stat, entry: &Entry
     code[8] = time_column(opts, kind, before, &entry.attrs);
     changed |= code[8] != b'.';
     changed |= metadata_columns(&mut code, before);
+    let mut code = code.to_vec();
+    if flags_differ(opts, kind, before, &entry.attrs) {
+        code.push(b'f');
+        changed = true;
+    }
     (code, changed)
 }
 
@@ -287,10 +306,10 @@ pub(super) fn metadata_differs(opts: &Options, kind: u8, before: &file::Stat, en
 pub(super) fn metadata_code(opts: &Options, kind: u8, before: &file::Stat, entry: &EntryMeta) -> Option<Vec<u8>> {
     let (mut code, changed) = metadata_changes(opts, kind, before, entry);
     if changed && opts.output_attrs {
-        Some(code.to_vec())
+        Some(code)
     } else if !changed && opts.output_unchanged {
         code[2..].fill(b' ');
-        Some(code.to_vec())
+        Some(code)
     } else {
         None
     }

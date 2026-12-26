@@ -32,6 +32,7 @@ _xq() {
 '--quiet[Print less\: errors only]' \
 '-v[Print more]' \
 '--verbose[Print more]' \
+'--help-llm[Print this tool'\''s page for language models]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \

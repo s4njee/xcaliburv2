@@ -553,6 +553,15 @@ fn startup_id(startup: &Startup) -> &'static str {
 }
 
 /// The word for the view new folders open in (S16): "last" for the last-used view.
+/// Windows opens a program by running it, so there "open" asks.
+fn run_executables_token(prefs: &GeneralPrefs) -> &'static str {
+    use xx_core::config::RunExecutables;
+    match prefs.run_executables {
+        RunExecutables::Open if cfg!(windows) => RunExecutables::Ask.token(),
+        setting => setting.token(),
+    }
+}
+
 fn new_mode_token(prefs: &GeneralPrefs) -> &'static str {
     prefs.default_mode.map_or("last", xx_core::ViewMode::token)
 }
@@ -941,12 +950,16 @@ impl GeneralControls {
             ),
             run_executables: select(
                 "Programs",
-                &[
-                    ("ask", "Ask: run or open"),
-                    ("run", "Run them"),
-                    ("open", "Open them in their app"),
-                ],
-                prefs.run_executables.token(),
+                if cfg!(windows) {
+                    &[("ask", "Ask before running"), ("run", "Run them")]
+                } else {
+                    &[
+                        ("ask", "Ask: run or open"),
+                        ("run", "Run them"),
+                        ("open", "Open them in their app"),
+                    ]
+                },
+                run_executables_token(prefs),
                 cx,
             ),
             extensions: select(
@@ -1350,7 +1363,7 @@ impl GeneralControls {
             (&self.status_bar, prefs.status_bar.token()),
             (&self.middle_click, prefs.middle_click.token()),
             (&self.split_close, prefs.split_close.token()),
-            (&self.run_executables, prefs.run_executables.token()),
+            (&self.run_executables, run_executables_token(prefs)),
             (&self.extensions, prefs.extensions.token()),
             (&self.folder_size, prefs.folder_size.token()),
             (&self.size_units, prefs.size_units.token()),
@@ -3713,9 +3726,11 @@ impl SettingsPane {
                         .debug_selector(|| "settings-run-executables".into())
                         .child(self.general.run_executables.clone()),
                 )
-                .description(
+                .description(words::on_windows(
+                    "Programs, installers, scripts and shortcuts. On removable drives and \
+                     shares, always ask.",
                     "Scripts and binaries marked executable. On drives and shares, always ask.",
-                ),
+                )),
             )
             .row(
                 Row::new("Devices", self.render_plugged(cx))
@@ -5903,7 +5918,10 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     } else if xx_ops::archive::seven_zip_installed() {
         "For encrypted 7z and Deflate64 zips."
     } else {
-        "7-Zip isn't installed (the 7zip package)."
+        crate::words::on_linux(
+            "7-Zip isn't installed (the 7zip package).",
+            "7-Zip isn't installed.",
+        )
     }
 }
 

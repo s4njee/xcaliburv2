@@ -256,7 +256,7 @@ impl StagedRewrite {
                 manifest::ArchiveWriter::with_algorithms(&mut writer, options.algorithms);
             let index = encode(&mut digested)?;
             digested.flush()?;
-            let header = crate::backup::manifest_header(
+            let header = manifest::Header::describing(
                 format,
                 level,
                 None,

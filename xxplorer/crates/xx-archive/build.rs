@@ -9,6 +9,9 @@
 //! Without the source, the system's library is linked and a warning says so; a release bundle
 //! sets `XX_BUNDLED_LIBARCHIVE=1`, which makes that an error. Elsewhere this does nothing: Linux
 //! links its own libarchive (see `src/ffi.rs`).
+//!
+//! Windows has no libarchive, so there the source is needed (WIN-B05). Its zlib, bzip2, zstd and
+//! liblzma come from crates; XML, character sets and checksums are Windows' own.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,9 +21,16 @@ const VERSION: &str = "3.8.10";
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(xx_bundled_libarchive)");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=windows/bzlib.h");
     println!("cargo:rerun-if-env-changed=XX_LIBARCHIVE_SRC");
     println!("cargo:rerun-if-env-changed=XX_BUNDLED_LIBARCHIVE");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if os != "macos" && os != "windows" {
+        return;
+    }
+    let windows = os == "windows";
+    if windows && !cfg!(windows) {
+        // Only checked from another system, never linked.
         return;
     }
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
@@ -30,7 +40,7 @@ fn main() {
     );
     let required = std::env::var_os("XX_BUNDLED_LIBARCHIVE").is_some_and(|v| v == "1");
     if !source.join("CMakeLists.txt").is_file() {
-        if required {
+        if required || windows {
             panic!(
                 "libarchive {VERSION} isn't in {}: run scripts/fetch-libarchive.sh",
                 source.display()
@@ -48,15 +58,25 @@ fn main() {
         source.join("CMakeLists.txt").display()
     );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let lib = build(&source, &out);
+    let lib = if windows {
+        build_for_windows(&source, &out)
+    } else {
+        build(&source, &out)
+    };
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=archive");
+    println!("cargo:rustc-cfg=xx_bundled_libarchive");
+    if windows {
+        for system in ["advapi32", "bcrypt", "uuid", "xmllite"] {
+            println!("cargo:rustc-link-lib=dylib={system}");
+        }
+        return;
+    }
     // What libarchive.a calls into: the system's compression, iconv and XML (for xar and
     // .xip) libraries. zstd and liblzma come from zstd-sys and lzma-sys, linked through them.
     for system in ["z", "bz2", "iconv", "xml2"] {
         println!("cargo:rustc-link-lib=dylib={system}");
     }
-    println!("cargo:rustc-cfg=xx_bundled_libarchive");
 }
 
 /// Configure and build libarchive into `out`; the directory holding `libarchive.a`.
@@ -77,35 +97,6 @@ fn build(source: &Path, out: &Path) -> PathBuf {
         Ok("aarch64") => "arm64",
         _ => "x86_64",
     };
-    let off = [
-        "ENABLE_TAR",
-        "ENABLE_CPIO",
-        "ENABLE_CAT",
-        "ENABLE_UNZIP",
-        "ENABLE_TEST",
-        "ENABLE_COVERAGE",
-        "ENABLE_OPENSSL",
-        "ENABLE_MBEDTLS",
-        "ENABLE_NETTLE",
-        "ENABLE_LIBB2",
-        "ENABLE_LZ4",
-        "ENABLE_LZO",
-        "ENABLE_EXPAT",
-        "ENABLE_PCREPOSIX",
-        "ENABLE_PCRE2POSIX",
-        "ENABLE_ACL",
-        "BUILD_SHARED_LIBS",
-    ];
-    let on = [
-        "ENABLE_ZLIB",
-        "ENABLE_BZip2",
-        "ENABLE_LZMA",
-        "ENABLE_ZSTD",
-        "ENABLE_LIBXML2",
-        "ENABLE_ICONV",
-        "ENABLE_XATTR",
-        "ENABLE_INSTALL",
-    ];
     let mut configure = Command::new("cmake");
     configure
         .arg("-S")
@@ -133,28 +124,9 @@ fn build(source: &Path, out: &Path) -> PathBuf {
         .arg(format!("-DLIBLZMA_LIBRARY={lzma_root}/liblzma.a"))
         .env("PKG_CONFIG_LIBDIR", "/nonexistent")
         .env_remove("PKG_CONFIG_PATH");
-    for option in off {
-        configure.arg(format!("-D{option}=OFF"));
-    }
-    for option in on {
-        configure.arg(format!("-D{option}=ON"));
-    }
+    options(&mut configure, &["ENABLE_LIBXML2", "ENABLE_ICONV"]);
     run(&mut configure);
-    // CMake quietly builds without a library it can't find, and libarchive then shells out to a
-    // program for that format (`lzip -d`, `xz -d`) that a clean Mac doesn't have.
-    let config = std::fs::read_to_string(build.join("config.h")).expect("libarchive's config.h");
-    for wanted in [
-        "HAVE_LIBLZMA",
-        "HAVE_LIBZSTD",
-        "HAVE_LIBBZ2",
-        "HAVE_LIBZ",
-        "HAVE_LIBXML2",
-    ] {
-        assert!(
-            config.contains(&format!("#define {wanted} 1")),
-            "libarchive was configured without {wanted}"
-        );
-    }
+    check(&build, "HAVE_LIBXML2");
     run(Command::new("cmake").arg("--build").arg(&build).args([
         "--target",
         "install",
@@ -167,6 +139,138 @@ fn build(source: &Path, out: &Path) -> PathBuf {
         lib.display()
     );
     lib
+}
+
+/// Configure and build libarchive with MSVC into `out`; the directory holding `archive.lib`.
+fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
+    // Short names: some of the tools stop at 260 characters.
+    let (build, lib) = (out.join("b"), out.join("b").join("lib"));
+    let bzip2 = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("windows");
+    // CMake reads a backslash as the start of an escape.
+    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
+    let set = |name: &str| {
+        let path = std::env::var(name).unwrap_or_else(|_| panic!("no {name}"));
+        slashes(Path::new(&path))
+    };
+    let library = |root: &str, name: &str| {
+        let root = PathBuf::from(set(root));
+        [root.join("lib"), root.clone()]
+            .iter()
+            .flat_map(|folder| {
+                [
+                    folder.join(format!("{name}.lib")),
+                    folder.join(format!("lib{name}.a")),
+                ]
+            })
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("no {name} library in {}", root.display()))
+    };
+    let mut configure = Command::new("cmake");
+    configure
+        .arg("-S")
+        .arg(source)
+        .arg("-B")
+        .arg(&build)
+        .arg("-DCMAKE_C_FLAGS=/DWIN32 /D_WINDOWS /DLZMA_API_STATIC")
+        // Its own headers are fine without this, and a new compiler has new warnings.
+        .arg("-DENABLE_WERROR=OFF")
+        .arg(format!("-DZLIB_INCLUDE_DIR={}", set("DEP_Z_INCLUDE")))
+        .arg(format!(
+            "-DZLIB_LIBRARY={}",
+            slashes(&library("DEP_Z_ROOT", "z"))
+        ))
+        .arg(format!("-DZSTD_INCLUDE_DIR={}", set("DEP_ZSTD_INCLUDE")))
+        .arg(format!(
+            "-DZSTD_LIBRARY={}",
+            slashes(&library("DEP_ZSTD_ROOT", "zstd"))
+        ))
+        .arg(format!("-DLIBLZMA_INCLUDE_DIR={}", set("DEP_LZMA_INCLUDE")))
+        .arg(format!(
+            "-DLIBLZMA_LIBRARY={}",
+            slashes(&library("DEP_LZMA_ROOT", "lzma"))
+        ))
+        // libbz2-rs-sys is Rust: a header is all there is, and it is linked with the program.
+        .arg(format!("-DBZIP2_INCLUDE_DIR={}", slashes(&bzip2)))
+        .arg(format!("-DBZIP2_LIBRARIES={}", slashes(&bzip2)));
+    // The program's own C runtime, which the installer's build has inside.
+    let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    if features.split(',').any(|feature| feature == "crt-static") {
+        configure.arg("-DMSVC_USE_STATIC_CRT=ON");
+    }
+    options(&mut configure, &["ENABLE_WIN32_XMLLITE", "ENABLE_CNG"]);
+    run(&mut configure);
+    check(&build, "HAVE_LIBXMLLITE");
+    run(Command::new("cmake").arg("--build").arg(&build).args([
+        "--target",
+        "archive_static",
+        "--config",
+        "Release",
+        "--parallel",
+    ]));
+    std::fs::create_dir_all(&lib).unwrap();
+    let made = ["libarchive/Release", "libarchive"]
+        .iter()
+        .flat_map(|folder| ["archive.lib", "archive_static.lib"].map(|name| (folder, name)))
+        .map(|(folder, name)| build.join(folder).join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no archive library in {}", build.display()));
+    std::fs::copy(made, lib.join("archive.lib")).unwrap();
+    lib
+}
+
+/// What libarchive is built with everywhere, and `own` for this system.
+fn options(configure: &mut Command, own: &[&str]) {
+    let off = [
+        "ENABLE_TAR",
+        "ENABLE_CPIO",
+        "ENABLE_CAT",
+        "ENABLE_UNZIP",
+        "ENABLE_TEST",
+        "ENABLE_COVERAGE",
+        "ENABLE_OPENSSL",
+        "ENABLE_MBEDTLS",
+        "ENABLE_NETTLE",
+        "ENABLE_LIBB2",
+        "ENABLE_LZ4",
+        "ENABLE_LZO",
+        "ENABLE_EXPAT",
+        "ENABLE_PCREPOSIX",
+        "ENABLE_PCRE2POSIX",
+        "ENABLE_ACL",
+        "BUILD_SHARED_LIBS",
+    ];
+    let on = [
+        "ENABLE_ZLIB",
+        "ENABLE_BZip2",
+        "ENABLE_LZMA",
+        "ENABLE_ZSTD",
+        "ENABLE_XATTR",
+        "ENABLE_INSTALL",
+    ];
+    for option in off {
+        configure.arg(format!("-D{option}=OFF"));
+    }
+    for option in on.iter().chain(own) {
+        configure.arg(format!("-D{option}=ON"));
+    }
+}
+
+/// CMake quietly builds without a library it can't find, and libarchive then shells out to a
+/// program for that format (`lzip -d`, `xz -d`) that a clean computer doesn't have.
+fn check(build: &Path, xml: &str) {
+    let config = std::fs::read_to_string(build.join("config.h")).expect("libarchive's config.h");
+    for wanted in [
+        "HAVE_LIBLZMA",
+        "HAVE_LIBZSTD",
+        "HAVE_LIBBZ2",
+        "HAVE_LIBZ",
+        xml,
+    ] {
+        assert!(
+            config.contains(&format!("#define {wanted} 1")),
+            "libarchive was configured without {wanted}"
+        );
+    }
 }
 
 fn has(program: &str) -> bool {

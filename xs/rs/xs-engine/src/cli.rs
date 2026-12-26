@@ -375,6 +375,7 @@ impl Cli {
     }
 }
 
+const NO_FILE_FLAGS: &str = "--fileflags is not supported on this platform";
 const NO_CRTIMES: &str = "-N/--crtimes is not supported on this platform";
 /// The start of an argument error that is rsync's "error in file IO" (11), not a syntax error.
 pub const OPEN_FAILED: &str = "failed to open ";
@@ -655,6 +656,7 @@ const RSYNC_LONG: &[&str] = &[
     "atimes",
     "open-noatime",
     "crtimes",
+    "fileflags",
     "omit-dir-times",
     "omit-link-times",
     "super",
@@ -973,6 +975,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
         if s == "--browse" {
             // `xs --browse` alone is served before parsing (lib.rs `main`).
             return Err("--browse takes no other options or paths".into());
+        }
+        if s == crate::HELP_LLM && !as_rsync() {
+            // `xs --help-llm` alone is served before parsing, too.
+            return Err("--help-llm takes no other options or paths".into());
         }
         if s == "--help" {
             cli.help = true;
@@ -1590,6 +1596,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
                 if !crate::perms::parse(&value.to_string_lossy(), &mut cli.options.chmod_rules) {
                     return Err(format!("Invalid argument passed to --chmod ({})", value.to_string_lossy()));
                 }
+                continue;
+            }
+            if matches!(name, "fileflags" | "no-fileflags") {
+                if name == "fileflags" && !crate::ffi::HAS_FILE_FLAGS {
+                    return Err(NO_FILE_FLAGS.into());
+                }
+                cli.options.fileflags = name == "fileflags";
                 continue;
             }
             if matches!(name, "crtimes" | "no-crtimes" | "N") {

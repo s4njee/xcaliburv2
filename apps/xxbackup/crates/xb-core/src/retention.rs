@@ -1,12 +1,14 @@
 //! Which snapshots a policy keeps (RET-1). The rules are those of restic's
 //! `forget`: https://restic.readthedocs.io/en/stable/060_forget.html
 
-use crate::job::{Error, Result};
+use crate::job::{Error, Result, is_default};
 use crate::snapshots::{Filter, Group, GroupBy, Summary};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, Zoned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::str::FromStr;
+use xb_format::snapshot::SnapshotId;
 
 /// How many to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,15 @@ impl FromStr for Count {
                 .parse()
                 .map(Self::Newest)
                 .map_err(|_| "this is not a number or unlimited".into()),
+        }
+    }
+}
+
+impl fmt::Display for Count {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Newest(count) => count.fmt(f),
+            Self::All => f.write_str("unlimited"),
         }
     }
 }
@@ -112,6 +123,36 @@ impl fmt::Display for Within {
     }
 }
 
+/// As people type it. A count can be a number too.
+macro_rules! as_text {
+    ($type:ty) => {
+        impl Serialize for $type {
+            fn serialize<S: Serializer>(&self, to: S) -> std::result::Result<S::Ok, S::Error> {
+                to.collect_str(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $type {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum Repr {
+                    Text(String),
+                    Number(u32),
+                }
+                match Repr::deserialize(from)? {
+                    Repr::Text(text) => text.parse(),
+                    Repr::Number(number) => number.to_string().parse(),
+                }
+                .map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+as_text!(Count);
+as_text!(Within);
+
 /// Natural periods of local time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Period {
@@ -154,23 +195,37 @@ const PERIODS: [(Period, &str); 5] = [
 ];
 
 /// A snapshot stays if any of these wants it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    #[serde(skip_serializing_if = "is_default")]
     pub last: Count,
+    #[serde(skip_serializing_if = "is_default")]
     pub hourly: Count,
+    #[serde(skip_serializing_if = "is_default")]
     pub daily: Count,
+    #[serde(skip_serializing_if = "is_default")]
     pub weekly: Count,
+    #[serde(skip_serializing_if = "is_default")]
     pub monthly: Count,
+    #[serde(skip_serializing_if = "is_default")]
     pub yearly: Count,
     /// All snapshots in this time before the newest.
+    #[serde(skip_serializing_if = "is_default")]
     pub within: Within,
     /// The newest of each hour in this time, and so on.
+    #[serde(skip_serializing_if = "is_default")]
     pub within_hourly: Within,
+    #[serde(skip_serializing_if = "is_default")]
     pub within_daily: Within,
+    #[serde(skip_serializing_if = "is_default")]
     pub within_weekly: Within,
+    #[serde(skip_serializing_if = "is_default")]
     pub within_monthly: Within,
+    #[serde(skip_serializing_if = "is_default")]
     pub within_yearly: Within,
     /// Any of these sets of tags, as in [`Filter`].
+    #[serde(skip_serializing_if = "is_default")]
     pub tags: Vec<Vec<String>>,
 }
 
@@ -186,6 +241,15 @@ impl Decision {
     pub fn is_kept(&self) -> bool {
         !self.reasons.is_empty()
     }
+}
+
+/// The snapshots that a plan does not keep.
+pub fn gone(plan: &[(Group, Vec<Decision>)]) -> Result<Vec<SnapshotId>> {
+    plan.iter()
+        .flat_map(|(_, decisions)| decisions)
+        .filter(|decision| !decision.is_kept())
+        .map(|decision| Ok(decision.snapshot.id.parse()?))
+        .collect()
 }
 
 /// One rule that keeps the newest snapshot of each period.

@@ -1,9 +1,11 @@
 //! Windows transfer primitives and the confirmed-overwrite journal.
 
-pub mod archive;
 pub mod attributes;
+mod blame;
 pub mod copy;
 pub mod delete;
+#[cfg(feature = "archives")]
+pub(crate) mod downloaded;
 pub mod durability;
 pub mod failures;
 pub mod links;
@@ -16,6 +18,8 @@ pub mod shell;
 pub mod templates;
 pub mod transfer;
 pub mod trash;
+#[cfg(feature = "archives")]
+pub(crate) mod tree;
 pub mod undo;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
@@ -29,7 +33,7 @@ use xx_core::{
     windows_path::{resolve_folder_argument, validate_new_name},
 };
 use xx_winapi::{
-    directory::{Directory, validate_locator},
+    directory::{Directory, is_link_refusal, validate_locator},
     file_identity::{FileId, MetadataHandle, Reliability, Stamp},
 };
 
@@ -46,6 +50,19 @@ impl Dir {
             ));
         }
         Directory::open_verbatim(&resolve_folder_argument(path)?).map(Self)
+    }
+
+    /// Open the folder that the user sees at `path`. A link on the way is followed, once: what it
+    /// leads to is then opened without following any, so a link put in the way later is refused.
+    /// For a folder the user chose, not for one that a journal remembers.
+    pub fn open_shown(path: &Path) -> io::Result<Self> {
+        match Self::open_absolute(path) {
+            Err(error) if is_link_refusal(&error) => {
+                let real = resolve_folder_argument(path)?.canonicalize()?;
+                Directory::open_verbatim(&real).map(Self)
+            }
+            dir => dir,
+        }
     }
 
     pub fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
@@ -67,6 +84,17 @@ impl Dir {
         let pin = PinnedDir { path, identity };
         pin.validate_locator()?;
         Ok(pin)
+    }
+
+    /// Make a journal that only this process can read or write while it is open.
+    #[cfg(feature = "archives")]
+    pub(crate) fn new_journal(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        self.0.open_journal(name, true)
+    }
+
+    #[cfg(feature = "archives")]
+    pub(crate) fn old_journal(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        self.0.open_journal(name, false)
     }
 
     /// Reserve a new stage relative to this directory, with no adoption or overwrite.
@@ -150,7 +178,7 @@ pub struct PinnedDir {
 
 impl PinnedDir {
     pub fn resolve(path: &Path) -> io::Result<Self> {
-        Dir::open_absolute(path)?.pin()
+        Dir::open_shown(path)?.pin()
     }
 
     /// Reopen without following reparses and return only the directory handle that matched.

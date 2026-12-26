@@ -50,7 +50,7 @@ impl BinItem {
             Some(original) => original.clone(),
             None => {
                 let folder = self.original_folder.as_ref().expect("checked folder");
-                let dir = Dir::open_absolute(folder)?;
+                let dir = Dir::open_shown(folder)?;
                 dir.0.check_recycle_support(&self.name)?;
                 PreparedTrash {
                     parent: dir.pin()?,

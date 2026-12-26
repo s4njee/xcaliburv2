@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xsum_global_optspecs
-    string join \n r/recursive= c/check= root= listed-only signature= public-key= algo= q/quiet v/verbose progress= color= h/help V/version
+    string join \n r/recursive= c/check= root= listed-only signature= public-key= algo= q/quiet v/verbose progress= color= help-llm h/help V/version
 end
 
 function __fish_xsum_needs_command
@@ -43,6 +43,7 @@ complete -c xsum -n "__fish_xsum_needs_command" -l color -d 'When to use color i
 complete -c xsum -n "__fish_xsum_needs_command" -l listed-only -d 'Verify listed files without scanning for extras'
 complete -c xsum -n "__fish_xsum_needs_command" -s q -l quiet -d 'Suppress successful check output'
 complete -c xsum -n "__fish_xsum_needs_command" -s v -l verbose -d 'Report verification and comparison counts'
+complete -c xsum -n "__fish_xsum_needs_command" -l help-llm -d 'Print this tool\'s page for language models'
 complete -c xsum -n "__fish_xsum_needs_command" -s h -l help -d 'Print help'
 complete -c xsum -n "__fish_xsum_needs_command" -s V -l version -d 'Print version'
 complete -c xsum -n "__fish_xsum_needs_command" -a "diff" -d 'Compare local or host:directory trees'

@@ -3,8 +3,10 @@
 
 mod people;
 
+use age::secrecy::ExposeSecret;
 use people::{MARKER, fails, ok, person, reads, root, xc};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use xc_core::manifest::{Algorithm, Reader};
 
@@ -295,7 +297,7 @@ fn rekeying_keeps_both_manifests_right() {
     assert!(!xc(root, "zoe", &["verify", A]).status.success());
 }
 
-/// DD3.1: `add`, `rm` and `mv` keep who can open an archive, and the manifests right.
+/// DD3.1: `add`, `rm`, `mv` and `append` keep who can open an archive, and the manifests right.
 #[test]
 fn an_archive_inside_age_can_be_changed() {
     let (_dir, root) = root();
@@ -344,6 +346,23 @@ fn an_archive_inside_age_can_be_changed() {
                 assert!(!listed.contains(MARKER) && !listed.contains("extra"));
             }
             assert!(!reads(root, "zoe", &archive));
+            let append = &["append", &archive, "extra"];
+            if *format == "tar.zst" {
+                fails(root, "zoe", append, "encrypted");
+                assert_eq!(fs::read(root.join(&archive)).unwrap(), after);
+                ok(root, "bob", append);
+                assert!(ok(root, "ann", &["list", &archive]).contains("extra"));
+                ok(root, "ann", &["test", &archive]);
+                let longer = fs::read(root.join(&archive)).unwrap();
+                assert_eq!(longer.starts_with(text), before.starts_with(text));
+                if options.is_empty() {
+                    assert_eq!(longer.len(), before.len(), "both have the same padding");
+                }
+                assert!(!reads(root, "zoe", &archive));
+            } else if *format == "tar.gz" {
+                fails(root, "ann", append, "seekable tar.zst");
+                assert_eq!(fs::read(root.join(&archive)).unwrap(), after);
+            }
             if options.contains(&"--manifest") {
                 ok(root, "zoe", &["verify", &archive]);
                 let sum = fs::read_to_string(root.join(format!("{archive}.sha256"))).unwrap();
@@ -352,7 +371,7 @@ fn an_archive_inside_age_can_be_changed() {
                 if *format == "tar.zst" {
                     ok(root, "ann", &["verify", &archive, "--members"]);
                     let inside = ok(root, "ann", &["manifest", "--inside", &archive]);
-                    assert!(inside.contains("moved") && !inside.contains("extra"));
+                    assert!(inside.contains("moved") && inside.contains("extra"));
                     assert!(inside.contains("blake3-keyed"), "{inside}");
                 }
                 for end in ["manifest", "sha256"] {
@@ -372,6 +391,24 @@ fn an_archive_inside_age_can_be_changed() {
                     .any(|part| part == MARKER.as_bytes())
             );
         }
+    }
+
+    // xc makes no 7z inside age, but reads one that someone else made.
+    if cfg!(feature = "libarchive") {
+        ok(root, "ann", &["create", "b.7z", "src"]);
+        let (key, recipient) = xc_core::envelope::generate_identity(false);
+        fs::write(root.join("key"), key.expose_secret()).unwrap();
+        let output = fs::File::create(root.join("b.7z.age")).unwrap();
+        let seal = xc_core::envelope::Seal::Recipients(vec![recipient]);
+        let mut sealer = seal.wrap(output).unwrap();
+        sealer
+            .write_all(&fs::read(root.join("b.7z")).unwrap())
+            .unwrap();
+        sealer.finish().unwrap();
+        let before = fs::read(root.join("b.7z.age")).unwrap();
+        let remove = &["rm", "b.7z.age", &file, "--identity", "key"];
+        fails(root, "ann", remove, "not encrypted");
+        assert_eq!(fs::read(root.join("b.7z.age")).unwrap(), before);
     }
 
     // A signature is for the archive as it was.

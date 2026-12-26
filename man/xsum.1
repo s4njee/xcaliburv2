@@ -8,7 +8,7 @@ xsum \- Hash, verify, sign and compare file trees
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxsum\fR [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-c\fR|\fB\-\-check\fR] [\fB\-\-root\fR] [\fB\-\-listed\-only\fR] [\fB\-\-signature\fR] [\fB\-\-public\-key\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE\fR] [\fIsubcommands\fR]
+\fBxsum\fR [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-c\fR|\fB\-\-check\fR] [\fB\-\-root\fR] [\fB\-\-listed\-only\fR] [\fB\-\-signature\fR] [\fB\-\-public\-key\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE\fR] [\fIsubcommands\fR]
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -81,6 +81,9 @@ json
 .TP
 \fB\-\-color\fR \fI<COLOR>\fR [default: auto]
 When to use color in the live display
+.TP
+\fB\-\-help\-llm\fR
+Print this tool\*(Aqs page for language models
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

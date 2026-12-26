@@ -4,18 +4,27 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xxbackup\-replicate \- Continuously replicate a repository (not yet implemented)
+xxbackup\-replicate \- Keep a second copy of the whole repository up to date
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxxbackup replicate\fR [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fIOPERAND\fR] 
+\fBxxbackup replicate\fR [\fB\-\-every\fR] [\fB\-n\fR|\fB\-\-dry\-run\fR] [\fB\-\-no\-lock\fR] [\fB\-\-repo\fR] [\fB\-\-password\-file\fR] [\fB\-\-password\-command\fR] [\fB\-\-identity\fR] [\fB\-\-cache\-dir\fR] [\fB\-\-retry\-lock\fR] [\fB\-\-limit\-upload\fR] [\fB\-\-json\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] <\fIDEST\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Continuously replicate a repository (not yet implemented)
+Keep a second copy of the whole repository up to date
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
+.TP
+\fB\-\-every\fR \fI<TIME>\fR
+Go on until interrupted, and look for new snapshots after each TIME (30s, 10m, 1h)
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Show what would be copied
+.TP
+\fB\-\-no\-lock\fR
+Do not lock the repository that is read, for one that cannot be written to
 .TP
 \fB\-\-repo\fR \fI<REPO>\fR
 Repository: a directory, s3://BUCKET/PREFIX, sftp://USER@HOST/PATH or ssh://USER@HOST/PATH with xxbackup there [environment: XXB_REPO]
@@ -50,7 +59,7 @@ Show job phases (\-vv also shows individual entries)
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-[\fIOPERAND\fR]
-Reserved command arguments
+<\fIDEST\fR>
+The place of the copy. It is created if it is not there
 .SH "SEE ALSO"
 .BR xxbackup (1)

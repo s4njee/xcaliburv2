@@ -1,6 +1,6 @@
 //! What Send to can offer beyond the drives and panes (research.md "Send to"): KDE Connect
 //! devices in reach, the Desktop folder and whether Plasma's Bluetooth sender and `xdg-email` are
-//! installed.
+//! installed, and on Windows its own Send to folder.
 //! Read on a background thread at startup and again each time an item menu opens, so the
 //! menu itself never waits on D-Bus or the disk.
 
@@ -15,18 +15,29 @@ pub struct SendTo {
     pub desktop: Option<PathBuf>,
     pub bluetooth: bool,
     pub email: bool,
+    #[cfg(windows)]
+    pub own: Vec<xx_sys::send_to::Own>,
 }
 impl Global for SendTo {}
 
 fn read() -> SendTo {
     let home = xx_desktop::xdg::home();
+    #[cfg(unix)]
     let user_dirs =
         std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
     SendTo {
         devices: xx_sys::session_bus()
             .map(|bus| xx_sys::send_to::kdeconnect_devices(&bus))
             .unwrap_or_default(),
+        #[cfg(unix)]
         desktop: xx_sys::send_to::desktop_dir(&home, user_dirs.as_deref()),
+        #[cfg(windows)]
+        desktop: Some(xx_desktop::places::own_folder(&home, "Desktop")).filter(|dir| dir.is_dir()),
+        #[cfg(windows)]
+        own: xx_sys::send_to::own().unwrap_or_else(|error| {
+            tracing::warn!("reading the Send to folder: {error}");
+            Vec::new()
+        }),
         bluetooth: xx_desktop::address::installed("bluedevil-sendfile"),
         email: cfg!(target_os = "linux") && xx_desktop::address::installed("xdg-email"),
     }

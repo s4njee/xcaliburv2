@@ -23,34 +23,22 @@ fn main() -> ExitCode {
             }
             return ExitCode::from(2);
         }
-        Some("--image-worker") => {
+        Some(worker @ ("--image-worker" | "--frame-worker")) => {
+            let play = worker == "--frame-worker";
             args.next();
-            let parent = args.next().and_then(|arg| arg.to_str()?.parse().ok());
-            let rotation = args.next().and_then(|arg| arg.to_str()?.parse().ok());
-            let path = args.next().map(PathBuf::from);
-            let crop_args: Vec<_> = args.collect();
-            let crop = if crop_args.is_empty() {
-                Some(xview_core::image_edit::ImageEdit::default().crop)
-            } else {
-                crop_args
-                    .iter()
-                    .map(|arg| arg.to_str()?.parse().ok())
-                    .collect::<Option<Vec<f32>>>()
-                    .and_then(|crop| crop.try_into().ok())
+            return match image_worker(play, args) {
+                Some(Ok(())) => ExitCode::SUCCESS,
+                Some(Err(error)) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+                None => ExitCode::from(2),
             };
-            if let (Some(parent), Some(rotation), Some(path), Some(crop)) =
-                (parent, rotation, path, crop)
-            {
-                let edit = xview_core::image_edit::ImageEdit { crop, rotation };
-                return match xview_worker::run(&path, edit, parent) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("{error}");
-                        ExitCode::FAILURE
-                    }
-                };
-            }
-            return ExitCode::from(2);
+        }
+        // For the installer: the photo types that this computer's libraries can open.
+        Some("--photo-mime-types") => {
+            println!("{}", xview_worker::photo_mime_types());
+            return ExitCode::SUCCESS;
         }
         Some("-h" | "--help") => {
             println!("Usage: xview [--] [PATH…]");
@@ -74,6 +62,37 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::SUCCESS
+}
+
+/// `PARENT ROTATION PATH [LEFT TOP RIGHT BOTTOM VIEW]`, or None when they make no sense.
+#[cfg(target_os = "linux")]
+fn image_worker(
+    play: bool,
+    mut args: impl Iterator<Item = OsString>,
+) -> Option<Result<(), Box<dyn std::error::Error>>> {
+    let parent = args.next()?.to_str()?.parse().ok()?;
+    let rotation = args.next()?.to_str()?.parse().ok()?;
+    let path = PathBuf::from(args.next()?);
+    let mut edit = xview_core::image_edit::ImageEdit {
+        rotation,
+        ..Default::default()
+    };
+    let mut view = 0;
+    let mut rest = args.peekable();
+    if rest.peek().is_some() {
+        for part in &mut edit.crop {
+            *part = rest.next()?.to_str()?.parse().ok()?;
+        }
+        view = rest.next()?.to_str()?.parse().ok()?;
+    }
+    if rest.next().is_some() {
+        return None;
+    }
+    Some(if play {
+        xview_worker::run_frames(&path, edit, view, parent)
+    } else {
+        xview_worker::run(&path, edit, view, parent)
+    })
 }
 
 #[cfg(target_os = "linux")]

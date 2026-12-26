@@ -9,8 +9,7 @@ publish = false
 
 [dependencies]
 ratatui = { workspace = true, features = ["crossterm_0_29", "layout-cache"] }
-crossterm = { workspace = true, features = ["default", "event-stream"] }
-futures-core.workspace = true
+crossterm = { workspace = true, features = ["default"] }
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
 libc.workspace = true
@@ -22,6 +21,7 @@ serde_yaml_ng.workspace = true
 tempfile.workspace = true
 x-config.workspace = true
 x-hosts.workspace = true
+x-term.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true

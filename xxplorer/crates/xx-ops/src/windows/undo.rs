@@ -15,9 +15,12 @@ use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::trash::Recycled;
 use xx_winapi::errors::FileFailure;
 
+use super::blame::Blame;
+use super::delete::ReadOnlyPolicy;
 use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
+use super::templates::NewTemplate;
 use super::transfer::{Job, look};
 use super::trash::{PreparedTrash, Receipt, Trash};
 use super::{Dir, PinnedDir};
@@ -146,15 +149,24 @@ impl Inverse {
             } => {
                 let name = decode(name)?;
                 let parent = parent.open()?;
-                let live =
+                let stamp =
                     look(&parent, &name)?.with_context(|| format!("{} is gone", name.display()))?;
-                let live = Proof::capture(live)?;
+                let live = Proof::capture(stamp)?;
                 ensure!(
                     live.same_item(*proof),
                     "Something else is called {} now",
                     name.display()
                 );
                 ensure!(!exact || live == *proof, "{} changed since", name.display());
+                // The Recycle Bin takes no links, and a link has nothing in it to keep. This checks
+                // once more that it is the same one.
+                const SYMLINK: u32 = 0xA000_000C;
+                if stamp.reparse_tag == Some(SYMLINK) {
+                    (parent.0)
+                        .delete_confirmed(&name, stamp.stamp, ReadOnlyPolicy::Keep, |_, _| Ok(()))
+                        .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    return Ok(None);
+                }
                 // Whatever was put in it since goes along, and can be taken out again.
                 let entry = trash.recycle(parent.prepare_trash(&name)?)?;
                 Ok(Self::trashed(&entry).ok())
@@ -240,6 +252,41 @@ impl Batch {
     }
 }
 
+/// `a.txt`, or beside something of that name `a - Shortcut.txt`, `a - Shortcut (2).txt`, …. The
+/// link may turn out a `.lnk`, so that name has to be free too.
+fn free_link_name(parent: &Path, target: &Path, name: &OsStr) -> OsString {
+    let taken = |name: &OsStr| {
+        let mut shortcut = name.to_owned();
+        shortcut.push(".lnk");
+        [name, &shortcut]
+            .iter()
+            .any(|name| parent.join(name).symlink_metadata().is_ok())
+    };
+    if !taken(name) {
+        return name.to_owned();
+    }
+    let path = Path::new(name);
+    let (stem, extension) = match (path.file_stem(), path.extension()) {
+        (Some(stem), Some(extension)) if !target.is_dir() => (stem, Some(extension)),
+        _ => (name, None),
+    };
+    (1..)
+        .map(|number| {
+            let mut candidate = stem.to_owned();
+            candidate.push(" - Shortcut");
+            if number > 1 {
+                candidate.push(format!(" ({number})"));
+            }
+            if let Some(extension) = extension {
+                candidate.push(".");
+                candidate.push(extension);
+            }
+            candidate
+        })
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_default()
+}
+
 impl UndoHistory {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -291,7 +338,7 @@ impl UndoHistory {
     }
 
     fn new_folder(&self, parent: &Path, name: &OsStr, for_items: bool) -> anyhow::Result<PathBuf> {
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         drop(dir.claim_folder(name)?);
         Inverse::created(&dir, name)
             .and_then(|made| self.record(vec![made], OperationKind::Create, for_items))
@@ -307,7 +354,7 @@ impl UndoHistory {
         template: Option<&Path>,
     ) -> anyhow::Result<PathBuf> {
         validate_new_name(name)?;
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         match template {
             None => {
                 dir.0.create_staged_file(name)?.finish()?;
@@ -315,7 +362,7 @@ impl UndoHistory {
             Some(template) => {
                 let from = template.parent().context("Missing template folder")?;
                 let leaf = template.file_name().context("Missing template name")?;
-                let from = Dir::open_absolute(from)?;
+                let from = Dir::open_shown(from)?;
                 let stamp = from.open_entry(leaf)?.stamp()?;
                 staged(&dir, |stage, item| {
                     let copy = stage
@@ -339,16 +386,64 @@ impl UndoHistory {
         Ok(parent.join(name))
     }
 
+    /// A new file from one of Windows' templates. If the name is taken it gets a number.
+    pub fn make_from_template(
+        &self,
+        parent: &Path,
+        name: &OsStr,
+        template: &NewTemplate,
+    ) -> anyhow::Result<PathBuf> {
+        let dir = Dir::open_shown(parent)?;
+        let made = dir.create_from_template_as(template, name)?;
+        Inverse::created(&dir, &made.name)
+            .and_then(|made| self.record(vec![made], OperationKind::Create, false))
+            .context("File created, but recording Undo failed")?;
+        Ok(parent.join(made.name))
+    }
+
     /// A link to `target`: a symbolic one where Windows allows that, else a `.lnk` shortcut.
     pub fn make_link(&self, parent: &Path, name: &OsStr, target: &Path) -> anyhow::Result<PathBuf> {
-        let dir = Dir::open_absolute(parent)?;
-        let from = Dir::open_absolute(target.parent().context("A whole drive can't be linked")?)?;
+        let dir = Dir::open_shown(parent)?;
+        let from = Dir::open_shown(target.parent().context("A whole drive can't be linked")?)?;
         let leaf = target.file_name().context("Missing target name")?;
         let made = dir.create_link(&from, leaf, name, &format!(".xxpart-link-{}", fresh()))?;
         Inverse::created(&dir, &made.name)
             .and_then(|link| self.record(vec![link], OperationKind::Create, false))
             .context("Link created, but recording Undo failed")?;
         Ok(parent.join(made.name))
+    }
+
+    /// A link in `parent` to each of `targets`, undoable together. Those that couldn't be made are
+    /// reported.
+    pub fn make_aliases(
+        &self,
+        parent: &Path,
+        targets: &[PathBuf],
+    ) -> anyhow::Result<(Vec<PathBuf>, Vec<anyhow::Error>)> {
+        let dir = Dir::open_shown(parent)?;
+        let (mut paths, mut made, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+        for target in targets {
+            let link = (|| {
+                let from = target.parent().context("A whole drive can't be linked")?;
+                let leaf = target.file_name().context("Missing target name")?;
+                let name = free_link_name(parent, target, leaf);
+                let stage = format!(".xxpart-link-{}", fresh());
+                let link = dir.create_link(&Dir::open_shown(from)?, leaf, &name, &stage)?;
+                paths.push(parent.join(&link.name));
+                Inverse::created(&dir, &link.name).context("Link created, but it can't be undone")
+            })();
+            match link {
+                Ok(link) => made.push(link),
+                Err(error) => {
+                    errors.push(error.context(format!("Linking to {}", target.display())))
+                }
+            }
+        }
+        if !made.is_empty() {
+            self.record(made, OperationKind::Create, false)
+                .context("Link created, but recording Undo failed")?;
+        }
+        Ok((paths, errors))
     }
 
     /// An Internet shortcut `name.url`.
@@ -360,7 +455,7 @@ impl UndoHistory {
         let mut name = name.to_owned();
         name.push(".url");
         validate_new_name(&name)?;
-        let dir = Dir::open_absolute(parent)?;
+        let dir = Dir::open_shown(parent)?;
         staged(&dir, |stage, item| {
             let mut file = stage.create_staged_file(item)?;
             write!(file, "[InternetShortcut]\r\nURL={url}\r\n")?;
@@ -387,6 +482,7 @@ impl UndoHistory {
     ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
+        let mut blame = Blame::default();
         for (done, path) in paths.iter().enumerate() {
             if !go_on(done) {
                 break;
@@ -394,14 +490,14 @@ impl UndoHistory {
             let result = (|| {
                 let parent = path.parent().context("A whole drive can't be recycled")?;
                 let name = path.file_name().context("Missing source filename")?;
-                let item = Dir::open_absolute(parent)?.prepare_trash(name)?;
+                let item = Dir::open_shown(parent)?.prepare_trash(name)?;
                 let entry = (trash.recycle(item)).map_err(|failure| refusal(failure, path))?;
                 Inverse::trashed(&entry)
                     .context("Moved to the Recycle Bin, but recording Undo failed")
             })();
             match result {
                 Ok(inverse) => inverses.push(inverse),
-                Err(error) => errors.push(error),
+                Err(error) => errors.push(blame.name(error, &[path])),
             }
         }
         let count = inverses.len();
@@ -444,7 +540,7 @@ impl UndoHistory {
         };
         if let Some(expected) = expected {
             ensure!(
-                path.file_name() == expected.file_name(),
+                path.file_name() == expected.file_name() || is_note_of(&path, expected),
                 "A newer file operation would be undone instead; nothing was changed"
             );
         }
@@ -577,6 +673,41 @@ pub(super) fn open(folder: &PinnedDir) -> anyhow::Result<Dir> {
         .with_context(|| format!("“{}” was moved or removed", redo::shown(&folder.path)))
 }
 
+/// What an archive job made can be undone, by a record beside its journal. Writing it twice
+/// leaves one.
+#[cfg(feature = "archives")]
+pub(crate) fn note_archive(
+    journal: &Path,
+    parent: &Dir,
+    name: &OsStr,
+    kind: OperationKind,
+) -> anyhow::Result<()> {
+    let batch = Batch {
+        version: VERSION,
+        kind,
+        completed_at: SystemTime::now(),
+        for_items: false,
+        items: vec![Item {
+            inverse: Inverse::created(parent, name)?,
+            done: false,
+        }],
+    };
+    batch.save(&journal.with_extension(EXTENSION))
+}
+
+#[cfg(feature = "archives")]
+pub(crate) fn forget_archive(journal: &Path) -> io::Result<()> {
+    match fs::remove_file(journal.with_extension(EXTENSION)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// `record` was written by [`note_archive`] for this journal.
+fn is_note_of(record: &Path, journal: &Path) -> bool {
+    journal.with_extension(EXTENSION).file_name() == record.file_name()
+}
+
 fn is_batch(path: &Path) -> bool {
     path.extension() == Some(OsStr::new(EXTENSION))
 }
@@ -587,7 +718,7 @@ fn in_use(error: &anyhow::Error) -> bool {
         .is_some_and(|code| FileFailure::from_win32(code).is_lock())
 }
 
-fn fresh() -> String {
+pub(crate) fn fresh() -> String {
     format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 

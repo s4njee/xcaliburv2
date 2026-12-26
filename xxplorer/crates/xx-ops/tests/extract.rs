@@ -3,22 +3,41 @@
 //! and 7z are on the owner's machine); RAR archives are built here, stored, since no free tool
 //! writes RAR.
 
-#![cfg(unix)]
-
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use xx_ops::JobControl;
-use xx_ops::archive::{self, MemberOutcome, Progress, ReadOptions};
+use xx_ops::archive::{self, Format, MemberOutcome, Progress, ReadOptions};
+
+/// Only the archives have links on Windows: none is made there.
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
+
+/// "The disk is full".
+#[cfg(unix)]
+const NO_SPACE: i32 = 28;
+#[cfg(windows)]
+const NO_SPACE: i32 = 112;
 
 const PW: &str = "correct-horse";
 
 fn quiet(_: Progress) -> io::Result<()> {
     Ok(())
+}
+
+/// Windows has one of its own, and may have another program called `tar` first.
+fn bsdtar() -> Command {
+    Command::new(if cfg!(windows) {
+        r"C:\Windows\System32\tar.exe"
+    } else {
+        "bsdtar"
+    })
 }
 
 fn have(tool: &str) -> bool {
@@ -36,7 +55,15 @@ fn tree(root: &Path) -> PathBuf {
     fs::write(t.join("hello.txt"), b"hello\n").unwrap();
     fs::write(t.join("sub/ünïcödé — 日本語.txt"), b"unicode\n").unwrap();
     fs::write(t.join("sub/deeper/data.bin"), vec![7u8; 300_000]).unwrap();
-    symlink("../hello.txt", t.join("sub/link")).unwrap();
+    symlink(
+        if cfg!(windows) {
+            r"..\hello.txt"
+        } else {
+            "../hello.txt"
+        },
+        t.join("sub/link"),
+    )
+    .unwrap();
     t
 }
 
@@ -60,7 +87,40 @@ fn check_tree(out: &Path, what: &str) {
 }
 
 fn run(cmd: &mut Command) -> bool {
-    cmd.output().is_ok_and(|o| o.status.success())
+    let Ok(output) = cmd.output() else {
+        return false;
+    };
+    if !output.status.success() {
+        let program = cmd.get_program().display();
+        println!("{program}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    output.status.success()
+}
+
+/// `src/tree` packed as a tar that has to be read from its start, as `name` without its suffix.
+fn streamed(src: &Path, name: &Path) -> PathBuf {
+    if cfg!(windows) {
+        // Windows' own tar can't store a name outside the computer's code page.
+        let path = name.with_extension("tar.gz");
+        let tree = [src.join("tree")];
+        let control = JobControl::default();
+        archive::compress(
+            &tree,
+            &path,
+            Format::from_path(&path).unwrap(),
+            &control,
+            quiet,
+        )
+        .unwrap();
+        return path;
+    }
+    let path = name.with_extension("tar.zst");
+    assert!(run(bsdtar()
+        .current_dir(src)
+        .args(["-c", "--zstd", "-f"])
+        .arg(&path)
+        .arg("tree")));
+    path
 }
 
 #[test]
@@ -71,7 +131,7 @@ fn every_common_format_extracts_the_same_tree() {
     let a = f.path().join("a");
     fs::create_dir(&a).unwrap();
     let mut made = Vec::new();
-    if have("bsdtar") {
+    if run(bsdtar().arg("--version")) {
         for (name, flags) in [
             ("t.tar", &[][..]),
             ("t.tar.gz", &["-z"][..]),
@@ -88,7 +148,7 @@ fn every_common_format_extracts_the_same_tree() {
             let out = a.join(name);
             // A UTF-8 locale: under C, bsdtar can't put the non-ASCII name in a xar and
             // writes a member with none.
-            if run(Command::new("bsdtar")
+            if run(bsdtar()
                 .current_dir(&src)
                 .env("LC_ALL", "C.UTF-8")
                 .arg("-cf")
@@ -98,6 +158,15 @@ fn every_common_format_extracts_the_same_tree() {
             {
                 made.push(out);
             }
+        }
+    }
+    if cfg!(windows) {
+        // Its tar can't store these names, so what it was asked for above isn't there.
+        for format in Format::WRITABLE {
+            let out = a.join(format!("own.{}", format.extension()));
+            let tree = [src.join("tree")];
+            archive::compress(&tree, &out, format, &JobControl::default(), quiet).unwrap();
+            made.push(out);
         }
     }
     if have("7z") {
@@ -145,7 +214,12 @@ fn every_common_format_extracts_the_same_tree() {
             lines.iter().any(|e| matches!(e, Progress::Member { .. })),
             "{name}: reports each member"
         );
-        if !name.ends_with(".iso") {
+        if cfg!(windows) {
+            let link = out.join("tree/sub/link");
+            // 7-Zip on Windows stores what is in a link as a file's contents.
+            let made = fs::symlink_metadata(link).ok();
+            assert!(made.is_none_or(|m| m.is_file()), "{name}: no link");
+        } else if !name.ends_with(".iso") {
             assert_eq!(
                 fs::read_link(out.join("tree/sub/link")).unwrap(),
                 Path::new("../hello.txt"),
@@ -154,6 +228,10 @@ fn every_common_format_extracts_the_same_tree() {
         }
     }
     eprintln!("checked {} formats", made.len());
+    assert!(
+        !cfg!(windows) || made.len() >= 4 + Format::WRITABLE.len(),
+        "too few: {made:?}"
+    );
 }
 
 // --- RAR, built here: no free tool writes it ------------------------------------------------
@@ -703,7 +781,12 @@ fn later_formats_go_through_seven_zip() {
     }
 
     let program = f.path().join("tool.exe");
-    fs::copy("/usr/bin/true", &program).unwrap();
+    let real = if cfg!(windows) {
+        r"C:\Windows\System32\where.exe"
+    } else {
+        "/usr/bin/true"
+    };
+    fs::copy(real, &program).unwrap();
     let e = archive::extract(&program, &f.path().join("prog"), &control, quiet).unwrap_err();
     assert!(
         matches!(
@@ -842,6 +925,14 @@ fn legacy_zip_names_follow_the_chosen_encoding() {
         let file = out.join(std::ffi::OsStr::from_bytes(name));
         assert_eq!(fs::read(&file).unwrap(), data, "{}", file.display());
     }
+    #[cfg(windows)]
+    for zip in [&jp, &de] {
+        let out = f
+            .path()
+            .join(format!("auto-{}", zip.file_stem().unwrap().display()));
+        archive::extract(zip, &out, &control, quiet).unwrap();
+        assert_eq!(walk(&out).len(), 1);
+    }
     #[cfg(target_os = "macos")]
     for zip in [&jp, &de] {
         let out = f.path().join("auto");
@@ -956,6 +1047,7 @@ fn links_out_specials_and_setuid_are_dropped_with_a_note() {
     })
     .unwrap();
     assert_eq!(fs::read(out.join("ok.txt")).unwrap(), b"fine");
+    #[cfg(unix)]
     assert_eq!(
         fs::read_link(out.join("inside")).unwrap(),
         Path::new("ok.txt")
@@ -966,11 +1058,18 @@ fn links_out_specials_and_setuid_are_dropped_with_a_note() {
     );
     assert!(fs::symlink_metadata(out.join("up")).is_err());
     assert!(fs::symlink_metadata(out.join("fifo")).is_err(), "no FIFO");
-    let suid = fs::metadata(out.join("suid")).unwrap().mode();
-    assert_eq!(suid & 0o7000, 0, "setuid removed");
-    assert_eq!(suid & 0o777, 0o755);
+    #[cfg(unix)]
+    {
+        let suid = fs::metadata(out.join("suid")).unwrap().mode();
+        assert_eq!(suid & 0o7000, 0, "setuid removed");
+        assert_eq!(suid & 0o777, 0o755);
+    }
     skipped.sort();
-    assert_eq!(skipped, [PathBuf::from("fifo"), "out".into(), "up".into()]);
+    let mut expected = vec![PathBuf::from("fifo"), "out".into(), "up".into()];
+    if cfg!(windows) {
+        expected.insert(1, "inside".into());
+    }
+    assert_eq!(skipped, expected);
     assert_eq!(warned, [PathBuf::from("suid")]);
 }
 
@@ -1160,7 +1259,7 @@ fn seven_zip_takes_what_libarchive_cannot() {
     let leftovers: Vec<_> = fs::read_dir(f.path())
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().as_bytes().starts_with(b".xxpart"))
+        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b".xxpart"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
@@ -1224,13 +1323,7 @@ fn only_the_selected_members_are_extracted() {
     let f = tempfile::tempdir().unwrap();
     tree(f.path());
     let src = f.path().join("src");
-    let zst = f.path().join("t.tar.zst");
-    assert!(run(Command::new("bsdtar")
-        .current_dir(&src)
-        .args(["-c", "--zstd", "-f"])
-        .arg(&zst)
-        .arg("tree")));
-    let mut archives = vec![(zst, None)];
+    let mut archives = vec![(streamed(&src, &f.path().join("t")), None)];
     if have("7z") {
         let seven = f.path().join("enc.7z");
         assert!(run(Command::new("7z")
@@ -1282,12 +1375,7 @@ fn only_the_selected_members_are_extracted() {
 fn a_resumed_extract_selected_keeps_its_selection() {
     let f = tempfile::tempdir().unwrap();
     tree(f.path());
-    let archive = f.path().join("t.tar.zst");
-    assert!(run(Command::new("bsdtar")
-        .current_dir(f.path().join("src"))
-        .args(["-c", "--zstd", "-f"])
-        .arg(&archive)
-        .arg("tree")));
+    let archive = streamed(&f.path().join("src"), &f.path().join("t"));
     let jobs = f.path().join("jobs");
     fs::create_dir(&jobs).unwrap();
     let action = archive::Action::Extract {
@@ -1318,7 +1406,7 @@ fn walk(root: &Path) -> Vec<String> {
             if e.file_type().unwrap().is_dir() {
                 stack.push(path.clone());
             }
-            out.push(path.to_string_lossy().into_owned());
+            out.push(path.to_string_lossy().replace('\\', "/"));
         }
     }
     out
@@ -1368,6 +1456,7 @@ fn an_encrypted_link_in_a_zip_asks_for_the_password() {
 }
 
 /// The arguments of every running program.
+#[cfg(unix)]
 fn command_lines() -> Vec<Vec<u8>> {
     if cfg!(target_os = "linux") {
         let processes = fs::read_dir("/proc").unwrap().filter_map(|e| e.ok());
@@ -1385,7 +1474,9 @@ fn command_lines() -> Vec<Vec<u8>> {
 }
 
 /// plan-extract E4's exit check: while 7-Zip extracts an encrypted archive, no process's
-/// arguments hold the password (it goes to the tool's stdin).
+/// arguments hold the password (it goes to the tool's stdin). On Windows, xx-archive's own tests
+/// look at the arguments it gives.
+#[cfg(unix)]
 #[test]
 fn the_password_never_reaches_a_command_line() {
     if !have("7z") {
@@ -1487,12 +1578,17 @@ fn the_seven_zip_path_drops_links_that_leave() {
     .unwrap();
     let out = f.path().join("o/tree");
     assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"hello");
+    #[cfg(unix)]
     assert!(fs::symlink_metadata(out.join("in")).unwrap().is_symlink());
     assert!(
         fs::symlink_metadata(out.join("out")).is_err(),
         "the link out was removed"
     );
-    assert_eq!(skipped, vec![PathBuf::from("tree/out")]);
+    if cfg!(windows) {
+        assert!(fs::symlink_metadata(out.join("in")).is_err());
+    } else {
+        assert_eq!(skipped, vec![PathBuf::from("tree/out")]);
+    }
 }
 
 #[test]
@@ -1524,7 +1620,7 @@ fn damage_and_disk_full_publish_nothing() {
     let out = f.path().join("out-full");
     let e = archive::extract(&path, &out, &JobControl::default(), |e| {
         if matches!(e, Progress::Member { .. }) {
-            return Err(rustix::io::Errno::NOSPC.into());
+            return Err(io::Error::from_raw_os_error(NO_SPACE));
         }
         Ok(())
     })
@@ -1533,14 +1629,14 @@ fn damage_and_disk_full_publish_nothing() {
         e.chain().any(|c| c
             .downcast_ref::<io::Error>()
             .and_then(io::Error::raw_os_error)
-            == Some(28)),
+            == Some(NO_SPACE)),
         "{e:#}"
     );
     assert!(!out.exists());
     assert!(!fs::read_dir(f.path()).unwrap().flatten().any(|entry| {
         entry
             .file_name()
-            .as_bytes()
+            .as_encoded_bytes()
             .starts_with(b".xxpart-archive-")
     }));
 }
@@ -1603,7 +1699,7 @@ fn a_damaged_zip_member_is_left_out_when_asked() {
 
     // A broken compressed stream (tar.gz) still publishes nothing, even when asked.
     let tgz = f.path().join("t.tar.gz");
-    assert!(run(Command::new("bsdtar")
+    assert!(run(bsdtar()
         .current_dir(f.path().join("src"))
         .args(["-czf"])
         .arg(&tgz)

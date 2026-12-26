@@ -1,4 +1,4 @@
-//! Finder aliases and their originals (MAC-F10). Only a Mac has them.
+//! Finder aliases and their originals (MAC-F10), and links to several items on Windows (WIN-O09).
 
 use std::path::PathBuf;
 
@@ -7,7 +7,10 @@ use xx_core::access::Need;
 
 use super::{MakeAlias, Shell, ShowOriginal, is_package};
 
-pub(crate) const MAKE: &str = "Make alias";
+pub(crate) const MAKE: &str = crate::words::on_windows("Create shortcut", "Make alias");
+#[cfg(not(target_os = "linux"))]
+const FAILED: &str =
+    crate::words::on_windows("Could not create the shortcut", "Could not make an alias");
 pub(crate) const SHOW: &str = "Show original";
 
 impl Shell {
@@ -28,9 +31,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let possible = !targets.is_empty() && !self.refused(&folder, Need::Create, cx);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let _ = possible;
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         if possible {
             let parent = folder.clone();
             let task = cx.background_spawn(async move {
@@ -45,12 +48,10 @@ impl Shell {
                             shell.load(folder, made, cx);
                         }
                         if let Some(error) = errors.first() {
-                            shell.status_notice(format!("Could not make an alias · {error:#}"), cx);
+                            shell.status_notice(format!("{FAILED} · {error:#}"), cx);
                         }
                     }
-                    Err(error) => {
-                        shell.status_notice(format!("Could not make an alias · {error:#}"), cx)
-                    }
+                    Err(error) => shell.status_notice(format!("{FAILED} · {error:#}"), cx),
                 });
             })
             .detach();

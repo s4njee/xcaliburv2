@@ -8,12 +8,14 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VK_CONTROL, VK_ESCAPE, VK_F11, VK_RETURN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible,
-    SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST,
+    IsWindowVisible, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
 };
 use windows_sys::core::BOOL;
 use xx_sys::windows_app::{Instance, Service};
@@ -245,6 +247,292 @@ fn a_file_is_dragged_to_another_window() {
     picture("after the drag");
     assert_eq!(fs::read(to.join(name)).unwrap(), b"text");
     assert_eq!(fs::read(from.join(name)).unwrap(), b"text");
+}
+
+fn press(key: u16) {
+    for flags in [0, KEYEVENTF_KEYUP] {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one input of the size given.
+        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        assert_eq!(sent, 1);
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// How bright a point of the screen is, as the sum of its colours.
+fn brightness(x: i32, y: i32) -> u32 {
+    // SAFETY: the screen's own context, given back.
+    let colour = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let colour = GetPixel(screen, x, y);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        colour
+    };
+    (colour & 255) + (colour >> 8 & 255) + (colour >> 16 & 255)
+}
+
+/// One file of each kind Quick Look knows, each with a first letter of its own.
+fn files_to_look_at(folder: &Path) {
+    let windows = std::env::var_os("SystemRoot").unwrap();
+    let windows = Path::new(&windows);
+    drop(xx_core::session::SessionStore::open(&folder.join("alpha.sqlite")).unwrap());
+    let texts = [
+        (
+            "build.json",
+            r#"{"name": "xxplorer", "private": true, "scripts": {"test": "cargo test"}, "size": 12.5}"#,
+        ),
+        (
+            "cities.csv",
+            "city,country,population\nTokyo,Japan,37000000\nS\u{e3}o Paulo,Brazil,22000000\n",
+        ),
+        (
+            "docker.service",
+            "[Unit]\nDescription=A container engine\n[Service]\nExecStart=/usr/bin/dockerd\nRestart=always\n",
+        ),
+        (
+            "egg.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n",
+        ),
+        ("items.yaml", "services:\n  web:\n    ports: [80, 443]\n"),
+        (
+            "notes.md",
+            "# Release notes\n\nxxplorer **0.5** adds *Quick Look*.\n\n- Thumbnails\n- Previews\n",
+        ),
+        (
+            "rust.rs",
+            "/// Says hello.\nfn main() {\n    println!(\"hello\"); // here\n}\n",
+        ),
+        // Windows' own line ends and UTF-16, as Notepad and regedit write them.
+        ("text.txt", "One line\r\nand another\r\n"),
+    ];
+    for (name, text) in texts {
+        fs::write(folder.join(name), text).unwrap();
+    }
+    let wide: Vec<u8> = "\u{feff}[Settings]\r\nWide=Gr\u{fc}\u{df}e\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(folder.join("utf16.ini"), wide).unwrap();
+    fs::copy(windows.join("Fonts/arial.ttf"), folder.join("font.ttf")).unwrap();
+    fs::write(folder.join("garbage.bin"), (0..=255).collect::<Vec<u8>>()).unwrap();
+    fs::copy(
+        windows.join("Web/Wallpaper/Windows/img0.jpg"),
+        folder.join("picture.jpg"),
+    )
+    .unwrap();
+    // A picture that ends early: the helper gives up on it, not the app.
+    let picture = fs::read(folder.join("picture.jpg")).unwrap();
+    fs::write(folder.join("zbroken.jpg"), &picture[..600]).unwrap();
+    let packed = Command::new("tar")
+        .args(["-a", "-c", "-f", "hello.zip", "notes.md", "rust.rs"])
+        .current_dir(folder)
+        .status();
+    assert!(packed.unwrap().success());
+}
+
+/// The app at `folder`, in the screen's corner and with the keyboard.
+fn with_the_keyboard(folder: &Path) -> App {
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+        .stdout(Stdio::null())
+        .arg(folder)
+        .spawn()
+        .unwrap());
+    let process = app.0.id();
+    let window = until("The window", 40, || {
+        (windows_of(process).into_iter())
+            .find(|(_, title)| title.starts_with(name))
+            .map(|(window, _)| window)
+    });
+    // SAFETY: plain calls with this app's window.
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
+    }
+    thread::sleep(Duration::from_secs(3));
+    // Windows lets nobody take the keyboard but the person, so click below the files.
+    // SAFETY: it only moves the pointer.
+    unsafe { SetCursorPos(500, 600) };
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("The keyboard", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
+    app
+}
+
+/// WIN-V03, as `m5-preview-tour.sh` and `rich-previews.sh` do it on Linux: Quick Look opens and
+/// closes on every kind of file, and the inspector shows them. What they look like is in the
+/// pictures.
+#[test]
+#[ignore = "opens windows and types"]
+fn every_kind_of_file_is_previewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("previews");
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&folder);
+    let mut app = with_the_keyboard(&folder);
+    // The sidebar's lower corner: Quick Look darkens what is behind it.
+    let behind = || brightness(20, 690);
+    let clear = behind();
+    let mut names: Vec<String> = (fs::read_dir(&folder).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let mut wrong = Vec::new();
+    for name in &names {
+        press(name.as_bytes()[0].to_ascii_uppercase().into());
+        // Until then a space is part of the name being typed.
+        thread::sleep(Duration::from_millis(1300));
+        press(VK_SPACE);
+        picture(&format!("look {name}"));
+        thread::sleep(Duration::from_millis(500));
+        // An archive opens in the archive browser, a dialog that darkens less.
+        let least = if name.ends_with(".zip") { 10 } else { 8 };
+        if behind() * 10 >= clear * least {
+            wrong.push(format!("{name}: Quick Look didn't open"));
+        }
+        press(VK_ESCAPE);
+        thread::sleep(Duration::from_millis(500));
+        if behind() != clear {
+            wrong.push(format!("{name}: Quick Look didn't close"));
+        }
+        assert!(app.0.try_wait().unwrap().is_none(), "{name} ended the app");
+    }
+    press(VK_F11);
+    for name in &names {
+        press(name.as_bytes()[0].to_ascii_uppercase().into());
+        thread::sleep(Duration::from_millis(1300));
+        picture(&format!("inspector {name}"));
+    }
+    assert!(app.0.try_wait().unwrap().is_none());
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+fn press_with_ctrl(key: u16) {
+    let ctrl = |flags| {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_CONTROL,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one input of the size given.
+        let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        assert_eq!(sent, 1);
+    };
+    ctrl(0);
+    press(key);
+    ctrl(KEYEVENTF_KEYUP);
+}
+
+/// WIN-A05: Extract Here with the keyboard, and Undo.
+#[test]
+#[ignore = "opens windows and types"]
+fn an_archive_is_extracted_and_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("archives"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&made);
+    fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
+    let mut app = with_the_keyboard(&folder);
+    press(b'H'.into());
+    thread::sleep(Duration::from_millis(1300));
+    press_with_ctrl(b'K'.into());
+    thread::sleep(Duration::from_millis(500));
+    for letter in "EXTRACT HERE".bytes() {
+        press(letter.into());
+    }
+    thread::sleep(Duration::from_millis(500));
+    picture("extract palette");
+    press(VK_RETURN);
+    let out = folder.join("hello");
+    let there = || out.join("rust.rs").exists().then_some(());
+    let start = Instant::now();
+    while there().is_none() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("extracted");
+    let notes = fs::read(out.join("notes.md")).unwrap();
+    assert_eq!(notes, fs::read(made.join("notes.md")).unwrap());
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+    press_with_ctrl(b'Z'.into());
+    let start = Instant::now();
+    while out.exists() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("extraction undone");
+    assert!(!out.exists(), "Undo takes the folder back");
+    assert!(folder.join("hello.zip").exists());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
+/// It writes into this account's own xxplorer folder, so only a test machine asks for it.
+#[test]
+#[ignore = "changes the account's xxplorer folder"]
+fn files_of_a_newer_version_are_refused() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let folder = xx_core::paths::state_home().join("xxplorer");
+    let file = folder.join(xx_core::data_format::FILE);
+    let session = folder.join(xx_core::session::SessionStore::FILE);
+    let before = fs::read(&file).expect("the tests before started the app");
+    let saved = fs::read(&session).unwrap();
+    assert!(String::from_utf8_lossy(&before).starts_with("format = "));
+    let newer = "format = 99\nwritten_by = \"9.9.9\"\n";
+    fs::write(&file, newer).unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let mut app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let process = app.0.id();
+    let start = Instant::now();
+    let titles = loop {
+        let titles: Vec<_> = windows_of(process).into_iter().map(|w| w.1).collect();
+        if !titles.is_empty() || start.elapsed() > Duration::from_secs(40) {
+            break titles;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    picture("newer files");
+    let waiting = app.0.try_wait().unwrap().is_none();
+    let left = fs::read_to_string(&file).unwrap();
+    drop(app);
+    fs::write(&file, before).unwrap();
+    assert_eq!(titles, ["xxplorer can't start"]);
+    assert!(waiting, "it ended before the message was read");
+    assert_eq!(left, newer);
+    assert_eq!(fs::read(&session).unwrap(), saved);
 }
 
 #[test]

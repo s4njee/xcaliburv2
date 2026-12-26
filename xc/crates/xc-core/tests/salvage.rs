@@ -71,8 +71,9 @@ impl Fixture {
         archive
     }
 
-    /// Salvage `bytes` and check that each file that comes out is one that went in. Returns the
-    /// result and the files that did not come out.
+    /// Salvage `bytes` and check that each file that comes out is one that went in, or that the
+    /// result says that contents were not checked. Returns the result and the files that did not come
+    /// out as they were.
     fn salvage(&self, name: &str, bytes: &[u8]) -> (JobResult, BTreeSet<PathBuf>) {
         let work = tempfile::tempdir().unwrap();
         let archive = work.path().join(name);
@@ -94,12 +95,16 @@ impl Fixture {
                 continue;
             }
             assert!(expected.is_some(), "{} was made up", name.display());
+            if fs::read(&path).unwrap() == *expected.unwrap() {
+                missing.remove(name);
+                continue;
+            }
+            // Where no checksum could be used, a damaged file can come back, and the result says so.
             assert!(
-                fs::read(&path).unwrap() == *expected.unwrap(),
-                "{} is not what it was",
+                result.limitations.contains(&Limitation::NotChecked),
+                "{} is not what it was, and nothing says so: {result:?}",
                 name.display()
             );
-            missing.remove(name);
         }
         (result, missing)
     }
@@ -339,6 +344,24 @@ fn a_plain_tar_loses_only_the_members_whose_headers_are_hit() {
             assert!(missing.is_empty() || !result.failed.is_empty());
         }
     }
+}
+
+/// With damage in every frame and in the size that one of them states, the frames can't be told
+/// apart. What comes before the first bad checksum is recovered then, damaged or not.
+#[test]
+fn contents_from_frames_that_are_all_damaged_are_said_to_be_unchecked() {
+    let fixture = Fixture::new(60, 40_000);
+    let mut bytes = framed(&fs::read(fixture.archive("a.tar")).unwrap());
+    let frames = frame_ranges(&bytes);
+    for (packed, _) in &frames {
+        // The contents are random, so they are stored as they are.
+        bytes[(packed.start + packed.end) as usize / 2] ^= 1;
+    }
+    bytes[frames[1].0.start as usize + 5] ^= 1;
+    let (result, missing) = fixture.salvage("a.tar.zst", &bytes);
+    assert_eq!(result.status, Status::Partial, "{result:?}");
+    assert!(result.limitations.contains(&Limitation::NotChecked));
+    assert!(result.entries > 0 && !missing.is_empty(), "{result:?}");
 }
 
 #[test]

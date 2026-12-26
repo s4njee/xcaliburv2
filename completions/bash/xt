@@ -23,7 +23,7 @@ _xt() {
 
     case "${cmd}" in
         xt)
-            opts="-x -k -y -n -q -v -h -V --timeout --grace --awake --skip-missed --yes --overlap --count --until --diff --exit-on-change --exit-on-success --restart --all --detach --notify --dry-run --quiet --verbose --progress --color --help --version"
+            opts="-x -k -y -n -q -v -h -V --timeout --grace --awake --skip-missed --yes --overlap --count --until --diff --exit-on-change --exit-on-success --restart --all --detach --notify --dry-run --quiet --verbose --progress --color --help-llm --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

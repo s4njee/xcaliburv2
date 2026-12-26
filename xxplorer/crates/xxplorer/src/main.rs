@@ -107,7 +107,13 @@ fn parse_args() -> Args {
             Some("-h" | "--help") => {
                 println!("Usage: xxplorer [--select] [--new-tab|--new-window] [PATH|URL]...");
                 println!("       xxplorer --download URL... [--to DIR]");
+                println!("       xxplorer --help-llm");
                 std::process::exit(0);
+            }
+            Some(x_term::llm::OPTION) => {
+                std::process::exit(x_term::llm::print(include_str!(
+                    "../../../../docs/llm/xxplorer.md"
+                )));
             }
             Some("-V" | "--version") => {
                 println!("xxplorer {}", env!("CARGO_PKG_VERSION"));
@@ -170,10 +176,27 @@ fn start_logging() {
     tracing_subscriber::registry()
         .with(stderr.and_then(file).with_filter(level))
         .init();
+    #[cfg(windows)]
+    if let Err(error) = xx_core::logs::dump_faults(&folder) {
+        tracing::warn!("crash dumps are off: {error}");
+    }
     xx_core::logs::report_panics(
         folder,
         format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT),
     );
+}
+
+/// Upgrade the app's files to this version's format, or say why it can't go on with them.
+#[cfg(windows)]
+fn ready_files() -> Result<(), xx_core::data_format::Refusal> {
+    let folders = xx_core::data_format::Folders {
+        roaming: xx_core::paths::config_home().join("xxplorer"),
+        local: xx_core::paths::state_home().join("xxplorer"),
+    };
+    if let Some(error) = xx_core::data_format::prepare(&folders, xx_ui::VERSION)? {
+        tracing::warn!("the version of the saved files: {error}");
+    }
+    Ok(())
 }
 
 fn main() {
@@ -288,6 +311,16 @@ fn main() {
     } else {
         None
     };
+
+    // Alone now, and nothing has read the app's files yet (WIN-C03).
+    #[cfg(windows)]
+    if let Err(refusal) = ready_files() {
+        // A later start gets this message too, not silence.
+        drop(_pipe);
+        tracing::error!("{refusal}");
+        xx_winapi::message::error("xxplorer can't start", &refusal.to_string());
+        std::process::exit(1);
+    }
 
     // The Mac's end-to-end checks (MAC-T3).
     #[cfg(all(target_os = "macos", feature = "test-socket"))]

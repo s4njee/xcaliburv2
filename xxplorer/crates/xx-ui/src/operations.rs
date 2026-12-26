@@ -545,11 +545,66 @@ pub(crate) fn enqueue_save_drive(request: crate::imager::save::SaveRequest, cx: 
     }
 }
 
-pub(crate) fn templates(cx: &App) -> Vec<PathBuf> {
+/// What the New file menu makes a file from.
+#[derive(Clone)]
+pub(crate) enum Template {
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "Windows' own list has the folder's too")
+    )]
+    File(PathBuf),
+    #[cfg(windows)]
+    Windows(Box<xx_ops::windows::templates::NewTemplate>),
+}
+
+impl Template {
+    pub fn label(&self) -> String {
+        match self {
+            Self::File(_) => self.name().to_string_lossy().into_owned(),
+            #[cfg(windows)]
+            Self::Windows(template) => template.label().to_owned(),
+        }
+    }
+
+    /// The name to start with.
+    pub fn name(&self) -> OsString {
+        match self {
+            Self::File(file) => file.file_name().unwrap_or(file.as_os_str()).to_owned(),
+            #[cfg(windows)]
+            Self::Windows(template) => template.suggested_name().to_owned(),
+        }
+    }
+
+    pub fn make(
+        &self,
+        history: &xx_ops::UndoHistory,
+        folder: &Path,
+        name: &OsStr,
+    ) -> anyhow::Result<PathBuf> {
+        match self {
+            Self::File(file) => history.make_file(folder, name, Some(file)),
+            #[cfg(windows)]
+            Self::Windows(template) => history.make_from_template(folder, name, template),
+        }
+    }
+}
+
+pub(crate) fn templates(cx: &App) -> Vec<Template> {
     view(cx).map_or_else(Vec::new, |ui| ui.read(cx).templates.clone())
 }
 
-fn load_templates() -> Vec<PathBuf> {
+/// Those that Explorer would make itself, through a program, are left out.
+#[cfg(windows)]
+fn load_templates() -> Vec<Template> {
+    (xx_ops::windows::templates::discover_templates().entries)
+        .into_iter()
+        .filter(|template| !template.requires_explorer())
+        .map(|template| Template::Windows(Box::new(template)))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn load_templates() -> Vec<Template> {
     let home = xx_desktop::xdg::home();
     let configured =
         std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
@@ -585,7 +640,7 @@ fn load_templates() -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .collect();
     templates.sort();
-    templates
+    templates.into_iter().map(Template::File).collect()
 }
 
 struct Card {
@@ -889,7 +944,7 @@ pub(crate) struct Operations {
     next_id: usize,
     /// The newest cleanly finished transfer, whose card offers Undo (B17).
     undoable: Option<usize>,
-    templates: Vec<PathBuf>,
+    templates: Vec<Template>,
     conflict: Option<ConflictPrompt>,
     conversions: conversion_queue::Scheduler,
     /// The Mac's Dock, sleep and Finder progress for running jobs (MAC-H3, H4).
@@ -992,8 +1047,10 @@ impl Operations {
             dialog: false,
             state: State::Recoverable {
                 status: format!(
-                    "Interrupted permission change · {} of {} items done",
-                    job.done, job.items
+                    "Interrupted {} change · {} of {} items done",
+                    crate::words::on_windows("attribute", "permission"),
+                    job.done,
+                    job.items
                 ),
                 errors: Vec::new(),
             },
@@ -2393,7 +2450,9 @@ impl CardOperation {
             Self::Archive(_) => "Extracting archive",
             Self::Convert => "Converting",
             Self::Cloud(action) => action.running(),
-            Self::Attributes => "Changing permissions",
+            Self::Attributes => {
+                crate::words::on_windows("Changing attributes", "Changing permissions")
+            }
             Self::Rename => "Renaming",
             Self::DiskImage => "Making disk image",
             Self::Flash => "Writing to a drive",
@@ -2958,15 +3017,6 @@ fn lock_question(operation: CardOperation, error: &JobError, permit: UnlockPermi
     }
 }
 
-/// The I/O error kind behind a job error, for "Skip all like this".
-fn error_kind(error: &JobError) -> Option<std::io::ErrorKind> {
-    error
-        .error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
-        .map(std::io::Error::kind)
-}
-
 /// Run a journaled attribute job. On a resume, Retry re-reads every failed entry (the user
 /// chose to go ahead), Skip leaves one as it is, Discard stops with what's done.
 fn run_attributes(
@@ -3281,10 +3331,9 @@ impl Render for Operations {
                                         ))
                                     })
                                     .when_some(first.filter(|err| !err.conflict), |d, err| {
-                                        let kind = error_kind(err);
                                         let alike: Vec<usize> = errors
                                             .iter()
-                                            .filter(|e| !e.conflict && error_kind(e) == kind)
+                                            .filter(|e| !e.conflict && e.is_like(err))
                                             .map(|e| e.index)
                                             .collect();
                                         d.when(alike.len() > 1, |d| {
