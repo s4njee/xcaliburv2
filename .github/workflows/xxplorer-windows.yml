@@ -123,7 +123,7 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
             "$($_[1]):\=$image"
           }) -join ';'
-          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture
+          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
       - name: Mounted
         # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
         if: success() || failure()
@@ -252,6 +252,8 @@ jobs:
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture dropped
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --nocapture server_stops
           $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
           wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
