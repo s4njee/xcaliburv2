@@ -18,9 +18,9 @@ supported:
 | `worker` | `Worker`, `Limits`, `serve` and the worker protocol types |
 | `progress` | `Event`, `Progress`, `Observer`, `channel`, `Meter` |
 | `cancel` | `CancelToken`, also to pause, `scope`, `check`, `Cancelled` |
-| `resources::{Resources, Frames, scope}` | Threads and memory for the work of one thread |
+| `resources` | Threads and memory, for the process or for the work of one thread, and what the machine has |
 | `diagnostics` | `Warning` and `scope` |
-| `envelope::{Seal, Sealer, Unsealer, Recipient, Identity}` | Files inside age: write them, and read them from the start or at any offset |
+| `envelope` | Files inside age: their keys and headers, writing them, and reading them from the start or at any offset |
 | `envelope::{PluginScope, PluginPrompts, PluginKey}` | Letting keys use age plugins, and how those ask a person |
 | `stream::frame` | Compressing in independent frames, and reading from the middle |
 | `restore` | Putting members back one at a time |
@@ -41,12 +41,18 @@ and `check_interrupt`.
 
 ## Frontend-only items
 
-The `entry`, `tarball` and `mutation` modules, and the remaining public items
-of `archive`, `codec` and the crate root, exist for the `xc` and `xct`
+The `entry`, `tarball`, `mutation` and `reproducible` modules, and the remaining public items
+of `archive`, `codec`, `envelope`, `resources` and the crate root, exist for the `xc` and `xct`
 command lines. They are marked `#[doc(hidden)]`, so rustdoc does not show
 them and `cargo semver-checks` does not check them. They can change in any
 release. Do not use them from an application. If you need something only
 they offer, open an issue so it can be added to the supported API.
+
+## Examples
+
+Every function of the supported API is used in an example, in its own documentation or in that of its
+type. The examples run as tests, and `scripts/api-examples.py` fails for a function that none of them
+uses. CI runs both.
 
 ## Versions
 
@@ -54,7 +60,8 @@ they offer, open an issue so it can be added to the supported API.
   (0.3 → 0.4) may break the supported API and a patch release (0.3.1 →
   0.3.2) may not. From 1.0, only a major release may break it.
 - From the first release on, `cargo semver-checks` compares each change with the
-  last xc release tag. There is no such tag yet, so CI does not run it. A change it
+  last xc release tag. CI does not run it yet: the API
+  has changed since v0.1.0, so xc-core needs version 0.2.0 first. A change it
   flags needs a minor (0.x) or major (1.x) version bump before it is tagged.
 - Every release lists its breaking changes in the changelog.
 - Enums marked `#[non_exhaustive]` may gain variants in any minor release.

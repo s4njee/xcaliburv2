@@ -34,6 +34,23 @@ use std::sync::Arc;
 /// assert_eq!(Format::detect(b"PK\x03\x04"), Format::Zip);
 /// assert_eq!(Format::detect(b"\x1f\x8b"), Format::Tar(Filter::Gzip));
 /// ```
+///
+/// # Example
+///
+/// ```
+/// use std::path::Path;
+/// use xc_core::archive::Format;
+/// use xc_core::codec::Filter;
+///
+/// let format = Format::from_path(Path::new("backup.TGZ")).unwrap();
+/// assert_eq!(format, Format::Tar(Filter::Gzip));
+/// assert_eq!(format.suffixes()[0], ".tar.gz");
+/// assert_eq!(Format::detect(b"PK\x03\x04"), Format::Zip);
+///
+/// // Refuse a request before it starts.
+/// assert!(format.check_create(Some(9)).is_ok());
+/// assert!(format.check_create(Some(42)).is_err());
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {

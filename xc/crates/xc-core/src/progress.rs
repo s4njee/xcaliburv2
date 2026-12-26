@@ -150,6 +150,17 @@ pub struct Summary {
 
 /// A named stage of a job. Phases that run inside an external helper
 /// report no live byte counts; see [`Phase::is_external`].
+///
+/// # Example
+///
+/// ```
+/// use xc_core::progress::Phase;
+///
+/// assert!(!Phase::Extracting.is_external());
+/// // Show that something goes on, without a percentage.
+/// assert!(Phase::CompressingWithRar.is_external());
+/// println!("{}", Phase::CompressingWithRar.label());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -200,6 +211,31 @@ impl Phase {
 /// Receives a job's events, in order, on the thread that runs the job.
 /// It must return quickly; [`channel`] hands events to another thread
 /// without ever blocking the job.
+///
+/// # Example
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::sync::atomic::{AtomicU64, Ordering};
+/// use xc_core::progress::{EntryOutcome, Event, Observer, Progress};
+///
+/// #[derive(Default)]
+/// struct Failures(AtomicU64);
+///
+/// impl Observer for Failures {
+///     fn event(&self, event: Event) {
+///         if let Event::EntryFinished { outcome: EntryOutcome::Failed, .. } = event {
+///             self.0.fetch_add(1, Ordering::Relaxed);
+///         }
+///     }
+/// }
+///
+/// let failures = Arc::new(Failures::default());
+/// let progress = Progress::new(failures.clone());
+/// progress.file("a.txt".as_ref(), None);
+/// progress.file_failed();
+/// assert_eq!(failures.0.load(Ordering::Relaxed), 1);
+/// ```
 pub trait Observer: Send + Sync {
     /// Handle one event.
     fn event(&self, event: Event);
@@ -231,6 +267,36 @@ impl Shared {
 
 /// A cheap, clonable handle that reports one job's progress to an
 /// [`Observer`]. Clones share the job's counters.
+///
+/// # Example
+///
+/// ```
+/// use std::io::Write;
+/// use xc_core::diagnostics::Warning;
+/// use xc_core::progress::{self, Event, Phase, Progress};
+///
+/// // A program that does a job of its own reports it like the engine.
+/// let (sender, events) = progress::channel();
+/// let progress = Progress::new(std::sync::Arc::new(sender));
+/// progress.begin(Some(10), Phase::Reading);
+/// progress.file("a.txt".as_ref(), Some(10));
+/// let mut out = progress.writer(Vec::new());
+/// out.write_all(b"text").unwrap();
+/// // Another program has read this much.
+/// progress.external_input(10);
+/// progress.file_done();
+/// progress.file("b.txt".as_ref(), None);
+/// progress.file_skipped();
+/// progress.warn(Warning::OtherFilesystem { path: "/mnt".into() });
+/// progress.phase(Phase::Verifying);
+/// progress.finish();
+/// drop((out, progress));
+///
+/// let events: Vec<Event> = events.collect();
+/// assert!(events.contains(&Event::Phase(Phase::Verifying)));
+/// let Event::Finished(summary) = events.last().unwrap() else { unreachable!() };
+/// assert_eq!((summary.input, summary.output), (10, 4));
+/// ```
 #[derive(Clone, Default)]
 pub struct Progress(Option<Arc<Shared>>);
 
@@ -511,6 +577,24 @@ impl Drop for Sender {
 }
 
 /// The consumer's end of a [`channel`].
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+/// use xc_core::progress::{self, Event, Observer, Phase};
+///
+/// let (sender, events) = progress::channel();
+/// sender.event(Event::Phase(Phase::Scanning));
+/// // In a program that draws, take what is there and go on.
+/// while let Some(event) = events.try_recv() {
+///     println!("{event:?}");
+/// }
+/// assert!(events.recv_timeout(Duration::from_millis(1)).is_none());
+/// assert_eq!(events.dropped(), 0);
+/// drop(sender);
+/// assert!(events.recv().is_none());
+/// ```
 pub struct Receiver(Arc<Channel>);
 
 impl Receiver {
@@ -591,6 +675,33 @@ pub struct ActiveEntry {
 
 /// Rate, percentage and ratio computed from events, so the CLI and a GUI
 /// report the same numbers.
+///
+/// # Example
+///
+/// ```
+/// use std::time::{Duration, Instant};
+/// use xc_core::progress::{Event, Meter, SAMPLE};
+///
+/// let start = Instant::now();
+/// let mut meter = Meter::new(start);
+/// meter.apply(&Event::Totals { entries: Some(1), bytes: Some(1000) }, start);
+/// for step in 1..=5 {
+///     let now = start + SAMPLE * step;
+///     meter.apply(&Event::Bytes { input: 100 * u64::from(step), output: 0 }, now);
+///     // On a timer, also when there is no event.
+///     meter.sample(now);
+/// }
+/// assert_eq!(meter.percent(), Some(50));
+/// println!("about {:?} left", meter.eta());
+/// if let Some((least, most)) = meter.eta_range() {
+///     println!("{least:?} to {most:?} left");
+/// }
+///
+/// let end = start + Duration::from_secs(1);
+/// meter.apply(&Event::Bytes { input: 1000, output: 250 }, end);
+/// assert_eq!((meter.ratio(), meter.live_ratio()), (Some(0.25), Some(0.25)));
+/// assert!(meter.average_rate(end).is_some());
+/// ```
 #[derive(Clone, Debug)]
 pub struct Meter {
     /// Payload bytes read so far.
