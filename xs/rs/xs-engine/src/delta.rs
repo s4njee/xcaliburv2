@@ -7,7 +7,7 @@ use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use xs_wire::algorithms::{ChecksumSuite, DeltaChecksums, FileDigest, RollingChecksum};
+use xs_wire::algorithms::{ChecksumSuite, DeltaChecksums, FileDigest, RollingChecksum, Sum};
 use xs_wire::{Decoder, Encoder};
 
 use crate::ffi;
@@ -307,7 +307,7 @@ pub struct DeltaResult {
     pub ok: bool,
     pub processed: i64,
     pub literal_bytes: i64,
-    pub sum: [u64; 2],
+    pub sum: Sum,
 }
 
 /// `delta_match_fd`: walk the source once, emitting either a run of basis blocks
@@ -515,7 +515,7 @@ pub fn file_digest(file: &File, size: i64) -> io::Result<Option<[u8; 16]>> {
     Ok(Some(canonical(hash.digest())))
 }
 
-pub fn verify_file(file: &File, size: i64, sum: [u64; 2], digest: FileDigest, seed: u64) -> io::Result<bool> {
+pub fn verify_file(file: &File, size: i64, sum: Sum, digest: FileDigest, seed: u64) -> io::Result<bool> {
     if size < 0 {
         return Ok(false);
     }

@@ -23,9 +23,9 @@ The ideas for changing any of this are in [backlog.md](../backlog.md), under `K`
 | Frames | Each DATA frame | XXH3-64 of the records, checked after decompression | `transfer/sender.rs` `flush_data`, `transfer/receiver/data.rs` `decode_data` | Engine bugs, a bad decompressor, bad RAM. Fails with "data corruption detected in transfer stream" |
 | Delta | Block matching | 32-bit rolling weak sum (rsync's), then XXH3-64 per block | `delta.rs` `weak_sum`, `roll` | Accidental block mismatches |
 | Delta | Basis block reread | XXH3-64 of the block against its signature | `delta.rs` | The basis changing under the receiver |
-| Delta | Reconstructed file | XXH3-128 of the whole source, sent in DELTA_END | `delta.rs`, `delta_verify_fd` | A delta that built the wrong file |
-| Resume | Kept prefix | XXH3-128 on both ends | `resume.rs` | Resuming onto a prefix that differs |
-| `-c` | Whole file | XXH3-128 | `scan.rs` `file_sum` | Changes that keep size and mtime |
+| Delta | Reconstructed file | XXH3-128, or BLAKE3 when chosen, of the whole source, sent in DELTA_END | `delta.rs`, `delta_verify_fd` | A delta that built the wrong file |
+| Resume | Kept prefix | XXH3-128, or BLAKE3 when chosen, on both ends | `resume.rs` | Resuming onto a prefix that differs |
+| `-c` | Whole file | XXH3-128, or BLAKE3 when chosen | `scan.rs` `file_sum` | Changes that keep size and mtime |
 | xattrs | Large values sent ahead | XXH3-64 | `xattr.rs` | A stream id pointing at the wrong value |
 | App protocol | Fingerprints and guards | `xxh3-128` | `docs/app-protocol.md` (C++ engine contract) | Acting on a file that changed since it was shown |
 | Install | Downloaded binary | Ed25519 and ML-DSA-65 over `SHA256SUMS`, then in-process SHA-256 | `release.rs` | Modified release assets and manifests |
@@ -284,12 +284,20 @@ The protocol-v4 defaults use XXH3 with seed zero. Peers can negotiate a differen
 | Use | Selection |
 |---|---|
 | DATA and streamed xattrs | XXH3-64 |
-| Whole-file comparison (`-c`) and resume prefix | XXH3-128 |
-| Delta | The rsync rolling checksum, strong XXH3-64 block checks, and an XXH3-128 completion digest. `DELTA_SEED` selects a fresh seed for the strong checks and completion digest. |
+| Whole-file comparison (`-c`) and resume prefix | XXH3-128, or BLAKE3 with the `BLAKE3` feature |
+| Delta | The rsync rolling checksum, strong XXH3-64 block checks, and an XXH3-128 completion digest, or a BLAKE3 one with the `BLAKE3` feature. `DELTA_SEED` selects a fresh seed for the strong checks and the XXH3 completion digest. |
 | Direct TCP with `DIRECT_KEYS_V2` | AES-256-GCM when both data endpoints report `AES_HARDWARE`, or ChaCha20-Poly1305 otherwise. HKDF-SHA-256 derives record keys. |
 | Legacy direct TCP | AES-256-GCM with the SSH offer key. |
 
-The current direct handshake receives its root key over SSH. SSH and iroh negotiate their key exchanges through their own handshake formats. K6 tracks the next whole-file checksum choice.
+The current direct handshake receives its root key over SSH. SSH and iroh negotiate their key exchanges through their own handshake formats.
+
+### BLAKE3 for whole files (K6)
+
+With `--checksum-choice=blake3`, `-c`, the check of a kept part (`--partial`) and the check of a rebuilt file use all 32 bytes of BLAKE3. Two files cannot be made to collide, so `-c` finds a change that somebody tried to hide, and a delta that built the wrong file is noticed whoever wrote the source. The blocks of a delta are still found with XXH3-64: a wrong block changes the file's BLAKE3, and the file is then sent whole.
+
+The client offers the `BLAKE3` feature only when asked to. A peer that lacks it is refused with code 4, because a weaker check would go unnoticed, and there is no fallback to rsync. `s3://` addresses are refused too: the checksums kept there are XXH3-128. DATA frames keep XXH3-64, which only guards against accidents; ssh and `--direct` authenticate them.
+
+It costs time: on an M-series Mac a local `-c` of 2 GB in the cache took 3.2 s, against 0.7 s with XXH3-128 (2026-12-25, medians of five).
 
 XXH3 fits the job it has:
 
@@ -298,7 +306,7 @@ XXH3 fits the job it has:
 
 What it does not do:
 
-- **Resist deliberate collisions.** XXH3 with a known seed is not designed to. Someone who can write into the source tree can build two different files with the same XXH3-128.
+- **Resist deliberate collisions.** XXH3 with a known seed is not designed to; choose BLAKE3 for that. Someone who can write into the source tree can build two different files with the same XXH3-128.
 - **Make `-c` safe against tampering.** `-c` could then leave a changed file alone. A delta could also rebuild a file that still passes the DELTA_END check while differing from the source.
 - **Protect confidentiality.** A collision can make a copy wrong. It cannot leak data.
 - **Make a security boundary.** For a copy between machines the user owns, this does not matter. It does matter for anything that trusts a hash as an identity: a deduplicating store (F6), a verify that should detect tampering rather than rot (F5), or a destination on an untrusted host (F7).
@@ -450,7 +458,7 @@ Two local amd64 builds from independent paths produced byte-identical static bin
 | Risk | Today | Where it would be addressed |
 |---|---|---|
 | A destination host that should not read the data | The receiver writes plain files. ssh protects only the wire. | F7, encryption at rest |
-| A source file built to collide with XXH3 | `-c`, delta and resume trust XXH3 | backlog-crypto K6, K7 |
+| A source file built to collide with XXH3 | `-c`, delta and resume trust XXH3 unless `--checksum-choice=blake3` is given | K6, done; K7 |
 | A malicious peer sending crafted frames | Transfer readers check frame lengths before allocation and bound decompressed bodies, directory entries, paths, and retained hard-link state. | backlog-crypto K27–K29 |
 | A tampered release | Download verification requires both detached signatures and the signed SHA-256 digest | Production signing key provisioning and release provenance remain open |
 | A quantum adversary recording traffic now | Hybrid ML-KEM on every measured ssh pair. OpenSSH before 9.0 would fall back to X25519. | Covered for ssh on these hosts. backlog-crypto K3 shows it per run. |
@@ -788,7 +796,7 @@ Use the [xs crypto PR template](../../.github/PULL_REQUEST_TEMPLATE/xs-crypto.md
 | HTTPS downloads and S3 | rustls with AWS-LC and Web PKI trust roots. The S3 client authenticates requests with SigV4 HMAC-SHA-256. | TLS uses the group the endpoint and provider agree on. S3 transfers reject `--require-pq`. Request signing is symmetric. [Provider decision](adr-crypto-provider.md) |
 | Release install and self-update | Release downloads for `--install` and `--upgrade` verify an Ed25519 and ML-DSA-65 signed manifest before checking the asset digest. HTTPS is the default. | Production signing key provisioning and verification of the first signed release remain open. |
 | `xs-blast` prototype | AES-256-GCM with a pre-shared symmetric key. | The operator shares the key separately. |
-| Frames, delta, resume, and `-c` | XXH3 detects accidental corruption and comparison mismatches. | K6 tracks a cryptographic checksum option. K7 already negotiates a fresh seed for delta block and completion checks. |
+| Frames, delta, resume, and `-c` | XXH3 detects accidental corruption and comparison mismatches. | `--checksum-choice=blake3` replaces the file digests (K6). K7 already negotiates a fresh seed for delta block and completion checks. |
 | F7 encryption at rest | Planned. | K15 and K16 specify per-file 256-bit content keys with hybrid ML-KEM-768 + X25519 wrapping for long-lived backups. |
 
 ### 7.6 How xs-rs does post-quantum

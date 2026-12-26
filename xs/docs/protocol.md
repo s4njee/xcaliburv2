@@ -23,7 +23,7 @@ Inside a payload:
 | `svar` | A signed integer: zigzag (0, -1, 1, -2 become 0, 1, 2, 3), then `var` |
 | `str` | A `var` length, then that many bytes. Paths are bytes, not text |
 | `sum64` | XXH3-64, 8 bytes little-endian |
-| `sum128` | XXH3-128, its low half and then its high half, each 8 bytes little-endian |
+| `sum128` | XXH3-128, its low half and then its high half, each 8 bytes little-endian. With BLAKE3, the 32 bytes of the BLAKE3 |
 
 A receiver treats every value as untrusted. It refuses names that are empty, `.`, `..`, or hold a `/` or a NUL, data that it did not ask for, and bytes left over at the end of a payload.
 
@@ -114,7 +114,7 @@ Then, with HLINK, `var` device, `var` inode, `var` link count, `svar` and `var` 
 
 **ACLs:** `byte`, 0 when they could not be read; `var` flags; then two lists, access and default, of a `var` count and for each `var` tag, `var` permissions, `var` flags, `var` id, `str` name.
 
-**NEED:** `var` id of the DIR; with PRUNE_EMPTY a `var`, how many folders were left out; `var` count; for each file a `var`, how far its index is past the one before. After each index, with RESUME, `var` the size of the part already there, followed unless that is 0 by the XXH3-128 of that part as two `var`, low half first; with DELTA a `byte`, 1 when there is an older file to compare with.
+**NEED:** `var` id of the DIR; with PRUNE_EMPTY a `var`, how many folders were left out; `var` count; for each file a `var`, how far its index is past the one before. After each index, with RESUME, `var` the size of the part already there, followed unless that is 0 by the XXH3-128 of that part as two `var`, low half first (with BLAKE3, by its 32 bytes as four `var`, each 8 of them little-endian); with DELTA a `byte`, 1 when there is an older file to compare with.
 
 ## File data
 
@@ -282,7 +282,8 @@ Bits 0 to 39 come from the C++ engine, and the later ones are the Rust engine's.
 | 59 | REMOVE_SOURCE | `--remove-source-files` |
 | 60 | DIR_PARTS | A large folder is listed in several DIR frames |
 | 61 | DELETE_GUARD | `--max-delete=N%`, and the check of `xs mirror` |
-| 62 | EXTENDED | The bits of the next table. Bit 63 is free |
+| 62 | EXTENDED | The bits of the next table |
+| 63 | BLAKE3 | `--checksum-choice=blake3`: `sum128` and the digest in NEED are BLAKE3. The last free bit |
 
 ### Extended features
 
