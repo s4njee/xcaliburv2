@@ -30,8 +30,8 @@ xx-core.workspace = true
 [target.'cfg(windows)'.dependencies]
 serde = { workspace = true, features = ["derive"] }
 xx-winapi.workspace = true
-# The icons of apps, as files.
-image = { workspace = true, features = ["png"] }
+# The icons of apps, as files, and pictures on the clipboard.
+image = { workspace = true, features = ["bmp", "png"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "fs", "process"] }

@@ -294,6 +294,29 @@ impl Shell {
         }
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.recv().await;
+            // Files that aren't on disk yet are written there first, then copied (WIN-D02).
+            #[cfg(windows)]
+            if matches!(result, Ok(Err(_))) && clipboard::offers_files() {
+                const GETTING: &str = "Getting the copied files…";
+                let _ = this.update(cx, |this, cx| this.status_notice(GETTING.into(), cx));
+                let received = cx.background_spawn(async { clipboard::receive_files() });
+                let received = received.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.notice.as_deref() == Some(GETTING) {
+                        this.notice = None;
+                        cx.notify();
+                    }
+                    match received {
+                        Ok(files) => {
+                            crate::operations::enqueue(files, destination, Transfer::Copy, cx)
+                        }
+                        Err(error) => {
+                            this.status_notice(format!("Cannot paste files · {error:#}"), cx)
+                        }
+                    }
+                });
+                return;
+            }
             // No files: a picture or text becomes one (MAC-S12, UI-30).
             if !move_items && matches!(result, Ok(Err(_))) {
                 let contents = cx.background_spawn(async { clipboard::read_contents() });
