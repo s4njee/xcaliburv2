@@ -338,6 +338,8 @@ pub mod extended {
     pub const RATE_SCHEDULE: u64 = 1 << 27;
     /// `--dedup`: of large files that are the same, one is sent and the receiver copies it.
     pub const DEDUP: u64 = 1 << 28;
+    /// `--immutable`: a push's receiver holds a new file whose name is a BLAKE3 against it.
+    pub const IMMUTABLE: u64 = 1 << 29;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

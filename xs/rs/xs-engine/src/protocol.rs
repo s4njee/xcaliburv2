@@ -810,6 +810,9 @@ pub struct Options {
     pub detect_renames: bool,
     /// `--dedup`: send files with the same contents once.
     pub dedup: bool,
+    /// `--immutable`: a file whose name is a BLAKE3 (`immutable.rs`) must have that content. It
+    /// comes with `ignore_existing`.
+    pub immutable: bool,
     /// `--super` or `--no-super`: whether to do what only root may, whoever this is.
     pub super_user: Option<bool>,
     /// `--fake-super`: this end keeps what only root may set in an attribute (fake_super.rs).
@@ -984,6 +987,7 @@ impl Default for Options {
             fuzzy: false,
             detect_renames: false,
             dedup: false,
+            immutable: false,
             super_user: None,
             fake_super: false,
             keep_large: false,

@@ -94,6 +94,7 @@ below use. The C++ `xs` is retired and kept in `legacy/` as the reference for th
 | Size only | `--size-only` | Available | |
 | Time tolerance | `--modify-window=N` | Available | |
 | Only existing or only new files | `--existing`, `--ignore-existing` | Available | |
+| Files that never change, named after their BLAKE3 | `--immutable` | Available | Names that are there are skipped. A new file whose name is 64 hex digits, alone or before a dot, must have that BLAKE3. Files are written to the disk (`--fsync`) before they get their names, unless `--no-fsync` is given |
 | Ignore times | `-I` | Available | |
 | Whole files, no delta | `-W` | Available | |
 | Change journals as the source of the walk | `--journal` | Partial (F1) | See section 13 |
