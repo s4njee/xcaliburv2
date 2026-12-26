@@ -12,7 +12,7 @@ use xb_core::backup::{BackupSpec, Pace, Source, backup};
 use xb_core::dedup::MemoryIndex;
 use xb_core::job::Silent;
 use xb_core::repository::Repository;
-use xb_core::scan::{InterimScanner, ScanOptions};
+use xb_core::scan::{DiskScanner, ScanOptions};
 use xb_format::snapshot::{Config, Object, Snapshot, Store};
 use xb_store::{Backend, Capabilities, ObjectStat};
 
@@ -180,7 +180,7 @@ pub static BASE: LazyLock<Base> = LazyLock::new(|| {
     let report = backup(
         &repo,
         &spec(&source),
-        &InterimScanner,
+        &DiskScanner,
         None,
         &mut index,
         &mut Silent,
