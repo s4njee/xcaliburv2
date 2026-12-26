@@ -39,7 +39,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev llvm-18
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -60,7 +60,8 @@ jobs:
           path: apps/xxbackup/fuzz/corpus
           key: xxbackup-fuzz-corpus-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
-        if: failure()
+        # A run that reaches its time limit is cancelled, not failed.
+        if: failure() || cancelled()
         with:
           name: failing-inputs
           path: apps/xxbackup/fuzz/artifacts
@@ -96,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh]
+        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh, test-tape.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
@@ -105,4 +106,34 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev jq rclone
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # An imitated tape drive. Older kernels have its driver in another package.
+      - if: matrix.script == 'test-tape.sh'
+        run: |
+          sudo apt-get install -y --no-install-recommends tgt open-iscsi mt-st
+          modinfo st >/dev/null || sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}
+
+  report:
+    needs: [fuzz, crashes, systems]
+    # A job that runs out of time counts as cancelled, not as failed.
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: "fuzz: ${{ needs.fuzz.result }}, crashes: ${{ needs.crashes.result }}, real servers and file systems: ${{ needs.systems.result }}"
+        run: |
+          title="xxbackup: the nightly tests failed"
+          body="$RUN ended with $RESULTS (cancelled: it ran out of time). Inputs that failed are attached to it, and apps/xxbackup/fuzz/README.md says how to run one again."
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

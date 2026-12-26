@@ -8,6 +8,7 @@ use xb_format::PartReader;
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let Ok(mut part) = PartReader::open(Cursor::new(bytes)) else {
         return;
     };

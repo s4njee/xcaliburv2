@@ -16,36 +16,41 @@ jobs:
     steps:
       - name: Dates
         run: |
-          cat > "$RUNNER_TEMP/ino3.py" <<'PY'
-          import os,sys,time,collections,threading,subprocess,tempfile
+          cat > "$RUNNER_TEMP/a.py" <<'PY'
+          import os,sys,time,collections,threading,subprocess,tempfile,fcntl
           sys.stdout.reconfigure(line_buffering=True)
-          workers,secs=int(sys.argv[1]),float(sys.argv[2]); end=time.time()+secs
-          top=tempfile.mkdtemp(dir=sys.argv[3]); c=collections.Counter(); shown=[]
+          disks,writers,secs=int(sys.argv[1]),int(sys.argv[2]),float(sys.argv[3]); fs=sys.argv[5]
+          top=tempfile.mkdtemp(dir=sys.argv[4]); c=collections.Counter(); shown=collections.defaultdict(list)
           def st(p):
-              s=os.stat(p); return (s.st_mtime_ns//1000000%1000000, s.st_ctime_ns//1000000%1000000, s.st_ino if s.st_ino<2**63 else s.st_ino-2**64, s.st_size)
+              s=os.stat(p); return (s.st_mtime_ns//1000000%1000000, s.st_size)
           def h(*a): return subprocess.run(['hdiutil',*a],capture_output=True)
-          def work(t):
-              img,m=f'{top}/{t}.dmg',f'{top}/m{t}'; os.mkdir(m)
-              h('create','-size','16m','-fs','ExFAT','-volname',f'x{t}',img)
+          def work(d,w):
+              i=0
               while time.time()<end:
-                  if h('attach','-nobrowse','-mountpoint',m,img).returncode: c['no attach']+=1; continue
-                  try:
-                      for k in range(3):
-                          p=f'{m}/file{k}.txt'
-                          try: os.unlink(p)
-                          except FileNotFoundError: pass
-                          with open(p,'wb',0) as f: f.write(b'other')
-                          seen=[(0,st(p))]; t0=time.time()
-                          while time.time()-t0<.4:
-                              x=st(p)
-                              if seen[-1][1]!=x: seen.append((round((time.time()-t0)*1000),x))
-                              time.sleep(.004)
-                          c[f'file {k}','made up' if seen[0][1][2]<0 else 'numbered','changed' if len(seen)>1 else 'same']+=1
-                          if (len(seen)>1 or seen[0][1][2]<0) and len(shown)<12: shown.append((t,k,seen))
-                  finally:
-                      while h('detach',m).returncode: time.sleep(.3)
-          ts=[threading.Thread(target=work,args=(t,)) for t in range(workers)]
+                  for how in ['plain','fsync','stat, wait']:
+                      p=f'{top}/m{d}/{w}-{i%50}.txt'; i+=1
+                      try: os.unlink(p)
+                      except FileNotFoundError: pass
+                      t0=time.time()
+                      with open(p,'wb',0) as f:
+                          f.write(b'other')
+                          if how=='fsync': os.fsync(f.fileno())
+                      if how=='stat, wait': st(p); time.sleep(.15)
+                      t1=time.time(); seen=[(0,st(p))]
+                      while time.time()-t1<.6:
+                          x=st(p)
+                          if seen[-1][1]!=x: seen.append((round((time.time()-t1)*1000),x))
+                          time.sleep(.004)
+                      c[how,'changed' if len(seen)>1 else 'same']+=1
+                      if len(seen)>1 and len(shown[how])<8: shown[how].append((round((t1-t0)*1000),round(t0*1000)%1000000,seen))
+          for d in range(disks):
+              img,m=f'{top}/{d}.dmg',f'{top}/m{d}'; os.mkdir(m); h('create','-size','32m','-fs',fs,'-volname',f'x{d}',img); assert not h('attach','-nobrowse','-mountpoint',m,img).returncode
+          end=time.time()+secs
+          ts=[threading.Thread(target=work,args=(d,w)) for d in range(disks) for w in range(writers)]
           [t.start() for t in ts]; [t.join() for t in ts]
-          print(workers,'disks:',dict(c)); [print('  ',s) for s in shown]
+          print('RESULT',fs,disks,'disks',writers,'writers:',dict(c))
+          for how,s in shown.items():
+              for x in s: print('RESULT  ',how,'(ms to write, written at, dates seen)',x)
+          for d in range(disks): h('detach','-force',f'{top}/m{d}')
           PY
-          for n in 1 4 8; do python3 "$RUNNER_TEMP/ino3.py" $n 60 "$RUNNER_TEMP"; done
+          python3 "$RUNNER_TEMP/a.py" 4 2 60 "$RUNNER_TEMP" ExFAT; python3 "$RUNNER_TEMP/a.py" 1 4 45 "$RUNNER_TEMP" ExFAT; python3 "$RUNNER_TEMP/a.py" 4 2 60 "$RUNNER_TEMP" 'MS-DOS FAT32'

@@ -494,6 +494,11 @@ impl Receiving<'_> {
 
     /// The first failure ends the transfer with a fatal message to the sender.
     fn fail(&self, error: &io::Error) {
+        if stopped_writer(error) && !self.opts.am_server {
+            // The sender stopped listening. Its reason, if it gave one, is still to be read.
+            self.control.request_stop_after(super::LAST_WORD);
+            return;
+        }
         let text = error.to_string();
         let code = if text.starts_with("rejecting ") {
             4
@@ -1129,11 +1134,13 @@ fn receive<R: Read, W: Write + Send + 'static>(
             Err(error) => {
                 // A worker's failure has been sent already; this read only stopped for it.
                 let failure = r.failure();
-                if failure.is_none() && super::lost_connection(&error) {
+                // Without a failure here, only a sender that stopped listening ends the reading.
+                let lost = super::lost_connection(&error) || !opts.am_server && r.control.stop_requested();
+                if failure.is_none() && lost {
                     r.finish_data();
                 }
                 let code = failure.unwrap_or_else(|| {
-                    if !opts.am_server && super::lost_connection(&error) {
+                    if !opts.am_server && lost {
                         return super::connection_closed("receiver");
                     }
                     let _ = send_fatal(output, &said_here(opts, 2, error.to_string()));

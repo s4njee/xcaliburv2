@@ -590,8 +590,14 @@ pub struct Export {
     #[arg(value_name = "SNAPSHOT")]
     pub snapshot: String,
     /// The repository that gets the snapshot. It is created if it is not there
-    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath)]
-    pub destination: PathBuf,
+    #[arg(value_name = "DEST", value_hint = ValueHint::DirPath, required_unless_present = "to_tape")]
+    pub destination: Option<PathBuf>,
+    /// Write a new repository with the snapshot as one tar to the tape in DEVICE, behind what is there
+    /// (Linux; use /dev/nst0 and not /dev/st0, which rewinds)
+    #[arg(long, value_name = "DEVICE", value_hint = ValueHint::FilePath, conflicts_with = "destination")]
+    pub to_tape: Option<PathBuf>,
+    #[command(flatten)]
+    pub tape: ToTape,
     /// Store every file whole, so that tar alone unpacks each part. This is always so
     #[arg(long)]
     pub standalone: bool,
@@ -599,6 +605,29 @@ pub struct Export {
     pub other: Other,
     #[command(flatten)]
     pub select: Select,
+}
+
+#[derive(Args)]
+pub struct ToTape {
+    /// The label of the tar on the tape, if not the repository and the snapshot
+    #[arg(long, value_name = "TEXT", requires = "to_tape")]
+    pub label: Option<String>,
+    /// Write from the start of the tape. Everything on it is lost
+    #[arg(long, requires = "to_tape")]
+    pub overwrite_tape: bool,
+    /// Do not read the tape back
+    #[arg(long, requires = "to_tape")]
+    pub no_verify: bool,
+    /// Keep the list of tapes in FILE [tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup]
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, requires = "to_tape")]
+    pub catalog: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct Tapes {
+    /// Read the list in FILE [tapes.jsonl in /var/lib/xxbackup or ~/.local/state/xxbackup]
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub catalog: Option<PathBuf>,
 }
 
 // How to open the repository that gets a copy.
@@ -1151,6 +1180,9 @@ pub fn command() -> Command {
         )))
         .subcommand(Export::augment_args(Command::new("export").about(
             "Copy a snapshot into another repository, for tar alone",
+        )))
+        .subcommand(Tapes::augment_args(Command::new("tapes").about(
+            "List the snapshots that this computer has written to tapes",
         )))
         .subcommand(Plan::augment_args(Command::new("plan").about(
             "Check, import, export or compare the daemon's backup plans",
