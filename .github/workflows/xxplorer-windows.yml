@@ -57,21 +57,29 @@ jobs:
             & "$env:WIX/bin/light.exe" -nologo '-sice:ICE64' '-sice:ICE91' -spdb -out "$env:RUNNER_TEMP/$v.msi" "$f/x.wixobj"
           }
           Get-Item $env:RUNNER_TEMP/*.msi | Format-Table Name, Length
-      - name: Where
-        shell: pwsh
-        run: |
-          $p = Start-Process msiexec -ArgumentList '/i', "$env:RUNNER_TEMP\0.0.9.msi", '/qn', '/l*v', "$env:RUNNER_TEMP\i.log" -Wait -PassThru; $p.ExitCode
-          foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
-            "== $k"; Get-ChildItem $k -ErrorAction Continue | ForEach-Object { "$($_.PSChildName) | $($_.GetValue('DisplayName')) | $($_.GetValue('DisplayVersion')) | $($_.GetValue('SystemComponent'))" }
-          }
-          $u = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
-          "count: $(@(Get-ItemProperty $u | Where-Object DisplayName -eq 'xxplorer').Count)"
-          Select-String -Path "$env:RUNNER_TEMP\i.log" -Pattern 'ALLUSERS|MSIINSTALLPERUSER|RegisterProduct|Uninstall|per-user|per-machine|elevated' | Select-Object -First 40 | ForEach-Object Line
-          (Start-Process msiexec -ArgumentList '/x', "$env:RUNNER_TEMP\0.0.9.msi", '/qn' -Wait -PassThru).ExitCode
       - name: Try it
         shell: pwsh
         run: |
           $t = (Get-Content xxplorer/scripts/try-installer.ps1 -Raw).Replace("That (Test-Path `$state) 'it has", "New-Item -ItemType Directory `$state | Out-Null; That (Test-Path `$state) 'it has")
-          $t = $t -replace "(?m)^That \(\(Listed\)\.Count -eq 1\) 'Settings lists.*$", '"listed: $((Listed).Count)"'
           Set-Content $env:RUNNER_TEMP/try.ps1 $t
           & $env:RUNNER_TEMP/try.ps1 $env:RUNNER_TEMP/0.0.9.msi $env:RUNNER_TEMP/0.1.0.msi
+      - name: Without an administrator
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          # An ordinary account of this throwaway machine.
+          $word = [guid]::NewGuid().ToString('N') + 'aA1!'; "::add-mask::$word"
+          $secret = ConvertTo-SecureString $word -AsPlainText -Force
+          New-LocalUser ordinary -Password $secret | Out-Null; Add-LocalGroupMember Users ordinary -ErrorAction Ignore
+          $who = [pscredential]::new("$env:COMPUTERNAME\ordinary", $secret)
+          New-Item -ItemType Directory C:\try | Out-Null; Copy-Item "$env:RUNNER_TEMP\0.1.0.msi" C:\try\x.msi; icacls C:\try /grant 'ordinary:(OI)(CI)M' | Out-Null
+          Set-Content C:\try\t.ps1 @'
+          "admin: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
+          $p = Start-Process msiexec -ArgumentList '/i C:\try\x.msi /qn /l*v C:\try\i.log' -Wait -PassThru
+          "install: $($p.ExitCode)"
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\xxplorer" | ForEach-Object { "file: $($_.FullName)" }
+          $p = Start-Process msiexec -ArgumentList '/x C:\try\x.msi /qn' -Wait -PassThru
+          "remove: $($p.ExitCode), left: $(Test-Path "$env:LOCALAPPDATA\Programs\xxplorer")"
+          '@
+          $p = Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "C:\try\t.ps1 *> C:\try\out.txt"' -Credential $who -LoadUserProfile -WorkingDirectory C:\try -Wait -PassThru
+          Get-Content C:\try\out.txt; Get-Content C:\try\i.log -Tail 25 -ErrorAction Ignore
