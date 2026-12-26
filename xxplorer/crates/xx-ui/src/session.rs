@@ -77,13 +77,16 @@ pub(crate) fn init(cx: &mut App) {
         restoring: false,
     });
     cx.on_app_quit(|cx| {
+        eprintln!("DIAG session");
         note_native(cx);
+        eprintln!("DIAG session noted");
         // Here and not in the future below, for which GPUI waits only a fifth of a second.
         if let Some(session) = cx.try_global::<Session>()
             && !flush(&session.tx, LEAVE)
         {
             tracing::warn!("the workspace may not be saved: it took too long");
         }
+        eprintln!("DIAG session done");
         async {}
     })
     .detach();

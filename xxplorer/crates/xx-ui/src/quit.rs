@@ -53,7 +53,6 @@ pub(crate) fn request(cx: &mut App) {
     let window = cx.active_window().or_else(|| cx.windows().first().copied());
     let downloads = crate::downloads::running(cx);
     let programs = crate::terminal_panel::running(cx);
-    eprintln!("DIAG quit asked: {jobs} {downloads} {programs}");
     let (Some(window), true) = (window, jobs + downloads + programs > 0) else {
         xx_sys::quit::allow();
         cx.quit();

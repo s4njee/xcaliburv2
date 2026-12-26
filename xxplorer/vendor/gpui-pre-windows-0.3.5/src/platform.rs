@@ -410,6 +410,8 @@ impl WindowsPlatform {
     }
 }
 
+static DIAG: AtomicBool = AtomicBool::new(false);
+
 fn translate_accelerator(msg: &MSG) -> Option<()> {
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return None;
@@ -513,7 +515,12 @@ impl Platform for WindowsPlatform {
 
         let mut msg = MSG::default();
         unsafe {
+            let mut seen = 0;
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if DIAG.load(Ordering::Relaxed) && seen < 60 {
+                    seen += 1;
+                    eprintln!("DIAG after quit: message {:#x} for {:?}", msg.message, msg.hwnd);
+                }
                 if translate_accelerator(&msg).is_none() {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -521,17 +528,20 @@ impl Platform for WindowsPlatform {
             }
         }
 
+        eprintln!("DIAG the loop ended");
         self.inner.with_callback(
             |callbacks| &callbacks.quit,
             |callback| {
+                eprintln!("DIAG quit callback");
                 callback();
+                eprintln!("DIAG quit callback is done");
             },
         );
     }
 
     fn quit(&self) {
         self.foreground_executor()
-            .spawn(async { eprintln!("DIAG PostQuitMessage"); unsafe { PostQuitMessage(0) } })
+            .spawn(async { DIAG.store(true, Ordering::Relaxed); eprintln!("DIAG PostQuitMessage"); unsafe { PostQuitMessage(0) } })
             .detach();
     }
 
@@ -1147,8 +1157,7 @@ impl WindowsPlatformInner {
                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                     // if we don't we might not for example process window quit events
                     let mut msg = MSG::default();
-                    let process_message = |msg: &MSG| {
-                        if msg.message == WM_QUIT { eprintln!("DIAG the quit message was taken here"); }
+                    let process_message = |msg: &_| {
                         if translate_accelerator(msg).is_none() {
                             _ = unsafe { TranslateMessage(msg) };
                             unsafe { DispatchMessageW(msg) };
@@ -1643,24 +1652,6 @@ mod tests {
     use gpui::ClipboardItem;
 
     use super::encode_restart_arguments;
-
-    #[test]
-    fn diag_who_takes_the_quit_message() {
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        for kind in [PM_QS_PAINT, PM_QS_INPUT, PM_QS_POSTMESSAGE] {
-            unsafe {
-                let mut msg = MSG::default();
-                _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-                PostQuitMessage(3);
-                let mut msg = MSG::default();
-                let got = PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE | kind).as_bool();
-                println!("DIAG {kind:?}: {got}, quit {}", msg.message == WM_QUIT);
-                let mut msg = MSG::default();
-                let left = PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool();
-                println!("DIAG left after it: {left}, quit {}", msg.message == WM_QUIT);
-            }
-        }
-    }
 
     #[test]
     fn test_encode_restart_arguments() {
