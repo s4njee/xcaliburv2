@@ -136,9 +136,9 @@ impl Drive {
         let mut tape = Tape::open_write(&options.device).map_err(failed)?;
         // This finds out whether the drive takes such records.
         tape.writer(RECORD).map_err(failed)?;
-        if options.overwrite {
-            tape.rewind().map_err(failed)?;
-        } else {
+        // After it was switched on a drive does not know where it is, and then the end has no number.
+        tape.rewind().map_err(failed)?;
+        if !options.overwrite {
             tape.go_to_end().map_err(failed)?;
         }
         let file = tape.file_number().map_err(failed)?;
