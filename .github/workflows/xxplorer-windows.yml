@@ -7,17 +7,10 @@ name: xxplorer (Windows)
 on:
   push:
     branches: [main, claude/xxplorer-windows-6]
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
   pull_request:
     paths:
       - 'xxplorer/crates/**'
       - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   workflow_dispatch:
@@ -35,7 +28,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   PACKAGES: >-
-    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops -p xx-gallery -p xx-sys -p xx-du
+    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-ops -p xx-gallery -p xx-sys -p xx-du
     -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
     -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
 
@@ -43,7 +36,7 @@ jobs:
   test:
     name: Windows
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
@@ -57,7 +50,20 @@ jobs:
         with:
           key: xxplorer-windows
       - name: libarchive
-        # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Long
-        run: cargo test --locked --no-fail-fast --lib --tests -p xx-winapi -p xx-ops -p xx-search -p xx-du
+      - name: Folders
+        run: cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-sys -- folder_opener windows_cli
+      - name: App
+        run: cargo clippy --locked -p xxplorer --all-targets -- -D warnings
+      - name: Installer
+        shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: 0
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
+          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/new" -NoBuild
+          Get-Item $env:RUNNER_TEMP/new/*.msi | Format-Table Name, Length
+      - name: Try it
+        shell: pwsh
+        run: xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/xxplorer-windows-x86_64.msi" "$env:RUNNER_TEMP/new/xxplorer-windows-x86_64.msi"

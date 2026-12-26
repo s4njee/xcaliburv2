@@ -434,6 +434,19 @@ pub fn holders(folders: &[PathBuf], limit: Duration) -> Vec<(u32, String)> {
             break;
         }
     }
+    named(using)
+}
+
+/// The names of the programs that have the item at `path` open, this one left out.
+pub(crate) fn users(path: &Path) -> Vec<String> {
+    let using = users_of(path).unwrap_or_default().into_iter().collect();
+    let mut names: Vec<_> = named(using).into_iter().map(|(_, name)| name).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn named(using: BTreeSet<u32>) -> Vec<(u32, String)> {
     if using.is_empty() {
         return Vec::new();
     }

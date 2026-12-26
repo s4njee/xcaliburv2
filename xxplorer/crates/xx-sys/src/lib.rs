@@ -133,6 +133,8 @@ pub mod wake;
 #[cfg(windows)]
 pub use xx_winapi::drag_out;
 #[cfg(windows)]
+pub use xx_winapi::folder_opener;
+#[cfg(windows)]
 pub mod windows_app;
 #[cfg(windows)]
 pub mod windows_cli;

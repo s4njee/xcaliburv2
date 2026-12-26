@@ -72,9 +72,14 @@ That ((Get-Content "$state\kept.txt") -eq 'mine') 'the files of the person are u
 That ((Installer /i "`"$Old`"") -ne 0) 'an older version is refused'
 That ((Listed).Version -gt $before) 'and the new one stays'
 
+# As Settings does it: folders open in xxplorer, until it is removed.
+$verb = 'HKCU:\Software\Classes\Directory\shell'
+New-Item "$verb\xxplorer\command" -Force | Out-Null
+Set-Item $verb 'xxplorer'
 That ((Installer /x "`"$New`"") -eq 0) 'it is removed'
 That (-not (Test-Path $folder)) 'its folder is gone'
 That (-not (Test-Path $link)) 'its shortcut is gone'
 That (@(Listed).Count -eq 0) 'Settings no longer lists it'
+That (-not (Test-Path "$verb\xxplorer") -and -not (Get-Item $verb -ErrorAction Ignore)) 'folders open as before'
 That (-not (Test-Path 'HKCU:\Software\xxplorer')) 'nothing is left in the registry'
 That ((Get-Content "$state\kept.txt") -eq 'mine') 'the files of the person stay'

@@ -1,0 +1,349 @@
+//! Why Windows refuses an access (WIN-V06). It is asked for that access itself, which changes and
+//! downloads nothing, and what it answers is looked into: the item's own rules, who has it open,
+//! the drive it is on.
+
+use std::ffi::OsStr;
+use std::fs::OpenOptions;
+use std::io;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation as f;
+use windows_sys::Win32::Security::{
+    AccessCheck, CheckTokenMembership, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING,
+    GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, SecurityIdentification, TOKEN_DUPLICATE,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_READONLY,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_DATA, READ_CONTROL,
+};
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::owner::Sid;
+
+/// What is to be done with an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    List,
+    Read,
+    Write,
+    /// Make a file in a folder.
+    Add,
+    /// Delete, move or rename it.
+    Remove,
+}
+
+impl Want {
+    fn right(self) -> u32 {
+        match self {
+            Self::List => FILE_LIST_DIRECTORY,
+            Self::Read => FILE_READ_DATA,
+            Self::Write => FILE_WRITE_DATA,
+            Self::Add => FILE_ADD_FILE,
+            Self::Remove => DELETE,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Refusal {
+    Missing,
+    /// Programs have it open and share it with nobody. Those that are known, by name.
+    InUse(Vec<String>),
+    /// The attribute that Properties calls Read-only.
+    ReadOnly,
+    /// The disk takes no changes.
+    WriteProtected,
+    /// The rules of the item leave it out for this account.
+    Rules {
+        /// None if even that can't be read.
+        owner: Option<Sid>,
+        /// The owner can change the rules.
+        yours: bool,
+    },
+    /// The rules allow it, and Windows Security's Controlled folder access is on.
+    ControlledFolder,
+    /// Encrypted by Windows (EFS) for another account.
+    Encrypted,
+    /// Its drive is locked by BitLocker.
+    LockedDrive,
+    /// The computer, drive or cloud provider that has it doesn't answer.
+    Offline,
+    /// Windows Security keeps it from being opened.
+    Infected,
+    /// Something else, or access denied although the rules allow it.
+    Other(io::Error),
+}
+
+const LOCKED_DRIVE: u32 = 0x8031_0000;
+
+/// Why this account can't do `want` with the item at `path` now, if it can't. Of a link, it's
+/// about the link itself.
+pub fn of(path: &Path, want: Want) -> Option<Refusal> {
+    let error = open(path, want.right()).err()?;
+    let code = error.raw_os_error().unwrap_or_default() as u32;
+    Some(match code {
+        f::ERROR_FILE_NOT_FOUND | f::ERROR_PATH_NOT_FOUND => Refusal::Missing,
+        f::ERROR_SHARING_VIOLATION | f::ERROR_LOCK_VIOLATION => {
+            Refusal::InUse(crate::eject::users(path))
+        }
+        f::ERROR_WRITE_PROTECT => Refusal::WriteProtected,
+        f::ERROR_ACCESS_DENIED => denied(path, want, error),
+        f::ERROR_VIRUS_INFECTED | f::ERROR_VIRUS_DELETED => Refusal::Infected,
+        LOCKED_DRIVE => Refusal::LockedDrive,
+        f::ERROR_NOT_READY
+        | f::ERROR_BAD_NETPATH
+        | f::ERROR_NETNAME_DELETED
+        | f::ERROR_BAD_NET_NAME
+        | f::ERROR_SEM_TIMEOUT
+        | f::ERROR_NETWORK_UNREACHABLE
+        | f::ERROR_HOST_UNREACHABLE
+        | f::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
+        | f::ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE => Refusal::Offline,
+        _ => Refusal::Other(error),
+    })
+}
+
+fn open(path: &Path, right: u32) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .access_mode(right)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+        )
+        .open(path)
+}
+
+fn denied(path: &Path, want: Want, error: io::Error) -> Refusal {
+    // Finding this in the folder's listing needs no access to the item.
+    let attributes = std::fs::symlink_metadata(path).map_or(0, |meta| meta.file_attributes());
+    if want == Want::Write && attributes & FILE_ATTRIBUTE_READONLY != 0 {
+        return Refusal::ReadOnly;
+    }
+    let owner = crate::owner::of(path).ok();
+    let allowed = allowed(path, want.right());
+    // Another computer decides about its own: what it says of its rules isn't all.
+    if crate::volumes::is_remote(path) || !matches!(allowed, Ok(true)) {
+        let yours = owner.as_ref().is_some_and(is_one_of_us);
+        return Refusal::Rules { owner, yours };
+    }
+    if matches!(want, Want::Read | Want::Write) && attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        return Refusal::Encrypted;
+    }
+    if !matches!(want, Want::List | Want::Read) && controlled_folders() {
+        return Refusal::ControlledFolder;
+    }
+    Refusal::Other(error)
+}
+
+fn token(rights: u32) -> io::Result<OwnedHandle> {
+    let mut token = null_mut();
+    // SAFETY: the pseudo handle of this process, and an output that outlives the call.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: just opened, and ours alone.
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// Whether the rules of the item give this account `right`.
+fn allowed(path: &Path, right: u32) -> io::Result<bool> {
+    let file = open(path, READ_CONTROL | FILE_READ_ATTRIBUTES)?;
+    let parts = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    // In words, for its alignment. No descriptor is longer than 64 kB.
+    let mut record = vec![0u64; 512];
+    loop {
+        let size = size_of_val(record.as_slice()) as u32;
+        let mut needed = 0;
+        // SAFETY: a live handle, and a buffer as long as it says.
+        let done = unsafe {
+            GetKernelObjectSecurity(
+                file.as_raw_handle(),
+                parts,
+                record.as_mut_ptr().cast(),
+                size,
+                &mut needed,
+            )
+        };
+        if done != 0 {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if needed <= size {
+            return Err(error);
+        }
+        record.resize(needed.div_ceil(8) as usize, 0);
+    }
+    let own = token(TOKEN_DUPLICATE | TOKEN_QUERY)?;
+    let mut asking = null_mut();
+    // SAFETY: a live token, and an output that outlives the call.
+    if unsafe { DuplicateToken(own.as_raw_handle(), SecurityIdentification, &mut asking) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: just made, and ours alone.
+    let asking = unsafe { OwnedHandle::from_raw_handle(asking) };
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    let mut privileges = [PRIVILEGE_SET::default(); 8];
+    let mut length = size_of_val(&privileges) as u32;
+    let (mut granted, mut yes) = (0, 0);
+    // SAFETY: the descriptor that Windows wrote above, a live token for impersonation, and
+    // outputs that outlive the call and are as long as they say.
+    let done = unsafe {
+        AccessCheck(
+            record.as_mut_ptr().cast(),
+            asking.as_raw_handle(),
+            right,
+            &mapping,
+            privileges.as_mut_ptr(),
+            &mut length,
+            &mut granted,
+            &mut yes,
+        )
+    };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(yes != 0)
+}
+
+/// Whether this program acts as `account`: the user, or a group they are in.
+fn is_one_of_us(account: &Sid) -> bool {
+    let mut member = 0;
+    // SAFETY: a valid SID. Without a token, Windows takes this program's own.
+    unsafe { CheckTokenMembership(null_mut(), account.as_raw(), &mut member) != 0 && member != 0 }
+}
+
+/// The account this program runs as.
+pub fn user() -> io::Result<Sid> {
+    let token = token(TOKEN_QUERY)?;
+    // A SID has at most 68 bytes.
+    let mut record = [0u64; 16];
+    let mut needed = 0;
+    // SAFETY: a live token, and a buffer that is as long as it says and aligned for the record.
+    unsafe {
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            record.as_mut_ptr().cast(),
+            size_of_val(&record) as u32,
+            &mut needed,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // It points into `record`, which is still here.
+        Ok(Sid::copy((*record.as_ptr().cast::<TOKEN_USER>()).User.Sid))
+    }
+}
+
+/// Whether Windows Security keeps unknown programs out of Documents, Pictures and the like.
+fn controlled_folders() -> bool {
+    let folder = r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
+    // The organisation's choice comes before the user's.
+    let policy = r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
+    let on = |key: &str| {
+        let key = crate::openers::wide(OsStr::new(key));
+        let name = crate::openers::wide(OsStr::new("EnableControlledFolderAccess"));
+        let (mut value, mut size) = (0u32, 4u32);
+        // SAFETY: both names end in NUL, and the output is as long as it says.
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&raw mut value).cast(),
+                &mut size,
+            )
+        };
+        (result == 0).then_some(value)
+    };
+    on(policy).or_else(|| on(folder)) == Some(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_can_be_done_is_not_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "x").unwrap();
+        for (path, want) in [
+            (dir.path(), Want::List),
+            (dir.path(), Want::Add),
+            (&file, Want::Read),
+            (&file, Want::Write),
+            (&file, Want::Remove),
+        ] {
+            assert!(of(path, want).is_none(), "{want:?}");
+            assert!(allowed(path, want.right()).unwrap(), "{want:?}");
+        }
+        let gone = of(&dir.path().join("b"), Want::Read);
+        assert!(matches!(gone, Some(Refusal::Missing)), "{gone:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+        assert!(user().unwrap().text().starts_with("S-1-5-"));
+        assert!(is_one_of_us(&user().unwrap()));
+        // Reading the setting mustn't fail in some odd way.
+        controlled_folders();
+    }
+
+    #[test]
+    fn a_read_only_file_can_be_read_but_not_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "x").unwrap();
+        crate::names::set_attributes(&file, FILE_ATTRIBUTE_READONLY).unwrap();
+        assert!(of(&file, Want::Read).is_none());
+        let found = of(&file, Want::Write);
+        assert!(matches!(found, Some(Refusal::ReadOnly)), "{found:?}");
+        crate::names::set_attributes(&file, 0x80).unwrap();
+    }
+
+    #[test]
+    fn an_open_file_names_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "x").unwrap();
+        // It opens the file for itself alone, says so, and ends with its input.
+        let script = format!(
+            "$f = [IO.File]::Open('{}', 'Open', 'Read', 'None'); 'open'; [Console]::In.ReadLine()",
+            file.display()
+        );
+        let mut child = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        let mut out = io::BufReader::new(child.stdout.take().unwrap());
+        io::BufRead::read_line(&mut out, &mut said).unwrap();
+        let found = of(&file, Want::Read);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(said.trim(), "open");
+        match found {
+            Some(Refusal::InUse(names)) => {
+                let named = |name: &String| name.eq_ignore_ascii_case("powershell.exe");
+                assert!(names.iter().any(named), "{names:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

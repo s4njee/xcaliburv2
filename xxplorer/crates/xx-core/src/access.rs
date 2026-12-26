@@ -315,8 +315,41 @@ pub enum Reason {
     Remote { fstype: String },
     /// The permissions allow it, and a security module is enforcing.
     SecurityModule { name: String, label: Option<String> },
+    /// Windows was asked, and refused.
+    Windows { path: PathBuf, why: WindowsReason },
     /// Nothing found that refuses it now.
     Allowed,
+}
+
+/// What stops an access on Windows (WIN-V06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowsReason {
+    /// Programs have it open: the ones that are known, by name.
+    InUse(Vec<String>),
+    /// Its Read-only attribute is set.
+    ReadOnly,
+    /// The drive or card takes no changes.
+    WriteProtected,
+    /// Its permissions leave this out. No owner if even that is hidden.
+    Rules {
+        owner: Option<String>,
+        /// The user may change the permissions.
+        yours: bool,
+        /// It is Windows' own.
+        system: bool,
+    },
+    /// Controlled folder access is on.
+    ControlledFolder,
+    /// Encrypted by Windows for another account.
+    Encrypted,
+    /// BitLocker has locked the drive.
+    LockedDrive,
+    /// What has it doesn't answer.
+    Offline,
+    /// Windows Security found something in it.
+    Infected,
+    /// Refused although the permissions allow it, with Windows' own words.
+    Unexplained(String),
 }
 
 /// What can be done.
@@ -324,7 +357,9 @@ pub enum Reason {
 pub enum Fix {
     /// The user owns the item: give the owner the missing bits.
     Chmod { path: PathBuf, from: u32, to: u32 },
-    /// A command for an administrator.
+    /// Windows: clear the Read-only attribute.
+    ClearReadOnly(PathBuf),
+    /// A command, for an administrator unless the finding says that the user can run it.
     Command(String),
 }
 
@@ -576,12 +611,13 @@ pub fn diagnose(target: &Path, need: Need) -> Diagnosis {
 }
 
 fn live(target: &Path, need: Need, user: &User) -> Diagnosis {
-    let mut found = diagnose_with(target, need, user, &Live);
-    if cfg!(windows) {
-        // They would show permissions that Windows doesn't have.
-        found.steps.clear();
+    #[cfg(windows)]
+    {
+        let _ = user;
+        windows::diagnose(&absolute(target), need)
     }
-    found
+    #[cfg(unix)]
+    diagnose_with(target, need, user, &Live)
 }
 
 /// [`diagnose`] with the user and the system given.
@@ -949,6 +985,7 @@ impl Diagnosis {
                 name(&folder.path)
             ),
             Reason::Protected { node, by } => protection_text(node, *by),
+            Reason::Windows { path, why } => windows_headline(&name(path), what, why),
             Reason::Missing { path } => format!("“{}” isn't there any more.", path.display()),
             Reason::Remote { fstype } => {
                 format!("It's on a network share ({fstype}): the server refused, by its own rules.")
@@ -1078,6 +1115,7 @@ impl Diagnosis {
                 );
                 out.push("You can open it, and copy it to another folder.".into());
             }
+            Reason::Windows { why, .. } => out.extend(windows_details(why)),
             Reason::Missing { .. } | Reason::Allowed => {}
         }
         match &self.fix {
@@ -1087,10 +1125,102 @@ impl Diagnosis {
                 to,
                 name(path)
             )),
+            Some(Fix::ClearReadOnly(path)) => {
+                out.push(format!("Fix: turns Read-only off for “{}”.", name(path)))
+            }
+            Some(Fix::Command(command))
+                if matches!(
+                    self.reason,
+                    Reason::Windows {
+                        why: WindowsReason::Rules { yours: true, .. },
+                        ..
+                    }
+                ) =>
+            {
+                out.push(format!("You can run this in Terminal: {command}"));
+            }
             Some(Fix::Command(command)) => out.push(format!("An administrator can run: {command}")),
             None => {}
         }
         out
+    }
+}
+
+fn windows_headline(name: &str, what: &str, why: &WindowsReason) -> String {
+    match why {
+        WindowsReason::InUse(programs) => match programs.as_slice() {
+            [] => format!("Another program has “{name}” open."),
+            [one] => format!("“{name}” is open in {one}."),
+            [rest @ .., last] => format!("“{name}” is open in {} and {last}.", rest.join(", ")),
+        },
+        WindowsReason::ReadOnly => format!("“{name}” is marked Read-only."),
+        WindowsReason::WriteProtected => {
+            format!("The drive that “{name}” is on is write-protected.")
+        }
+        WindowsReason::Rules { .. } => format!("Its permissions don't let you {what} “{name}”."),
+        WindowsReason::ControlledFolder => {
+            format!("Windows Security seems to keep xxplorer from changing “{name}”.")
+        }
+        WindowsReason::Encrypted => {
+            format!("Windows has encrypted “{name}” for another account.")
+        }
+        WindowsReason::LockedDrive => format!("BitLocker has locked the drive “{name}” is on."),
+        WindowsReason::Offline => format!("What “{name}” is on doesn't answer."),
+        WindowsReason::Infected => {
+            format!("Windows Security blocks “{name}”: it found a virus or an unwanted program.")
+        }
+        WindowsReason::Unexplained(_) => {
+            format!("Windows doesn't let you {what} “{name}”, and gives no reason.")
+        }
+    }
+}
+
+fn windows_details(why: &WindowsReason) -> Vec<String> {
+    let one = |text: &str| vec![text.to_owned()];
+    match why {
+        WindowsReason::InUse(_) => one("Close it there, then try again."),
+        WindowsReason::ReadOnly => Vec::new(),
+        WindowsReason::WriteProtected => one("Some cards and sticks have a switch for that."),
+        WindowsReason::Rules {
+            owner,
+            yours,
+            system,
+        } => {
+            let mut out = Vec::new();
+            if *system {
+                out.push(
+                    "It belongs to Windows itself, which only its own updates should change."
+                        .into(),
+                );
+            } else if let Some(owner) = owner {
+                out.push(format!("It belongs to {owner}."));
+            }
+            out.push(if *yours {
+                "You may change its permissions: Properties ▸ Security.".into()
+            } else if *system {
+                "You can open and copy most of what is there.".into()
+            } else {
+                "Its owner or an administrator can give you access.".into()
+            });
+            out
+        }
+        WindowsReason::ControlledFolder => one(
+            "Its permissions allow it, but Controlled folder access is on. In Windows Security ▸ \
+             Virus & threat protection ▸ Ransomware protection you can allow xxplorer.",
+        ),
+        WindowsReason::Encrypted => one("Only that account, or one it was shared with, opens it."),
+        WindowsReason::LockedDrive => {
+            one("Open the drive in Explorer to unlock it with its password or recovery key.")
+        }
+        WindowsReason::Offline => {
+            one("Check the network, the cable, or the app that keeps the folder in the cloud.")
+        }
+        WindowsReason::Infected => one("Windows Security ▸ Protection history says what it was."),
+        WindowsReason::Unexplained(words) => vec![
+            format!("Windows says: {words}"),
+            "Its permissions seem to allow it. Security programs can refuse it on their own."
+                .into(),
+        ],
     }
 }
 
@@ -1120,6 +1250,15 @@ pub fn diagnose_first(checks: &[(PathBuf, Need)]) -> Diagnosis {
     first.unwrap_or_else(|| live(Path::new("/"), Need::List, &user))
 }
 
+/// Whether [`diagnose`] can say more about an I/O error: one about permissions, and on Windows a
+/// file that is in use or a drive that is locked.
+pub fn can_explain(error: &std::io::Error) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCKED_DRIVE: i32 = 0x8031_0000_u32 as i32;
+    is_permission_error(error)
+        || cfg!(windows) && matches!(error.raw_os_error(), Some(SHARING_VIOLATION | LOCKED_DRIVE))
+}
+
 /// Whether an I/O error is about permissions (EACCES, EPERM, EROFS).
 pub fn is_permission_error(error: &std::io::Error) -> bool {
     use std::io::ErrorKind;
@@ -1129,17 +1268,21 @@ pub fn is_permission_error(error: &std::io::Error) -> bool {
     )
 }
 
-/// Apply a [`Fix::Chmod`]: only when the item still has the mode and owner it was diagnosed
-/// with, so a changed item is never touched.
-#[cfg(windows)]
-pub fn apply_chmod(_: &Path, _: u32, _: u32) -> std::io::Result<()> {
-    Err(std::io::ErrorKind::Unsupported.into())
+/// Do what [`Diagnosis::fix`] offers. A command is for the user to run.
+pub fn apply(fix: &Fix) -> std::io::Result<()> {
+    match fix {
+        #[cfg(unix)]
+        Fix::Chmod { path, from, to } => apply_chmod(path, *from, *to),
+        #[cfg(windows)]
+        Fix::ClearReadOnly(path) => windows::clear_read_only(path),
+        _ => Err(std::io::ErrorKind::Unsupported.into()),
+    }
 }
 
 /// Apply a [`Fix::Chmod`]: only when the item still has the mode and owner it was diagnosed
 /// with, so a changed item is never touched.
 #[cfg(unix)]
-pub fn apply_chmod(path: &Path, from: u32, to: u32) -> std::io::Result<()> {
+fn apply_chmod(path: &Path, from: u32, to: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::symlink_metadata(path)?;
     if meta.mode() & 0o7777 != from || meta.uid() != rustix::process::getuid().as_raw() {
@@ -1150,6 +1293,10 @@ pub fn apply_chmod(path: &Path, from: u32, to: u32) -> std::io::Result<()> {
     }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(to))
 }
+
+#[cfg(windows)]
+#[path = "access_windows.rs"]
+mod windows;
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -1523,5 +1670,46 @@ mod tests {
         assert_eq!(diagnose(&locked, Need::List).reason, Reason::Allowed);
         assert!(is_permission_error(&std::io::Error::from_raw_os_error(13)));
         assert!(!is_permission_error(&std::io::Error::from_raw_os_error(2)));
+    }
+
+    #[test]
+    fn windows_findings_are_said_in_words() {
+        let of = |why, fix| Diagnosis {
+            target: "/a/b".into(),
+            need: Need::Remove,
+            reason: Reason::Windows {
+                path: "/a/b".into(),
+                why,
+            },
+            fix,
+            steps: Vec::new(),
+        };
+        let open = |programs: &[&str]| {
+            let programs = programs.iter().map(|p| (*p).to_owned()).collect();
+            of(WindowsReason::InUse(programs), None).headline()
+        };
+        assert_eq!(open(&[]), "Another program has “b” open.");
+        assert_eq!(open(&["a.exe"]), "“b” is open in a.exe.");
+        assert_eq!(
+            open(&["a.exe", "b.exe", "c.exe"]),
+            "“b” is open in a.exe, b.exe and c.exe."
+        );
+        let rules = |yours| {
+            of(
+                WindowsReason::Rules {
+                    owner: Some(r"PC\ann".into()),
+                    yours,
+                    system: false,
+                },
+                Some(Fix::Command("icacls b".into())),
+            )
+        };
+        assert_eq!(
+            rules(true).headline(),
+            "Its permissions don't let you delete or move “b”."
+        );
+        let last = |d: Diagnosis| d.details().pop().unwrap();
+        assert_eq!(last(rules(true)), "You can run this in Terminal: icacls b");
+        assert_eq!(last(rules(false)), "An administrator can run: icacls b");
     }
 }
