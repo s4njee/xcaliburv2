@@ -1768,6 +1768,11 @@ impl Copier<'_> {
                 .with_context(|| format!("Copying {}", shown.display()))?;
             self.bytes = before.saturating_add(stamp.len);
             self.lost.add(&copy.differences);
+            eprintln!(
+                "FLUSH file {} {:?}",
+                shown.display(),
+                copy.file.flush_status()
+            );
             self.lost.unconfirmed |= copy.file.flush_status() != FlushStatus::Acknowledged;
             self.copied.push((below.to_owned(), proof));
             return Ok(());
@@ -1784,7 +1789,9 @@ impl Copier<'_> {
                 &shown,
             )?;
         }
-        self.lost.unconfirmed |= made.flush_namespace()? != FlushStatus::Acknowledged;
+        let flushed = made.flush_namespace()?;
+        eprintln!("FLUSH folder {} {flushed:?}", shown.display());
+        self.lost.unconfirmed |= flushed != FlushStatus::Acknowledged;
         drop(made);
         self.lost.add(&to.0.finish_directory_copy(new, &source.0)?);
         self.copied.push((below.to_owned(), proof));

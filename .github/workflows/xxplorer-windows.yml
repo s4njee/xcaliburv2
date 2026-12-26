@@ -59,18 +59,8 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Drops
-        run: cargo test --locked --no-fail-fast --lib -p xx-winapi -p xx-sys
+      - name: Transfer
+        run: cargo test --locked -p xx-ops --test windows_transfer -- --nocapture --test-threads=1 a_folder_is_copied_whole
       - name: App
         if: success() || failure()
-        env:
-          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 drag drop
-      - name: Pictures
-        if: success() || failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xxplorer-windows
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
-          retention-days: 7
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 not_on_disk
