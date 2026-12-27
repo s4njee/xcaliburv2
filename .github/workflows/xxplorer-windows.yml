@@ -42,10 +42,12 @@ env:
     -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
 
 jobs:
-  test:
-    name: Windows
+  app:
+    # By itself: together with the other packages the app would be built with GPUI's test features,
+    # which nobody runs.
+    name: Windows app
     runs-on: windows-2025
-    timeout-minutes: 80
+    timeout-minutes: 70
     defaults:
       run:
         shell: bash
@@ -57,13 +59,34 @@ jobs:
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
-          key: xxplorer-windows
+          key: xxplorer-windows-app
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Between drives
+      - name: Small disk
+        # For an item that is larger than its Recycle Bin.
         if: success() || failure()
-        # The runner's temporary folder is on another drive than the account's.
+        shell: pwsh
         run: |
-          export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+          $image = Join-Path $env:RUNNER_TEMP 'small.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXSMALL quick',
+            'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          'XX_T03_OVERSIZE=W:\' >> $env:GITHUB_ENV
+      - name: App
+        # Opens the app's real windows: a later start hands its folder to the first.
+        if: success() || failure()
+        env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+          # This account is the test's own.
+          XXPLORER_TEST_ACCOUNT: 1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 too_large changed_and_undone
+      - name: Pictures
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7

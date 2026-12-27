@@ -688,6 +688,51 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// WIN-T03: what the Recycle Bin can't take is deleted only after a question. Needs a small NTFS
+/// disk made for the test, `XX_T03_OVERSIZE`, so that a file can be larger than its bin.
+#[test]
+#[ignore = "needs a small disk of its own, opens windows and types"]
+fn an_item_too_large_for_the_recycle_bin_is_asked_about() {
+    let disk = std::env::var_os("XX_T03_OVERSIZE").expect("a small NTFS disk");
+    assert!(!disk.to_string_lossy().starts_with(['C', 'c']));
+    let dir = tempfile::tempdir_in(disk).unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("films");
+    fs::create_dir(&folder).unwrap();
+    let (large, small) = (folder.join("large.bin"), folder.join("small.txt"));
+    fs::File::create(&large)
+        .and_then(|file| file.set_len(64 << 20))
+        .unwrap();
+    fs::write(&small, "small").unwrap();
+    let windows = Windows::new();
+    let _app = with_the_keyboard_and_pipe(&folder, windows.key);
+    windows.expect("the folder", &[shown(&folder, 2, None)]);
+
+    windows.open(&[Path::new("--select"), &large]);
+    windows.expect("the large one", &[shown(&folder, 2, Some("large.bin"))]);
+    press(VK_DELETE);
+    thread::sleep(Duration::from_secs(4));
+    picture("too large for the bin");
+    assert!(large.exists(), "deleted without a question");
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+    assert!(large.exists(), "deleted by Escape");
+
+    // The small one goes to the bin, and only the large one is asked about.
+    press_with_ctrl(b'A'.into());
+    press(VK_DELETE);
+    windows.expect("the small one is gone", &[shown(&folder, 1, None)]);
+    thread::sleep(Duration::from_secs(2));
+    picture("one of two too large");
+    assert!(large.exists() && !small.exists());
+    press(VK_RETURN);
+    until("deleted after the answer", 15, || {
+        (!large.exists()).then_some(())
+    });
+    press_with_ctrl(b'Z'.into());
+    until("the small one is back", 15, || small.exists().then_some(()));
+}
+
 /// `m3-workspace.sh` on Windows (WIN-CI03): tabs, the split view and windows, which are all there
 /// again after a restart.
 #[test]
