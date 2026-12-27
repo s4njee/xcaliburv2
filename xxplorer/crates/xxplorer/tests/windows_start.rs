@@ -742,6 +742,35 @@ fn an_item_too_large_for_the_recycle_bin_is_asked_about() {
     until("the small one is back", 15, || small.exists().then_some(()));
 }
 
+/// WIN-L02: a drive that the window shows goes when another program ejects it, which is this test.
+/// Needs a disk image made for it, `XXPLORER_TEST_EJECT_SHOWN`, which is gone afterwards.
+#[test]
+#[ignore = "needs a disk image to eject, opens windows"]
+fn a_drive_that_is_shown_can_be_ejected_elsewhere() {
+    let disk = std::env::var_os("XXPLORER_TEST_EJECT_SHOWN").expect("a disk image of its own");
+    let disk = Path::new(&disk);
+    let folder = disk.join("notes");
+    fs::create_dir(&folder).unwrap();
+    let folder = xx_core::paths::canonicalize(&folder).unwrap();
+    fs::write(folder.join("note.txt"), "text").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(disk, windows.key);
+    windows.open(&[Path::new("--select"), &folder.join("note.txt")]);
+    windows.expect("the note", &[shown(&folder, 1, Some("note.txt"))]);
+    thread::sleep(Duration::from_secs(3));
+    picture("drive before eject");
+
+    let volume = (xx_sys::mounts::current_volumes().into_iter())
+        .find(|volume| volume.mount_point.as_deref() == Some(disk))
+        .unwrap();
+    xx_sys::drives::eject(&volume.block.unwrap(), Some(disk)).unwrap();
+    assert!(!disk.exists());
+    thread::sleep(Duration::from_secs(4));
+    picture("drive after eject");
+    println!("then it shows {:?}", windows.pipe.locations());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// `m3-workspace.sh` on Windows (WIN-CI03): tabs, the split view and windows, which are all there
 /// again after a restart.
 #[test]
