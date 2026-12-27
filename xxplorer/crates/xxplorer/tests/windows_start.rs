@@ -754,7 +754,11 @@ fn a_drive_that_is_shown_can_be_ejected_elsewhere() {
     let folder = xx_core::paths::canonicalize(&folder).unwrap();
     fs::write(folder.join("note.txt"), "text").unwrap();
     let windows = Windows::new();
-    let mut app = with_the_keyboard_and_pipe(disk, windows.key);
+    // Its settings are beside the folder it starts with, which must not be on the disk.
+    let own = tempfile::tempdir().unwrap();
+    let start = own.path().join("start");
+    fs::create_dir(&start).unwrap();
+    let mut app = with_the_keyboard_and_pipe(&start, windows.key);
     windows.open(&[Path::new("--select"), &folder.join("note.txt")]);
     windows.expect("the note", &[shown(&folder, 1, Some("note.txt"))]);
     thread::sleep(Duration::from_secs(3));
