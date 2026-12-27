@@ -105,7 +105,14 @@ impl Problem {
             ),
             Kind::Denied => format!("You don't have permission to open “{name}”."),
             Kind::Missing => format!("“{}” doesn't exist.", self.path.display()),
-            Kind::Unmounted { volume, .. } => format!("“{volume}” isn't mounted."),
+            Kind::Unmounted { volume, .. } => {
+                let there = if cfg!(windows) {
+                    "connected"
+                } else {
+                    "mounted"
+                };
+                format!("“{volume}” isn't {there}.")
+            }
             Kind::Disconnected { server } => format!("The connection to {server} was lost."),
             Kind::NotResponding { server } => {
                 format!("“{server}” isn't responding. xxplorer keeps trying.")
