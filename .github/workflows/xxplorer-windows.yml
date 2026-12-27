@@ -26,7 +26,18 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Power
-        env:
-          XXPLORER_TEST_POWER: 'K:\'
-        run: cargo test --locked -p xx-ops --test windows_power_cut -- --ignored --nocapture --test-threads=1
+      - name: Accounts
+        # Another person's account on the same machine, made here for this.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $key = [guid]::NewGuid().ToString() + 'aA1!'
+          echo "::add-mask::$key"
+          New-LocalUser xxother -Password (ConvertTo-SecureString $key -AsPlainText -Force) | Out-Host
+          Add-LocalGroupMember Users xxother
+          $env:XXPLORER_TEST_OTHER = 'xxother'
+          $env:XXPLORER_TEST_OTHER_KEY = $key
+          cargo test --locked -p xx-winapi --lib -- --ignored another_account
+          $failed = $LASTEXITCODE
+          Remove-LocalUser xxother
+          exit $failed

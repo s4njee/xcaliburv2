@@ -539,3 +539,48 @@ fn invalid(message: &'static str) -> io::Error {
 fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "Windows activation pipe timed out")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The account is made for the test: its name in `XXPLORER_TEST_OTHER` and its password in
+    /// `XXPLORER_TEST_OTHER_KEY`.
+    #[test]
+    #[ignore = "needs a second account"]
+    fn another_account_is_kept_out() {
+        let end = Endpoint::isolated(Service::Browser, u64::from(std::process::id())).unwrap();
+        let _listener = end.listen().unwrap();
+        let name = String::from_utf16(&end.name[..end.name.len() - 1]).unwrap();
+        let name = name.strip_prefix(r"\\.\pipe\").unwrap();
+        // How it goes: 0 is in, 5 is refused.
+        let connect = format!(
+            "try {{ $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '{name}'); \
+             $pipe.Connect(3000); exit 0 }} \
+             catch {{ if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) \
+             {{ exit 5 }}; exit 9 }}"
+        );
+        let run = |script: &str| {
+            let ran = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", script])
+                .output()
+                .unwrap();
+            (
+                ran.status.code(),
+                String::from_utf8_lossy(&ran.stderr).into_owned(),
+            )
+        };
+        let as_other = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $key = ConvertTo-SecureString $env:XXPLORER_TEST_OTHER_KEY -AsPlainText -Force; \
+             $who = [PSCredential]::new($env:XXPLORER_TEST_OTHER, $key); \
+             $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(@'\n{connect}\n'@)); \
+             $ran = Start-Process powershell -Credential $who -WorkingDirectory C:\\ -PassThru \
+             -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $code; \
+             exit $ran.ExitCode"
+        );
+        assert_eq!(run(&as_other), (Some(5), String::new()));
+        // The same from this account gets in, so the name is right.
+        assert_eq!(run(&connect), (Some(0), String::new()));
+    }
+}
