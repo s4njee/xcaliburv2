@@ -727,12 +727,52 @@ fn the_recycle_bin_shows_restores_and_empties() {
         // Windows keeps the time in seconds here.
         thread::sleep(Duration::from_secs(2));
     }
-    windows.open(&[&xx_desktop::places::trash_files_dir()]);
+    // The name of a chosen item is what Windows calls it in there, so it is told by its text.
+    let chosen = || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let path = lines.first()?.split('\t').nth(2)?.to_owned();
+        fs::read_to_string(path).ok()
+    };
+    let first = |what: &str, text: &str| {
+        thread::sleep(Duration::from_millis(500));
+        press(VK_HOME);
+        until(what, 10, || (chosen()? == text).then_some(()));
+    };
+    // In the sidebar.
+    click(74, 329);
     thread::sleep(Duration::from_secs(3));
-    press(VK_HOME);
-    thread::sleep(Duration::from_millis(500));
-    println!("the bin: {:?}", windows.pipe.locations());
-    picture("bin newest first");
+    picture("bin");
+    first("the newest first", "newest.txt");
+    picture("bin newest chosen");
+    // The header of Original location.
+    click(480, 130);
+    first("sorted by where they were", "apple.txt");
+    picture("bin by location");
+
+    // Restore, and Empty Recycle Bin, in the bar.
+    click(810, 93);
+    until("restored", 15, || {
+        archive.join("apple.txt").exists().then_some(())
+    });
+    assert_eq!(fs::read(archive.join("apple.txt")).unwrap(), b"apple.txt");
+    thread::sleep(Duration::from_secs(1));
+    let left = || xx_ops::Trash::system(&xx_core::paths::data_home()).entries();
+    let before = left().unwrap().len();
+    assert!(before > 0);
+    click(910, 93);
+    thread::sleep(Duration::from_secs(1));
+    picture("bin empty asks");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(left().unwrap().len(), before, "emptied by Enter alone");
+    press(VK_TAB);
+    press(VK_TAB);
+    press(VK_RETURN);
+    until("emptied", 30, || left().unwrap().is_empty().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("bin emptied");
+    assert!(archive.join("apple.txt").exists());
+    assert!(!documents.join("newest.txt").exists());
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
