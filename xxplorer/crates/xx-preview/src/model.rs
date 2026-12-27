@@ -358,6 +358,11 @@ impl Gltf<'_> {
             else {
                 continue;
             };
+            // Many parts may share one list of points without a triangle to count.
+            if m.positions.len() + pos.len() > MAX_TRIANGLES * 3 {
+                m.truncated = true;
+                return false;
+            }
             let base = m.positions.len() as u32;
             m.positions.extend(
                 pos.iter()
@@ -379,11 +384,20 @@ impl Gltf<'_> {
         true
     }
 
-    fn node(&self, index: usize, parent: &Mat, depth: u32, m: &mut Mesh) -> bool {
-        // Deep or cyclic node graphs are cut off.
-        if depth > 64 {
+    /// `drawn` has a place for each node. One that is listed twice, or within itself, is drawn once:
+    /// each has one parent, and a few that name each other twice would never end.
+    fn node(
+        &self,
+        index: usize,
+        parent: &Mat,
+        depth: u32,
+        drawn: &mut [bool],
+        m: &mut Mesh,
+    ) -> bool {
+        if depth > 64 || drawn.get(index).is_none_or(|drawn| *drawn) {
             return true;
         }
+        drawn[index] = true;
         let Some(node) = self.arr("nodes").get(index) else {
             return true;
         };
@@ -400,7 +414,7 @@ impl Gltf<'_> {
             .flatten()
         {
             if let Some(c) = c.as_u64()
-                && !self.node(c as usize, &world, depth + 1, m)
+                && !self.node(c as usize, &world, depth + 1, drawn, m)
             {
                 return false;
             }
@@ -496,8 +510,9 @@ pub fn gltf(json: &[u8], bin: Option<&[u8]>, dir: Option<&Path>) -> Result<Mesh,
             }
         }
     } else {
+        let mut drawn = vec![false; g.arr("nodes").len()];
         for r in roots {
-            if !g.node(r, &IDENTITY, 0, &mut m) {
+            if !g.node(r, &IDENTITY, 0, &mut drawn, &mut m) {
                 break;
             }
         }
@@ -754,7 +769,7 @@ mod tests {
         assert!(gltf(minimal_gltf("").as_bytes(), Some(&bin[..20]), None).is_err());
     }
 
-    /// A cyclic node graph ends instead of recursing forever.
+    /// A cyclic node graph ends instead of recursing forever, also when it branches.
     #[test]
     fn gltf_cycles_end() {
         let bin = gltf_bin();
@@ -764,10 +779,10 @@ mod tests {
         ))
         .replace(
             r#"{"mesh":0,"scale":[2,2,2]}"#,
-            r#"{"mesh":0,"children":[0]}"#,
+            r#"{"mesh":0,"children":[0,1,0,1]}"#,
         );
         let m = gltf(json.as_bytes(), None, None).unwrap();
-        assert!(m.triangles.len() > 1 && m.triangles.len() < 100);
+        assert_eq!(m.triangles.len(), 1);
     }
 
     #[test]

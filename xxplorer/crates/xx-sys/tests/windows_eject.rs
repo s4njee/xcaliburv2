@@ -5,13 +5,78 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use xx_sys::mounts::{Volume, current_volumes, wait_for_change};
+use xx_winapi::folder_watch::{FolderWatch, Heard};
 
 fn volume(root: &str) -> Option<Volume> {
     (current_volumes().into_iter())
         .find(|volume| volume.mount_point.as_deref() == Some(OsStr::new(root).as_ref()))
+}
+
+/// Folders that are watched, and what is heard of them.
+struct Watched {
+    heard: Receiver<(String, Heard)>,
+    _watches: Vec<FolderWatch>,
+}
+
+impl Watched {
+    fn new(folders: &[&str]) -> Self {
+        let (tx, heard) = channel();
+        let watch = |folder: &&str| {
+            let (name, tx) = (folder.to_string(), tx.clone());
+            FolderWatch::new(folder.as_ref(), false, move |what| {
+                let _ = tx.send((name.clone(), what));
+            })
+            .unwrap()
+        };
+        Self {
+            heard,
+            _watches: folders.iter().map(watch).collect(),
+        }
+    }
+
+    fn hears(&mut self, folder: &str, wanted: impl Fn(&Heard) -> bool) {
+        let start = Instant::now();
+        while let Ok((from, what)) = self.heard.recv_timeout(Duration::from_secs(10)) {
+            println!("{from} {what:?} after {:?}", start.elapsed());
+            if from == folder && wanted(&what) {
+                return;
+            }
+        }
+        panic!("{folder}: not heard");
+    }
+}
+
+/// `XXPLORER_TEST_REMOVE` names two drives, each with its disk: `N:\;SCSI\DISK…|O:\;SCSI\DISK…`. This
+/// is how a USB drive goes: Windows asks everyone who has something open on it. One that was
+/// refused is left alone by Windows until it starts again, so the second is another.
+#[test]
+#[ignore = "needs disk images to remove"]
+fn a_device_goes_while_its_folder_is_watched() {
+    let names = std::env::var("XXPLORER_TEST_REMOVE").expect("XXPLORER_TEST_REMOVE names them");
+    let (stays, goes) = names.split_once('|').unwrap();
+    let remove = |names: &str| {
+        let (root, device) = names.split_once(';').unwrap();
+        let mut watched = Watched::new(&[root]);
+        let done = Command::new("pnputil")
+            .args(["/remove-device", device])
+            .output()
+            .unwrap();
+        println!("{done:?}");
+        let gone = volume(root).is_none();
+        watched.hears(root, |what| {
+            *what == if gone { Heard::Ended } else { Heard::Lost }
+        });
+        gone
+    };
+
+    let open = std::fs::File::create(Path::new(&stays[..3]).join("open")).unwrap();
+    assert!(!remove(stays), "it went while a file was open");
+    drop(open);
+    assert!(remove(goes), "the watch kept it");
 }
 
 #[test]
@@ -34,6 +99,10 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     assert_eq!(volume(first).unwrap().label, "Other name (U:)");
     assert_eq!(volume(second).unwrap().label, "Local Disk (V:)");
 
+    // Both are watched, as when xxplorer shows them. That must not keep the disk here, whoever
+    // ejects it: this call is what other programs do too.
+    let mut watched = Watched::new(&[first, second]);
+
     // Another program works in a folder of the one that isn't asked for.
     let folder = Path::new(second).join("folder");
     std::fs::create_dir(&folder).unwrap();
@@ -55,6 +124,14 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     assert!(volume(first).is_some() && volume(second).is_some());
 
     // And one that has a file open: what it prints goes there.
+    // The watches go on once it is clear that the disk stays.
+    watched.hears(first, |what| *what == Heard::Lost);
+    std::fs::write(Path::new(first).join("new"), "").unwrap();
+    watched.hears(
+        first,
+        |what| matches!(what, Heard::Changed(names) if names.contains(&"new".into())),
+    );
+
     let file = std::fs::File::create(Path::new(first).join("file")).unwrap();
     let mut child = Command::new("cmd.exe")
         .args(["/d", "/q", "/k"])
@@ -70,6 +147,8 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
 
     xx_sys::drives::eject(&block, Some(first.as_ref())).unwrap();
     assert!(volume(first).is_none() && volume(second).is_none());
+    watched.hears(first, |what| *what == Heard::Ended);
+    drop(watched);
 
     // Plugged in again, it is noticed soon and has its letters.
     let Ok(image) = std::env::var("XXPLORER_TEST_EJECT_IMAGE") else {

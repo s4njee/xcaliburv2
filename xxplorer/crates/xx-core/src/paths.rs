@@ -2,6 +2,24 @@
 
 use std::path::PathBuf;
 
+/// The absolute path a `file:` URL names. On Windows, `url` itself makes `C:` of `file:///C:`,
+/// which is wherever a program last was on that drive, and half a share of `file://server`.
+pub fn from_file_url(url: &url::Url) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut segments = url.path_segments()?;
+        let first = segments.next()?.to_ascii_lowercase();
+        let complete = match url.host() {
+            Some(_) => !first.is_empty() && !first.starts_with("%2f") && !first.starts_with("%5c"),
+            None => segments.next().is_some(),
+        };
+        if !complete {
+            return None;
+        }
+    }
+    url.to_file_path().ok().filter(|path| path.is_absolute())
+}
+
 #[cfg(unix)]
 fn from_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
@@ -160,6 +178,37 @@ mod tests {
             let (at, name) = root(r"\\nas\media\films");
             assert_eq!(name, r"\\nas\media");
             assert!(std::path::Path::new(r"\\nas\media\films").starts_with(at));
+        }
+    }
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_url_names_an_absolute_path_or_none() {
+        let path = |url: &str| from_file_url(&url::Url::parse(url).unwrap());
+        #[cfg(unix)]
+        for (url, expected) in [("file:///a%20b", "/a b"), ("file:///", "/")] {
+            assert_eq!(path(url), Some(expected.into()), "{url}");
+        }
+        #[cfg(windows)]
+        for (url, expected) in [
+            ("file:///C:/", r"C:\"),
+            ("file:///C:/a%20b", r"C:\a b"),
+            ("file://server/share", r"\\server\share"),
+        ] {
+            assert_eq!(path(url), Some(expected.into()), "{url}");
+        }
+        #[cfg(windows)]
+        for url in [
+            "file:///C:",
+            "file:///a",
+            "file://server",
+            "file://server/%5Cshare",
+        ] {
+            assert_eq!(path(url), None, "{url}");
         }
     }
 }

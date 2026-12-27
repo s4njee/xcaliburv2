@@ -7,13 +7,34 @@
 //! short format does. The C/POSIX locale keeps the design's "Nov 30, 2026, 17:38".
 
 use std::sync::{LazyLock, PoisonError, RwLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use jiff::Zoned;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use crate::config::{Clock, DatePattern};
+
+/// The time `seconds` after 1970, or before it if negative. None where the system has no such time:
+/// on Windows, before 1601. Files and programs give any number, and `UNIX_EPOCH - …` would panic.
+pub fn from_unix(seconds: i64) -> Option<SystemTime> {
+    let since = Duration::from_secs(seconds.unsigned_abs());
+    if seconds < 0 {
+        UNIX_EPOCH.checked_sub(since)
+    } else {
+        UNIX_EPOCH.checked_add(since)
+    }
+}
+
+/// The same for a date that was read as text; `SystemTime::from` would panic.
+pub fn from_timestamp(time: jiff::Timestamp) -> Option<SystemTime> {
+    let since = time.as_duration();
+    if since.is_negative() {
+        UNIX_EPOCH.checked_sub(since.unsigned_abs())
+    } else {
+        UNIX_EPOCH.checked_add(since.unsigned_abs())
+    }
+}
 
 /// How a date is written: relative to today, or always in full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

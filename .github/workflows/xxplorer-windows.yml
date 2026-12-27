@@ -1,94 +1,81 @@
-name: xxplorer fuzzing
-
-# Runs the fuzz targets in xxplorer/fuzz (xxplorer/backlog.md, WIN-CI06) on what xxplorer reads from
-# files, programs and people: a minute for each target when their code changes, an hour for each every week.
-
+name: trial
 on:
   push:
     branches: [claude/xxplorer-windows-8-test]
-
-permissions:
-  contents: read
-
-concurrency:
-  group: xxplorer-fuzz-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  LONG: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-
 jobs:
-  fuzz:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-    name: fuzz (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    # Eight targets on four processors: twice an hour, and the build.
-    timeout-minutes: 180
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     steps:
+      # Fixtures are compared byte for byte.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - name: Toolchain
         run: rustup toolchain install && rustc --version
-      - name: Packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config cmake libglib2.0-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev liblz4-dev libxml2-dev libacl1-dev libb2-dev
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: xxplorer/fuzz
+          key: xxplorer-windows
       - name: libarchive
-        # Built from source into the targets.
-        if: runner.os == 'Windows'
+        # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      # On Linux the system's is linked. The same build and cache as in ci.yml.
-      - name: libarchive 3.8 (prepare)
-        if: runner.os == 'Linux'
-        run: sudo install -d -o "$USER" /opt/libarchive
-      - name: libarchive 3.8 (cache)
-        if: runner.os == 'Linux'
-        id: libarchive
-        uses: actions/cache@v4
-        with:
-          path: /opt/libarchive
-          key: libarchive-3.8.11-ubuntu-24.04-${{ runner.arch }}
-      - name: libarchive 3.8 (build)
-        if: runner.os == 'Linux' && steps.libarchive.outputs.cache-hit != 'true'
-        run: scripts/install-tool.sh libarchive /opt/libarchive
-      - name: libarchive 3.8 (use)
-        if: runner.os == 'Linux'
+      - name: Watch
+        run: cargo test --locked -p xx-winapi --lib folder_watch && cargo test --locked -p xx-watch
+      - name: Eject
+        # Two volumes on one disk image, which the test ejects.
+        if: success() || failure()
+        shell: pwsh
         run: |
-          {
-            echo "PKG_CONFIG_PATH=/opt/libarchive/lib/pkgconfig"
-            echo "LIBRARY_PATH=/opt/libarchive/lib"
-            echo "LD_LIBRARY_PATH=/opt/libarchive/lib"
-          } >> "$GITHUB_ENV"
-      # Every run starts from the inputs the last weekly run found.
-      - uses: actions/cache/restore@v4
-        with:
-          path: xxplorer/fuzz/corpus
-          key: xxplorer-fuzz-corpus-${{ matrix.os }}-${{ github.run_id }}
-          restore-keys: xxplorer-fuzz-corpus-${{ matrix.os }}-
-      - name: Fuzz
-        run: |
-          if [ "$LONG" = true ]; then seconds=3600; else seconds=60; fi
-          xxplorer/fuzz/fuzz.sh "$seconds"
-      - uses: actions/cache/save@v4
-        if: always() && env.LONG == 'true'
-        with:
-          path: xxplorer/fuzz/corpus
-          key: xxplorer-fuzz-corpus-${{ matrix.os }}-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
-        if: failure() || cancelled()
-        with:
-          name: failing-inputs-${{ matrix.os }}
-          path: xxplorer/fuzz/artifacts
-          if-no-files-found: ignore
+          $image = Join-Path $env:RUNNER_TEMP 'eject.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary size=100', 'format fs=ntfs label=XXONE quick', 'assign letter=U',
+            'create partition primary', 'format fs=exfat label=XXTWO quick',
+            'assign letter=V') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+          $env:XXPLORER_TEST_EJECT_IMAGE = $image
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture volumes
+          $failed = $LASTEXITCODE
+          # Two that go as a USB drive does.
+          $env:XXPLORER_TEST_REMOVE = (@('N', 'O') | ForEach-Object {
+            $image = Join-Path $env:RUNNER_TEMP "remove$_.vhdx"
+            @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+              'create partition primary', 'format fs=ntfs label=XXGOES quick',
+              "assign letter=$_") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            $disk = (Get-Partition -DriveLetter $_ | Get-Disk).Path
+            "$($_):\;" + ($disk -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\')
+          }) -join '|'
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture device_goes
+          $failed += $LASTEXITCODE
+          # One that isn't formatted.
+          $image = Join-Path $env:RUNNER_TEMP 'raw.vhdx'
+          @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+            'create partition primary', 'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_RAW = 'W:\'
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored read
+          $failed += $LASTEXITCODE
+          # One that BitLocker has locked, with a password only for this run.
+          $image = Join-Path $env:RUNNER_TEMP 'locked.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXLOCKED quick',
+            'assign letter=X') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XXPLORER_TEST_LOCKED = 'X:\'
+          $env:XXPLORER_TEST_LOCKED_KEY = [guid]::NewGuid().ToString()
+          $key = ConvertTo-SecureString $env:XXPLORER_TEST_LOCKED_KEY -AsPlainText -Force
+          Enable-BitLocker X: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+          foreach ($i in 1..60) {
+            if ((Get-BitLockerVolume X:).VolumeStatus -eq 'FullyEncrypted') { break }
+            Start-Sleep 1
+          }
+          Lock-BitLocker X: -ForceDismount -ErrorAction Stop | Out-Host
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored locked
+          $failed += $LASTEXITCODE
+          exit $failed

@@ -1729,7 +1729,7 @@ impl DiskUsageView {
         // Age colours: a key from the oldest drawn file to the newest.
         let age_key = (scheme == Scheme::Age).then(|| {
             let date = |secs: i64| {
-                let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64);
+                let t = xx_core::dates::from_unix(secs.max(0)).unwrap_or(std::time::UNIX_EPOCH);
                 xx_core::dates::format_date(
                     t,
                     &xx_core::dates::now(),
