@@ -1012,17 +1012,20 @@ fn files_are_dragged_to_explorer_and_back() {
             }
             thread::sleep(Duration::from_secs(2));
             if !to_explorer {
-                // Its title bar, to have it in front. Then the row: Explorer drags one by any
-                // part of it once it is selected.
-                for (x, y) in [(400, 25), point] {
+                // Its title bar, to have it in front; the window of the last round may still be
+                // closing. Then the row: Explorer drags one by any part of it once it is selected.
+                let click = |(x, y)| {
                     // SAFETY: it only moves the pointer.
                     unsafe { SetCursorPos(x, y) };
                     button(MOUSEEVENTF_LEFTDOWN);
                     button(MOUSEEVENTF_LEFTUP);
                     thread::sleep(Duration::from_secs(1));
                     // SAFETY: no arguments.
-                    assert_eq!(unsafe { GetForegroundWindow() }, source, "{what}");
-                }
+                    unsafe { GetForegroundWindow() }
+                };
+                let in_front = (0..5).any(|_| click((400, 25)) == source);
+                assert!(in_front, "{what}");
+                assert_eq!(click(point), source, "{what}");
             }
             let hold = |flags| {
                 if let Some(key) = held {
