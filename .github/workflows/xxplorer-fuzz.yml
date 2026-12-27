@@ -53,7 +53,30 @@ jobs:
           workspaces: xxplorer/fuzz
       - name: libarchive
         # Built from source into the targets.
+        if: runner.os == 'Windows'
         run: xxplorer/scripts/fetch-libarchive.sh
+      # On Linux the system's is linked. The same build and cache as in ci.yml.
+      - name: libarchive 3.8 (prepare)
+        if: runner.os == 'Linux'
+        run: sudo install -d -o "$USER" /opt/libarchive
+      - name: libarchive 3.8 (cache)
+        if: runner.os == 'Linux'
+        id: libarchive
+        uses: actions/cache@v4
+        with:
+          path: /opt/libarchive
+          key: libarchive-3.8.11-ubuntu-24.04-${{ runner.arch }}
+      - name: libarchive 3.8 (build)
+        if: runner.os == 'Linux' && steps.libarchive.outputs.cache-hit != 'true'
+        run: scripts/install-tool.sh libarchive /opt/libarchive
+      - name: libarchive 3.8 (use)
+        if: runner.os == 'Linux'
+        run: |
+          {
+            echo "PKG_CONFIG_PATH=/opt/libarchive/lib/pkgconfig"
+            echo "LIBRARY_PATH=/opt/libarchive/lib"
+            echo "LD_LIBRARY_PATH=/opt/libarchive/lib"
+          } >> "$GITHUB_ENV"
       # Every run starts from the inputs the last weekly run found.
       - uses: actions/cache/restore@v4
         with:

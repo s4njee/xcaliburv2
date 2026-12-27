@@ -17,7 +17,7 @@ all=(paths config desktop system models text archive)
 usage() { sed -n '2,11p' "$0" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 
-# The archive reader is built in, as it is in the app on a Mac and on Windows.
+# The archive reader is built in, as in the app on a Mac and on Windows. Linux links the system's.
 export XX_BUNDLED_LIBARCHIVE=1
 host=$(rustc -vV | sed -n 's/^host: //p')
 flags="--cfg fuzzing -Ccodegen-units=1"
