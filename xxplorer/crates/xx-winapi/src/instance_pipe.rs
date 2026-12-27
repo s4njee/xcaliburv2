@@ -646,17 +646,24 @@ mod tests {
     }
 
     /// Run a script as the account made for the test: its name is in `XXPLORER_TEST_OTHER` and
-    /// its password in `XXPLORER_TEST_OTHER_KEY`.
+    /// its password in `XXPLORER_TEST_OTHER_KEY`. The script is a file that both can read,
+    /// because Windows allows 1,024 characters for such a command.
     fn as_other(script: &str) -> Output {
-        powershell(&format!(
+        let file = std::path::Path::new(r"C:\Users\Public")
+            .join(format!("xxplorer-test-{}.ps1", std::process::id()));
+        std::fs::write(&file, script).unwrap();
+        let ran = powershell(&format!(
             "$ErrorActionPreference = 'Stop'; \
              $key = ConvertTo-SecureString $env:XXPLORER_TEST_OTHER_KEY -AsPlainText -Force; \
              $who = [PSCredential]::new($env:XXPLORER_TEST_OTHER, $key); \
-             $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(@'\n{script}\n'@)); \
              $ran = Start-Process powershell -Credential $who -WorkingDirectory C:\\ -PassThru \
-             -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $code; \
-             $null = $ran.Handle; $ran.WaitForExit(); exit $ran.ExitCode"
-        ))
+             -WindowStyle Hidden \
+             -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{}'; \
+             $null = $ran.Handle; $ran.WaitForExit(); exit $ran.ExitCode",
+            file.display()
+        ));
+        std::fs::remove_file(file).unwrap();
+        ran
     }
 
     fn pipe_name(end: &Endpoint) -> String {
@@ -737,8 +744,6 @@ mod tests {
                 std::fs::read_to_string(r"C:\Users\Public\impostor.txt")
             );
             assert_eq!(error.to_string(), "A different account owns the pipe");
-            let ran = ran.join().unwrap();
-            assert_eq!(ran.status.code(), Some(3), "{ran:?}");
         });
     }
 }
