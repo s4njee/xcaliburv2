@@ -710,6 +710,12 @@ fn the_recycle_bin_shows_restores_and_empties() {
         println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
         return;
     }
+    // The tests before leave folders in it, which are listed first.
+    let bin = xx_ops::Trash::system(&xx_core::paths::data_home());
+    let left = || bin.entries();
+    for entry in left().unwrap() {
+        bin.delete(&entry).unwrap();
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = xx_core::paths::canonicalize(dir.path()).unwrap();
     let [archive, documents] = ["Archive", "Documents"].map(|name| root.join(name));
@@ -756,7 +762,6 @@ fn the_recycle_bin_shows_restores_and_empties() {
     });
     assert_eq!(fs::read(archive.join("apple.txt")).unwrap(), b"apple.txt");
     thread::sleep(Duration::from_secs(1));
-    let left = || xx_ops::Trash::system(&xx_core::paths::data_home()).entries();
     let before = left().unwrap().len();
     assert!(before > 0);
     click(910, 93);
