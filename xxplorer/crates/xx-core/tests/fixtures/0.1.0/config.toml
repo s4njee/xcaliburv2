@@ -1,0 +1,22 @@
+[behaviour]
+tooltips = false
+click = "double"
+
+[files]
+folders_first = false
+show_hidden = true
+hide_patterns = ["*.bak", "雪*"]
+
+[privacy]
+record_recent = false
+
+[general]
+startup = "home"
+
+[appearance]
+accent = "#12abef"
+density = "compact"
+font = "Résumé Sans"
+
+[view]
+dates = "absolute"
