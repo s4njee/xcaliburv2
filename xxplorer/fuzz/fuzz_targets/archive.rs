@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use libfuzzer_sys::fuzz_target;
 use xx_ops::JobControl;
+use xxplorer_fuzz::fuzz_target;
 
 /// More than this isn't extracted: it would only test the disk.
 const MOST: u64 = 16 << 20;

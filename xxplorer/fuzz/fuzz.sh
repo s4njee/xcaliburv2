@@ -34,6 +34,8 @@ esac
 case "$host" in
   # The coverage tables are read by name; the linker must not drop them.
   *-linux-*) flags="$flags -Clink-dead-code" ;;
+  # The entry point is libFuzzer's.
+  *-windows-msvc) flags="$flags -Clink-arg=/include:main" ;;
 esac
 target=${CARGO_TARGET_DIR:-$here/target}
 mkdir -p "$target"

@@ -1,8 +1,8 @@
 //! xxplorer's own files, which people edit and other programs can damage.
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
 use xx_core::config::Config;
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     let hidden = xx_core::hidden::HiddenStore::parse(bytes).serialize();
