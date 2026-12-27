@@ -98,8 +98,14 @@ impl Disk {
     }
 
     fn detach(&self, name: &str) {
-        let select = format!("select vdisk file=\"{}\"", self.image(name));
-        diskpart(&[&select, "detach vdisk"]);
+        let image = self.image(name);
+        let state = format!("(Get-DiskImage -ImagePath '{image}').Attached");
+        let ask = |line: &str| run("powershell", &["-NoProfile", "-Command", line]);
+        println!("  {name}: attached {}", ask(&state).trim());
+        ask(&format!(
+            "Dismount-DiskImage -ImagePath '{image}' | Out-Null"
+        ));
+        println!("  {name}: attached {}", ask(&state).trim());
     }
 }
 
