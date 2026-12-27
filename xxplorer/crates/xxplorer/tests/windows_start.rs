@@ -1185,6 +1185,78 @@ fn files_are_dragged_to_explorer_and_back() {
     drop(app);
 }
 
+/// B9's spring-loading with a drag from Explorer itself (WIN-D03): a folder it is held over opens,
+/// and the one in that too. A drop stays there; Escape goes back to where the pane was.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn a_drag_from_explorer_opens_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (ours, theirs) = (root.join("ours"), root.join("theirs"));
+    let outer = ours.join("outer");
+    let inner = outer.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("a file.txt"), "text").unwrap();
+    let windows = Windows::new();
+    let app = with_the_keyboard_and_pipe(&ours, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let explorer = Explorer::open(&theirs);
+    // SAFETY: plain calls with windows that are open.
+    unsafe {
+        SetWindowPos(own, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+        SetWindowPos(explorer.0, HWND_TOPMOST, 0, 0, 680, 600, 0);
+    }
+    thread::sleep(Duration::from_secs(2));
+    let go = |(x, y): (i32, i32)| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    let (file, row, below) = ((350, 180), (850, 193), (850, 420));
+    let slowly = |from: (i32, i32), to: (i32, i32)| {
+        for step in 0..=16 {
+            let part = |from: i32, to: i32| from + (to - from) * step / 16;
+            go((part(from.0, to.0), part(from.1, to.1)));
+        }
+    };
+    for drops in [false, true] {
+        // Explorer's title bar and then the row, to have both chosen.
+        for place in [(400, 25), file] {
+            go(place);
+            button(MOUSEEVENTF_LEFTDOWN);
+            button(MOUSEEVENTF_LEFTUP);
+            thread::sleep(Duration::from_secs(1));
+        }
+        windows.expect("before the drag", &[shown(&ours, 1, None)]);
+        button(MOUSEEVENTF_LEFTDOWN);
+        slowly(file, row);
+        windows.expect("the folder opens", &[shown(&outer, 1, None)]);
+        picture("drag held over a folder");
+        slowly(row, below);
+        slowly(below, row);
+        windows.expect("the folder in it opens", &[shown(&inner, 0, None)]);
+        slowly(row, below);
+        if drops {
+            button(MOUSEEVENTF_LEFTUP);
+            until("dropped", 15, || {
+                inner.join("a file.txt").exists().then_some(())
+            });
+            thread::sleep(Duration::from_secs(1));
+            picture("drag dropped in a folder that opened");
+            let line = windows.pipe.locations().unwrap().remove(0);
+            assert!(line.starts_with(&shown(&inner, 1, None)), "{line}");
+            assert!(theirs.join("a file.txt").exists());
+        } else {
+            press(VK_ESCAPE);
+            button(MOUSEEVENTF_LEFTUP);
+            windows.expect("back after Escape", &[shown(&ours, 1, None)]);
+            assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
+        }
+    }
+    drop(app);
+}
+
 /// `m7-search.sh` on Windows (WIN-CI03).
 #[test]
 #[ignore = "opens windows and types"]
