@@ -169,8 +169,20 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
           $env:XXPLORER_TEST_EJECT_IMAGE = $image
-          cargo test --locked -p xx-sys --test windows_eject -- --ignored volumes
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture volumes
           $failed = $LASTEXITCODE
+          # Two that go as a USB drive does.
+          $env:XXPLORER_TEST_REMOVE = (@('N', 'O') | ForEach-Object {
+            $image = Join-Path $env:RUNNER_TEMP "remove$_.vhdx"
+            @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+              'create partition primary', 'format fs=ntfs label=XXGOES quick',
+              "assign letter=$_") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            $disk = (Get-Partition -DriveLetter $_ | Get-Disk).Path
+            "$($_):\;" + ($disk -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\')
+          }) -join '|'
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture device_goes
+          $failed += $LASTEXITCODE
           # One that isn't formatted.
           $image = Join-Path $env:RUNNER_TEMP 'raw.vhdx'
           @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
@@ -314,6 +326,16 @@ jobs:
             'assign letter=W') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
           'XX_T03_OVERSIZE=W:\' >> $env:GITHUB_ENV
+      - name: Disk to eject
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'shown.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXSHOWN quick',
+            'assign letter=V') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          'XXPLORER_TEST_EJECT_SHOWN=V:\' >> $env:GITHUB_ENV
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()

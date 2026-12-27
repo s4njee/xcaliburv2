@@ -102,20 +102,67 @@ pub(super) fn folder_for(folder: &Path) -> anyhow::Result<PathBuf> {
 /// macOS writes its Put Back notes about two seconds after an item is trashed, and keeps only
 /// one Trash folder's waiting: trashing on another disk before then loses them (measured).
 const NOTES_DELAY: Duration = Duration::from_secs(3);
+/// A busy Mac takes longer, so the notes are looked for, up to this.
+const NOTES_LIMIT: Duration = Duration::from_secs(10);
 
-/// The Trash folder last used, and when. Also makes callers take turns.
-static LAST: Mutex<Option<(PathBuf, Instant)>> = Mutex::new(None);
+/// The Trash folder last used.
+struct Last {
+    folder: PathBuf,
+    when: Instant,
+    /// Where the item went, once that is known.
+    item: Option<PathBuf>,
+}
 
-/// The turn to move something to `folder`, a Trash. Can take `NOTES_DELAY`, so check the item after.
-fn turn(folder: &Path) -> MutexGuard<'static, Option<(PathBuf, Instant)>> {
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((other, when)) = &*last
-        && other != folder
-    {
-        std::thread::sleep(NOTES_DELAY.saturating_sub(when.elapsed()));
+#[derive(Default)]
+struct Turns {
+    last: Option<Last>,
+    /// Folders whose notes never came. They aren't waited for again.
+    silent: Vec<PathBuf>,
+}
+
+/// Also makes callers take turns.
+static TURNS: Mutex<Turns> = Mutex::new(Turns {
+    last: None,
+    silent: Vec::new(),
+});
+
+/// The turn to move something to `folder`, a Trash. Can take `NOTES_LIMIT`, so check the item after.
+fn turn(folder: &Path) -> MutexGuard<'static, Turns> {
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(last) = turns.last.take_if(|last| last.folder != folder) {
+        std::thread::sleep(NOTES_DELAY.saturating_sub(last.when.elapsed()));
+        while !turns.silent.contains(&last.folder)
+            && last.item.as_deref().and_then(noted) == Some(false)
+        {
+            if last.when.elapsed() > NOTES_LIMIT {
+                turns.silent.push(last.folder.clone());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
-    *last = Some((folder.to_owned(), Instant::now()));
-    last
+    turns.last = Some(Last {
+        folder: folder.to_owned(),
+        when: Instant::now(),
+        item: None,
+    });
+    turns
+}
+
+/// Whether macOS has noted where `item`, in a Trash, came from. None if that can't be told: the
+/// Trash may not be read, or the item has left it.
+fn noted(item: &Path) -> Option<bool> {
+    let files = Dir::open_absolute(item.parent()?).ok()?;
+    let inode = files.stamp(item.file_name()?).ok()??.inode;
+    let store = match files.open_file(OsStr::new(STORE)) {
+        Ok(file) => read_store(file).ok()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let is_it = |name: &String| {
+        (files.stamp(OsStr::new(name))).is_ok_and(|s| s.is_some_and(|s| s.inode == inode))
+    };
+    Some(put_back(&store).keys().any(is_it))
 }
 
 /// Move `path` to its Trash.
@@ -178,13 +225,16 @@ pub(super) fn move_in(
         // Only a guess: macOS adds the time to the name if it is taken.
         prepare(&folder.join(name)).context("Recording the Trash move before publishing")?;
     }
-    let turn = turn(&folder);
+    let mut turn = turn(&folder);
     // macOS takes a path, so look once more at what it leads to.
     let now = source.open()?.stamp(name)?;
     if now != Some(identity) {
         return Err(source_changed(identity, now));
     }
     let stored = trash_item(&original)?;
+    if let Some(last) = &mut turn.last {
+        last.item = Some(stored.clone());
+    }
     drop(turn);
     if crate::quirks::take(crate::quirks::CRASH_AFTER_TRASH) {
         return Err(crate::quirks::crashed().into());
