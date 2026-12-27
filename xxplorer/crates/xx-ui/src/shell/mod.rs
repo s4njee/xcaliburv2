@@ -4924,6 +4924,10 @@ impl Shell {
     /// What paths start at instead of Home or `/`, with its name and icon: the share (N7) or
     /// cloud folder (MAC-C4) this is in.
     fn named_root(&self) -> Option<(PathBuf, String, &'static str)> {
+        // On Windows it stands for no folder that could be shown or opened.
+        if cfg!(windows) && self.is_trash() {
+            return Some((self.location.clone(), crate::words::bin("Trash"), "trash"));
+        }
         if let Some((root, label)) = &self.share_root
             && self.location.starts_with(root)
         {
