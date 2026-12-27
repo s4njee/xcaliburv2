@@ -16,6 +16,7 @@ use xb_store::Backend;
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let Some((which, bytes)) = bytes.split_first() else {
         return;
     };

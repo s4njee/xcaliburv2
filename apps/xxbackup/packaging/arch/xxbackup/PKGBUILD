@@ -9,7 +9,7 @@ pkgdesc='Backups with snapshots, stored as tar files'
 arch=(x86_64 aarch64)
 url='https://github.com/s4njee/xcaliburv2'
 license=('MIT OR Apache-2.0')
-makedepends=(cargo clang cmake fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 pkgconf wayland)
+makedepends=(cargo cargo-auditable clang cmake fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 pkgconf wayland)
 # The C libraries built by the crates don't link with makepkg's LTO.
 options=(!lto)
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
@@ -24,7 +24,7 @@ prepare() {
 build() {
   cd "xcaliburv2-$pkgver"
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --frozen --release -p xxbackup -p xxbackupd -p xxbackup-desktop -p xxbackup-tray
+  cargo auditable build --frozen --release -p xxbackup -p xxbackupd -p xxbackup-desktop -p xxbackup-tray
 }
 
 check() {

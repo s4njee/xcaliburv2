@@ -7,6 +7,7 @@ use libfuzzer_sys::fuzz_target;
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let mut objects = BASE.objects.clone();
     let id = BASE.snapshot.snapshot_id.as_str();
     let stored = zstd::encode_all(bytes, 1).unwrap();

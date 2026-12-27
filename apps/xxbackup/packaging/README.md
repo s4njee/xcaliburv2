@@ -11,7 +11,8 @@ Nothing here is published yet: there is no release with xxbackup, no package in 
 ## Debian, Fedora and others
 
 `scripts/package-linux.sh OUTPUT` builds the packages for the computer that it runs on. It needs `dpkg-deb`,
-`rpmbuild`, `musl-gcc` and the Rust target `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. The
+`rpmbuild`, `musl-gcc`, the Rust target `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`, and the two tools in
+[tools.txt](tools.txt), from `cargo install --locked cargo-auditable@VERSION cargo-cyclonedx@VERSION`. The
 [workflow](../../../.github/workflows/xxbackup-packages.yml) does it on Ubuntu 24.04, and keeps the files for two weeks.
 
 - `xxbackup` runs on any distribution, and without one. The `.tar.gz` can be unpacked in `/`.
@@ -24,6 +25,13 @@ Nothing here is published yet: there is no release with xxbackup, no package in 
 
 `scripts/test-packages.sh OUTPUT` installs them on fresh systems in containers, makes a backup and restores it.
 
+### Which libraries are in it
+
+Each program has a list of its libraries and their versions in itself, also when it was installed from a package. So
+`cargo audit bin /usr/bin/xxbackup` can say years later whether a known hole concerns it. The same as a file for other
+tools is beside the packages, as `PROGRAM-VERSION-linux-ARCH.cdx.json` (a CycloneDX SBOM). `scripts/check-lists.py OUTPUT`
+compares the two. Who has reviewed the libraries is in [supply-chain/](../supply-chain/README.md).
+
 ### Build them again and compare
 
 The same commit gives the same bytes, wherever its folder is and whenever it is built. So anybody can check that a package
@@ -35,7 +43,7 @@ apps/xxbackup/scripts/package-linux.sh /tmp/mine
 sha256sum /tmp/mine/*
 ```
 
-The tools must be the same: the Rust of `rust-toolchain.toml`, and the C compiler, musl, `rpmbuild` and `dpkg-deb` of the
+The tools must be the same: the Rust of `rust-toolchain.toml`, those of `tools.txt`, and the C compiler, musl, `rpmbuild` and `dpkg-deb` of the
 same distribution, which is Ubuntu 24.04 for the packages of the workflow. The workflow builds twice, on two machines, and
 fails if a byte differs. `scripts/test-reproducible.sh` does so on one computer. Packages for Arch are not compared.
 

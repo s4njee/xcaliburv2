@@ -1024,11 +1024,7 @@ impl UndoHistory {
                     .file_name()
                     .context("Missing source filename")?
                     .to_owned();
-                let expected = source
-                    .open()?
-                    .stamp(&name)?
-                    .context("Source no longer exists")?;
-                let entry = trash.put_checked(&source, &name, expected, |_, _, _| Ok(()))?;
+                let (expected, entry) = trash.put_now(&source, &name)?;
                 Ok(Inverse::Trashed {
                     original: EntryRef::new(source, &name, expected),
                     stored: Bytes(entry.path),

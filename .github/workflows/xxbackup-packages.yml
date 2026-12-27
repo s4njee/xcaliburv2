@@ -9,6 +9,7 @@ on:
       - 'apps/xxbackup/assets/**'
       - 'apps/xxbackup/packaging/**'
       - 'apps/xxbackup/scripts/install-system.sh'
+      - 'apps/xxbackup/scripts/check-lists.py'
       - 'apps/xxbackup/scripts/package-linux.sh'
       - 'apps/xxbackup/scripts/test-packages.sh'
       - '.github/workflows/xxbackup-packages.yml'
@@ -49,8 +50,13 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
           rustup toolchain install
           rustup target add ${{ matrix.arch }}-unknown-linux-musl
+          while read -r tool version; do
+            cargo install --locked "cargo-$tool@$version" < /dev/null
+          done < apps/xxbackup/packaging/tools.txt
       - name: Build
         run: apps/xxbackup/scripts/package-linux.sh "$RUNNER_TEMP/packages"
+      - name: Compare the lists of libraries
+        run: apps/xxbackup/scripts/check-lists.py "$RUNNER_TEMP/packages"
       - name: Install them on fresh systems
         run: apps/xxbackup/scripts/test-packages.sh "$RUNNER_TEMP/packages"
       - uses: actions/upload-artifact@v7
@@ -79,6 +85,9 @@ jobs:
           cd somewhere/else
           rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
+          while read -r tool version; do
+            cargo install --locked "cargo-$tool@$version" < /dev/null
+          done < apps/xxbackup/packaging/tools.txt
       - name: Build
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" \

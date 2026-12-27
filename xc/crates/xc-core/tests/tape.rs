@@ -155,7 +155,18 @@ mod with_a_drive {
         // At the end nothing is replaced; elsewhere everything behind is.
         let mut tape = drive();
         tape.go_to_end().unwrap();
+        assert_eq!(tape.file_number().unwrap(), 3);
+        // The first record written there is inside a file, though the block number stays unknown.
+        let mut writer = tape.writer(512).unwrap();
+        writer.write_all(&[4; 512]).unwrap();
+        drop(writer);
+        assert_eq!(
+            tape.file_number().unwrap_err().kind(),
+            ErrorKind::NotSeekable
+        );
+        tape.go_to_file(3).unwrap();
         write(&mut tape, b"fourth", 512, LastRecord::Short).unwrap();
+        assert_eq!(tape.file_number().unwrap(), 4);
         tape.go_to_file(3).unwrap();
         assert_eq!(read(&mut tape, 512).unwrap(), b"fourth");
         tape.go_to_file(1).unwrap();

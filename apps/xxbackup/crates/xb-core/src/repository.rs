@@ -226,6 +226,15 @@ fn configured(store: &Arc<dyn Backend>, path: &Path) -> Result<Config> {
 /// Open the repository at `path`. `passwords` is asked only if it is encrypted.
 pub fn open(path: &Path, limits: Limits, passwords: &mut Passwords<'_>) -> Result<Repository> {
     let (store, config) = limited(path, limits)?;
+    unlock_with(store, &config, passwords)
+}
+
+/// The same with storage that is open.
+pub(crate) fn unlock_with(
+    store: Arc<dyn Backend>,
+    config: &Config,
+    passwords: &mut Passwords<'_>,
+) -> Result<Repository> {
     if config.encryption == Encryption::Off {
         return Ok(Repository::open(store)?);
     }

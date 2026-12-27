@@ -455,6 +455,7 @@ mod device {
     const REWIND: libc::c_short = 6;
     const END_OF_DATA: libc::c_short = 12;
     const BLOCK_SIZE: libc::c_long = 0xff_ffff;
+    const AT_END_OF_DATA: libc::c_long = 0x0800_0000;
 
     fn status(file: &File) -> io::Result<Status> {
         let mut status = Status::default();
@@ -498,7 +499,10 @@ mod device {
 
     pub fn file_start(file: &File) -> io::Result<i32> {
         let status = status(file)?;
-        if status.file < 0 || status.block != 0 {
+        // Behind the last file the driver knows the file but not the block, and says -1. It says that
+        // after some errors too, but then not that this is the end.
+        let at_end = status.block == -1 && status.general & AT_END_OF_DATA != 0;
+        if status.file < 0 || !(status.block == 0 || at_end) {
             return Err(io::Error::from_raw_os_error(libc::ESPIPE));
         }
         Ok(status.file)

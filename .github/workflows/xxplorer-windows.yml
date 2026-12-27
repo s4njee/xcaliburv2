@@ -9,6 +9,7 @@ on:
     branches: [main, claude/xxplorer-windows-8-test]
     paths:
       - 'xxplorer/crates/**'
+      - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - 'xxplorer/crates/**'
+      - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
       - 'rust-toolchain.toml'
@@ -43,7 +45,7 @@ jobs:
   test:
     name: Windows
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -59,16 +61,9 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: App
+      - name: Between drives
         if: success() || failure()
-        env:
-          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 dragged
-      - name: Pictures
-        if: success() || failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xxplorer-windows
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
-          retention-days: 7
+        # The runner's temporary folder is on another drive than the account's.
+        run: |
+          export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves

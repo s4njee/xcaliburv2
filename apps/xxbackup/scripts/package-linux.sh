@@ -1,11 +1,12 @@
 #!/bin/sh
 # Build the packages for Linux (QA-5): a tar, a .deb and an .rpm of the static command line and service,
-# and a .deb and an .rpm of the desktop app.
+# and a .deb and an .rpm of the desktop app. Beside them goes a list of the libraries in each program, as a
+# CycloneDX SBOM. The programs have a list in themselves too, which `cargo audit bin` reads.
 #
 #   scripts/package-linux.sh OUTPUT [core|desktop]
 #
-# It needs dpkg-deb, rpmbuild, musl-gcc and the Rust target ARCH-unknown-linux-musl. The app uses the
-# system's libraries, so the computer that builds it decides which is the oldest distribution for it.
+# It needs dpkg-deb, rpmbuild, musl-gcc, the Rust target ARCH-unknown-linux-musl, and the versions of
+# cargo-auditable and cargo-cyclonedx in packaging/tools.txt. The app uses the system's libraries, so the computer that builds it decides which is the oldest distribution for it.
 #
 # The same source and the same tools give the same bytes, wherever the source and the target folder are
 # (SEC-9). SOURCE_DATE_EPOCH is the time of all files in the packages, or else that of the last commit.
@@ -46,9 +47,20 @@ export CARGO_ENCODED_RUSTFLAGS="$flags" CFLAGS="${CFLAGS:-}$c_flags" CXXFLAGS="$
 # the app's X11 input method. Everybody who has the program has them anyway.
 export CONST_RANDOM_SEED=xxbackup
 
+# Another version of these tools may write other bytes.
+installed=$(cargo install --list)
+while read -r tool wanted; do
+    if ! echo "$installed" | grep -qx "cargo-$tool v$wanted:"; then
+        echo "this needs cargo-$tool $wanted: cargo install --locked cargo-$tool@$wanted" >&2
+        exit 1
+    fi
+done < "$root/packaging/tools.txt"
+
 url=https://github.com/s4njee/xcaliburv2
 work=$(mktemp -d)
-trap 'rm -rf "$work"' 0
+# cargo-cyclonedx writes a file beside the Cargo.toml of every crate in the suite.
+bom=xxbackup-sbom-$$
+trap 'rm -rf "$work"; find "$suite" -name target -prune -o -name "$bom.json" -exec rm -f {} +' 0
 trap 'exit 1' HUP INT TERM
 
 after='if [ -d /run/systemd/system ]; then
@@ -62,6 +74,17 @@ fi'
 # In KiB, from the lengths of the files, because what they take on the disk differs between file systems.
 size() {
     find "$1" -type f -printf '%s\n' | awk '{ sum += int(($1 + 1023) / 1024) } END { print sum + 0 }'
+}
+
+sbom() { # TARGET PROGRAM...
+    triple=$1
+    shift
+    for program in "$@"; do
+        cargo cyclonedx -q --manifest-path "$root/crates/$program/Cargo.toml" --format json --spec-version 1.5 \
+            --no-build-deps --target "$triple" --override-filename "$bom"
+        # The folder of the source must not be in it.
+        sed "s#$suite#/source#g" "$root/crates/$program/$bom.json" > "$output/$program-$version-linux-$arch.cdx.json"
+    done
 }
 
 pack() { # NAME TEXT DEB-DEPENDS RPM-REQUIRES RECOMMENDS
@@ -115,7 +138,7 @@ pack() { # NAME TEXT DEB-DEPENDS RPM-REQUIRES RECOMMENDS
 for part in $parts; do
     case $part in
     core)
-        (cd "$suite" && cargo build --locked --release --target "$musl" --target-dir "$target" -p xxbackup -p xxbackupd >&2)
+        (cd "$suite" && cargo auditable build --locked --release --target "$musl" --target-dir "$target" -p xxbackup -p xxbackupd >&2)
         programs=$target/$musl/release
         for program in xxbackup xxbackupd; do
             if readelf -l "$programs/$program" | grep -q INTERP; then
@@ -123,6 +146,7 @@ for part in $parts; do
                 exit 1
             fi
         done
+        sbom "$musl" xxbackup xxbackupd
         "$root/scripts/install-system.sh" core "$programs" "$work/xxbackup"
         name=xxbackup-$version-linux-$arch
         mkdir "$work/tar"
@@ -134,7 +158,8 @@ for part in $parts; do
         pack xxbackup "Backups with snapshots, stored as tar files" "" "" ""
         ;;
     desktop)
-        (cd "$suite" && cargo build --locked --release --target-dir "$target" -p xxbackup-desktop -p xxbackup-tray >&2)
+        (cd "$suite" && cargo auditable build --locked --release --target-dir "$target" -p xxbackup-desktop -p xxbackup-tray >&2)
+        sbom "$arch-unknown-linux-gnu" xxbackup-desktop xxbackup-tray
         "$root/scripts/install-system.sh" desktop "$target/release" "$work/xxbackup-desktop"
         # Wayland and Vulkan are opened while the app runs, so nothing links to them.
         libc=$(ldd --version | sed -n '1s/.* //p')

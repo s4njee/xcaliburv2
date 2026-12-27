@@ -321,6 +321,11 @@ impl<W: Write + Send + 'static> FrameOut<W> {
             })();
             outbox.close();
             control.set_writer_active(false);
+            if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
+                // The peer stopped listening. This side may have nothing more to send, so no other
+                // thread would notice; its reader waits no longer than for the peer's reason.
+                control.request_stop_after(super::LAST_WORD);
+            }
             result
         });
         Self { outbox, handle: Some(handle), _marker: std::marker::PhantomData }

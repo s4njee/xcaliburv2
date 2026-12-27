@@ -9,6 +9,7 @@ use xb_core::{ServeOptions, serve};
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let Some((flags, bytes)) = bytes.split_first() else {
         return;
     };

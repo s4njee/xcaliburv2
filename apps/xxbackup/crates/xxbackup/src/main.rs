@@ -43,7 +43,7 @@ use xb_core::snapshots::{self, Filter};
 use xb_core::stdin::Input;
 #[cfg(feature = "fuse")]
 use xb_core::view::View;
-use xb_core::{ledger, lock, password, repository, signing};
+use xb_core::{ledger, lock, password, repository, signing, tape};
 use xb_format::SecretString;
 use xb_format::snapshot::{Compression, LockMode, ObjectLock, Speed, Thaw};
 use xc_core::cancel::{self, CancelToken};
@@ -116,6 +116,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "mount" => mount(&parsed(args), options),
         "restore" => restore(parsed(args), options),
         "export" => copy_out(&parsed(args), options),
+        "tapes" => tapes(&parsed(args), options),
         "copy" => copy(&parsed(args), options),
         "replicate" => replicate(&parsed(args), options),
         "import-tar" => import_tar(parsed(args), options),
@@ -457,18 +458,65 @@ fn import_tar(args: cli::ImportTar, options: &Options) -> Result<ExitCode> {
 }
 
 fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
+    let Some(destination) = &args.destination else {
+        return to_tape(args, options);
+    };
     let request = Request::Export {
         repo: repo(options)?.into(),
         snapshot: args.snapshot.clone(),
-        destination: args.destination.clone().into(),
+        destination: destination.clone().into(),
     };
-    into_other(
-        request,
-        &args.destination,
-        &args.other,
-        &args.select,
-        options,
-    )
+    into_other(request, destination, &args.other, &args.select, options)
+}
+
+fn to_tape(args: &cli::Export, options: &Options) -> Result<ExitCode> {
+    let device = args.to_tape.clone().expect("clap asks for one of both");
+    let filter = filter(&args.select)?;
+    let path = repo(options)?;
+    let request = Request::Export {
+        repo: path.clone().into(),
+        snapshot: args.snapshot.clone(),
+        destination: device.clone().into(),
+    };
+    let drive = tape::Drive::open(tape::Options {
+        device,
+        label: args.tape.label.clone(),
+        overwrite: args.tape.overwrite_tape,
+        verify: !args.tape.no_verify,
+        catalog: args.tape.catalog.clone().or_else(tape::usual_catalog),
+    })?;
+    let from_access = access(options, args.other.no_lock);
+    let from = from_access.open(&path, &mut |attempt| Ok(ask(&path, attempt)))?;
+    let password = match (args.other.encryption, &args.other.dest_password_file) {
+        (cli::Encryption::Off, _) => None,
+        (cli::Encryption::Age, Some(file)) => Some(password::Source::File(file.clone()).read()?),
+        (cli::Encryption::Age, None) => Some(new_password()?),
+    };
+    let copy = tape::Copy {
+        compression: args.other.compression.into(),
+        password,
+    };
+    let (job, written) = engine::start_tape(request, (from_access, from), filter, copy, drive)?;
+    let code = follow(job, options)?;
+    if let Some(entry) = written.get()
+        && !options.json
+        && !options.quiet
+    {
+        println!(
+            "Written to the tape as file {}, {}, with the label {}",
+            entry.file,
+            output::size(entry.bytes),
+            entry.label
+        );
+    }
+    Ok(code)
+}
+
+fn tapes(args: &cli::Tapes, options: &Options) -> Result<ExitCode> {
+    let path = args.catalog.clone().or_else(tape::usual_catalog);
+    let path = path.ok_or_else(|| Error::invalid_request("set HOME or give --catalog"))?;
+    output::tapes(&tape::catalog(&path)?, options.json)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn copy(args: &cli::Copy, options: &Options) -> Result<ExitCode> {
