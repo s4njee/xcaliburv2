@@ -1245,6 +1245,98 @@ fn an_archive_is_extracted_and_undone() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// WIN-A05: the password that Extract Here asks for, and Extract To with a name of its own.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn archives_are_extracted_with_a_password_and_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("locked"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&made);
+    fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
+    // Made with `zip -P horse`.
+    let secret = include_bytes!("fixtures/secret.zip");
+    fs::write(folder.join("secret.zip"), secret).unwrap();
+    let names = || {
+        let mut names: Vec<_> = (fs::read_dir(&folder).unwrap().flatten())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let command = |archive: u8, words: &str| {
+        press(archive.into());
+        thread::sleep(Duration::from_millis(1300));
+        press_with_ctrl(b'K'.into());
+        thread::sleep(Duration::from_millis(500));
+        write(words);
+        thread::sleep(Duration::from_millis(500));
+        press(VK_RETURN);
+        thread::sleep(Duration::from_secs(2));
+    };
+    let both = ["hello.zip", "secret.zip"];
+    let mut app = with_the_keyboard(&folder);
+
+    command(b'S', "EXTRACT HERE");
+    picture("extract password");
+    assert_eq!(names(), both, "nothing without the password");
+    write("NOPE");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(2));
+    picture("extract wrong password");
+    assert_eq!(names(), both, "nothing with a wrong password");
+    write("HORSE");
+    press(VK_RETURN);
+    let file = folder.join(r"secret\a.txt");
+    until("The locked files", 20, || file.exists().then_some(()));
+    assert_eq!(fs::read(&file).unwrap(), b"kept to yourself");
+    thread::sleep(Duration::from_secs(1));
+    picture("extracted with password");
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+
+    command(b'H', "EXTRACT TO");
+    picture("extract to");
+    // Browse, the box for a folder of its own, its name.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
+    press_with_ctrl(b'A'.into());
+    write("CON");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    picture("extract to a device");
+    assert_eq!(names(), ["hello.zip", "secret", "secret.zip"]);
+    press_with_ctrl(b'A'.into());
+    write("OTHER");
+    press(VK_RETURN);
+    let notes = folder.join(r"other\notes.md");
+    until("The other folder", 20, || notes.exists().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("extracted to");
+    assert_eq!(
+        fs::read(notes).unwrap(),
+        fs::read(made.join("notes.md")).unwrap()
+    );
+    assert!(app.0.try_wait().unwrap().is_none());
+    // The password isn't kept anywhere.
+    holds_no(b"horse", &xx_core::paths::state_home().join("xxplorer"));
+}
+
+fn holds_no(secret: &[u8], folder: &Path) {
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            holds_no(secret, &path);
+        } else if let Ok(bytes) = fs::read(&path) {
+            let there = bytes.windows(secret.len()).any(|part| part == secret);
+            assert!(!there, "{path:?}");
+        }
+    }
+}
+
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
 /// It writes into this account's own xxplorer folder, so only a test machine asks for it.
 #[test]

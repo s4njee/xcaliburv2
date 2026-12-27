@@ -45,6 +45,10 @@ pub(crate) enum Kind {
     Video,
 }
 
+const TRASH_ORIGINALS: &str = crate::words::on_windows(
+    "Move originals to Recycle Bin afterwards",
+    "Move originals to Trash afterwards",
+);
 const IMAGE_EXIF: &str = "Date taken, camera and lens (EXIF)";
 const IMAGE_GPS: &str = "Location (GPS)";
 const IMAGE_XMP: &str = "Tags, ratings and captions (XMP)";
@@ -473,11 +477,7 @@ impl Convert {
                 self.toggle(IMAGE_GPS, metadata.gps, cx);
                 self.toggle(IMAGE_XMP, metadata.xmp, cx);
                 self.toggle(IMAGE_THUMBNAIL, metadata.thumbnail, cx);
-                self.toggle(
-                    "Move originals to Trash afterwards",
-                    job.trash_originals,
-                    cx,
-                );
+                self.toggle(TRASH_ORIGINALS, job.trash_originals, cx);
                 self.pick(
                     "Save to",
                     ["Next to originals", "Subfolder", "Other folder…"],
@@ -760,7 +760,7 @@ impl Convert {
                     colour: (!legacy_colour).then_some(colour),
                     keep_metadata: legacy_metadata.unwrap_or(false),
                     metadata: legacy_metadata.is_none().then_some(metadata),
-                    trash_originals: self.checked("Move originals to Trash afterwards"),
+                    trash_originals: self.checked(TRASH_ORIGINALS),
                     output,
                 }))
             }
@@ -1562,7 +1562,7 @@ impl Render for Convert {
                                     .child(self.fields.picks["If a file exists"].clone()),
                             )
                             .when(self.kind == Kind::Images, |d| {
-                                d.child(self.check("Move originals to Trash afterwards"))
+                                d.child(self.check(TRASH_ORIGINALS))
                             })
                             .when(
                                 self.kind == Kind::Video
