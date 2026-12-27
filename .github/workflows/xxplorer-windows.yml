@@ -126,6 +126,12 @@ jobs:
             "$($_[1]):\=$image"
           }) -join ';'
           cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
+      - name: Power cut
+        # What is on the disk if the power goes, on disk images that the test makes.
+        if: success() || failure()
+        env:
+          XXPLORER_TEST_POWER: 'K:\'
+        run: cargo test --locked -p xx-ops --test windows_power_cut -- --ignored --nocapture --test-threads=1
       - name: Mounted
         # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
         if: success() || failure()
