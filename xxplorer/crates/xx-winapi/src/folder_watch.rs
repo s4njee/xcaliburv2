@@ -4,7 +4,7 @@
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
-    io, mem,
+    io,
     os::windows::{
         ffi::OsStringExt,
         fs::OpenOptionsExt,
@@ -14,10 +14,9 @@ use std::{
     ptr,
     sync::{Arc, mpsc},
     thread::JoinHandle,
-    time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR, HANDLE, WAIT_OBJECT_0},
+    Foundation::{ERROR_IO_PENDING, ERROR_NOTIFY_ENUM_DIR, WAIT_OBJECT_0},
     Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
         FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -27,17 +26,9 @@ use windows_sys::Win32::{
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
-        Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects},
+        Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
     },
 };
-
-use crate::drive_leaving::{Drive, Leaving};
-
-/// How long a drive that wasn't ejected after all is left alone. Who ejects it often tries again
-/// at once, and the folder must not be open then.
-const QUIET: Duration = Duration::from_secs(2);
-/// How long to wait for word of what became of a drive.
-const NO_WORD: Duration = Duration::from_secs(30);
 
 /// The most a network folder allows.
 const BYTES: usize = 64 * 1024;
@@ -59,8 +50,7 @@ pub enum Heard {
     Ended,
 }
 
-/// Dropping it ends the watch and closes the folder. While a program ejects the folder's drive, it
-/// is closed too. If the drive stays, the watch goes on after a moment, with [`Heard::Lost`].
+/// Dropping it ends the watch and closes the folder.
 pub struct FolderWatch {
     stop: Arc<OwnedHandle>,
     thread: Option<JoinHandle<()>>,
@@ -73,15 +63,18 @@ impl FolderWatch {
         below: bool,
         heard: impl FnMut(Heard) + Send + 'static,
     ) -> io::Result<Self> {
-        let path = folder.to_owned();
-        let folder = open(folder)?;
+        let folder = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED)
+            .open(folder)?;
         let stop = Arc::new(event()?);
         let ended = stop.clone();
         let (ready, started) = mpsc::sync_channel(1);
         // Windows cancels a read when the thread that asked for it ends, so one thread does all.
         let thread = std::thread::Builder::new()
             .name("xx-folder-watch".into())
-            .spawn(move || follow(folder, &path, below, &ended, &ready, heard))?;
+            .spawn(move || follow(&folder, below, &ended, &ready, heard))?;
         let watch = Self {
             stop,
             thread: Some(thread),
@@ -115,132 +108,24 @@ fn event() -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(event) })
 }
 
-fn open(folder: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .access_mode(FILE_LIST_DIRECTORY)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED)
-        .open(folder)
-}
-
-/// Which of these events is set first, if any is in time.
-fn first_of(events: &[HANDLE], limit: Option<Duration>) -> Option<usize> {
-    let limit = limit.map_or(INFINITE, |limit| limit.as_millis() as u32);
-    // SAFETY: the callers keep the events open during the wait.
-    let woken = unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, limit) };
-    let which = woken.wrapping_sub(WAIT_OBJECT_0) as usize;
-    (which < events.len()).then_some(which)
-}
-
-/// Why reading a folder ended.
-enum End {
-    Stopped,
-    /// The folder or its drive is gone.
-    Gone,
-    /// Somebody ejects the drive.
-    Asked,
-}
-
 fn follow(
-    folder: File,
-    path: &Path,
+    folder: &File,
     below: bool,
     stop: &OwnedHandle,
     ready: &mpsc::SyncSender<io::Result<()>>,
     mut heard: impl FnMut(Heard),
 ) {
-    let mut ready = Some(ready);
-    let mut folder = folder;
-    loop {
-        // A folder on another computer has no drive that says so.
-        let leaving = event().and_then(|wake| Leaving::new(&folder, wake)).ok().filter(|_| false);
-        let end = read(
-            &folder,
-            below,
-            stop,
-            leaving.as_ref(),
-            &mut ready,
-            &mut heard,
-        );
-        drop(folder);
-        let Some(leaving) = leaving else {
-            if matches!(end, End::Gone) {
-                heard(Heard::Ended);
-            }
-            return;
-        };
-        leaving.closed();
-        match end {
-            End::Stopped => return,
-            End::Asked => {}
-            End::Gone => {
-                heard(Heard::Ended);
-                return;
-            }
-        }
-        if !stayed(&leaving, stop) {
-            return;
-        }
-        drop(leaving);
-        match open(path) {
-            Ok(again) => folder = again,
-            Err(_) => {
-                heard(Heard::Ended);
-                return;
-            }
-        }
-    }
-}
-
-/// Wait until the drive's fate is known. False: the watch is to end.
-fn stayed(leaving: &Leaving, stop: &OwnedHandle) -> bool {
-    loop {
-        let limit = match leaving.drive() {
-            Drive::Gone => return true,
-            Drive::Stays => QUIET,
-            Drive::Asked => {
-                leaving.closed();
-                continue;
-            }
-            Drive::Closed => NO_WORD,
-        };
-        match first_of(
-            &[stop.as_raw_handle(), leaving.wake().as_raw_handle()],
-            Some(limit),
-        ) {
-            Some(0) => return false,
-            // SAFETY: the event is open for as long as `leaving` exists.
-            Some(_) => unsafe {
-                ResetEvent(leaving.wake().as_raw_handle());
-            },
-            None => return true,
-        }
-    }
-}
-
-/// Tell of changes until there is a reason to close the folder.
-fn read(
-    folder: &File,
-    below: bool,
-    stop: &OwnedHandle,
-    leaving: Option<&Leaving>,
-    ready: &mut Option<&mpsc::SyncSender<io::Result<()>>>,
-    heard: &mut impl FnMut(Heard),
-) -> End {
     let done = match event() {
         Ok(done) => done,
         Err(error) => {
-            if let Some(ready) = ready.take() {
-                let _ = ready.send(Err(error));
-                return End::Stopped;
-            }
-            return End::Gone;
+            let _ = ready.send(Err(error));
+            return;
         }
     };
     let handle = folder.as_raw_handle();
-    let mut again = ready.is_none();
     // Windows wants it aligned as these are.
     let mut buffer = vec![0u32; BYTES / 4];
+    let mut started = false;
     loop {
         let mut request = OVERLAPPED {
             hEvent: done.as_raw_handle(),
@@ -262,39 +147,25 @@ fn read(
         };
         let error = io::Error::last_os_error();
         let pending = asked != 0 || error.raw_os_error() == Some(ERROR_IO_PENDING as i32);
-        if let Some(ready) = ready.take() {
+        if !started {
+            started = true;
             let _ = ready.send(if pending { Ok(()) } else { Err(error) });
             if !pending {
-                return End::Stopped;
+                return;
             }
-        } else if pending && mem::take(&mut again) {
-            // What happened while it was closed. From here on nothing is missed.
-            heard(Heard::Lost);
         } else if !pending {
             if error.raw_os_error() == Some(ERROR_NOTIFY_ENUM_DIR as i32) {
                 heard(Heard::Lost);
                 continue;
             }
-            return End::Gone;
+            heard(Heard::Ended);
+            return;
         }
-        let mut events = vec![stop.as_raw_handle(), done.as_raw_handle()];
-        events.extend(leaving.map(|leaving| leaving.wake().as_raw_handle()));
-        let end = loop {
-            match first_of(&events, None) {
-                Some(1) => break None,
-                Some(2) => {
-                    // SAFETY: it is open during the wait.
-                    unsafe { ResetEvent(events[2]) };
-                    match leaving.map(Leaving::drive) {
-                        Some(Drive::Asked | Drive::Closed) => break Some(End::Asked),
-                        Some(Drive::Gone) => break Some(End::Gone),
-                        _ => {}
-                    }
-                }
-                _ => break Some(End::Stopped),
-            }
-        };
-        if end.is_some() {
+        let events = [stop.as_raw_handle(), done.as_raw_handle()];
+        // SAFETY: both events are open during the wait.
+        let woken = unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, INFINITE) };
+        let stopped = woken != WAIT_OBJECT_0 + 1;
+        if stopped {
             // SAFETY: the request is still this one. It ends below, cancelled or finished.
             unsafe { CancelIoEx(handle, &request) };
         }
@@ -302,11 +173,12 @@ fn read(
         // SAFETY: this waits until Windows is done with the request and the buffer.
         let ok = unsafe { GetOverlappedResult(handle, &request, &mut bytes, 1) };
         let error = io::Error::last_os_error();
-        if let Some(end) = end {
-            return end;
+        if stopped {
+            return;
         }
         if ok == 0 && error.raw_os_error() != Some(ERROR_NOTIFY_ENUM_DIR as i32) {
-            return End::Gone;
+            heard(Heard::Ended);
+            return;
         }
         heard(match bytes {
             _ if ok == 0 => Heard::Lost,
