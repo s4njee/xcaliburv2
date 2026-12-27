@@ -212,7 +212,7 @@ mod tests {
         let failed = outcome(true, &removed(vec![anyhow::anyhow!("busy")], false), 3);
         assert_eq!(
             failed.unwrap_err().to_string(),
-            "Moved 2 items to the Trash · 1 failed: busy"
+            crate::words::bin("Moved 2 items to the Trash · 1 failed: busy")
         );
     }
 }

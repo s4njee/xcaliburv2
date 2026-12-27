@@ -13,9 +13,9 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
-    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME, VK_OEM_1,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME,
+    VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -1325,6 +1325,15 @@ fn archives_are_extracted_with_a_password_and_a_name() {
     holds_no(b"horse", &xx_core::paths::state_home().join("xxplorer"));
 }
 
+fn click(x: i32, y: i32) {
+    // SAFETY: moves the pointer.
+    unsafe { SetCursorPos(x, y) };
+    thread::sleep(Duration::from_millis(100));
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    thread::sleep(Duration::from_millis(500));
+}
+
 fn holds_no(secret: &[u8], folder: &Path) {
     for entry in fs::read_dir(folder).unwrap().flatten() {
         let path = entry.path();
@@ -1335,6 +1344,49 @@ fn holds_no(secret: &[u8], folder: &Path) {
             assert!(!there, "{path:?}");
         }
     }
+}
+
+/// WIN-CI03: each section of Settings, for a person to look at, and a switch that is saved.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn settings_are_shown_and_changed() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let mut app = with_the_keyboard(&root);
+    press_with_ctrl(b'K'.into());
+    answer("settings");
+    thread::sleep(Duration::from_secs(1));
+    for section in 0..13 {
+        click(215, 186 + 27 * section);
+        picture(&format!("settings {section:02} a"));
+        // SAFETY: moves the pointer, and turns the wheel to the end.
+        unsafe {
+            SetCursorPos(600, 400);
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -6000, 0);
+        }
+        thread::sleep(Duration::from_millis(500));
+        picture(&format!("settings {section:02} b"));
+    }
+
+    // Files & folders: "Show hidden items".
+    click(215, 186 + 27 * 2);
+    for on in [true, false] {
+        click(485, 166);
+        until("The setting", 10, || {
+            let text = fs::read_to_string(&config).ok()?;
+            let line = text.lines().find(|line| line.starts_with("show_hidden"))?;
+            line.ends_with(&on.to_string()).then_some(())
+        });
+        picture(&format!("settings hidden items {on}"));
+    }
+    fs::remove_file(config).unwrap();
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
