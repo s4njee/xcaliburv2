@@ -50,30 +50,33 @@ impl Watched {
     }
 }
 
-/// `XXPLORER_TEST_REMOVE` names a drive and its disk, `O:\;SCSI\DISK…`. This is how a USB drive goes:
-/// Windows asks everyone who has something open on it.
+/// `XXPLORER_TEST_REMOVE` names two drives, each with its disk: `N:\;SCSI\DISK…|O:\;SCSI\DISK…`. This
+/// is how a USB drive goes: Windows asks everyone who has something open on it. One that was
+/// refused is left alone by Windows until it starts again, so the second is another.
 #[test]
-#[ignore = "needs a disk image to remove"]
+#[ignore = "needs disk images to remove"]
 fn a_device_goes_while_its_folder_is_watched() {
     let names = std::env::var("XXPLORER_TEST_REMOVE").expect("XXPLORER_TEST_REMOVE names them");
-    let (root, device) = names.split_once(';').unwrap();
-    let remove = || {
+    let (stays, goes) = names.split_once('|').unwrap();
+    let remove = |names: &str| {
+        let (root, device) = names.split_once(';').unwrap();
+        let mut watched = Watched::new(&[root]);
         let done = Command::new("pnputil")
             .args(["/remove-device", device])
             .output()
             .unwrap();
         println!("{done:?}");
-        done.status.success() && volume(root).is_none()
+        let gone = volume(root).is_none();
+        watched.hears(root, |what| {
+            *what == if gone { Heard::Ended } else { Heard::Lost }
+        });
+        gone
     };
-    let mut watched = Watched::new(&[root]);
 
-    let open = std::fs::File::create(Path::new(root).join("open")).unwrap();
-    assert!(!remove(), "it went while a file was open");
-    watched.hears(root, |what| *what == Heard::Lost);
+    let open = std::fs::File::create(Path::new(&stays[..3]).join("open")).unwrap();
+    assert!(!remove(stays), "it went while a file was open");
     drop(open);
-
-    assert!(remove(), "the watch kept it");
-    watched.hears(root, |what| *what == Heard::Ended);
+    assert!(remove(goes), "the watch kept it");
 }
 
 #[test]

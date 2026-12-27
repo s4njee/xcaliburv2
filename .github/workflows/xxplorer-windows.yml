@@ -41,14 +41,16 @@ jobs:
           $env:XXPLORER_TEST_EJECT_IMAGE = $image
           cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture volumes
           $failed = $LASTEXITCODE
-          # One that goes as a USB drive does.
-          $image = Join-Path $env:RUNNER_TEMP 'remove.vhdx'
-          @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
-            'create partition primary', 'format fs=ntfs label=XXGOES quick',
-            'assign letter=O') | diskpart | Out-Host
-          if ($LASTEXITCODE) { exit 1 }
-          $disk = (Get-Partition -DriveLetter O | Get-Disk).Path
-          $env:XXPLORER_TEST_REMOVE = 'O:\;' + ($disk -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\')
+          # Two that go as a USB drive does.
+          $env:XXPLORER_TEST_REMOVE = (@('N', 'O') | ForEach-Object {
+            $image = Join-Path $env:RUNNER_TEMP "remove$_.vhdx"
+            @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+              'create partition primary', 'format fs=ntfs label=XXGOES quick',
+              "assign letter=$_") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+            $disk = (Get-Partition -DriveLetter $_ | Get-Disk).Path
+            "$($_):\;" + ($disk -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\')
+          }) -join '|'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture device_goes
           $failed += $LASTEXITCODE
           # One that isn't formatted.
