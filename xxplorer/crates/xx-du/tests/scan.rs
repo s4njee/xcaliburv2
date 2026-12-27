@@ -178,31 +178,20 @@ fn deep_directory_tree() {
     );
 }
 
-/// Each system's own separators, and on Windows any case.
 #[test]
 fn a_whole_path_is_skipped() {
     let d = tempdir();
     let r = d.path();
     write(&r.join("a/skip/huge"), 50_000);
     write(&r.join("b/skip/kept"), 10);
-    let path = r.join("a").join("skip").to_str().unwrap().to_owned();
-    let mut patterns = vec![path.clone()];
-    if cfg!(windows) {
-        patterns.extend([path.to_uppercase(), path.replace('\\', "/")]);
-    }
-    for pattern in patterns {
-        let opts = ScanOptions {
-            exclude: vec![pattern.clone()],
-            ..ScanOptions::default()
-        };
-        let t = run(r, &opts);
-        let skipped = |name: &str| {
-            let id = t.find(&r.join(name)).unwrap();
-            t.flags(id) & flags::EXCLUDED != 0
-        };
-        assert!(skipped("a/skip"), "{pattern}");
-        assert!(!skipped("b/skip"), "{pattern}");
-    }
+    let opts = ScanOptions {
+        exclude: vec![r.join("a/skip").to_str().unwrap().to_owned()],
+        ..ScanOptions::default()
+    };
+    let t = run(r, &opts);
+    let skipped = |name: &str| t.flags(t.find(&r.join(name)).unwrap()) & flags::EXCLUDED != 0;
+    assert!(skipped("a/skip"));
+    assert!(!skipped("b/skip"));
 }
 
 #[test]

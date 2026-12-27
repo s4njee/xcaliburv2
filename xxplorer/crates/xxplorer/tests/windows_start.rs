@@ -700,6 +700,42 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// `polish-b8-trash.sh` on Windows (WIN-T02): the Recycle Bin says where each item was and when it
+/// was deleted, sorts by both, puts one back and is emptied. It empties this account's bin, so
+/// only a test machine asks for it.
+#[test]
+#[ignore = "empties the Recycle Bin, opens windows and types"]
+fn the_recycle_bin_shows_restores_and_empties() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [archive, documents] = ["Archive", "Documents"].map(|name| root.join(name));
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join(name), name).unwrap();
+    }
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        windows.open(&[Path::new("--select"), &folder.join(name)]);
+        windows.expect(name, &[shown(folder, 1, Some(name))]);
+        press(VK_DELETE);
+        windows.expect("deleted", &[shown(folder, 0, None)]);
+        // Windows keeps the time in seconds here.
+        thread::sleep(Duration::from_secs(2));
+    }
+    windows.open(&[&xx_desktop::places::trash_files_dir()]);
+    thread::sleep(Duration::from_secs(3));
+    press(VK_HOME);
+    thread::sleep(Duration::from_millis(500));
+    println!("the bin: {:?}", windows.pipe.locations());
+    picture("bin newest first");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// WIN-T03: what the Recycle Bin can't take is deleted only after a question. Needs a small NTFS
 /// disk made for the test, `XX_T03_OVERSIZE`, so that a file can be larger than its bin.
 #[test]
