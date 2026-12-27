@@ -54,13 +54,52 @@ pub fn problem(name: &str) -> Option<&'static str> {
     } else if name.len() > 255 {
         Some("That name is too long")
     } else {
+        #[cfg(windows)]
+        return windows_problem(name);
+        #[cfg(not(windows))]
         None
+    }
+}
+
+/// What Windows allows less of than the others.
+#[cfg(windows)]
+fn windows_problem(name: &str) -> Option<&'static str> {
+    use crate::windows_path::NameError;
+    match crate::windows_path::validate_new_name(name.as_ref()).err()? {
+        NameError::ForbiddenCharacter => {
+            Some("A name can't contain < > : \" / \\ | ? * or control characters")
+        }
+        NameError::TrailingSpaceOrDot => Some("A name can't end with a space or a dot"),
+        NameError::ReservedDevice => Some("Windows keeps that name for a device"),
+        NameError::TooLong => Some("That name is too long"),
+        // For the callers, which know what to do without a name.
+        NameError::Empty | NameError::DotComponent => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn names_that_windows_refuses_say_why() {
+        for (name, why) in [
+            (r"a\b", "< >"),
+            ("a:b", "< >"),
+            ("what?", "< >"),
+            ("end.", "end with"),
+            ("end ", "end with"),
+            ("CON", "device"),
+            ("nul.txt", "device"),
+        ] {
+            let problem = problem(name).unwrap_or_default();
+            assert!(problem.contains(why), "{name:?}: {problem}");
+        }
+        for name in ["", "a b", "console", ".hidden", "naïve 日本"] {
+            assert_eq!(problem(name), None, "{name:?}");
+        }
+    }
 
     #[test]
     fn preselects_the_name_without_its_extension() {

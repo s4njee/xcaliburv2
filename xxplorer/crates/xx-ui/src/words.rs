@@ -43,6 +43,19 @@ mod tests {
     /// The string literals of a Rust file outside its tests, comments and `pick`'s Linux side,
     /// with their lines.
     fn shown(text: &str) -> Vec<(usize, String)> {
+        let linux = |(_, _, before): &(usize, String, String)| {
+            before.ends_with("pick(") || before.ends_with("on_linux(")
+        };
+        let mut found = literals(text);
+        found.retain(|literal| !linux(literal));
+        found
+            .into_iter()
+            .map(|(line, text, _)| (line, text))
+            .collect()
+    }
+
+    /// Each literal with its line and the code right before it, without the spaces.
+    fn literals(text: &str) -> Vec<(usize, String, String)> {
         let text = text.split("#[cfg(test)]").next().unwrap();
         let mut out = Vec::new();
         let mut rest = text;
@@ -70,10 +83,8 @@ mod tests {
                         })
                         .map_or(body.len() - 1, |(at, _)| at)
                 };
-                let before = before.trim_end();
-                if !before.ends_with("pick(") && !before.ends_with("on_linux(") {
-                    out.push((line(here), body[..end].to_owned()));
-                }
+                let before = before.chars().filter(|c| !c.is_whitespace()).collect();
+                out.push((line(here), body[..end].to_owned(), before));
                 rest = &body[end + 1..];
             } else {
                 rest = &here[1..];
@@ -122,6 +133,46 @@ mod tests {
         }
         // Log lines, which nobody is shown.
         wrong.retain(|found| !found.contains("udisks2 unavailable"));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Windows has a Recycle Bin: a sentence with "Trash" goes through [`super::bin`], or is the
+    /// other side of `on_windows`.
+    #[test]
+    fn windows_has_no_trash() {
+        let mut sources = Vec::new();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        files(&src, &mut sources);
+        // The menu bar, cleaning up after an app and the disk access are the Mac's; the limits
+        // are Plasma's.
+        let elsewhere = [
+            "menubar.rs",
+            "uninstall.rs",
+            "welcome.rs",
+            "trash_limits.rs",
+        ];
+        sources.retain(|file| !elsewhere.iter().any(|name| file.ends_with(name)));
+        let mut wrong = Vec::new();
+        for file in sources {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut windows = String::new();
+            for (line, literal, before) in literals(&text) {
+                let said = literal.contains("Trash") && literal.contains(' ');
+                let right = before.ends_with("bin(")
+                    || before.ends_with("bin(format!(")
+                    || before == "," && windows.contains("Recycle Bin")
+                    // About the Trash that xxplorer had on the Mac.
+                    || literal.contains("Finder")
+                    || literal == "Move to the Trash"
+                    // Only built for Linux.
+                    || literal == "Trash limits"
+                    || literal.contains("Dolphin");
+                if said && !right {
+                    wrong.push(format!("{}:{line}: {literal:?}", file.display()));
+                }
+                windows = literal;
+            }
+        }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 

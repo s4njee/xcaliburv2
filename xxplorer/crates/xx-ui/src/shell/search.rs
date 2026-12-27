@@ -393,7 +393,10 @@ impl Shell {
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
         let of_tag = std::mem::take(&mut self.of_tag);
         if self.is_trash() {
-            self.status_notice("Search doesn't look inside the Trash".into(), cx);
+            self.status_notice(
+                crate::words::bin("Search doesn't look inside the Trash"),
+                cx,
+            );
             return;
         }
         let (generation, cancel) = self.begin_run(text, None, cx);
