@@ -474,8 +474,8 @@ pub fn accent(cx: &App) -> Option<[u8; 3]> {
         Accent::Custom(colour) => Some(colour),
         Accent::Theme => None,
         // Blackbird's amber is the theme: Plasma's colour doesn't replace it (a hand pick does).
-        // On the Mac System is only in effect when it was picked, so it always applies.
-        _ if theme_choice(cx).is_blackbird() && !crate::words::MAC => None,
+        // On the Mac and Windows System is only in effect when it was picked, so it always applies.
+        _ if theme_choice(cx).is_blackbird() && !(crate::words::MAC || cfg!(windows)) => None,
         Accent::Plasma => crate::plasma::accent(cx),
     }
 }

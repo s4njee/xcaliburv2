@@ -478,11 +478,11 @@ impl Frame {
 fn decode_frame(source: &Arc<dyn Source>, at: u64) -> Result<Option<(u64, u64)>> {
     let input = Cursor::new(source.clone(), at, u64::MAX);
     let decoder = zstd::stream::read::Decoder::new(codec::Source(input))?;
-    let mut decoder = codec::Decoded(decoder.single_frame());
+    let mut decoder = codec::Decoded::new(decoder.single_frame());
     let limit = crate::codec::seekable::MAX_FRAME_SIZE as u64;
     match crate::copy(&mut (&mut decoder).take(limit + 1), &mut io::sink()) {
         Ok(size) if size <= limit => {
-            let input = decoder.0.finish();
+            let input = decoder.decoder.finish();
             let unread = input.buffer().len() as u64;
             Ok(Some((input.get_ref().0.position() - unread, size)))
         }

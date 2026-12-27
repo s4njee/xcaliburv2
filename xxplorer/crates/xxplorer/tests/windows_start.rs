@@ -9,6 +9,7 @@ use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
@@ -17,8 +18,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow,
-    SetWindowPos, WM_CLOSE,
+    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
+    SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE, SendMessageTimeoutW,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
+    WM_SETTINGCHANGE,
 };
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
@@ -343,8 +346,7 @@ fn press(key: u16) {
     }
 }
 
-/// How bright a point of the screen is, as the sum of its colours.
-fn brightness(x: i32, y: i32) -> u32 {
+fn pixel(x: i32, y: i32) -> [u8; 3] {
     // SAFETY: the screen's own context, given back.
     let colour = unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -352,7 +354,13 @@ fn brightness(x: i32, y: i32) -> u32 {
         ReleaseDC(std::ptr::null_mut(), screen);
         colour
     };
-    (colour & 255) + (colour >> 8 & 255) + (colour >> 16 & 255)
+    let [red, green, blue, _] = colour.to_le_bytes();
+    [red, green, blue]
+}
+
+/// How bright a point of the screen is, as the sum of its colours.
+fn brightness(x: i32, y: i32) -> u32 {
+    pixel(x, y).iter().map(|&part| u32::from(part)).sum()
 }
 
 /// One file of each kind Quick Look knows, each with a first letter of its own.
@@ -424,13 +432,16 @@ fn with_the_keyboard(folder: &Path) -> App {
 }
 
 fn with_the_keyboard_and_pipe(folder: &Path, key: u64) -> App {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    with_the_keyboard_from(
+        command.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string()),
+        folder,
+    )
+}
+
+fn with_the_keyboard_from(command: &mut Command, folder: &Path) -> App {
     let name = folder.file_name().unwrap().to_str().unwrap();
-    let app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
-        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
-        .stdout(Stdio::null())
-        .arg(folder)
-        .spawn()
-        .unwrap());
+    let app = App(command.stdout(Stdio::null()).arg(folder).spawn().unwrap());
     let process = app.0.id();
     let window = until("The window", 40, || {
         (windows_of(process).into_iter())
@@ -740,6 +751,39 @@ fn an_item_too_large_for_the_recycle_bin_is_asked_about() {
     });
     press_with_ctrl(b'Z'.into());
     until("the small one is back", 15, || small.exists().then_some(()));
+}
+
+/// WIN-L02: a drive that the window shows goes when another program ejects it, which is this test.
+/// Needs a disk image made for it, `XXPLORER_TEST_EJECT_SHOWN`, which is gone afterwards.
+#[test]
+#[ignore = "needs a disk image to eject, opens windows"]
+fn a_drive_that_is_shown_can_be_ejected_elsewhere() {
+    let disk = std::env::var_os("XXPLORER_TEST_EJECT_SHOWN").expect("a disk image of its own");
+    let disk = Path::new(&disk);
+    let folder = disk.join("notes");
+    fs::create_dir(&folder).unwrap();
+    let folder = xx_core::paths::canonicalize(&folder).unwrap();
+    fs::write(folder.join("note.txt"), "text").unwrap();
+    let windows = Windows::new();
+    // Its settings are beside the folder it starts with, which must not be on the disk.
+    let own = tempfile::tempdir().unwrap();
+    let start = own.path().join("start");
+    fs::create_dir(&start).unwrap();
+    let mut app = with_the_keyboard_and_pipe(&start, windows.key);
+    windows.open(&[Path::new("--select"), &folder.join("note.txt")]);
+    windows.expect("the note", &[shown(&folder, 1, Some("note.txt"))]);
+    thread::sleep(Duration::from_secs(3));
+    picture("drive before eject");
+
+    let volume = (xx_sys::mounts::current_volumes().into_iter())
+        .find(|volume| volume.mount_point.as_deref() == Some(disk))
+        .unwrap();
+    xx_sys::drives::eject(&volume.block.unwrap(), Some(disk)).unwrap();
+    assert!(!disk.exists());
+    thread::sleep(Duration::from_secs(4));
+    picture("drive after eject");
+    println!("then it shows {:?}", windows.pipe.locations());
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// `m3-workspace.sh` on Windows (WIN-CI03): tabs, the split view and windows, which are all there
@@ -1286,4 +1330,161 @@ fn the_programs_have_their_icon_and_details() {
 fn places<'a>(bytes: &'a [u8], start: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let first = start[0];
     (0..bytes.len()).filter(move |&at| bytes[at] == first && bytes[at..].starts_with(start))
+}
+
+/// One value of this account's registry, put back at the end.
+struct Setting {
+    key: &'static str,
+    value: &'static str,
+    before: Option<String>,
+}
+
+impl Setting {
+    fn new(key: &'static str, value: &'static str) -> Self {
+        let before = reg(&["query", key, "/v", value]).and_then(|said| {
+            let mut words = said
+                .lines()
+                .find(|line| line.contains(value))?
+                .split_whitespace();
+            words.nth(2).map(str::to_owned)
+        });
+        Self { key, value, before }
+    }
+
+    fn set(&self, kind: &str, data: &str) {
+        let to = [
+            "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
+        ];
+        assert!(reg(&to).is_some(), "{} {}", self.key, self.value);
+        tell_windows();
+    }
+}
+
+impl Drop for Setting {
+    fn drop(&mut self) {
+        let kind = match self.value {
+            "AccentPalette" => "REG_BINARY",
+            _ => "REG_DWORD",
+        };
+        let done = match &self.before {
+            Some(data) => reg(&[
+                "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
+            ]),
+            None => reg(&["delete", self.key, "/v", self.value, "/f"]),
+        };
+        println!("{} is back: {}", self.value, done.is_some());
+        tell_windows();
+    }
+}
+
+fn reg(arguments: &[&str]) -> Option<String> {
+    let ran = Command::new("reg").args(arguments).output().unwrap();
+    (ran.status.success()).then(|| String::from_utf8_lossy(&ran.stdout).into_owned())
+}
+
+/// As Windows' Settings does after a change of the colours.
+fn tell_windows() {
+    let what: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    // SAFETY: the text outlives the call, which waits a second at most for each window.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            what.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+fn contrast_theme(on: bool) {
+    let mut wanted = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: 0,
+        lpszDefaultScheme: std::ptr::null_mut(),
+    };
+    // SAFETY: Windows fills in the structure, then reads it; its text stays Windows' own.
+    unsafe {
+        let size = wanted.cbSize;
+        let at = (&raw mut wanted).cast();
+        assert_ne!(SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, at, 0), 0);
+        wanted.dwFlags = match on {
+            true => wanted.dwFlags | HCF_HIGHCONTRASTON,
+            false => wanted.dwFlags & !HCF_HIGHCONTRASTON,
+        };
+        let at = (&raw mut wanted).cast();
+        assert_ne!(
+            SystemParametersInfoW(SPI_SETHIGHCONTRAST, size, at, SPIF_SENDCHANGE),
+            0
+        );
+    }
+}
+
+/// WIN-X02 and WIN-X03: light and dark, the accent colour, the text size and a contrast theme
+/// change in Windows while the window is open.
+#[test]
+#[ignore = "opens a window and changes this account's colours"]
+fn the_window_follows_windows_settings() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("colours");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("one.txt"), "1").unwrap();
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        "[appearance]\ntheme = \"system\"\naccent = \"plasma\"\n",
+    )
+    .unwrap();
+
+    let light = Setting::new(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    );
+    let palette = Setting::new(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+        "AccentPalette",
+    );
+    let text = Setting::new(r"HKCU\Software\Microsoft\Accessibility", "TextScaleFactor");
+    light.set("REG_DWORD", "1");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    let _app = with_the_keyboard_from(command.env("XXPLORER_WINDOWS_TEST_PIPE", "77"), &folder);
+    press(VK_HOME);
+    // The sidebar's lower corner.
+    let ground = || brightness(20, 690);
+    let seen = |what: &str| {
+        println!(
+            "{what}: {} {:?}",
+            ground(),
+            (100..200)
+                .map(|y| pixel(203, y))
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        picture(what);
+    };
+    seen("colours light");
+    light.set("REG_DWORD", "0");
+    thread::sleep(Duration::from_secs(3));
+    seen("colours dark");
+    palette.set("REG_BINARY", &"00C800FF".repeat(8));
+    thread::sleep(Duration::from_secs(3));
+    seen("colours green");
+    text.set("REG_DWORD", "150");
+    thread::sleep(Duration::from_secs(3));
+    seen("colours large text");
+    contrast_theme(true);
+    thread::sleep(Duration::from_secs(6));
+    seen("colours contrast");
+    contrast_theme(false);
+    thread::sleep(Duration::from_secs(6));
+    seen("colours contrast over");
+    fs::remove_file(config).unwrap();
 }

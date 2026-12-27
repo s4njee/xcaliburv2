@@ -1,7 +1,7 @@
 //! WIN-O04 (T-DUR-01): what is on the disk if the power goes at a given moment. The raw disk is
 //! read, past everything Windows still has in memory, written to a second disk image, and that
 //! one is opened as after a restart. Needs an administrator and the letter in
-//! `XXPLORER_TEST_POWER`, such as `P:\`.
+//! `XXPLORER_TEST_POWER`, such as `K:\`.
 #![cfg(windows)]
 
 use std::fs::{self, File, OpenOptions};
@@ -99,9 +99,26 @@ impl Disk {
     }
 
     fn detach(&self, name: &str) {
+        run(
+            "powershell",
+            &["-NoProfile", "-Command", &self.dismount(name)],
+        );
+    }
+
+    fn dismount(&self, name: &str) -> String {
         let image = self.image(name);
-        let line = format!("Dismount-DiskImage -ImagePath '{image}' | Out-Null");
-        run("powershell", &["-NoProfile", "-Command", &line]);
+        format!("Dismount-DiskImage -ImagePath '{image}' | Out-Null")
+    }
+}
+
+/// The letter is free for the next disk, also after a failure.
+impl Drop for Disk {
+    fn drop(&mut self) {
+        for name in ["before", "after"] {
+            let _ = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &self.dismount(name)])
+                .output();
+        }
     }
 }
 
@@ -196,7 +213,6 @@ fn check(operation: Transfer, within: bool, stop: Option<fn(&JobProgress) -> boo
     } else {
         assert_eq!(tree(&source), expected);
     }
-    disk.detach("after");
 }
 
 #[test]

@@ -3425,6 +3425,9 @@ impl SettingsPane {
             crate::settings::get(cx).config.scale,
             crate::plasma::font_points(cx),
         ) {
+            (Scale::Plasma, Some(_)) if cfg!(windows) => {
+                "From the text size in Windows' Settings.".to_owned()
+            }
             (Scale::Plasma, Some(points)) => format!(
                 "From {} {points} pt font.",
                 words::on_linux("Plasma's", "the system's")
