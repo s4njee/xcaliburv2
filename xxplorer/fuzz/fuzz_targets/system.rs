@@ -1,13 +1,14 @@
 //! What the system's tools and other computers answer.
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     #[cfg(unix)]
     {
         let _ = xx_sys::mounts::parse_mountinfo(bytes);
         let _ = xx_sys::mounts::user_unmountable(bytes);
+        let _ = xx_du::mounts::MountTable::parse(bytes);
     }
     #[cfg(target_os = "linux")]
     let _ = xx_sys::share_info::parse_lines(bytes);

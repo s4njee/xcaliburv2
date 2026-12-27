@@ -1,8 +1,8 @@
 //! Files shown as text, tables and trees, telling kinds of files apart, and ncdu's exports.
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
 use xx_preview::tree::{Format, parse};
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     let _ = xx_preview::hex::lines(bytes);

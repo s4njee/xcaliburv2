@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use libfuzzer_sys::fuzz_target;
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     let Ok(text) = std::str::from_utf8(bytes) else {
