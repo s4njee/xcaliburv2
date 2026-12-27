@@ -92,6 +92,7 @@ impl HeldRemoteDelete {
             remote: true,
             plain: false,
             protection: None,
+            known: &mut |_, _| Ok(()),
         };
         let scope = match local_identity(self.expected) {
             Ok(share) => IdentityScope::Local(share, self.expected.reliability),
@@ -234,7 +235,29 @@ impl Directory {
         readonly: ReadOnlyPolicy,
         checkpoint: impl FnMut(&Path, DeleteProgress) -> io::Result<()>,
     ) -> Result<DeleteProgress, DeleteFailure> {
-        self.delete_in_scope(name, expected, readonly, checkpoint, None)
+        self.delete_in_scope(name, expected, readonly, checkpoint, None, &mut |_, _| {
+            Ok(())
+        })
+    }
+
+    /// `delete_confirmed`, only for what `known` accepts. It is asked about each entry below
+    /// `name`, by its path from there, while the entry is held for deletion: nobody can write to
+    /// it or put another in its place any more.
+    pub fn delete_known(
+        &self,
+        name: &OsStr,
+        expected: Stamp,
+        readonly: ReadOnlyPolicy,
+        mut known: impl FnMut(&Path, Stamp) -> io::Result<()>,
+    ) -> Result<DeleteProgress, DeleteFailure> {
+        self.delete_in_scope(
+            name,
+            expected,
+            readonly,
+            |_, _| Ok(()),
+            None,
+            &mut |path, stamp| known(path.strip_prefix(name).unwrap_or(path), stamp),
+        )
     }
 
     /// The Disk Usage route repeats its protected-path check on the actual delete handle.
@@ -250,7 +273,14 @@ impl Directory {
             entry: PathBuf::from(name),
             source,
         })?;
-        self.delete_in_scope(name, expected, readonly, checkpoint, Some(protection))
+        self.delete_in_scope(
+            name,
+            expected,
+            readonly,
+            checkpoint,
+            Some(protection),
+            &mut |_, _| Ok(()),
+        )
     }
 
     fn delete_in_scope(
@@ -260,6 +290,7 @@ impl Directory {
         readonly: ReadOnlyPolicy,
         mut checkpoint: impl FnMut(&Path, DeleteProgress) -> io::Result<()>,
         protection: Option<DiskUsageProtection>,
+        known: &mut dyn FnMut(&Path, Stamp) -> io::Result<()>,
     ) -> Result<DeleteProgress, DeleteFailure> {
         let mut walk = Walk {
             path: PathBuf::from(name),
@@ -269,6 +300,7 @@ impl Directory {
             remote: false,
             plain: expected.reliability == Reliability::InPlace,
             protection,
+            known,
         };
         match walk.run(self, name, expected) {
             Ok(()) => Ok(walk.progress),
@@ -327,6 +359,8 @@ struct Walk<'a, F> {
     /// FAT, exFAT or a share, which know only the plain deletion and no read-only override.
     plain: bool,
     protection: Option<DiskUsageProtection>,
+    /// Refuses an entry that was not there when the deletion was decided on.
+    known: &'a mut dyn FnMut(&Path, Stamp) -> io::Result<()>,
 }
 
 impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
@@ -385,6 +419,7 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
                         crate::file_identity::RecheckError::Changed,
                     ));
                 }
+                (self.known)(&self.path, stamp)?;
                 if is_dir {
                     stack.push(self.frame(child, &mut buffer, directory_ids)?);
                 } else {

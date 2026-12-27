@@ -1864,10 +1864,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
             }
             // A worker's failure has been sent already; this read only stopped for it.
             Err(_) if s.has_failed() => return Ok(2),
-            Err(error)
-                if !s.opts.am_server
-                    && (super::lost_connection(&error) || s.lost.load(Ordering::Relaxed) && s.control.stop_requested()) =>
-            {
+            Err(error) if !s.opts.am_server && (super::lost_connection(&error) || s.control.stop_requested()) => {
                 if !s.report_held() {
                     return Ok(super::connection_closed("sender"));
                 }
