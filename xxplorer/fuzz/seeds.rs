@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use xx_ops::JobControl;
 use xx_ops::archive::{Format, compress};
-// The crates it calls count their coverage too, which needs libFuzzer.
-use xxplorer_fuzz as _;
+
+// The crates it calls count their coverage too, which needs libFuzzer, and that needs a target.
+xxplorer_fuzz::fuzz_target!(|_bytes: &[u8]| {});
 
 fn main() {
     let corpus = PathBuf::from(std::env::args_os().nth(1).expect("the corpus directory"));

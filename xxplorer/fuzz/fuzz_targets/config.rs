@@ -11,8 +11,11 @@ fuzz_target!(|bytes: &[u8]| {
         xx_core::hidden::HiddenStore::parse(&hidden).serialize(),
         hidden
     );
-    let views = xx_core::view::ViewStore::parse(bytes).serialize();
-    assert_eq!(xx_core::view::ViewStore::parse(&views).serialize(), views);
+    #[cfg(unix)]
+    {
+        let views = xx_core::view::ViewStore::parse(bytes).serialize();
+        assert_eq!(xx_core::view::ViewStore::parse(&views).serialize(), views);
+    }
     let _ = xx_core::tags::parse(bytes);
     let _ = xx_core::access::Acl::parse(bytes);
     #[cfg(unix)]
