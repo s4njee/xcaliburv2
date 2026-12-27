@@ -13,9 +13,9 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME,
-    VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME,
+    VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -1325,6 +1325,15 @@ fn archives_are_extracted_with_a_password_and_a_name() {
     holds_no(b"horse", &xx_core::paths::state_home().join("xxplorer"));
 }
 
+fn click(x: i32, y: i32) {
+    // SAFETY: moves the pointer.
+    unsafe { SetCursorPos(x, y) };
+    thread::sleep(Duration::from_millis(100));
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    thread::sleep(Duration::from_millis(500));
+}
+
 fn holds_no(secret: &[u8], folder: &Path) {
     for entry in fs::read_dir(folder).unwrap().flatten() {
         let path = entry.path();
@@ -1347,11 +1356,17 @@ fn settings_are_shown_and_changed() {
     press_with_ctrl(b'K'.into());
     answer("settings");
     thread::sleep(Duration::from_secs(1));
-    press(VK_HOME);
-    for section in 1..=13 {
-        thread::sleep(Duration::from_millis(500));
-        picture(&format!("settings {section:02}"));
-        press(VK_DOWN);
+    for section in 0..13 {
+        click(215, 186 + 27 * section);
+        picture(&format!("settings {section:02} a"));
+        // SAFETY: moves the pointer.
+        unsafe { SetCursorPos(600, 400) };
+        for page in ["b", "c"] {
+            // SAFETY: turns the wheel towards the person, five steps.
+            unsafe { mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -600, 0) };
+            thread::sleep(Duration::from_millis(500));
+            picture(&format!("settings {section:02} {page}"));
+        }
     }
     assert!(app.0.try_wait().unwrap().is_none());
 }
