@@ -8,6 +8,7 @@ fuzz_target!(|bytes: &[u8]| {
     {
         let _ = xx_sys::mounts::parse_mountinfo(bytes);
         let _ = xx_sys::mounts::user_unmountable(bytes);
+        let _ = xx_du::mounts::MountTable::parse(bytes);
     }
     #[cfg(target_os = "linux")]
     let _ = xx_sys::share_info::parse_lines(bytes);
