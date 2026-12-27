@@ -765,8 +765,10 @@ fn the_recycle_bin_shows_restores_and_empties() {
     press(VK_RETURN);
     thread::sleep(Duration::from_secs(1));
     assert_eq!(left().unwrap().len(), before, "emptied by Enter alone");
-    press(VK_TAB);
-    press(VK_TAB);
+    // Past "Don't ask again" and Cancel.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
     press(VK_RETURN);
     until("emptied", 30, || left().unwrap().is_empty().then_some(()));
     thread::sleep(Duration::from_secs(1));
