@@ -1,7 +1,7 @@
 //! What the system's tools and other computers answer.
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     #[cfg(unix)]

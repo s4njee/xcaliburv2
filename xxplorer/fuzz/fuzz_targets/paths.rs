@@ -4,9 +4,9 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use libfuzzer_sys::fuzz_target;
 use xx_core::path_codec;
 use xx_sys::network::Server;
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     if let Ok(path) = path_codec::decode(bytes) {

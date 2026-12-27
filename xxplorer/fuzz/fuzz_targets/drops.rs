@@ -1,7 +1,7 @@
 //! Windows: files dropped or pasted from other programs, and shortcuts. Does nothing elsewhere.
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
+use xxplorer_fuzz::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
     #[cfg(windows)]
