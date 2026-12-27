@@ -1097,17 +1097,21 @@ impl Job {
             report(JobProgress::SourcePurgeStarted { index })?;
         }
         if let Some(live) = look(&stage, inside)? {
-            ensure!(
-                Proof::capture(live).is_ok_and(|live| item.original.same_after_move(live)),
-                "The original's temporary folder has something else in it"
-            );
+            // Someone may have added or changed something since it was compared, or since a crash.
+            let copied = &self.states[index].copied;
+            still_as_copied(copied, Path::new(""), live.stamp).with_context(|| {
+                format!(
+                    "Moved, but {} has something else in it now",
+                    self.stage_path(index, Side::Source).display()
+                )
+            })?;
             stage
                 .0
-                .delete_confirmed(
+                .delete_known(
                     inside,
                     live.stamp,
                     ReadOnlyPolicy::DeleteConfirmed,
-                    |_, _| Ok(()),
+                    |path, stamp| still_as_copied(copied, path, stamp),
                 )
                 .map_err(|failure| failure.source)
                 .with_context(|| {
@@ -1829,6 +1833,35 @@ fn verify(
         }
     }
     Ok(())
+}
+
+/// This entry of an original was copied, and is still what it was then.
+fn still_as_copied(copied: &BTreeMap<PathBuf, Proof>, path: &Path, stamp: Stamp) -> io::Result<()> {
+    let refuse = |what| {
+        let name = match path.file_name() {
+            Some(_) => path.display().to_string(),
+            None => "The original".into(),
+        };
+        Err(io::Error::other(format!("{name} {what}")))
+    };
+    let Some(known) = copied.get(path) else {
+        return refuse("was added after the copy. It is kept");
+    };
+    let live = Proof::capture(RenameStamp {
+        stamp,
+        reparse_tag: known.reparse_tag,
+    })?;
+    // Its change date moves as well when another hard link to the same file goes, and a folder's
+    // dates when anything in it does.
+    let same = known.same_after_move(live)
+        && (known.directory && known.reparse_tag.is_none()
+            || (known.len, known.modified, known.attributes)
+                == (live.len, live.modified, live.attributes));
+    if same {
+        Ok(())
+    } else {
+        refuse("changed after the copy. It is kept")
+    }
 }
 
 /// Remove one of our own entries from a stage.
