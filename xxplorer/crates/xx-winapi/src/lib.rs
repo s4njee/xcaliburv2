@@ -31,6 +31,7 @@ pub mod quick_access;
 pub mod refusal;
 mod restart_manager;
 mod rights;
+pub mod secrets;
 pub mod send_to;
 pub mod shares;
 pub mod shell_item;

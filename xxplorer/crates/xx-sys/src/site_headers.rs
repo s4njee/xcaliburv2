@@ -2,8 +2,8 @@
 //! site (DL-02.7).
 //!
 //! Which site has which header is a list in xxplorer's settings folder (`download-headers`, a
-//! site and a header's name a line). The value is in the login Keychain or the Secret Service, and
-//! nowhere else: not in the list, an error, a log or a `Debug`.
+//! site and a header's name a line). The value is in the login Keychain, the Secret Service
+//! or Windows' Credential Manager, and nowhere else: not in the list, an error, a log or a `Debug`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -115,29 +115,69 @@ impl SiteHeaders {
 /// What the user calls the place the values are in.
 #[cfg(target_os = "macos")]
 pub const KEYRING: &str = "the Keychain";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub const KEYRING: &str = "the keyring";
+#[cfg(windows)]
+pub const KEYRING: &str = "Credential Manager";
 
 #[cfg(target_os = "macos")]
 pub use keychain::Keyring;
 #[cfg(target_os = "linux")]
 pub use secret_service::Keyring;
 
-/// No place for them on Windows yet, so none is saved.
 #[cfg(windows)]
-#[derive(Clone, Default)]
-pub struct Keyring(());
+pub use credentials::Keyring;
 
 #[cfg(windows)]
-impl Keyring {
-    fn save(&self, _: &SiteHeader, _: &str) -> Result<(), String> {
-        Err("Saving headers isn't available on Windows yet".into())
+mod credentials {
+    use xx_winapi::secrets;
+
+    use super::{KEYRING, SiteHeader};
+
+    /// The user's Credential Manager, with these words before each name.
+    #[derive(Clone)]
+    pub struct Keyring(String);
+
+    impl Default for Keyring {
+        fn default() -> Self {
+            Self("XXplorer: download header".into())
+        }
     }
-    fn forget(&self, _: &SiteHeader) -> Result<(), String> {
-        Ok(())
+
+    impl Keyring {
+        /// Entries of a test's own.
+        pub fn named(words: String) -> Self {
+            Self(words)
+        }
+
+        pub(super) fn value(&self, header: &SiteHeader) -> Result<Option<String>, String> {
+            let value = secrets::find(&self.entry(header)).map_err(problem)?;
+            value
+                .map(|value| {
+                    String::from_utf8(value).map_err(|_| format!("{KEYRING}'s value isn't text"))
+                })
+                .transpose()
+        }
+
+        pub(super) fn save(&self, header: &SiteHeader, value: &str) -> Result<(), String> {
+            if value.len() > secrets::LONGEST {
+                let longest = secrets::LONGEST;
+                return Err(format!("{KEYRING} takes {longest} characters at most"));
+            }
+            secrets::keep(&self.entry(header), value.as_bytes()).map_err(problem)
+        }
+
+        pub(super) fn forget(&self, header: &SiteHeader) -> Result<(), String> {
+            secrets::forget(&self.entry(header)).map_err(problem)
+        }
+
+        fn entry(&self, header: &SiteHeader) -> String {
+            format!("{} {} {}", self.0, header.site, header.name)
+        }
     }
-    fn value(&self, _: &SiteHeader) -> Result<Option<String>, String> {
-        Ok(None)
+
+    fn problem(error: std::io::Error) -> String {
+        format!("{KEYRING} said: {error}")
     }
 }
 
@@ -394,6 +434,40 @@ mod tests {
             list.list(),
             [header("a.org:8443", "Cookie"), header("b.org", "X-Token")]
         );
+    }
+
+    /// In entries of its own, which it removes.
+    #[cfg(windows)]
+    #[test]
+    fn values_are_in_credential_manager_and_not_in_the_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let keyring = Keyring::named(format!("XXplorer test {}", folder.path().display()));
+        let list = SiteHeaders::in_folder(folder.path());
+        let token = header("example.com:8443", "Authorization");
+        assert_eq!(keyring.value(&token), Ok(None));
+        list.save(&keyring, &token, "Bearer hunter1").unwrap();
+        list.save(&keyring, &token, "Bearer hunter2 é").unwrap();
+        assert_eq!(
+            list.values(&keyring, "example.com:8443").unwrap(),
+            [("Authorization".to_owned(), "Bearer hunter2 é".to_owned())]
+        );
+        assert_eq!(list.values(&keyring, "example.com").unwrap(), []);
+        for entry in std::fs::read_dir(folder.path()).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!bytes.windows(7).any(|w| w == b"hunter2"));
+        }
+
+        let long = header("example.com", "X-Long");
+        let error = list.save(&keyring, &long, &"a".repeat(2561)).unwrap_err();
+        assert!(error.contains("at most"), "{error}");
+        assert_eq!(list.list(), std::slice::from_ref(&token));
+
+        // Deleted in Credential Manager by hand: said, not skipped.
+        keyring.forget(&token).unwrap();
+        let error = list.values(&keyring, "example.com:8443").unwrap_err();
+        assert!(error.contains("no longer in Credential Manager"), "{error}");
+        list.remove(&keyring, &token).unwrap();
+        assert_eq!(list.list(), []);
     }
 
     /// Against a keychain file of its own, never the login keychain.

@@ -151,6 +151,13 @@ struct InFlight {
     abandoned: bool,
 }
 
+/// How the names to skip are compared: as the system does.
+const NAMES: glob::MatchOptions = glob::MatchOptions {
+    case_sensitive: !cfg!(windows),
+    require_literal_separator: false,
+    require_literal_leading_dot: false,
+};
+
 struct Shared<F: Fs> {
     fs: Arc<F>,
     jobs: Mutex<Vec<Job>>,
@@ -262,7 +269,11 @@ pub fn scan<F: Fs>(
     let exclude = opts
         .exclude
         .iter()
-        .filter_map(|p| glob::Pattern::new(p).ok().map(|g| (g, p.contains('/'))))
+        .filter_map(|p| {
+            glob::Pattern::new(p)
+                .ok()
+                .map(|g| (g, p.contains(std::path::is_separator)))
+        })
         .collect();
     let shared = Arc::new(Shared {
         fs,
@@ -729,9 +740,9 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
         let full = || job.path.join(&*native_name::decode(&name));
         let excluded = shared.exclude.iter().any(|(g, whole)| {
             if *whole {
-                g.matches_path(&full())
+                g.matches_path_with(&full(), NAMES)
             } else {
-                g.matches(&lossy)
+                g.matches_with(&lossy, NAMES)
             }
         });
         let mut descend = false;

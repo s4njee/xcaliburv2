@@ -1346,10 +1346,16 @@ fn holds_no(secret: &[u8], folder: &Path) {
     }
 }
 
-/// WIN-CI03: each section of Settings, for a person to look at.
+/// WIN-CI03: each section of Settings, for a person to look at, and a switch that is saved.
 #[test]
 #[ignore = "opens a window and takes the keyboard"]
 fn settings_are_shown_and_changed() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
     let dir = tempfile::tempdir().unwrap();
     let root = xx_core::paths::canonicalize(dir.path()).unwrap();
     let mut app = with_the_keyboard(&root);
@@ -1359,15 +1365,27 @@ fn settings_are_shown_and_changed() {
     for section in 0..13 {
         click(215, 186 + 27 * section);
         picture(&format!("settings {section:02} a"));
-        // SAFETY: moves the pointer.
-        unsafe { SetCursorPos(600, 400) };
-        for page in ["b", "c"] {
-            // SAFETY: turns the wheel towards the person, five steps.
-            unsafe { mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -600, 0) };
-            thread::sleep(Duration::from_millis(500));
-            picture(&format!("settings {section:02} {page}"));
+        // SAFETY: moves the pointer, and turns the wheel to the end.
+        unsafe {
+            SetCursorPos(600, 400);
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -6000, 0);
         }
+        thread::sleep(Duration::from_millis(500));
+        picture(&format!("settings {section:02} b"));
     }
+
+    // Files & folders: "Show hidden items".
+    click(215, 186 + 27 * 2);
+    for on in [true, false] {
+        click(485, 166);
+        until("The setting", 10, || {
+            let text = fs::read_to_string(&config).ok()?;
+            let line = text.lines().find(|line| line.starts_with("show_hidden"))?;
+            line.ends_with(&on.to_string()).then_some(())
+        });
+        picture(&format!("settings hidden items {on}"));
+    }
+    fs::remove_file(config).unwrap();
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
