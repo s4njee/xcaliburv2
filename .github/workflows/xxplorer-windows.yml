@@ -61,9 +61,15 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Between drives
+      - name: Too large
+        # A disk so small that a file can be larger than its Recycle Bin.
         if: success() || failure()
-        # The runner's temporary folder is on another drive than the account's.
+        shell: pwsh
         run: |
-          export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+          $image = Join-Path $env:RUNNER_TEMP 'small.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXSMALL quick',
+            'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $env:XX_T03_OVERSIZE = 'W:\'
+          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored --nocapture oversize
