@@ -152,9 +152,9 @@ jobs:
           $image = Join-Path $env:RUNNER_TEMP 'small.vhdx'
           @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
             'create partition primary', 'format fs=ntfs label=XXSMALL quick',
-            'assign letter=Y') | diskpart | Out-Host
+            'assign letter=R') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
-          $env:XX_T03_OVERSIZE = 'Y:\'
+          $env:XX_T03_OVERSIZE = 'R:\'
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored --nocapture oversize
       - name: Eject
         # Two volumes on one disk image, which the test ejects.
