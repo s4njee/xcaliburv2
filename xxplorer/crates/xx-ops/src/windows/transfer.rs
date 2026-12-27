@@ -27,7 +27,7 @@ use xx_winapi::file_identity::Stamp;
 use super::blame::Blame;
 use super::copy::{CopyError, MetadataDifference};
 use super::delete::ReadOnlyPolicy;
-use super::durability::{FlushLimit, FlushStatus};
+use super::durability::FlushStatus;
 use super::redo::{self, Again};
 use super::rename::{Proof, anywhere, decode, encode, json_line, parse};
 use super::trash::Trash;
@@ -1789,12 +1789,7 @@ impl Copier<'_> {
                 &shown,
             )?;
         }
-        // NTFS refuses to flush a folder by itself. It writes names to its own log, so only a place
-        // that can't confirm anything counts here.
-        self.lost.unconfirmed |= !matches!(
-            made.flush_namespace()?,
-            FlushStatus::Acknowledged | FlushStatus::Unconfirmed(FlushLimit::AccessDenied)
-        );
+        self.lost.unconfirmed |= made.flush_namespace()? != FlushStatus::Acknowledged;
         drop(made);
         self.lost.add(&to.0.finish_directory_copy(new, &source.0)?);
         self.copied.push((below.to_owned(), proof));
