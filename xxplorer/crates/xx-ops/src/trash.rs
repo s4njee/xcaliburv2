@@ -197,12 +197,34 @@ impl Trash {
         xx_core::shares::refuse_writes(path)?;
         let source = PinnedDir::resolve(path.parent().context("Missing source folder")?)?;
         let name = path.file_name().context("Cannot trash a filesystem root")?;
-        let identity = source
-            .open()?
-            .stamp(name)?
-            .context("Source no longer exists")?;
-        self.put_checked(&source, name, identity, |_, _, _| Ok(()))
-            .map(|entry| entry.path)
+        self.put_now(&source, name).map(|(_, entry)| entry.path)
+    }
+
+    /// Move `name` as it is now, and say what it was.
+    ///
+    /// Now and then macOS 15 moves the date of a new file on exFAT a moment after it was written
+    /// (seen in 2 of 560). That is no reason to refuse it: look again, and move that.
+    pub(crate) fn put_now(
+        &self,
+        source: &PinnedDir,
+        name: &OsStr,
+    ) -> anyhow::Result<(Stamp, Trashed)> {
+        let mut tries = 3;
+        loop {
+            let identity = source
+                .open()?
+                .stamp(name)?
+                .context("Source no longer exists")?;
+            let error = match self.put_checked(source, name, identity, |_, _, _| Ok(())) {
+                Ok(trashed) => return Ok((identity, trashed)),
+                Err(error) => error,
+            };
+            tries -= 1;
+            let now = source.open()?.stamp(name)?;
+            if tries == 0 || !now.is_some_and(|now| identity.only_date_moved(now)) {
+                return Err(error);
+            }
+        }
     }
 
     pub(crate) fn put_checked(
@@ -237,6 +259,12 @@ impl Trash {
     ) -> anyhow::Result<Trashed> {
         let parent = source.open()?;
         locked::refuse_folder(&parent, &source.path.0)?;
+        if crate::quirks::take(crate::quirks::DATE_MOVES) {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(source.path.0.join(name))?;
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1))?;
+        }
         ensure!(parent.stamp(name)? == Some(identity), "Source changed");
         let flags = locked::flags(&parent, name)?;
         if flags == 0 {
@@ -993,6 +1021,39 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn a_date_that_moves_by_itself_does_not_keep_a_file_out_of_the_trash() {
+        use crate::quirks::DATE_MOVES;
+        use crate::share_tests::with;
+        let temp = crate::test_tempdir();
+        let file = temp.path().join("new");
+        fs::write(&file, "text").unwrap();
+        let trash = Trash::new(&temp.path().join("data"));
+        let stored = with(DATE_MOVES, || trash.put(&file)).unwrap();
+        assert_eq!(fs::read(&stored).unwrap(), b"text");
+        assert!(!file.exists());
+
+        // The same with Undo, which knows the file by its last date.
+        fs::write(&file, "again").unwrap();
+        let history = crate::UndoHistory::new(temp.path().join("jobs"));
+        let (count, errors) = with(DATE_MOVES, || {
+            history.trash(&trash, std::slice::from_ref(&file))
+        });
+        assert!(count == 1 && errors.is_empty(), "{errors:?}");
+        assert_eq!(history.undo(&trash).unwrap(), Some(1));
+        assert_eq!(fs::read(&file).unwrap(), b"again");
+
+        // Who holds to an earlier state still gets a refusal.
+        let source = PinnedDir::resolve(temp.path()).unwrap();
+        let name = OsStr::new("new");
+        let stamp = source.open().unwrap().stamp(name).unwrap().unwrap();
+        let checked = with(DATE_MOVES, || {
+            trash.put_checked(&source, name, stamp, |_, _, _| Ok(()))
+        });
+        assert!(checked.is_err());
+        assert!(file.exists());
+    }
 
     #[test]
     fn trash_and_restore_preserve_byte_names_and_never_replace() {

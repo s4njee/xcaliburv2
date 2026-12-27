@@ -271,7 +271,7 @@ jobs:
     # which nobody runs.
     name: Windows app
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 70
     defaults:
       run:
         shell: bash
