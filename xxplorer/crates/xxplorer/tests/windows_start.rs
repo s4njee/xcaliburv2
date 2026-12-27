@@ -721,7 +721,10 @@ fn an_item_too_large_for_the_recycle_bin_is_asked_about() {
     // The small one goes to the bin, and only the large one is asked about.
     press_with_ctrl(b'A'.into());
     press(VK_DELETE);
-    windows.expect("the small one is gone", &[shown(&folder, 1, None)]);
+    windows.expect(
+        "the small one is gone",
+        &[shown(&folder, 1, Some("large.bin"))],
+    );
     thread::sleep(Duration::from_secs(2));
     picture("one of two too large");
     assert!(large.exists() && !small.exists());
