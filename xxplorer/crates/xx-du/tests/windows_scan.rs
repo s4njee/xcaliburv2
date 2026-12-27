@@ -363,12 +363,15 @@ fn what_has_a_very_long_path_is_counted() -> io::Result<()> {
 #[test]
 fn a_whole_path_is_skipped() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path();
+    // Scanned under the prefix the scan reads through, and skipped as a person types it.
+    let root = &dir.path().canonicalize()?;
+    let typed = xx_core::windows_path::display_folder(root);
+    assert!(!typed.starts_with(r"\\?"), "{typed}");
     for folder in ["a", "b"] {
         fs::create_dir_all(root.join(folder).join("skip"))?;
         fs::write(root.join(folder).join(r"skip\file"), "text")?;
     }
-    let path = root.join(r"a\skip").to_str().unwrap().to_owned();
+    let path = format!(r"{typed}\a\skip");
     for pattern in [path.clone(), path.to_uppercase(), path.replace('\\', "/")] {
         let tree = scan_path(
             root,

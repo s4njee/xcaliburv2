@@ -151,6 +151,14 @@ struct InFlight {
     abandoned: bool,
 }
 
+/// Whether `pattern`, a whole path, is `path` as people write it.
+fn skips(pattern: &glob::Pattern, path: &Path) -> bool {
+    #[cfg(windows)]
+    return pattern.matches_with(&xx_core::windows_path::display_folder(path), NAMES);
+    #[cfg(unix)]
+    pattern.matches_path_with(path, NAMES)
+}
+
 /// How the names to skip are compared: as the system does.
 const NAMES: glob::MatchOptions = glob::MatchOptions {
     case_sensitive: !cfg!(windows),
@@ -740,7 +748,7 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
         let full = || job.path.join(&*native_name::decode(&name));
         let excluded = shared.exclude.iter().any(|(g, whole)| {
             if *whole {
-                g.matches_path_with(&full(), NAMES)
+                skips(g, &full())
             } else {
                 g.matches_with(&lossy, NAMES)
             }
