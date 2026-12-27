@@ -5812,6 +5812,47 @@ fn a_real_sdr_clip_keeps_its_colour_tags() {
             "{o}"
         );
     }
+    // And its colours, which the wrong matrix moves by up to 40 steps (G21.8). The averages are
+    // made here: FFmpeg's scaler shifts chroma by where a file says that its samples are.
+    let mean = |file: &Path| -> Vec<f64> {
+        let o = Command::new(runtime.join("bin/ffmpeg"))
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(file)
+            .args(["-frames:v", "24", "-pix_fmt", "yuv420p10le"])
+            .args(["-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let (bytes, _) = o.stdout.as_chunks::<2>();
+        let mut means = Vec::new();
+        let frame = 320 * 240 * 3 / 2;
+        assert_eq!(bytes.len(), 24 * frame);
+        for (start, width, height, block) in [
+            (0, 320, 240, 40),
+            (320 * 240, 160, 120, 20),
+            (320 * 240 * 5 / 4, 160, 120, 20),
+        ] {
+            for (top, left) in
+                (0..height / block).flat_map(|y| (0..width / block).map(move |x| (y, x)))
+            {
+                let mut sum = 0.0;
+                for at in (0..24).flat_map(|n| (0..block * block).map(move |i| (n, i))) {
+                    let (n, i) = at;
+                    let (y, x) = (top * block + i / block, left * block + i % block);
+                    sum += f64::from(u16::from_le_bytes(bytes[n * frame + start + y * width + x]));
+                }
+                means.push(sum / (24 * block * block) as f64 / 4.0);
+            }
+        }
+        means
+    };
+    let (was, is) = (mean(&path), mean(&f.output()));
+    let worst = was
+        .iter()
+        .zip(&is)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 3.0, "off by {worst:.1}: {was:.0?} became {is:.0?}");
 }
 
 /// A fleet with a progressive source, so pieces can be cut from it. Its remote hosts have no
