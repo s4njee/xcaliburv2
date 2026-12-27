@@ -71,6 +71,10 @@ jobs:
             echo "LIBRARY_PATH=/opt/libarchive/lib"
             echo "LD_LIBRARY_PATH=/opt/libarchive/lib"
           } >> "$GITHUB_ENV"
+      - name: New tests
+        run: |
+          cargo test --locked -p xx-core -- file_url taken_time
+          cargo test --locked -p xx-sys --lib -- windows_cli
       # Every run starts from the inputs the last weekly run found.
       - uses: actions/cache/restore@v4
         with:
