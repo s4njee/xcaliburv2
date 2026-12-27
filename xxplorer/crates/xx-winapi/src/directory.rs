@@ -50,11 +50,11 @@ use windows_sys::Win32::{
         RtlNtStatusToDosError, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
     },
     Storage::FileSystem::{
-        DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-        FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
-        FileBasicInfo, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
+        DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        FILE_WRITE_ATTRIBUTES, FileBasicInfo, SYNCHRONIZE, SetFileInformationByHandle,
     },
     System::{IO::IO_STATUS_BLOCK, WindowsProgramming::FILE_CREATED},
 };
@@ -465,26 +465,24 @@ impl Directory {
             return Ok(FlushStatus::Unconfirmed(limit));
         }
         let before = self.stamp()?;
-        // SAFETY: the held directory remains live. ReOpenFile returns a new owned handle to
-        // the same file object, with explicit directory and no-follow flags and no create mode.
-        let raw = unsafe {
-            ReOpenFile(
-                self.0.0.as_raw_handle(),
-                GENERIC_WRITE | DIRECTORY_ACCESS,
-                SHARE,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
+        // An empty name opens the held folder itself again. ReOpenFile can't add the right to
+        // write to a folder, and without it nothing is flushed.
+        let opened = self.relative_open_itself(
+            Vec::new(),
+            RelativeOpen {
+                access: DIRECTORY_ACCESS | FILE_ADD_FILE,
+                share: SHARE,
+                options: FILE_DIRECTORY_FILE,
+                disposition: FILE_OPEN,
+                attributes: 0,
+                object_attributes: 0,
+                retry_locks: true,
+            },
+        );
+        let reopened = match opened {
+            Ok(file) => Self::from_file(file)?,
+            Err(error) => return flush_result(Err(error)),
         };
-        if raw == INVALID_HANDLE_VALUE {
-            return flush_result(Err(io::Error::last_os_error()));
-        }
-        if raw.is_null() {
-            return Err(io::Error::other(
-                "Windows returned no directory flush handle",
-            ));
-        }
-        // SAFETY: the successful ReOpenFile call returned a valid newly owned handle.
-        let reopened = Self::from_file(File::from(unsafe { OwnedHandle::from_raw_handle(raw) }))?;
         let after = reopened.stamp()?;
         if before.reliability != Reliability::Strong
             || after.reliability != Reliability::Strong

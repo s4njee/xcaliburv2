@@ -5,11 +5,12 @@
 #![cfg(windows)]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+use xx_ops::{Job, JobProgress, Transfer, pending_jobs};
 
 const MB: usize = 1 << 20;
 
@@ -99,64 +100,119 @@ impl Disk {
 
     fn detach(&self, name: &str) {
         let image = self.image(name);
-        let state = format!("(Get-DiskImage -ImagePath '{image}').Attached");
-        let ask = |line: &str| run("powershell", &["-NoProfile", "-Command", line]);
-        println!("  {name}: attached {}", ask(&state).trim());
-        ask(&format!(
-            "Dismount-DiskImage -ImagePath '{image}' | Out-Null"
-        ));
-        println!("  {name}: attached {}", ask(&state).trim());
+        let line = format!("Dismount-DiskImage -ImagePath '{image}' | Out-Null");
+        run("powershell", &["-NoProfile", "-Command", &line]);
     }
 }
 
-fn flush_folder(folder: &Path, access: u32) {
-    // FILE_FLAG_BACKUP_SEMANTICS opens a folder.
-    let opened = OpenOptions::new()
-        .access_mode(access)
-        .custom_flags(0x0200_0000)
-        .open(folder);
-    match opened {
-        Ok(folder) => println!("  flush with {access:#x}: {:?}", folder.sync_all()),
-        Err(error) => println!("  open with {access:#x}: {error}"),
+/// Every folder and file under `root`, by its path inside, with its bytes.
+fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap_or_else(|e| panic!("{folder:?}: {e}")) {
+            let path = entry.unwrap().path();
+            let inside = path.strip_prefix(root).unwrap().to_owned();
+            if path.is_dir() {
+                found.push((inside, None));
+                folders.push(path);
+            } else {
+                found.push((inside, Some(fs::read(&path).unwrap())));
+            }
+        }
     }
+    found.sort();
+    found
+}
+
+fn fill(folder: &Path) {
+    fs::create_dir_all(folder.join("inner/empty")).unwrap();
+    for n in 0..20_u8 {
+        let data: Vec<u8> = (0..50_000_usize).map(|i| (i % 249) as u8 ^ n).collect();
+        let place = if n % 2 == 0 { "inner" } else { "" };
+        fs::write(folder.join(place).join(format!("file {n}")), data).unwrap();
+    }
+}
+
+/// Bring a folder to the disk, or to another place on it, and cut the power once the job says
+/// that it is done, or at the report that `stop` picks.
+fn check(operation: Transfer, within: bool, stop: Option<fn(&JobProgress) -> bool>) {
+    println!(
+        "{operation:?}, within the disk: {within}, stopped: {}",
+        stop.is_some()
+    );
+    let disk = Disk::new("ntfs");
+    let here = tempfile::tempdir().unwrap();
+    let from = if within {
+        disk.root.join("from")
+    } else {
+        here.path().join("from")
+    };
+    let source = from.join("photos");
+    let into = disk.root.join("into");
+    fill(&source);
+    fs::create_dir(&into).unwrap();
+    let expected = tree(&source);
+    let jobs = here.path().join("jobs");
+    let settled = Command::new("powershell")
+        .args(["-NoProfile", "-Command"])
+        .arg(format!(
+            "Write-VolumeCache {}",
+            &disk.root.to_str().unwrap()[..1]
+        ))
+        .status();
+    assert!(settled.unwrap().success());
+    disk.cut_after(|| {
+        let sources = [source.clone()];
+        let mut job = Job::create(&jobs, &sources, &into, operation, |_| Ok(())).unwrap();
+        let mut stopped = false;
+        let outcome = job.run(|progress| {
+            if stop.is_some_and(|stop| stop(&progress)) {
+                stopped = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        });
+        assert_eq!(stopped, stop.is_some());
+        if !stopped {
+            let outcome = outcome.unwrap();
+            assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+            assert!(
+                !outcome.cached_writes,
+                "it says that the disk confirmed nothing"
+            );
+        }
+    });
+    if stop.is_some() {
+        let pending = pending_jobs(&jobs);
+        assert_eq!(pending.len(), 1, "the job isn't kept to retry");
+        let outcome = Job::open(&pending[0].journal).unwrap().run(|_| Ok(()));
+        let outcome = outcome.unwrap();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    }
+    assert_eq!(tree(&into.join("photos")), expected);
+    if operation == Transfer::Move {
+        assert!(!source.exists(), "the original was left");
+    } else {
+        assert_eq!(tree(&source), expected);
+    }
+    disk.detach("after");
 }
 
 #[test]
-#[ignore = "a probe"]
-fn probe() {
-    let ways: [(&str, fn(&Path)); 6] = [
-        ("nothing", |_| {}),
-        ("GENERIC_WRITE", |to| flush_folder(to, 0x4000_0000)),
-        ("add file", |to| flush_folder(to, 0x10_0002)),
-        ("add folder", |to| flush_folder(to, 0x10_0004)),
-        ("the file again", |to| {
-            let file = OpenOptions::new().write(true).open(to.join("file"));
-            println!("  {:?}", file.unwrap().sync_all());
-        }),
-        ("another new file", |to| {
-            let file = File::create(to.join("mark")).unwrap();
-            println!("  {:?}", file.sync_all());
-        }),
-    ];
-    for (name, flush) in ways {
-        println!("{name}");
-        let disk = Disk::new("ntfs");
-        let (stage, to) = (disk.root.join("stage"), disk.root.join("to"));
-        fs::create_dir(&stage).unwrap();
-        fs::create_dir(&to).unwrap();
-        let mut file = File::create(stage.join("file")).unwrap();
-        file.write_all(&[7; 100_000]).unwrap();
-        file.sync_all().unwrap();
-        drop(file);
-        disk.cut_after(|| {
-            fs::rename(stage.join("file"), to.join("file")).unwrap();
-            flush(&to);
-        });
-        println!(
-            "  after: in stage {}, in to {}",
-            stage.join("file").exists(),
-            fs::read(to.join("file")).is_ok_and(|data| data == [7; 100_000])
-        );
-        disk.detach("after");
-    }
+#[ignore = "makes disk images, and needs an administrator"]
+fn a_finished_job_outlives_a_power_cut() {
+    check(Transfer::Copy, false, None);
+    check(Transfer::Move, false, None);
+    check(Transfer::Move, true, None);
+}
+
+#[test]
+#[ignore = "makes disk images, and needs an administrator"]
+fn a_job_goes_on_after_a_power_cut() {
+    let ready = |progress: &JobProgress| matches!(progress, JobProgress::Ready { .. });
+    let named = |progress: &JobProgress| matches!(progress, JobProgress::Published { .. });
+    check(Transfer::Move, false, Some(ready));
+    check(Transfer::Move, false, Some(named));
+    check(Transfer::Move, true, Some(named));
 }
