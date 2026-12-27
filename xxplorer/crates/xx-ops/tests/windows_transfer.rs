@@ -851,6 +851,187 @@ fn an_original_changed_while_it_moves_is_kept() -> Result {
     fixture.tidy()
 }
 
+/// What a swap puts in the place of a file: as long, and with the same dates and attributes.
+fn twin_of(data: &[u8]) -> Vec<u8> {
+    data.iter().map(|byte| byte ^ 0x55).collect()
+}
+
+/// Every file below `folder`, in our own hidden folders too.
+fn files_in(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            files_in(&entry.path(), found)?;
+        } else {
+            found.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Put another file where the original of that name is, which goes to `aside`. False if Windows
+/// did not allow it at this moment, or the original is gone.
+fn swap(from: &Path, name: &str, aside: &Path) -> io::Result<bool> {
+    let mut files = Vec::new();
+    files_in(from, &mut files)?;
+    let Some(path) = files
+        .into_iter()
+        .find(|path| path.ends_with(name) || path.ends_with("item"))
+    else {
+        return Ok(false);
+    };
+    let (data, meta) = match (fs::read(&path), fs::metadata(&path)) {
+        (Ok(data), Ok(meta)) => (data, meta),
+        _ => return Ok(false),
+    };
+    let folder = path.parent().expect("a file's folder");
+    let above = fs::metadata(folder)?;
+    if fs::rename(&path, aside).is_err() {
+        return Ok(false);
+    }
+    fs::write(&path, twin_of(&data))?;
+    let dates = |meta: &fs::Metadata| {
+        io::Result::Ok(
+            FileTimes::new()
+                .set_modified(meta.modified()?)
+                .set_created(meta.created()?),
+        )
+    };
+    let file = File::options().write(true).open(&path)?;
+    file.set_times(dates(&meta)?)?;
+    drop(file);
+    // The dates of its folder tell nothing either.
+    if let Ok(folder) = File::options()
+        .access_mode(0x100)
+        .custom_flags(0x0200_0000)
+        .open(folder)
+    {
+        folder.set_times(dates(&above)?)?;
+    }
+    Ok(true)
+}
+
+/// Swap a file for another at every report a job makes, once each. The other must not be lost,
+/// and what was selected must not arrive as something else.
+fn swap_everywhere(
+    second: Option<PathBuf>,
+    operation: Transfer,
+    selected: &str,
+    name: &str,
+) -> Result {
+    let (mut swaps, mut refused) = (0, 0);
+    for at in 0.. {
+        let fixture = Fixture::new(second.clone())?;
+        let sources = [fixture.from.join(selected)];
+        let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, operation, |_| Ok(()))?;
+        let original = fs::read(fixture.album().join(name))?;
+        let twin = twin_of(&original);
+        let aside = fixture.from.parent().unwrap().join("aside");
+        let (mut left, mut last, mut swapped) = (at, None, false);
+        let result = job.run(|progress| {
+            if last.is_none() {
+                if left == 0 {
+                    last = Some(format!("{progress:?}"));
+                    swapped = swap(&fixture.from, name, &aside)?;
+                }
+                left -= 1;
+            }
+            Ok(())
+        });
+        let when = format!("{operation:?} of {selected}, {name} swapped at {at}, {last:?}");
+        let outcome = result.map_err(|error| format!("{when}: {error:#}"))?;
+        let Some(_) = last else {
+            assert!(at > 3, "{when}: only {at} steps");
+            assert!(swaps > 0, "{when}: no swap");
+            assert!(refused > 0, "{when}: none was noticed");
+            return Ok(());
+        };
+        if !swapped {
+            continue;
+        }
+        swaps += 1;
+        refused += usize::from(!outcome.errors.is_empty());
+        assert_eq!(fs::read(&aside)?, original, "{when}");
+        let contents = |folder: &Path| -> Result<Vec<Vec<u8>>> {
+            let mut files = Vec::new();
+            files_in(folder, &mut files)?;
+            let named = files.into_iter().filter(|path| {
+                path.ends_with(name) || path.file_name() == Some(OsStr::new("item"))
+            });
+            Ok(named.map(fs::read).collect::<io::Result<_>>()?)
+        };
+        let (here, there) = (contents(&fixture.from)?, contents(&fixture.to)?);
+        for data in here.iter().chain(&there) {
+            assert!(*data == original || *data == twin, "{when}: a mixed file");
+        }
+        assert!(
+            here.contains(&twin) || operation == Transfer::Move && there.contains(&twin),
+            "{when}: the other file is lost, {:?}",
+            outcome.errors
+        );
+        if selected.ends_with(name) {
+            assert!(!there.contains(&twin), "{when}: it arrived as another");
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_file_swapped_during_a_copy_is_noticed() -> Result {
+    swap_everywhere(None, Transfer::Copy, r"Album\Été 雪\b.bin", r"Été 雪\b.bin")
+}
+
+#[test]
+fn a_file_swapped_during_a_move_on_one_drive_is_noticed() -> Result {
+    swap_everywhere(None, Transfer::Move, r"Album\Été 雪\b.bin", r"Été 雪\b.bin")
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_file_swapped_while_it_moves_between_drives_is_kept() -> Result {
+    swap_everywhere(
+        second_drive(),
+        Transfer::Move,
+        r"Album\Été 雪\b.bin",
+        r"Été 雪\b.bin",
+    )
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_file_swapped_in_a_folder_that_moves_between_drives_is_kept() -> Result {
+    for name in ["a.txt", r"Été 雪\b.bin"] {
+        swap_everywhere(second_drive(), Transfer::Move, "Album", name)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn what_is_added_while_the_original_is_removed_stays() -> Result {
+    let fixture = Fixture::new(second_drive())?;
+    let mut job = fixture.job(Transfer::Move)?;
+    let mut late = None;
+    let outcome = job.run(|progress| {
+        if matches!(progress, JobProgress::SourcePurgeStarted { .. }) {
+            let mut files = Vec::new();
+            files_in(&fixture.from, &mut files)?;
+            let beside = files.into_iter().find(|path| path.ends_with("b.bin"));
+            let path = beside.unwrap().with_file_name("late.txt");
+            fs::write(&path, b"written during the removal")?;
+            late = Some(path);
+        }
+        Ok(())
+    })?;
+    let error = format!("{:#}", outcome.errors[0].error);
+    assert!(
+        error.contains("late.txt was added after the copy"),
+        "{error}"
+    );
+    assert_eq!(fs::read(late.unwrap())?, b"written during the removal");
+    whole(&fixture.to.join("Album"))
+}
+
 #[test]
 #[ignore = "needs a second drive"]
 fn a_move_between_drives_comes_back() -> Result {
