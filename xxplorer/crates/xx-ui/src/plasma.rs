@@ -2,10 +2,11 @@
 //! general font's size from `kdeglobals`, re-read whenever System Settings rewrites the file. The light/dark switch
 //! itself arrives through the desktop portal, which GPUI already follows.
 //!
-//! On the Mac the same choices follow System Settings instead (MAC-A6).
+//! On the Mac the same choices follow System Settings instead (MAC-A6), and on Windows its
+//! Settings (WIN-X02, WIN-X03).
 
 use gpui::{App, Global};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use xx_desktop::kde::KdeGlobals;
 use xx_desktop::kde::Rgb;
 
@@ -28,7 +29,8 @@ pub struct Plasma {
     pub animation_factor: f32,
     /// KFormat's size unit dialect, when kdeglobals sets one (S5).
     pub size_dialect: Option<u8>,
-    /// The rest is the Mac's; on Linux it keeps its defaults.
+    /// The rest is the Mac's; elsewhere it keeps its defaults, except that a contrast theme of
+    /// Windows is the Mac's "Increase contrast".
     pub mac: xx_sys::appearance::Appearance,
 }
 
@@ -45,7 +47,23 @@ fn read() -> Plasma {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn look(now: xx_sys::appearance::Windows) -> Plasma {
+    let normal = xx_desktop::kde::DEFAULT_FONT_POINTS;
+    Plasma {
+        accent: now.accent,
+        font_points: (now.text_scale != 1.).then_some(normal * now.text_scale as f32),
+        single_click: xx_sys::appearance::single_click(),
+        animation_factor: if now.animations { 1. } else { 0. },
+        size_dialect: None,
+        mac: xx_sys::appearance::Appearance {
+            increase_contrast: now.contrast.is_some(),
+            ..Default::default()
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn read() -> Plasma {
     let globals = KdeGlobals::load();
     Plasma {
@@ -82,7 +100,35 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn init(cx: &mut App) {
+    use std::time::Duration;
+
+    let (tx, rx) = async_channel::unbounded();
+    if let Err(error) = xx_sys::appearance::follow(move |now| {
+        let _ = tx.try_send(look(now));
+    }) {
+        tracing::warn!("Windows' settings aren't followed: {error}");
+    }
+    // The first window has the right colours at once, unless Windows takes long to answer.
+    let first = (0..100).find_map(|_| {
+        rx.try_recv()
+            .inspect_err(|_| std::thread::sleep(Duration::from_millis(3)))
+            .ok()
+    });
+    cx.set_global(first.unwrap_or(Plasma {
+        animation_factor: 1.,
+        ..Default::default()
+    }));
+    cx.spawn(async move |cx| {
+        while let Ok(now) = rx.recv().await {
+            cx.update(|cx| changed(now, cx));
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
 pub fn init(cx: &mut App) {
     use gpui::AppContext;
     use std::path::PathBuf;

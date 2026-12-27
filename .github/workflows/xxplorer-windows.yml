@@ -41,3 +41,6 @@ jobs:
           $failed = $LASTEXITCODE
           Remove-LocalUser xxother
           exit $failed
+      - name: Rest
+        if: success() || failure()
+        run: cargo test --locked -p xx-core -p xx-winapi -p xx-sys -p xx-ui --lib --no-fail-fast

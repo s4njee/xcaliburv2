@@ -563,6 +563,8 @@ mod tests {
         let run = |script: &str| {
             let ran = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-Command", script])
+                // PowerShell 7's, where the test was started from there.
+                .env_remove("PSModulePath")
                 .output()
                 .unwrap();
             (
