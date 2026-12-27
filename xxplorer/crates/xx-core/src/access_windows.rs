@@ -192,4 +192,44 @@ mod tests {
             panic!("{found:?}");
         };
     }
+
+    /// Causes that a test machine makes for this: `XXPLORER_TEST_REFUSED` has a `cause=path` for
+    /// each, with `|` between them. What it says of each is printed.
+    #[test]
+    #[ignore = "needs disks and files made for it"]
+    fn each_cause_is_named() {
+        refusal::without_backup_rights().unwrap();
+        let made = std::env::var("XXPLORER_TEST_REFUSED").expect("causes to look at");
+        let mut wrong = Vec::new();
+        for (cause, path) in made.split('|').map(|one| one.split_once('=').unwrap()) {
+            let path = Path::new(path);
+            let (needs, expected): (&[Need], _) = match cause {
+                "protected" => (&[Need::Write, Need::Remove], WindowsReason::WriteProtected),
+                "encrypted" => (&[Need::Read, Need::Write], WindowsReason::Encrypted),
+                "locked" => (&[Need::List, Need::Create], WindowsReason::LockedDrive),
+                "offline" => (&[Need::List, Need::Read], WindowsReason::Offline),
+                "controlled" => (&[Need::Write], WindowsReason::ControlledFolder),
+                other => panic!("{other}?"),
+            };
+            for &need in needs {
+                let found = diagnose(path, need);
+                println!(
+                    "{cause}, {need:?}: {} {:?}",
+                    found.headline(),
+                    found.details()
+                );
+                let why = match &found.reason {
+                    Reason::Windows { why, .. } => why,
+                    other => {
+                        wrong.push(format!("{cause}, {need:?}: {other:?}"));
+                        continue;
+                    }
+                };
+                if *why != expected || found.fix.is_some() {
+                    wrong.push(format!("{cause}, {need:?}: {found:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
