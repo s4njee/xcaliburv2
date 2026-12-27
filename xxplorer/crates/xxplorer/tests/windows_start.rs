@@ -14,8 +14,8 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
-    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME, VK_OEM_1,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME,
+    VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -1335,6 +1335,25 @@ fn holds_no(secret: &[u8], folder: &Path) {
             assert!(!there, "{path:?}");
         }
     }
+}
+
+/// WIN-CI03: each section of Settings, for a person to look at.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn settings_are_shown_and_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let mut app = with_the_keyboard(&root);
+    press_with_ctrl(b'K'.into());
+    answer("settings");
+    thread::sleep(Duration::from_secs(1));
+    press(VK_HOME);
+    for section in 1..=13 {
+        thread::sleep(Duration::from_millis(500));
+        picture(&format!("settings {section:02}"));
+        press(VK_DOWN);
+    }
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
