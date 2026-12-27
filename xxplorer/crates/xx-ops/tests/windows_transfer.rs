@@ -1008,7 +1008,7 @@ fn a_file_swapped_in_a_folder_that_moves_between_drives_is_kept() -> Result {
 
 #[test]
 #[ignore = "needs a second drive"]
-fn what_is_added_while_the_original_is_removed_stays() -> Result {
+fn what_is_added_while_a_move_between_drives_removes_the_original_stays() -> Result {
     let fixture = Fixture::new(second_drive())?;
     let mut job = fixture.job(Transfer::Move)?;
     let mut late = None;
