@@ -1,6 +1,6 @@
 //! Read and observe the desktop's app mode, accent and accessibility preferences.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc::Sender};
 use windows::{
     Foundation::TypedEventHandler,
     UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings},
@@ -144,12 +144,14 @@ impl Drop for UiPreferences {
 }
 
 /// Say how Windows is set now, and again after each change, on a thread of its own: Windows'
-/// answers may let other events in, which the thread of the windows can't have.
-pub fn follow(tell: impl Fn(Appearance) + Send + 'static) -> std::io::Result<()> {
+/// answers may let other events in, which the thread of the windows can't have. Not every change
+/// is announced, so it looks again too when it gets something from the sender.
+pub fn follow(tell: impl Fn(Appearance) + Send + 'static) -> std::io::Result<Sender<()>> {
+    let (changed, changes) = std::sync::mpsc::channel();
+    let ask = changed.clone();
     std::thread::Builder::new()
         .name("windows-settings".into())
         .spawn(move || {
-            let (changed, changes) = std::sync::mpsc::channel();
             let preferences = UiPreferences::watch(move || {
                 let _ = changed.send(());
             });
@@ -163,7 +165,7 @@ pub fn follow(tell: impl Fn(Appearance) + Send + 'static) -> std::io::Result<()>
                 while changes.try_recv().is_ok() {}
             }
         })
-        .map(drop)
+        .map(|_| ask)
 }
 
 /// Whether Explorer opens items with one click.

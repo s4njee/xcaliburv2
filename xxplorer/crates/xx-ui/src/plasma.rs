@@ -101,14 +101,30 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(windows)]
+struct Ask(std::sync::mpsc::Sender<()>);
+#[cfg(windows)]
+impl Global for Ask {}
+
+/// A window came to the front: look again at what Windows doesn't announce, such as the text
+/// size and Explorer's one or two clicks.
+#[cfg(windows)]
+pub fn look_again(cx: &App) {
+    if let Some(ask) = cx.try_global::<Ask>() {
+        let _ = ask.0.send(());
+    }
+}
+
+#[cfg(windows)]
 pub fn init(cx: &mut App) {
     use std::time::Duration;
 
     let (tx, rx) = async_channel::unbounded();
-    if let Err(error) = xx_sys::appearance::follow(move |now| {
+    let followed = xx_sys::appearance::follow(move |now| {
         let _ = tx.try_send(look(now));
-    }) {
-        tracing::warn!("Windows' settings aren't followed: {error}");
+    });
+    match followed {
+        Ok(ask) => cx.set_global(Ask(ask)),
+        Err(error) => tracing::warn!("Windows' settings aren't followed: {error}"),
     }
     // The first window has the right colours at once, unless Windows takes long to answer.
     let first = (0..100).find_map(|_| {

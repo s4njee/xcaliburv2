@@ -772,6 +772,10 @@ impl Workspace {
         cx.observe_window_bounds(window, |this, window, cx| this.publish(window, cx))
             .detach();
         cx.observe_window_activation(window, |_, window, cx| {
+            #[cfg(windows)]
+            if window.is_window_active() {
+                crate::plasma::look_again(cx);
+            }
             if window.is_window_active() {
                 crate::remember_window(window.window_handle(), cx);
             }

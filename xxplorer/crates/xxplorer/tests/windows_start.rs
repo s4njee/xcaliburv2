@@ -9,6 +9,7 @@ use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
@@ -1362,10 +1363,7 @@ impl Setting {
 
 impl Drop for Setting {
     fn drop(&mut self) {
-        let kind = match self.value {
-            "AccentPalette" => "REG_BINARY",
-            _ => "REG_DWORD",
-        };
+        let kind = "REG_DWORD";
         let done = match &self.before {
             Some(data) => reg(&[
                 "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
@@ -1396,6 +1394,48 @@ fn tell_windows() {
             1000,
             std::ptr::null_mut(),
         );
+    }
+}
+
+/// The colours that Windows' Settings picks, as `0xAABBGGRR`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Colours {
+    start: u32,
+    accent: u32,
+}
+
+/// Windows' Settings changes the accent colour with this too. It has a number and no name.
+fn uxtheme(number: usize) -> unsafe extern "system" fn() -> isize {
+    let name: Vec<u16> = "uxtheme.dll\0".encode_utf16().collect();
+    // SAFETY: a library of Windows itself, which stays loaded.
+    unsafe {
+        let library = LoadLibraryW(name.as_ptr());
+        GetProcAddress(library, number as *const u8).expect("uxtheme has it")
+    }
+}
+
+fn accent() -> u32 {
+    let mut now = Colours::default();
+    // SAFETY: 120 is GetUserColorPreference(colours, reload), which fills in the colours.
+    unsafe {
+        let get: unsafe extern "system" fn(*mut Colours, i32) -> i32 =
+            std::mem::transmute(uxtheme(120));
+        assert!(get(&mut now, 0) >= 0);
+    }
+    now.accent
+}
+
+fn set_accent(colour: u32) {
+    let wanted = Colours {
+        start: colour,
+        accent: colour,
+    };
+    // SAFETY: 122 is SetUserColorPreference(colours, force), which reads the colours.
+    unsafe {
+        let set: unsafe extern "system" fn(*const Colours, i32) -> i32 =
+            std::mem::transmute(uxtheme(122));
+        assert!(set(&wanted, 1) >= 0);
     }
 }
 
@@ -1449,42 +1489,59 @@ fn the_window_follows_windows_settings() {
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
         "AppsUseLightTheme",
     );
-    let palette = Setting::new(
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
-        "AccentPalette",
-    );
     let text = Setting::new(r"HKCU\Software\Microsoft\Accessibility", "TextScaleFactor");
     light.set("REG_DWORD", "1");
     let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
-    let _app = with_the_keyboard_from(command.env("XXPLORER_WINDOWS_TEST_PIPE", "77"), &folder);
+    let app = with_the_keyboard_from(command.env("XXPLORER_WINDOWS_TEST_PIPE", "77"), &folder);
     press(VK_HOME);
     // The sidebar's lower corner.
     let ground = || brightness(20, 690);
-    let seen = |what: &str| {
-        println!(
-            "{what}: {} {:?}",
-            ground(),
-            (100..200)
-                .map(|y| pixel(203, y))
-                .collect::<std::collections::BTreeSet<_>>()
-        );
+    let turns = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > Duration::from_secs(20) {
+                picture("failed");
+                panic!("{what}: {}", ground());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("{what}: {} ms", start.elapsed().as_millis());
         picture(what);
     };
-    seen("colours light");
+    turns("colours light", &|| ground() > 600);
+
+    // The bar beside the chosen row has the accent colour.
+    let bar = |[red, green, blue]: [u8; 3]| green > 100 && red < 90 && blue < 90;
+    let before = accent();
+    set_accent(0xff00_a000);
+    turns("colours green", &|| {
+        (100..200).any(|y| bar(pixel(202, y)) || bar(pixel(203, y)))
+    });
+    set_accent(before);
+
     light.set("REG_DWORD", "0");
-    thread::sleep(Duration::from_secs(3));
-    seen("colours dark");
-    palette.set("REG_BINARY", &"00C800FF".repeat(8));
-    thread::sleep(Duration::from_secs(3));
-    seen("colours green");
+    turns("colours dark", &|| ground() < 100);
+    light.set("REG_DWORD", "1");
+    turns("colours light again", &|| ground() > 600);
+
+    // Windows says nothing of the text size here: it is read when the window comes back. The
+    // sidebar grows with the text.
+    let edge = || (150..400).find(|&x| brightness(x, 690) != ground());
+    let narrow = edge();
     text.set("REG_DWORD", "150");
-    thread::sleep(Duration::from_secs(3));
-    seen("colours large text");
+    let window = windows_of(app.0.id())[0].0;
+    let mut other = App(Command::new("notepad").spawn().unwrap());
+    until("Another window", 20, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } != window).then_some(())
+    });
+    let _ = other.0.kill();
+    front(window);
+    turns("colours large text", &|| edge() > narrow);
+
     contrast_theme(true);
-    thread::sleep(Duration::from_secs(6));
-    seen("colours contrast");
+    turns("colours contrast", &|| ground() == 0);
     contrast_theme(false);
-    thread::sleep(Duration::from_secs(6));
-    seen("colours contrast over");
+    turns("colours contrast over", &|| ground() != 0);
     fs::remove_file(config).unwrap();
 }

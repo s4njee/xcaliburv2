@@ -553,10 +553,10 @@ mod tests {
         let _listener = end.listen().unwrap();
         let name = String::from_utf16(&end.name[..end.name.len() - 1]).unwrap();
         let name = name.strip_prefix(r"\\.\pipe\").unwrap();
-        // How it goes: 0 is in, 5 is refused.
+        // How it goes: 7 is in, 5 is refused. 0 is what PowerShell says when it can't tell.
         let connect = format!(
             "try {{ $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '{name}'); \
-             $pipe.Connect(3000); exit 0 }} \
+             $pipe.Connect(3000); exit 7 }} \
              catch {{ if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) \
              {{ exit 5 }}; exit 9 }}"
         );
@@ -578,11 +578,12 @@ mod tests {
              $who = [PSCredential]::new($env:XXPLORER_TEST_OTHER, $key); \
              $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(@'\n{connect}\n'@)); \
              $ran = Start-Process powershell -Credential $who -WorkingDirectory C:\\ -PassThru \
-             -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $code; \
+             -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $code; \
+             $null = $ran.Handle; $ran.WaitForExit(); \
              exit $ran.ExitCode"
         );
         assert_eq!(run(&as_other), (Some(5), String::new()));
         // The same from this account gets in, so the name is right.
-        assert_eq!(run(&connect), (Some(0), String::new()));
+        assert_eq!(run(&connect), (Some(7), String::new()));
     }
 }
