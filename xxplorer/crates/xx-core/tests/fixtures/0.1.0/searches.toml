@@ -1,0 +1,4 @@
+[[search]]
+name = "Large “videos”"
+folder = '/samples/Résumés "2026"'
+query = "kind:video size:>1GB"
