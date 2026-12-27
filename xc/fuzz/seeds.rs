@@ -55,10 +55,16 @@ fn main() {
     sparse.write_all_at(b"data after a hole", 1 << 19).unwrap();
     std::env::set_current_dir(&work).unwrap();
 
-    let filters = [Filter::Gzip, Filter::Bzip2, Filter::Xz, Filter::Zstd];
+    let filters = [
+        Filter::Gzip,
+        Filter::Bzip2,
+        Filter::Xz,
+        Filter::Zstd,
+        Filter::Lz4,
+    ];
     let mut formats = vec![("tar", Format::Tar(Filter::None))];
     formats.extend(
-        ["tar.gz", "tar.bz2", "tar.xz", "tar.zst"]
+        ["tar.gz", "tar.bz2", "tar.xz", "tar.zst", "tar.lz4"]
             .into_iter()
             .zip(filters.map(Format::Tar)),
     );
