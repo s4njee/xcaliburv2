@@ -111,9 +111,9 @@ fn outcome(trash: bool, removed: &Removed, asked: usize) -> anyhow::Result<Optio
 fn status(trash: bool, now: RemoveProgress, items: usize, entries: u64) -> (String, Option<f32>) {
     if trash {
         return match items {
-            1 => ("Moving to the Trash…".into(), None),
+            1 => (crate::words::bin("Moving to the Trash…"), None),
             _ => (
-                format!("Moving to the Trash · {} of {items}", now.items),
+                crate::words::bin(format!("Moving to the Trash · {} of {items}", now.items)),
                 Some(now.items as f32 / items as f32),
             ),
         };
@@ -143,7 +143,7 @@ fn finished(trash: bool, items: usize) -> String {
         n => format!("{} items", format_count(n as u64)),
     };
     if trash {
-        format!("Moved {items} to the Trash")
+        crate::words::bin(format!("Moved {items} to the Trash"))
     } else {
         format!("Deleted {items}")
     }
@@ -212,7 +212,7 @@ mod tests {
         let failed = outcome(true, &removed(vec![anyhow::anyhow!("busy")], false), 3);
         assert_eq!(
             failed.unwrap_err().to_string(),
-            "Moved 2 items to the Trash · 1 failed: busy"
+            crate::words::bin("Moved 2 items to the Trash · 1 failed: busy")
         );
     }
 }
