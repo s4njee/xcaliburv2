@@ -4741,6 +4741,7 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "unicode-normalization",
+ "url",
  "xx-winapi",
 ]
 

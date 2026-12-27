@@ -124,7 +124,7 @@ pub fn from_activities(db: &Path, activity: Option<&str>) -> Vec<Recent> {
             };
             Some(Recent {
                 path,
-                used: UNIX_EPOCH + Duration::from_secs(when.max(0) as u64),
+                used: xx_core::dates::from_unix(when.max(0))?,
                 app: agent
                     .filter(|a| !a.is_empty() && a != ":global")
                     .map(|a| a.trim_start_matches("org.kde.").to_owned()),
@@ -300,16 +300,12 @@ pub fn folders(recents: &[Recent], home: &Path, limit: usize) -> Vec<Recent> {
 }
 
 fn file_path(href: &str) -> Option<PathBuf> {
-    url::Url::parse(href)
-        .ok()
-        .filter(|u| u.scheme() == "file")?
-        .to_file_path()
-        .ok()
+    let url = url::Url::parse(href).ok()?;
+    (url.scheme() == "file").then(|| xx_core::paths::from_file_url(&url))?
 }
 
 fn timestamp(text: &str) -> Option<SystemTime> {
-    let ts: jiff::Timestamp = text.parse().ok()?;
-    Some(SystemTime::from(ts))
+    xx_core::dates::from_timestamp(text.parse().ok()?)
 }
 
 #[cfg(all(test, unix))]

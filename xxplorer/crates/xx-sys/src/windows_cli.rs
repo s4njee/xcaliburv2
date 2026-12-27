@@ -69,13 +69,7 @@ pub fn resolve_open_argument(arg: &OsStr) -> io::Result<PathBuf> {
     if uri.query().is_some() || uri.fragment().is_some() {
         return Err(error());
     }
-    let mut segments = uri.path_segments().ok_or_else(error)?;
-    if segments.next().is_none_or(str::is_empty)
-        || (uri.host().is_none() && segments.next().is_none())
-    {
-        return Err(error());
-    }
-    let path = uri.to_file_path().map_err(|()| error())?;
+    let path = xx_core::paths::from_file_url(&uri).ok_or_else(error)?;
     resolve_folder_argument(&path)
 }
 
