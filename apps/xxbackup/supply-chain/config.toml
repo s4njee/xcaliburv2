@@ -3731,12 +3731,9 @@ version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.zbus]]
-version = "5.19.0"
+version = "6.9.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.zbus]]
-version = "6.6.0"
-criteria = "safe-to-deploy"
+notes = "2026-12-27, not a review: from the zbus project itself, no build script; the source was only skimmed. Came with the fix for RUSTSEC-2026-0724."
 
 [[exemptions.zbus-lockstep]]
 version = "0.5.2"
@@ -3751,8 +3748,9 @@ version = "5.19.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zbus_macros]]
-version = "6.6.0"
+version = "6.9.0"
 criteria = "safe-to-deploy"
+notes = "2026-12-27, not a review: from the zbus project itself, no build script; the source was only skimmed. Came with the fix for RUSTSEC-2026-0724."
 
 [[exemptions.zbus_names]]
 version = "4.3.5"
@@ -3834,13 +3832,19 @@ criteria = "safe-to-deploy"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
+[[exemptions.zocket]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "2026-12-27, not a review: from the zbus project itself, no build script; the source was only skimmed. Came with the fix for RUSTSEC-2026-0724."
+
 [[exemptions.zopfli]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.zruntime]]
-version = "0.2.4"
+version = "0.2.5"
 criteria = "safe-to-deploy"
+notes = "2026-12-27, not a review: from the zbus project itself, no build script; the source was only skimmed. Came with the fix for RUSTSEC-2026-0724."
 
 [[exemptions.zstd]]
 version = "0.13.6"
