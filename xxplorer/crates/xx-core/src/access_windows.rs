@@ -24,18 +24,15 @@ pub(super) fn diagnose(target: &Path, need: Need) -> Diagnosis {
         steps: Vec::new(),
     };
     let Some(refusal) = refusal::of(target, want) else {
-        // A drive that can't be written to lets a folder be opened all the same.
+        // A drive that can't be written to lets an item be opened all the same.
         let mount = (!matches!(need, Need::List | Need::Read))
             .then(|| Live.mount(target))
             .flatten();
         return match mount {
-            Some(mount) if mount.read_only => done(
-                Reason::ReadOnly {
-                    mount: mount.point,
-                    fstype: mount.fstype,
-                },
-                None,
-            ),
+            Some(mount) if mount.read_only => {
+                let (path, why) = (target.to_owned(), WindowsReason::WriteProtected);
+                done(Reason::Windows { path, why }, None)
+            }
             _ => done(Reason::Allowed, None),
         };
     };

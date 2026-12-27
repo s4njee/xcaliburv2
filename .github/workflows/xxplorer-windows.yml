@@ -75,11 +75,18 @@ jobs:
           Get-Service WinDefend, WdFilter -ErrorAction Continue | Out-Host
           Get-MpComputerStatus | Format-List AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled, IsTamperProtected | Out-Host
           Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Continue
+          $p = Get-MpPreference
+          "excluded: $($p.ExclusionPath -join ' ') / $($p.ExclusionProcess -join ' ')" | Out-Host
+          foreach ($e in $p.ExclusionPath) { Remove-MpPreference -ExclusionPath $e }
+          foreach ($e in $p.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $e }
           New-Item -ItemType Directory C:\xxguarded | Out-Null
           Set-Content C:\xxguarded\a.txt text
           Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction Continue
           Add-MpPreference -ControlledFolderAccessProtectedFolders C:\xxguarded -ErrorAction Continue
           Start-Sleep 20
           Get-MpComputerStatus | Format-List AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled | Out-Host
+          $p = Get-MpPreference
+          "guard: $($p.EnableControlledFolderAccess) $($p.ControlledFolderAccessProtectedFolders -join ' ') excluded: $($p.ExclusionPath -join ' ')" | Out-Host
           $env:XXPLORER_TEST_REFUSED = 'controlled=C:\xxguarded\a.txt'
           cargo test --locked -p xx-core --lib -- --ignored --nocapture each_cause
+          Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1123,1124,5007} -MaxEvents 6 -ErrorAction Continue | Format-List Id, Message | Out-Host
