@@ -1,0 +1,94 @@
+[package]
+name = "xxplorer-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+xx-core = { path = "../crates/xx-core" }
+xx-desktop = { path = "../crates/xx-desktop" }
+xx-du = { path = "../crates/xx-du" }
+xx-ops = { path = "../crates/xx-ops" }
+xx-preview = { path = "../crates/xx-preview" }
+xx-sys = { path = "../crates/xx-sys" }
+xx-thumb = { path = "../crates/xx-thumb" }
+
+[target.'cfg(windows)'.dependencies]
+xx-winapi = { path = "../crates/xx-winapi" }
+
+[[bin]]
+name = "paths"
+path = "fuzz_targets/paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "desktop"
+path = "fuzz_targets/desktop.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "system"
+path = "fuzz_targets/system.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "models"
+path = "fuzz_targets/models.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drops"
+path = "fuzz_targets/drops.rs"
+test = false
+doc = false
+bench = false
+
+# Writes the starting inputs.
+[[bin]]
+name = "seeds"
+path = "seeds.rs"
+test = false
+doc = false
+bench = false
+
+# Fuzzing is only useful with the checks on, and only fast enough optimized.
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

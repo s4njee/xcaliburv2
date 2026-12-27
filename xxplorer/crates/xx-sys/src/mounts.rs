@@ -199,7 +199,7 @@ pub(crate) fn unescape(field: &[u8]) -> Vec<u8> {
         if field[i] == b'\\'
             && field
                 .get(i + 1..i + 4)
-                .is_some_and(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)))
+                .is_some_and(|d| d[0] <= b'3' && d.iter().all(|c| (b'0'..=b'7').contains(c)))
         {
             let d = &field[i + 1..i + 4];
             out.push((d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0'));
@@ -890,6 +890,12 @@ pub fn wait_for_change(timeout: std::time::Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_that_are_no_byte_stay_as_they_are() {
+        assert_eq!(unescape(br"a\040b\377"), b"a b\xff");
+        assert_eq!(unescape(br"\415\08\04"), br"\415\08\04");
+    }
 
     /// S32: what "System mounts" adds on a machine like the owner's, and what it never does.
     #[test]

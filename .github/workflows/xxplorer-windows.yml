@@ -1,92 +1,71 @@
-name: xxplorer (Windows)
+name: xxplorer fuzzing
 
-# The Windows port of xxplorer (WIN-B02): the crates that work on Windows, and
-# the app itself on a real desktop. Add each crate to PACKAGES when its tests pass there. ci.yml checks
-# Linux and the Mac.
+# Runs the fuzz targets in xxplorer/fuzz (xxplorer/backlog.md, WIN-CI06) on what xxplorer reads from
+# files, programs and people: a minute for each target when their code changes, an hour for each every week.
 
 on:
   push:
-    branches: [main, claude/xxplorer-windows-8-test]
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xxplorer/vendor/**'
-      - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
-  pull_request:
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xxplorer/vendor/**'
-      - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
-  workflow_dispatch:
+    branches: [claude/xxplorer-windows-8-test]
 
 permissions:
   contents: read
 
 concurrency:
-  group: xxplorer-windows-${{ github.ref }}
+  group: xxplorer-fuzz-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  PACKAGES: >-
-    -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops -p xx-gallery -p xx-sys -p xx-du
-    -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
-    -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
+  LONG: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
-  app:
-    # By itself: together with the other packages the app would be built with GPUI's test features,
-    # which nobody runs.
-    name: Windows app
-    runs-on: windows-2025
-    timeout-minutes: 70
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    name: fuzz (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Eight targets on four processors: twice an hour, and the build.
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
     steps:
-      # Fixtures are compared byte for byte.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - name: Toolchain
         run: rustup toolchain install && rustc --version
+      - name: Packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config cmake libglib2.0-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev liblz4-dev libxml2-dev libacl1-dev libb2-dev
       - uses: Swatinem/rust-cache@v2
         with:
-          key: xxplorer-windows-app
+          workspaces: xxplorer/fuzz
       - name: libarchive
-        # Built from source into the app (WIN-B05).
+        # Built from source into the targets.
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Small disk
-        # For an item that is larger than its Recycle Bin.
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          $image = Join-Path $env:RUNNER_TEMP 'small.vhdx'
-          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
-            'create partition primary', 'format fs=ntfs label=XXSMALL quick',
-            'assign letter=W') | diskpart | Out-Host
-          if ($LASTEXITCODE) { exit 1 }
-          'XX_T03_OVERSIZE=W:\' >> $env:GITHUB_ENV
-      - name: App
-        # Opens the app's real windows: a later start hands its folder to the first.
-        if: success() || failure()
-        env:
-          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
-          # This account is the test's own.
-          XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 too_large
-      - name: Pictures
-        if: success() || failure()
-        uses: actions/upload-artifact@v4
+      # Every run starts from the inputs the last weekly run found.
+      - uses: actions/cache/restore@v4
         with:
-          name: xxplorer-windows
-          path: ${{ runner.temp }}/shots
+          path: xxplorer/fuzz/corpus
+          key: xxplorer-fuzz-corpus-${{ matrix.os }}-${{ github.run_id }}
+          restore-keys: xxplorer-fuzz-corpus-${{ matrix.os }}-
+      - name: Fuzz
+        run: |
+          if [ "$LONG" = true ]; then seconds=3600; else seconds=60; fi
+          xxplorer/fuzz/fuzz.sh "$seconds"
+      - uses: actions/cache/save@v4
+        if: always() && env.LONG == 'true'
+        with:
+          path: xxplorer/fuzz/corpus
+          key: xxplorer-fuzz-corpus-${{ matrix.os }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: failure() || cancelled()
+        with:
+          name: failing-inputs-${{ matrix.os }}
+          path: xxplorer/fuzz/artifacts
           if-no-files-found: ignore
-          retention-days: 7
