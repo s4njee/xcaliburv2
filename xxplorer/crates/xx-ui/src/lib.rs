@@ -39,8 +39,6 @@ pub mod motion;
 mod notices;
 mod openers;
 mod operations;
-#[cfg(windows)]
-pub mod own_files;
 pub mod palette;
 pub mod pinned;
 pub mod places;

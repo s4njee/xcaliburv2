@@ -202,27 +202,6 @@ fn ready_files() -> Result<(), xx_core::data_format::Refusal> {
 fn main() {
     #[cfg(windows)]
     xx_winapi::console::attach_to_parent();
-    // The installer too, for a person who asks for it (WIN-K03). Before there is a log, which is
-    // one of the files.
-    #[cfg(windows)]
-    if std::env::args_os().nth(1).as_deref() == Some(xx_ui::own_files::ARGUMENT.as_ref()) {
-        if std::env::args_os().len() != 2 {
-            eprintln!("xxplorer: {} goes alone", xx_ui::own_files::ARGUMENT);
-            std::process::exit(2);
-        }
-        match xx_ui::own_files::remove() {
-            Ok(None) => {}
-            Ok(Some(jobs)) => println!(
-                "Kept {}: a copy there isn't finished, and can be resumed.",
-                jobs.display()
-            ),
-            Err(problem) => {
-                eprintln!("xxplorer: {problem}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
     start_logging();
     // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
     #[cfg(unix)]

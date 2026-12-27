@@ -63,13 +63,7 @@
          upgrade. That it fails is no reason to keep the program. -->
     <CustomAction Id="ReleaseFolders" FileKey="xxplorer.exe" ExeCommand="--release-folders"
                   Execute="deferred" Impersonate="yes" Return="ignore" />
-    <!-- The person's settings and history stay, unless they ask:
-         msiexec /x xxplorer-windows-x86_64.msi XXPLORER_REMOVE_FILES=1 -->
-    <Property Id="XXPLORER_REMOVE_FILES" Secure="yes" />
-    <CustomAction Id="RemoveOwnFiles" FileKey="xxplorer.exe" ExeCommand="--remove-own-files"
-                  Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="RemoveOwnFiles" After="ReleaseFolders"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND XXPLORER_REMOVE_FILES="1"]]></Custom>
       <Custom Action="ReleaseFolders" Before="RemoveFiles"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>
     </InstallExecuteSequence>
     <Feature Id="All" Level="1">

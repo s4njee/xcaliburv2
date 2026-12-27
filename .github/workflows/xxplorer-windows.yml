@@ -1,37 +1,65 @@
-name: try
+name: trial
 on:
   push:
     branches: [claude/xxplorer-windows-8-test]
-permissions:
-  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  xxplorer-windows:
-    name: xxplorer (windows-x86_64)
+  test:
     runs-on: windows-2025
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Rust
-        run: rustup toolchain install && rustc --version
-      - name: libarchive
+    timeout-minutes: 60
+    defaults:
+      run:
         shell: bash
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Build the installer
-        shell: pwsh
-        run: |
-          # An older one too, to upgrade from.
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
-          xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/out" -NoBuild
-      - name: Install, upgrade and remove it
-        shell: pwsh
-        run: |
-          $name = 'xxplorer-windows-x86_64.msi'
-          xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/$name" "$env:RUNNER_TEMP/out/$name"
-      - uses: actions/upload-artifact@v7
+    steps:
+      # Fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: xxplorer-windows-x86_64
-          path: ${{ runner.temp }}/out/*
-          if-no-files-found: error
-
+          key: xxplorer-windows-app
+      - name: libarchive
+        # Built from source into the app (WIN-B05).
+        run: xxplorer/scripts/fetch-libarchive.sh
+      - name: Small disk
+        # For an item that is larger than its Recycle Bin.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'small.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXSMALL quick',
+            'assign letter=W') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          'XX_T03_OVERSIZE=W:\' >> $env:GITHUB_ENV
+      - name: Disk to eject
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'shown.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXSHOWN quick',
+            'assign letter=V') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          'XXPLORER_TEST_EJECT_SHOWN=V:\' >> $env:GITHUB_ENV
+      - name: App
+        # Opens the app's real windows: a later start hands its folder to the first.
+        if: success() || failure()
+        env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+          # This account is the test's own.
+          XXPLORER_TEST_ACCOUNT: 1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 files_are_changed the_recycle_bin_shows
+      - name: Pictures
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7

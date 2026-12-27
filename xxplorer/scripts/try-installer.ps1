@@ -135,24 +135,3 @@ That (@(Listed).Count -eq 0) 'Settings no longer lists it'
 That (-not (Test-Path "$verb\xxplorer") -and -not (Get-Item $verb -ErrorAction Ignore)) 'folders open as before'
 That (-not (Test-Path 'HKCU:\Software\xxplorer')) 'nothing is left in the registry'
 That ((Get-Content "$state\kept.txt") -eq 'mine') 'the files of the person stay'
-
-# Again, with an upgrade in between that is asked for the same: only a removal does it.
-$roaming = "$env:APPDATA\xxplorer"
-New-Item -ItemType Directory $roaming -Force | Out-Null
-Set-Content "$roaming\kept.txt" 'mine'
-That ((Installer /i "`"$Old`"") -eq 0) 'the old version installs once more'
-That ((Installer /i "`"$New`"" 'XXPLORER_REMOVE_FILES=1') -eq 0) 'and the new one over it'
-That ((Get-Content "$state\kept.txt") -eq 'mine') 'an upgrade never removes the files of the person'
-That ((Installer /x "`"$New`"" 'XXPLORER_REMOVE_FILES=1') -eq 0) 'it is removed with them'
-That (-not (Test-Path $roaming)) 'the settings are gone'
-That (Same @(Get-ChildItem $state -Force -Name) @('jobs')) 'of the rest only the unfinished job is left'
-That (Same $jobs (Files "$state\jobs")) 'and it is untouched'
-
-# Without one, nothing stays.
-Remove-Item "$state\jobs" -Recurse -Force
-That ((Installer /i "`"$New`"") -eq 0) 'it installs a last time'
-$app = Opened
-$app.CloseMainWindow() | Out-Null
-That ($app.WaitForExit(20000)) 'it opens and closes'
-That ((Installer /x "`"$New`"" 'XXPLORER_REMOVE_FILES=1') -eq 0) 'it is removed for good'
-That (-not (Test-Path $state) -and -not (Test-Path $roaming)) 'nothing of it is left'
