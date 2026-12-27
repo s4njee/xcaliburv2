@@ -358,3 +358,33 @@ fn what_has_a_very_long_path_is_counted() -> io::Result<()> {
     assert!(tree.size(ROOT, SizeMode::Apparent) >= 1_000_000);
     Ok(())
 }
+
+/// With Windows' separators or `/`, in any case.
+#[test]
+fn a_whole_path_is_skipped() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for folder in ["a", "b"] {
+        fs::create_dir_all(root.join(folder).join("skip"))?;
+        fs::write(root.join(folder).join(r"skip\file"), "text")?;
+    }
+    let path = root.join(r"a\skip").to_str().unwrap().to_owned();
+    for pattern in [path.clone(), path.to_uppercase(), path.replace('\\', "/")] {
+        let tree = scan_path(
+            root,
+            &ScanOptions {
+                exclude: vec![pattern.clone()],
+                ..ScanOptions::default()
+            },
+            &Arc::new(AtomicBool::new(false)),
+            |_, _| {},
+        );
+        let skipped = |name: &str| {
+            let id = tree.find(&root.join(name)).unwrap();
+            tree.flags(id) & flags::EXCLUDED != 0
+        };
+        assert!(skipped(r"a\skip"), "{pattern}");
+        assert!(!skipped(r"b\skip"), "{pattern}");
+    }
+    Ok(())
+}

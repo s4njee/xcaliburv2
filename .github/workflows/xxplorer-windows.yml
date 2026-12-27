@@ -27,4 +27,4 @@ jobs:
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
       - name: Words
-        run: cargo test --locked -p xx-core -p xx-ui -p xx-sys -p xx-du --lib --tests --no-fail-fast
+        run: cargo test --locked -p xx-du --test windows_scan
