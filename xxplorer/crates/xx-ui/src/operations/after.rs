@@ -22,7 +22,14 @@ impl Existing {
         (Self::Ask, "ask", "Ask what to do"),
         (Self::Skip, "skip", "Keep them, and skip the new ones"),
         (Self::KeepBoth, "both", "Keep both"),
-        (Self::Replace, "replace", "Replace them (to the Trash)"),
+        (
+            Self::Replace,
+            "replace",
+            crate::words::on_windows(
+                "Replace them (to the Recycle Bin)",
+                "Replace them (to the Trash)",
+            ),
+        ),
     ];
 
     pub fn token(self) -> &'static str {
@@ -130,7 +137,9 @@ pub(super) fn resolve(
             ConflictChoice::ReplacePackage(old) => {
                 let (_, errors) = xx_ops::UndoHistory::new(jobs).trash(&trash(jobs), &[old]);
                 if let Some(error) = errors.into_iter().next() {
-                    return Err(error.context("The old one can't go to the Trash"));
+                    return Err(
+                        error.context(crate::words::bin("The old one can't go to the Trash"))
+                    );
                 }
             }
         }

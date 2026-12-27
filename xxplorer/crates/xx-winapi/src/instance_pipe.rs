@@ -721,8 +721,7 @@ mod tests {
         let end = Endpoint::isolated(Service::Browser, u64::from(std::process::id()) + 1).unwrap();
         // 3 is a client that said nothing, 7 one that sent something.
         let wait = format!(
-            "trap {{ Set-Content C:\\Users\\Public\\impostor.txt $_.Exception.ToString(); exit 9 }}; \
-             $all = [IO.Pipes.PipeSecurity]::new(); \
+            "$all = [IO.Pipes.PipeSecurity]::new(); \
              $all.SetSecurityDescriptorSddlForm('D:(A;;FA;;;WD)'); \
              $pipe = [IO.Pipes.NamedPipeServerStream]::new('{}', 'InOut', 1, 'Byte', 'None', 0, 0, $all); \
              $pipe.WaitForConnection(); \
@@ -739,11 +738,9 @@ mod tests {
                     other => break other.unwrap_err(),
                 }
             };
-            println!(
-                "{:?}",
-                std::fs::read_to_string(r"C:\Users\Public\impostor.txt")
-            );
             assert_eq!(error.to_string(), "A different account owns the pipe");
+            let ran = ran.join().unwrap();
+            assert_eq!(ran.status.code(), Some(3), "{ran:?}");
         });
     }
 }

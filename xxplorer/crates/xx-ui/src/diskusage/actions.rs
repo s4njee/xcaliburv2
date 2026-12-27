@@ -88,7 +88,7 @@ impl DiskUsageView {
             );
         }
         items.extend([
-            MenuItem::new("trash", "Move to Trash")
+            MenuItem::new("trash", crate::words::MOVE_TO_TRASH)
                 .icon("icons/trash.svg")
                 .shortcut("Delete"),
             MenuItem::new("delete", "Delete permanently…").shortcut("Shift+Delete"),
@@ -278,7 +278,7 @@ impl DiskUsageView {
             let _ = cx.update(|window, cx| {
                 let _ = this.update(cx, |v, cx| {
                     if no_trash {
-                        v.notice("This disk has no Trash".into(), cx);
+                        v.notice(crate::words::bin("This disk has no Trash"), cx);
                         return v.confirm_delete(paths, window, cx);
                     }
                     let ask = crate::settings::general(cx).confirm_cloud_trash;
@@ -287,11 +287,11 @@ impl DiskUsageView {
                         return v.trash_checked(paths, false, window, cx);
                     }
                     v.confirm(
-                        format!("Move {} to the Trash?", count(paths.len())),
+                        crate::words::bin(format!("Move {} to the Trash?", count(paths.len()))),
                         (locked_note(locked) + &cloud_note(cloud.as_deref(), paths.len()))
                             .trim_start()
                             .to_owned(),
-                        "Move to Trash".into(),
+                        crate::words::MOVE_TO_TRASH.into(),
                         window,
                         cx,
                         move |v, window, cx| v.trash_checked(paths.clone(), locked > 0, window, cx),
@@ -323,7 +323,7 @@ impl DiskUsageView {
             let _ = this.update_in(cx, |v, window, cx| {
                 // Linux says so only once it is tried; a Mac was asked before.
                 if errors.len() == paths.len() && errors.iter().all(|e| e.is::<xx_ops::NoTrash>()) {
-                    v.notice("This disk has no Trash".into(), cx);
+                    v.notice(crate::words::bin("This disk has no Trash"), cx);
                     return v.confirm_delete(paths, window, cx);
                 }
                 let (gone, bytes) = v.remove_gone(&paths);
@@ -335,14 +335,16 @@ impl DiskUsageView {
                 } else {
                     String::new()
                 };
-                text.push_str(&format!(
+                text.push_str(&crate::words::bin(format!(
                     "Moved {} to the Trash ({}) · {undo} puts {} back",
                     count(gone.len()),
                     format_size(bytes),
                     if gone.len() == 1 { "it" } else { "them" }
-                ));
+                )));
                 if cleanup && !gone.is_empty() {
-                    text.push_str(" · the space comes back when the Trash is emptied");
+                    text.push_str(&crate::words::bin(
+                        " · the space comes back when the Trash is emptied",
+                    ));
                 }
                 if let Some(e) = errors.first() {
                     text.push_str(&format!(" · {} failed: {e:#}", errors.len()));
@@ -430,12 +432,12 @@ impl DiskUsageView {
             .map(|&id| tree.size(id, SizeMode::Allocated))
             .sum();
         let title = format!("Run “{}”?", command.label);
-        let text = format!(
+        let text = crate::words::bin(format!(
             "It deletes what’s in {} ({}) for good: this can't be undone. \
              Move to Trash keeps it until the Trash is emptied.",
             crate::shell::tilde(&paths[0]),
             format_size(bytes),
-        );
+        ));
         self.confirm(
             title,
             text,
