@@ -218,6 +218,21 @@ jobs:
       - name: Network
         if: success() || failure()
         run: cargo test --locked -p xx-winapi --lib -- --ignored wake
+      - name: Accounts
+        # Another person's account on the same machine, made here for this.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $key = [guid]::NewGuid().ToString() + 'aA1!'
+          echo "::add-mask::$key"
+          New-LocalUser xxother -Password (ConvertTo-SecureString $key -AsPlainText -Force) | Out-Host
+          Add-LocalGroupMember Users xxother
+          $env:XXPLORER_TEST_OTHER = 'xxother'
+          $env:XXPLORER_TEST_OTHER_KEY = $key
+          cargo test --locked -p xx-winapi --lib -- --ignored another_account --nocapture --test-threads=1
+          $failed = $LASTEXITCODE
+          Remove-LocalUser xxother
+          exit $failed
       - name: Notices
         run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
       - name: Share
