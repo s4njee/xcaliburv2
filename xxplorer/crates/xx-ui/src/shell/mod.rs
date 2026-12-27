@@ -6555,7 +6555,7 @@ pub fn expand_user_path(typed: &str, base: &Path) -> PathBuf {
     }
     if let Ok(u) = url::Url::parse(typed)
         && u.scheme() == "file"
-        && let Ok(p) = u.to_file_path()
+        && let Some(p) = xx_core::paths::from_file_url(&u)
     {
         return p;
     }

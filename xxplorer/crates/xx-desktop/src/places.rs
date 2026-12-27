@@ -340,7 +340,7 @@ fn target_for(href: &str) -> PlaceTarget {
     if let Ok(u) = url::Url::parse(href) {
         match u.scheme() {
             "file" => {
-                if let Ok(p) = u.to_file_path() {
+                if let Some(p) = xx_core::paths::from_file_url(&u) {
                     return PlaceTarget::Path(p);
                 }
             }
@@ -475,7 +475,7 @@ pub fn parse_location(text: &str, home: &Path) -> Option<String> {
     let url = url::Url::parse(text).ok()?;
     if url.scheme() == "file" {
         // Normalised, so the same folder never gets two spellings.
-        return href_for_path(&url.to_file_path().ok()?);
+        return href_for_path(&xx_core::paths::from_file_url(&url)?);
     }
     (url.scheme().len() > 1 && url.password().is_none()).then(|| url.to_string())
 }

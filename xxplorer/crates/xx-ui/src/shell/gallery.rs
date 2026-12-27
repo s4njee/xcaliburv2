@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
@@ -282,8 +281,8 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 }
 
 fn media_entry(item: &Item, cx: &App) -> xx_core::Entry {
-    let modified = UNIX_EPOCH + Duration::from_secs(item.mtime.max(0) as u64);
-    let mut entry = xx_core::Entry::new(item.path.clone(), false, item.size, Some(modified));
+    let modified = xx_core::dates::from_unix(item.mtime.max(0));
+    let mut entry = xx_core::Entry::new(item.path.clone(), false, item.size, modified);
     entry.online_only = item.online_only;
     entry.mode = 0o100_644; // a regular file: thumbnails are only made for those
     if let Some(desktop) = cx.try_global::<crate::Desktop>() {

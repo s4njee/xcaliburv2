@@ -212,6 +212,7 @@ fn unescape(f: &[u8]) -> Vec<u8> {
     while i < f.len() {
         if f[i] == b'\\'
             && i + 3 < f.len()
+            && f[i + 1] <= b'3'
             && f[i + 1..i + 4].iter().all(|b| (b'0'..=b'7').contains(b))
         {
             out.push((f[i + 1] - b'0') * 64 + (f[i + 2] - b'0') * 8 + (f[i + 3] - b'0'));
@@ -227,6 +228,12 @@ fn unescape(f: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_that_are_no_byte_stay_as_they_are() {
+        assert_eq!(unescape(br"a\040b\377"), b"a b\xff");
+        assert_eq!(unescape(br"\415"), br"\415");
+    }
 
     const INFO: &[u8] = b"\
 25 1 0:32 / / rw,noatime shared:1 - zfs zpcachyos/ROOT/cos/root rw,xattr

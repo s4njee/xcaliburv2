@@ -1,7 +1,7 @@
 //! Media and document metadata for the list view's extra columns (`docs/research.md`, "Media
 //! and document columns"). Read off the UI thread by `xx-meta`; this is only the data.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// What a file says about itself. Every field is optional: a photo has dimensions and a camera,
 /// a song a length and an artist, a PDF pages and authors. `Media::default()` means "read, and
@@ -34,12 +34,7 @@ impl Media {
     }
 
     pub fn taken_time(&self) -> Option<SystemTime> {
-        let t = self.taken?;
-        Some(if t >= 0 {
-            UNIX_EPOCH + Duration::from_secs(t as u64)
-        } else {
-            UNIX_EPOCH - Duration::from_secs(t.unsigned_abs())
-        })
+        crate::dates::from_unix(self.taken?)
     }
 }
 
@@ -64,6 +59,8 @@ pub fn format_duration(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
     use super::*;
 
     #[test]
@@ -93,5 +90,11 @@ mod tests {
         assert_eq!(m.taken_time(), Some(UNIX_EPOCH - Duration::from_secs(10)));
         assert!(Media::default().is_empty());
         assert_eq!(Media::default().taken_time(), None);
+        // A photo may claim any year. Windows' own times start in 1601.
+        let old = Media {
+            taken: Some(-20_000_000_000),
+            ..Media::default()
+        };
+        assert_eq!(old.taken_time().is_none(), cfg!(windows));
     }
 }

@@ -322,8 +322,8 @@ fn number(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
-/// Read a `FILEGROUPDESCRIPTORW`.
-fn describe(bytes: &[u8]) -> io::Result<Vec<Item>> {
+/// Read a `FILEGROUPDESCRIPTORW`. Public for `xxplorer/fuzz`.
+pub fn describe(bytes: &[u8]) -> io::Result<Vec<Item>> {
     let count = number(bytes, 0).ok_or_else(broken)? as usize;
     let list = &bytes[size_of::<u32>()..];
     if count > MOST || list.len() / DESCRIPTOR < count {
