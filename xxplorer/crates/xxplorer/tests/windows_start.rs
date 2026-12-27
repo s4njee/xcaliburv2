@@ -728,6 +728,12 @@ fn an_item_too_large_for_the_recycle_bin_is_asked_about() {
     thread::sleep(Duration::from_secs(2));
     picture("one of two too large");
     assert!(large.exists() && !small.exists());
+    // Enter alone answers nothing: the question is about losing something. Past Cancel to Delete.
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    assert!(large.exists(), "deleted by Enter alone");
+    press(VK_TAB);
+    press(VK_TAB);
     press(VK_RETURN);
     until("deleted after the answer", 15, || {
         (!large.exists()).then_some(())
