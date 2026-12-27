@@ -179,6 +179,22 @@ fn deep_directory_tree() {
 }
 
 #[test]
+fn a_whole_path_is_skipped() {
+    let d = tempdir();
+    let r = d.path();
+    write(&r.join("a/skip/huge"), 50_000);
+    write(&r.join("b/skip/kept"), 10);
+    let opts = ScanOptions {
+        exclude: vec![r.join("a/skip").to_str().unwrap().to_owned()],
+        ..ScanOptions::default()
+    };
+    let t = run(r, &opts);
+    let skipped = |name: &str| t.flags(t.find(&r.join(name)).unwrap()) & flags::EXCLUDED != 0;
+    assert!(skipped("a/skip"));
+    assert!(!skipped("b/skip"));
+}
+
+#[test]
 fn sparse_hidden_excluded_and_build_folders() {
     let d = tempdir();
     let r = d.path();
