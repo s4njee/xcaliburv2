@@ -28,7 +28,7 @@ _xd() {
 '*--xd-progress=[auto, always, never, or json\: the suite'\''s NDJSON events on stderr (docs/events.md)]:WHEN:_default' \
 '--xd-local-only[run plain fd]' \
 '--xd-fresh[do not resume an interrupted run]' \
-'--xd-apply-deletes[delete a file here when its remote command deleted it (if unchanged)]' \
+'--xd-apply-deletes[delete a file here when its remote command succeeded and deleted it (if unchanged)]' \
 '--xd-dry-run[print each command and where it may run, and run nothing]' \
 '--xd-help[show this help]' \
 '--help-llm[print how to use xd, written for a language model]' \

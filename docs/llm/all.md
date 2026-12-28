@@ -272,7 +272,7 @@ so that you can find them.
 | `xt` | The command's own code. Otherwise **1** failed, **2** wrong command, **3** a time over 24 hours away without `-y`, **20** interrupted, **124** stopped by `-k` |
 | `xon` | The highest code of all machines, **2** wrong command, **20** interrupted |
 | `xd` | **1** a command failed, or a listed file doesn't exist, **2** wrong command, **20** interrupted |
-| `xdis` | **1** some files failed, **2** wrong command or settings, **3** no usable machine, **20** interrupted: the same command resumes |
+| `xdis` | **1** some files failed, now or in an earlier run, **2** wrong command or settings, **3** no usable machine, **20** interrupted: the same command resumes |
 | `xsum` | **1** something differs, or a signature doesn't match, **2** wrong command. It couldn't check: **3** output exists, **20** interrupted, **65** damaged list or key, **66** no such file, **69** other machine not reached, **74** read or write failed, **75** try again, **77** no permission |
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
@@ -282,11 +282,10 @@ so that you can find them.
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied, 6 no common video format, 7 connection lost, 10 the other machine couldn't capture |
 | `xcalibur` | The tool's own code. Otherwise 1 a link was skipped, 2 wrong command, 126 the tool didn't start |
 
-Four that are easy to misread:
+Three that are easy to misread:
 
 - **`xq COMMAND` exits 0 when the job is queued.** It says nothing about the job itself. Use `xq -w COMMAND`
   or `xq wait JOB`.
-- **`xdis run` exits 0 on a rerun although files failed before.** It leaves them alone. `xdis status --json` counts them.
 - **`xs diff`, `xc diff`, `xc grep` and `xc find` exit 1 for an ordinary answer:** there are differences, or
   nothing matched.
 - **`xs FOLDER DEST` without `-a` or `-r` copies nothing and exits 0.**
@@ -1180,6 +1179,8 @@ main.rs
 - **`fd` skips hidden files and what `.gitignore` lists.** Add `-H` and `-I` to include them.
 - **A list needs a NUL after each path.** Write it with `find -print0`. Paths are relative to the current folder.
 - `-X` runs one command with all files. `fd` does that, on this machine only.
+- **A command that fails on another machine leaves your file as it was.** One that fails on this machine may leave it
+  half-written.
 - Output comes in the order in which commands end, not in the order of the files.
 - An interrupted run goes on when you repeat the same command in the same folder. `--xd-fresh` starts over.
 - `-j N` limits how many run at once, over all machines. `--xd-hosts local=2,alpha=8` chooses machines.
@@ -1290,8 +1291,8 @@ xdis ladder --spec ladder.toml --output ~/streams film.mkv
 
 ## What you need to know
 
-- **A second run of the same command exits 0 although files failed the first time.** It leaves them alone and says
-  `1 files failed before`. Use `xdis status --json` to decide whether everything worked.
+- **A second run of the same command leaves the files that failed alone**, says `1 files failed before`, and exits 1. That
+  goes on until `--retry-failures` converts them, or they change or are gone.
 - Don't start a second run over the same input while one works.
 - **It never replaces a file in the output folder.** `--in-place` replaces the originals and keeps no backup.
 - `match` compares names without regard to case, in all subfolders. The output keeps the subfolders.
@@ -1304,8 +1305,8 @@ xdis ladder --spec ladder.toml --output ~/streams film.mkv
 
 | Code | Meaning |
 |---|---|
-| 0 | Everything in this run was converted, or was left alone because it failed before |
-| 1 | Some files failed, or the run couldn't start |
+| 0 | No file is failed. Each was converted, or skipped for a reason that the output gives |
+| 1 | Some files failed, now or in an earlier run, or the run couldn't start |
 | 2 | Wrong command, job file or settings |
 | 3 | No usable machine |
 | 20 | Interrupted. The same command goes on |

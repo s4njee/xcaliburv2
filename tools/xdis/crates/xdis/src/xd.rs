@@ -31,6 +31,7 @@ Everything but -x/--exec, -j/--threads and the --xd- options goes to fd, which f
 this machine. Each command runs on a worker: here in the current directory, as fd would run it,
 or on an ssh worker in a mirror of the file's path. Files a remote command creates or changes
 under that mirror come back; writes anywhere else (absolute paths, /tmp, the network) do not.
+A remote command that fails leaves its file here as it was.
 
   -j, --threads N         commands at once, over all workers [default: all workers' slots]
   --xd-files FILE         run for the paths in FILE (- is stdin), each ended by a NUL; no fd
@@ -38,7 +39,8 @@ under that mirror come back; writes anywhere else (absolute paths, /tmp, the net
   --xd-local-only         run plain fd
   --xd-fresh              do not resume an interrupted run
   --xd-env VAR            pass VAR from here to remote commands (repeatable)
-  --xd-apply-deletes      delete a file here when its remote command deleted it (if unchanged)
+  --xd-apply-deletes      delete a file here when its remote command succeeded and deleted it
+                          (if unchanged)
   --xd-dry-run            print each command and where it may run, and run nothing
   --progress WHEN         auto, always, never, or json: the suite's NDJSON events on stderr
                           (docs/events.md); also --xd-progress
@@ -637,7 +639,7 @@ const OPTIONS: &[x_docs::Opt] = &[
     x_docs::Opt::flag(None, "xd-local-only", "run plain fd"),
     x_docs::Opt::flag(None, "xd-fresh", "do not resume an interrupted run"),
     x_docs::Opt::value(None, "xd-env", "VAR", "pass VAR from here to remote commands (repeatable)"),
-    x_docs::Opt::flag(None, "xd-apply-deletes", "delete a file here when its remote command deleted it (if unchanged)"),
+    x_docs::Opt::flag(None, "xd-apply-deletes", "delete a file here when its remote command succeeded and deleted it (if unchanged)"),
     x_docs::Opt::flag(None, "xd-dry-run", "print each command and where it may run, and run nothing"),
     x_docs::Opt {
         short: None,

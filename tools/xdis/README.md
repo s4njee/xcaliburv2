@@ -174,7 +174,7 @@ by three machines is as consistent as one converted by one.
 | A worker vanishes | Its leases expire after 15 s and its tasks go to the other machines. |
 | Crash mid-publish | Every replacement goes through a commit intent: fsync the new file, record it, recheck the source, rename, fsync the directory. On restart, each intent is either completed or rolled back. |
 | Source changes mid-run | The source is rechecked before the rename. A changed source is never overwritten. |
-| A file that cannot convert | Its archive fails as a whole, and is recorded by xxh3 in `xdis failures`. Later runs skip it unless you pass `--retry-failures`. |
+| A file that cannot convert | Its archive fails as a whole, and is recorded by xxh3 in `xdis failures`. Later runs skip it unless you pass `--retry-failures`, and exit with 1 while it is there. |
 
 The run's identity is its job, input, output and options. Run the same command again, and it
 resumes.

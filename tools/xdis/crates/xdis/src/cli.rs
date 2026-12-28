@@ -670,7 +670,12 @@ fn comics_avif(
         );
         return Ok(exit::FAILED);
     }
-    Ok(exit::OK)
+    // Left alone, and named at the start and in the summary; but not everything is done.
+    Ok(if summary.failed_before > 0 {
+        exit::FAILED
+    } else {
+        exit::OK
+    })
 }
 
 /// Prints a whole answer. `xdis runs | head -1` is not an error.
