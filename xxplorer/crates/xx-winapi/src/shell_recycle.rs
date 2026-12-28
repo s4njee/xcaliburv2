@@ -8,6 +8,7 @@ use std::{
     io,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
+    sync::{Mutex, PoisonError},
 };
 use windows::{
     Win32::{
@@ -35,8 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The Shell takes no longer path, and Explorer recycles none either.
 pub(crate) const LONGEST: usize = 259;
 
-/// `ERROR_ALREADY_EXISTS`.
-const ALREADY_THERE: HRESULT = HRESULT(0x8007_00B7_u32 as i32);
+/// Windows makes a drive's bin with the first item in it, and fails for the others that come at
+/// the same moment. So they go one at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Plain values only cross the worker boundary. No COM pointer is stored in undo.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -45,9 +47,9 @@ pub(crate) struct Receipt(pub(crate) PathBuf);
 pub(crate) fn recycle(
     folder: &Path,
     name: &std::ffi::OsStr,
-    mut verify: impl FnMut() -> io::Result<()> + Send,
+    verify: impl FnOnce() -> io::Result<()> + Send,
 ) -> io::Result<Receipt> {
-    on_sta(move || {
+    on_sta(|| {
         let parent = shell_item(folder)?;
         let source = shell_item(&folder.join(name))?;
         let bin = recycle_bin()?;
@@ -56,22 +58,12 @@ pub(crate) fn recycle(
         let transfer: ITransferSource =
             unsafe { parent.BindToHandler(None, &BHID_Transfer) }.map_err(com)?;
         let _quiet = QuietTransfer::install(&transfer)?;
-        let mut tries = 0;
-        loop {
-            verify()?;
-            // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
-            // replacement or permanent-removal flag. Never invoke any other method on error.
-            match unsafe { transfer.RecycleItem(&source, &bin, 0) } {
-                Ok(recycled) => return Ok(Receipt(filesystem_path(&recycled)?)),
-                // Windows makes a drive's bin with the first item, and fails when another item
-                // comes at the same moment. The item is where it was, which is checked again.
-                Err(error) if tries < 5 && error.code() == ALREADY_THERE => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(50 * tries));
-                }
-                Err(error) => return Err(recycle_error(error)),
-            }
-        }
+        let _turn = (ONE_AT_A_TIME.lock()).unwrap_or_else(PoisonError::into_inner);
+        verify()?;
+        // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
+        // replacement or permanent-removal flag. Never invoke any other method on error.
+        let recycled = unsafe { transfer.RecycleItem(&source, &bin, 0) }.map_err(recycle_error)?;
+        Ok(Receipt(filesystem_path(&recycled)?))
     })
 }
 
