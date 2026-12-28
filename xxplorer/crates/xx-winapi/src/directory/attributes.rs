@@ -149,18 +149,7 @@ impl Directory {
             if !current.directory {
                 return Err(io::ErrorKind::NotADirectory.into());
             }
-            let batch = match ids.batch(self, &mut buffer, restart) {
-                Err(error)
-                    if restart
-                        && matches!(ids, DirectoryIds::Short)
-                        && crate::file_identity::id_not_supported(&error) =>
-                {
-                    ids = DirectoryIds::Absent;
-                    continue;
-                }
-                batch => batch?,
-            };
-            let Some(batch) = batch else {
+            let Some(batch) = ids.batch(self, &mut buffer, restart)? else {
                 break;
             };
             ids.parse(batch, &mut entries)?;

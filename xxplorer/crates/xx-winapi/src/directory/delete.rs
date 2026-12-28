@@ -137,7 +137,8 @@ impl IdentityScope {
                 }
                 // Some exFAT and server listings leave the ID out.
                 if *reliability == Reliability::InPlace && item.id == [0; 16] {
-                    return Ok(item.created == stamp.created);
+                    return Ok(stamp.created == crate::file_identity::NO_DATE
+                        || item.created == stamp.created);
                 }
                 FileId::Full {
                     serial: volume.1,
@@ -441,7 +442,7 @@ impl<F: FnMut(&Path, DeleteProgress) -> io::Result<()>> Walk<'_, F> {
         &mut self,
         file: MetadataHandle,
         buffer: &mut [u64],
-        directory_ids: DirectoryIds,
+        mut directory_ids: DirectoryIds,
     ) -> io::Result<Frame> {
         let directory = Directory(file);
         directory.check_directory()?;

@@ -78,6 +78,10 @@ pub(crate) enum FileSystem {
     Other,
 }
 
+/// Stands in a [`Stamp`] for a date that says nothing about the item, on shares where it isn't
+/// the item's own: a WebDAV server can give any, such as the last change of its name.
+pub(crate) const NO_DATE: i64 = 1;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stamp {
     pub file_id: FileId,
@@ -290,15 +294,23 @@ impl MetadataHandle {
             delete_pending: standard.delete_pending != 0,
             attributes: basic.FileAttributes,
             // NFS keeps none. Windows makes one up from the other dates, so reading a file is
-            // enough to change it. A WebDAV server can give any date, such as the last change of
-            // the item's name. So one that never changes stands for it.
+            // enough to change it.
             created: if unnumbered || matches!(system, Ok(FileSystem::Nfs)) {
-                1
+                NO_DATE
             } else {
                 basic.CreationTime
             },
-            modified: basic.LastWriteTime,
-            changed: basic.ChangeTime,
+            // A folder's comes and goes there with what the client remembers.
+            modified: if unnumbered && standard.directory != 0 {
+                NO_DATE
+            } else {
+                basic.LastWriteTime
+            },
+            changed: if unnumbered {
+                NO_DATE
+            } else {
+                basic.ChangeTime
+            },
         })
     }
 
