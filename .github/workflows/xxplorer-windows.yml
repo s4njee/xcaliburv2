@@ -147,6 +147,9 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
           $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_NEW_BIN = 'J:\'
+          cargo test --locked -p xx-ops --test windows_bin -- --ignored without_a_bin
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
