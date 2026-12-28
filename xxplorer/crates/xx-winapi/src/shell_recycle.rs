@@ -35,6 +35,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The Shell takes no longer path, and Explorer recycles none either.
 pub(crate) const LONGEST: usize = 259;
 
+/// `ERROR_ALREADY_EXISTS`.
+const ALREADY_THERE: HRESULT = HRESULT(0x8007_00B7_u32 as i32);
+
 /// Plain values only cross the worker boundary. No COM pointer is stored in undo.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Receipt(pub(crate) PathBuf);
@@ -42,7 +45,7 @@ pub(crate) struct Receipt(pub(crate) PathBuf);
 pub(crate) fn recycle(
     folder: &Path,
     name: &std::ffi::OsStr,
-    verify: impl FnOnce() -> io::Result<()> + Send,
+    verify: impl Fn() -> io::Result<()> + Send,
 ) -> io::Result<Receipt> {
     on_sta(|| {
         let parent = shell_item(folder)?;
@@ -53,11 +56,22 @@ pub(crate) fn recycle(
         let transfer: ITransferSource =
             unsafe { parent.BindToHandler(None, &BHID_Transfer) }.map_err(com)?;
         let _quiet = QuietTransfer::install(&transfer)?;
-        verify()?;
-        // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
-        // replacement or permanent-removal flag. Never invoke any other method on error.
-        let recycled = unsafe { transfer.RecycleItem(&source, &bin, 0) }.map_err(recycle_error)?;
-        Ok(Receipt(filesystem_path(&recycled)?))
+        let mut tries = 0;
+        loop {
+            verify()?;
+            // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
+            // replacement or permanent-removal flag. Never invoke any other method on error.
+            match unsafe { transfer.RecycleItem(&source, &bin, 0) } {
+                Ok(recycled) => return Ok(Receipt(filesystem_path(&recycled)?)),
+                // Windows makes a drive's bin with the first item, and fails when another item
+                // comes at the same moment. The item is where it was, which is checked again.
+                Err(error) if tries < 5 && error.code() == ALREADY_THERE => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50 * tries));
+                }
+                Err(error) => return Err(recycle_error(error)),
+            }
+        }
     })
 }
 
