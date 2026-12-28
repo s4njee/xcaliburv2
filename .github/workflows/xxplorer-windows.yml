@@ -7,41 +7,52 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
-      - name: Without the client
-        shell: pwsh
-        run: |
-          Get-Command mount.exe, showmount.exe, umount.exe -ErrorAction SilentlyContinue | Out-Host
-          Get-Service NfsClnt -ErrorAction SilentlyContinue | Out-Host
-          exit 0
       - name: Install
         shell: pwsh
         run: |
-          Install-WindowsFeature NFS-Client, FS-NFS-Service -IncludeManagementTools | Format-List | Out-Host
+          Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
       - name: Export
         shell: pwsh
         run: |
-          New-Item -ItemType Directory C:\exported\Inner | Out-Null
+          New-Item -ItemType Directory C:\exported\Inner, C:\writable | Out-Null
           'hello' > C:\exported\hello.txt
           'x' > C:\exported\Inner\deep.txt
-          Import-Module NFS
-          Get-Service Nfs* | Out-Host
-          New-NfsShare -Name exported -Path C:\exported -Permission readonly -EnableUnmappedAccess $true -EnableAnonymousAccess $true -AllowRootAccess $true -Authentication sys | Out-Host
-          Get-NfsShare | Format-List | Out-Host
+          icacls C:\exported /grant 'Everyone:(OI)(CI)RX' /T | Out-Null
+          icacls C:\writable /grant 'Everyone:(OI)(CI)F' | Out-Null
+          & C:\Windows\System32\nfsshare.exe exported=C:\exported -o ro anon=yes ; "exit $LASTEXITCODE"
+          & C:\Windows\System32\nfsshare.exe writable=C:\writable -o rw anon=yes root ; "exit $LASTEXITCODE"
+          & C:\Windows\System32\nfsshare.exe
+          & C:\Windows\System32\nfsshare.exe exported
+          & rpcinfo.exe -p localhost
+          exit 0
       - name: Use
         if: success() || failure()
-        shell: pwsh
+        shell: cmd
         run: |
-          $ErrorActionPreference = 'Continue'
-          Get-Service NfsClnt | Out-Host
-          Get-ItemProperty HKLM:\SOFTWARE\Microsoft\ClientForNFS\CurrentVersion\Default -ErrorAction SilentlyContinue | Out-Host
-          Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order | Out-Host
-          '--- showmount'; & showmount.exe -e localhost; $LASTEXITCODE
-          '--- unc'; cmd /c dir '\\localhost\exported'; $LASTEXITCODE
-          '--- mount'; & mount.exe -o anon,ro '\\localhost\exported' Z:; $LASTEXITCODE
-          cmd /c dir Z:\ ; cmd /c type Z:\hello.txt
-          cmd /c "echo no > Z:\new.txt"; $LASTEXITCODE
-          '--- drive'; cmd /c vol Z: ; [IO.DriveInfo]::new('Z') | Format-List | Out-Host
-          & net use; & mount.exe
-          '--- unc again'; cmd /c dir '\\localhost\exported'
-          & umount.exe -f Z: ; $LASTEXITCODE
+          echo --- showmount
+          C:\Windows\System32\showmount.exe -e localhost
+          echo --- unc
+          dir \\localhost\exported
+          type \\localhost\exported\hello.txt
+          type \\localhost\exported\Inner\deep.txt
+          echo no > \\localhost\exported\new.txt
+          echo --- slash
+          dir \\localhost\/exported
+          echo --- writable
+          dir \\localhost\writable
+          echo yes > \\localhost\writable\new.txt
+          dir \\localhost\writable
+          fsutil file queryfileid \\localhost\writable\new.txt
+          fsutil fsinfo volumeinfo \\localhost\writable\
+          echo --- mount
+          C:\Windows\System32\mount.exe -o anon,ro \\localhost\exported Z:
+          dir Z:\
+          echo no > Z:\new.txt
+          fsutil fsinfo volumeinfo Z:\
+          fsutil fsinfo drivetype Z:
+          net use
+          C:\Windows\System32\mount.exe
+          C:\Windows\System32\umount.exe -f Z:
+          echo --- missing
+          dir \\localhost\nothing
           exit 0
