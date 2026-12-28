@@ -16,6 +16,36 @@
 use std::io::{self, Read, Write};
 
 /// Incrementally observe the bytes of a single stream.
+///
+/// # Example
+///
+/// ```
+/// use std::io::Write;
+/// use xc_core::stream::tap::{Tap, TapWriter};
+///
+/// /// Counts lines.
+/// #[derive(Default)]
+/// struct Lines(usize);
+///
+/// impl Tap for Lines {
+///     type Digest = usize;
+///     fn update(&mut self, bytes: &[u8]) {
+///         self.0 += bytes.iter().filter(|&&byte| byte == b'\n').count();
+///     }
+///     // The holes of a file have no lines, so there is no need to look at them.
+///     fn update_zeros(&mut self, _: u64) -> std::io::Result<()> {
+///         Ok(())
+///     }
+///     fn finish(self) -> usize {
+///         self.0
+///     }
+/// }
+///
+/// let mut output = TapWriter::new(Vec::new(), Lines::default());
+/// output.write_all(b"one\ntwo\n").unwrap();
+/// let (output, lines, bytes) = output.finish();
+/// assert_eq!((output.len(), lines, bytes), (8, 2, 8));
+/// ```
 pub trait Tap {
     /// The algorithm's final digest type.
     type Digest;

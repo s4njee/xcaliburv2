@@ -10,6 +10,7 @@ pub mod cloud;
 pub mod config;
 #[cfg(unix)]
 pub mod copied;
+pub mod data_format;
 pub mod dates;
 pub mod destinations;
 pub mod diagnostics;

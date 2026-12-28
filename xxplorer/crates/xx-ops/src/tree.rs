@@ -303,6 +303,11 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
+    #[cfg(feature = "archives")]
+    pub(crate) fn of_file(file: &File) -> io::Result<Self> {
+        Self::of(&file.metadata()?)
+    }
+
     pub(crate) fn of(meta: &Metadata) -> io::Result<Self> {
         let ty = meta.file_type();
         let kind = if ty.is_file() {
@@ -345,6 +350,17 @@ impl Stamp {
             changed: other.changed,
             ..self
         } == other
+    }
+
+    /// The same file, of the same size, with another modification date.
+    pub(crate) fn only_date_moved(self, now: Self) -> bool {
+        self.kind == Kind::Regular
+            && self.modified != now.modified
+            && Self {
+                changed: now.changed,
+                modified: now.modified,
+                ..self
+            } == now
     }
 
     /// A folder its owner can't write to. The kernel won't rename one into another folder,
@@ -648,6 +664,12 @@ impl Dir {
     #[cfg(target_os = "linux")]
     fn path(&self, name: &OsStr) -> PathBuf {
         self.anchor().join(name)
+    }
+
+    /// Something has this name here.
+    #[cfg(feature = "archives")]
+    pub fn taken(&self, name: &OsStr) -> io::Result<bool> {
+        Ok(self.stamp(name)?.is_some())
     }
 
     pub fn entry_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
@@ -1002,6 +1024,10 @@ impl Dir {
         }
     }
 }
+
+/// What a folder says of an item in it.
+#[cfg(feature = "archives")]
+pub(crate) type Meta = Metadata;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Counts {

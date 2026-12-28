@@ -204,6 +204,16 @@ fn next(server: &mut Server) -> xs_wire::Frame {
     read_frame(&mut server.output).unwrap().expect("a frame from xs")
 }
 
+/// The next frame after the destination's name, which may come with the greeting.
+fn after_name(server: &mut Server) -> xs_wire::Frame {
+    let frame = next(server);
+    if frame.kind == frame_type::DEST {
+        next(server)
+    } else {
+        frame
+    }
+}
+
 fn fatal(frame: &xs_wire::Frame) -> (u8, u64) {
     let message = Message::decode(&frame.payload).unwrap();
     assert_eq!(frame.kind, frame_type::MSG);
@@ -228,7 +238,7 @@ fn malformed_or_wrong_side_ownership_configuration_is_refused() {
         let mut server = start_server(feature::CORE | feature::CHOWN, *role, &[]);
         assert_eq!(next(&mut server).kind, frame_type::HELLO, "{label}");
         write_frame(&mut server.input, frame_type::CHOWN_CONFIG, payload).unwrap();
-        let (_, code) = fatal(&next(&mut server));
+        let (_, code) = fatal(&after_name(&mut server));
         assert_eq!(code, 2, "{label}");
         assert_eq!(server.child.wait().unwrap().code(), Some(2), "{label}");
     }
@@ -236,7 +246,7 @@ fn malformed_or_wrong_side_ownership_configuration_is_refused() {
     assert_eq!(next(&mut server).kind, frame_type::HELLO);
     let frame = Config::Chown { user: b"0".to_vec(), group: vec![] }.encode();
     write_frame(&mut server.input, frame.kind, &frame.payload).unwrap();
-    assert_eq!(fatal(&next(&mut server)).1, 2);
+    assert_eq!(fatal(&after_name(&mut server)).1, 2);
     assert_eq!(server.child.wait().unwrap().code(), Some(2));
 }
 
@@ -247,14 +257,14 @@ fn an_unnegotiated_ownership_configuration_is_refused_after_dest() {
     let frame = Config::Chown { user: b"0".to_vec(), group: vec![] }.encode();
     write_frame(&mut server.input, frame.kind, &frame.payload).unwrap();
     assert_eq!(next(&mut server).kind, frame_type::DEST);
-    assert_eq!(fatal(&next(&mut server)).1, 2);
+    assert_eq!(fatal(&after_name(&mut server)).1, 2);
     assert_eq!(server.child.wait().unwrap().code(), Some(2));
 }
 
 #[test]
 fn a_helper_chown_needs_peer_negotiation_and_cannot_be_repeated() {
     let mut server = start_server(feature::CORE, Role::Receive, &["--chown=0"]);
-    assert_eq!(fatal(&next(&mut server)), (msg_kind::FATAL, 4));
+    assert_eq!(fatal(&after_name(&mut server)), (msg_kind::FATAL, 4));
     assert_eq!(server.child.wait().unwrap().code(), Some(4));
 
     for helper in ["--chown=0", "--chown=:0"] {
@@ -264,7 +274,7 @@ fn a_helper_chown_needs_peer_negotiation_and_cannot_be_repeated() {
             if helper == "--chown=0" { (b"0".to_vec(), vec![]) } else { (vec![], b"0".to_vec()) };
         let frame = Config::Chown { user, group }.encode();
         write_frame(&mut server.input, frame.kind, &frame.payload).unwrap();
-        assert_eq!(fatal(&next(&mut server)), (msg_kind::FATAL, 1));
+        assert_eq!(fatal(&after_name(&mut server)), (msg_kind::FATAL, 1));
         assert_eq!(server.child.wait().unwrap().code(), Some(1));
     }
 }

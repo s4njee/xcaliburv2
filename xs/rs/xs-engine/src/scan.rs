@@ -79,7 +79,7 @@ pub fn open_source(path: &Path) -> io::Result<fs::File> {
 }
 
 /// The whole-file digest used by `-c`.
-pub fn file_sum(path: &Path, algorithm: xs_wire::algorithms::FileDigest) -> io::Result<[u64; 2]> {
+pub fn file_sum(path: &Path, algorithm: xs_wire::algorithms::FileDigest) -> io::Result<xs_wire::algorithms::Sum> {
     use std::io::Read;
     let mut file = open_source(path)?;
     let mut hash = crate::ffi::file_hasher(algorithm, 0)?;
@@ -215,7 +215,7 @@ fn entry_from(path: &Path, name: Vec<u8>, m: &fs::Metadata, opts: &Options) -> i
         rdev: if kind == T_CHR || kind == T_BLK { crate::ffi::device_number(m.rdev()) } else { 0 },
         output_source: Vec::new(),
         selected: false,
-        sum: [0; 2],
+        sum: None,
     };
     let mut entry = SourceEntry { meta, path: path.to_path_buf(), also: Vec::new() };
     crate::fake_super::see(opts, path, &mut entry.meta);
@@ -273,7 +273,7 @@ fn scan_bulk(path: &Path, rel: &[u8], opts: &Options, filters: &FilterList) -> O
                     rdev: 0,
                     output_source: Vec::new(),
                     selected: false,
-                    sum: [0; 2],
+                    sum: None,
                 };
                 let mut entry = SourceEntry { meta, path: child, also: Vec::new() };
                 crate::fake_super::see(opts, &entry.path, &mut entry.meta);
@@ -463,7 +463,7 @@ fn missing_entry(path: &Path, name: Vec<u8>) -> SourceEntry {
             rdev: 0,
             output_source: Vec::new(),
             selected: false,
-            sum: [0; 2],
+            sum: None,
         },
         path: path.to_path_buf(),
         also: Vec::new(),
@@ -909,7 +909,7 @@ pub fn build_selection(
                     rdev: if opts.no_implied_dirs { protocol::IMPLIED_DIR } else { 0 },
                     output_source: Vec::new(),
                     selected: true,
-                    sum: [0; 2],
+                    sum: None,
                 },
                 path: physical.clone(),
                 also: Vec::new(),

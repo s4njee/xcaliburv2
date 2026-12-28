@@ -1,6 +1,7 @@
 // Ported from xxtract crates/xt-ui/src/gallery.rs @ 2a7f19a07d; keep in step.
 //! xxbackup's artboard components, using the suite's common metrics and roles.
 
+use crate::keys::Control;
 use crate::theme::{BODY_SIZE, Palette};
 use blackbird::{bb as kit, scale::px, widgets};
 use gpui::{
@@ -30,23 +31,8 @@ pub(crate) fn activate(
     element: Stateful<Div>,
     p: Palette,
     action: impl Fn(&mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    element
-        .focusable()
-        .tab_index(0)
-        .cursor_pointer()
-        .focus_visible(move |s| {
-            // Keep a 1 px gap so the ring is visible even around the primary fill.
-            let ring = |color: gpui::Rgba, spread| gpui::BoxShadow {
-                inset: false,
-                color: color.into(),
-                offset: Default::default(),
-                blur_radius: px(0.),
-                spread_radius: px(spread),
-            };
-            s.shadow(vec![ring(p.focus, 3.), ring(p.bg_panel, 1.)])
-        })
-        .on_click(move |_, window, cx| action(window, cx))
+) -> Control {
+    Control::new(element, p, action)
 }
 
 /// The three text lines, two gaps, padding and border total 100.2 logical px.

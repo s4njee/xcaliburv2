@@ -602,7 +602,7 @@ _xdis2() {
 
     case "${cmd}" in
         xdis2)
-            opts="-h -V --config --db --socket --help --version plan setup compare names add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger coordinator service agent-worker help"
+            opts="-h -V --config --db --socket --help-llm --help --version plan setup compare names add watch migrate queue events monitor job runtime agent daemon fleet doctor verify redo report ledger coordinator service agent-worker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

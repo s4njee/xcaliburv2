@@ -54,7 +54,7 @@ impl Plan<'_> {
     pub(super) fn report_missing(&self, options: &Options) -> Result<bool> {
         let mut err = io::stderr().lock();
         for operand in &self.missing {
-            options.report_missing_operand(&mut err, operand, 0, 1)?;
+            options.report_missing_operand(&mut err, operand, options.matching, 0, 1)?;
         }
         Ok(!self.missing.is_empty())
     }

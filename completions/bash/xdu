@@ -23,7 +23,7 @@ _xdu() {
 
     case "${cmd}" in
         xdu)
-            opts="-o -f -r -h -V --output --from --cross-filesystems --exclude --read-only --apparent --threads --progress --color --help --version"
+            opts="-o -f -r -h -V --output --from --cross-filesystems --exclude --read-only --apparent --threads --progress --color --help-llm --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

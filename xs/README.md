@@ -34,6 +34,7 @@ xs backup ~/photos/ /mnt/backup/photos/                  # a dated folder each t
 xs mv ~/photos/2019 nas:archive/                          # move: the source goes once its copy is checked
 xs import --then-delete /media/card/DCIM ~/photos/         # new photos into folders by date, then off the card
 xs -a --delete --trash src/ dst/                          # keep what is replaced or deleted; xs undo dst/ takes it back
+xs pack project nas:project.tar.zst                       # one archive, straight onto another host; xs unpack for the way back
 xs --plan=p -a --delete src/ host:dst/                    # save what it would change; then: xs --apply=p
 xs --install host                                        # put xs on a remote host
 xs https://example.org/large.iso ~/Downloads/            # download over HTTP(S)

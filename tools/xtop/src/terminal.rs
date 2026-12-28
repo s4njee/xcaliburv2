@@ -40,7 +40,7 @@ impl Session {
     pub fn enter(mouse: bool) -> io::Result<Self> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(io::Error::other(
-                "a terminal is needed for the screen, so input and output cannot be a pipe or a file; xtop --diagnose works without one",
+                "a terminal is needed for the screen, so input and output cannot be a pipe or a file; xtop --json works without one",
             ));
         }
         PANIC_HOOK.call_once(|| {

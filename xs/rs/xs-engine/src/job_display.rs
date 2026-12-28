@@ -129,6 +129,13 @@ impl Display {
         }
     }
 
+    /// Take the live line away, for another program to write.
+    pub fn clear(&mut self) {
+        if let Some(live) = &mut self.live {
+            let _ = live.clear();
+        }
+    }
+
     pub fn done(&mut self, code: i32, bytes: u64) {
         if let Some(live) = &mut self.live {
             let _ = live.clear();

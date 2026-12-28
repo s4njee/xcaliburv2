@@ -8,7 +8,8 @@ use std::ptr::null;
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, WIN32_FIND_DATAW,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, SetFileAttributesW,
+    WIN32_FIND_DATAW,
 };
 
 /// The name the item at `path` has in its folder: "Notes" for "notes", and the long name for a
@@ -44,9 +45,23 @@ pub fn on_disk(path: &Path) -> io::Result<OsString> {
     Ok(OsString::from_wide(&name[..end]))
 }
 
+/// Set the attributes of the item at `path`, which may be a long one.
+pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    let mut wide = verbatim(path);
+    if wide.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    wide.push(0);
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    if unsafe { SetFileAttributesW(wide.as_ptr(), attributes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `path` in the form that isn't cut off at 260 characters or changed on the way (a name may end
 /// in a dot or a space), when it's an absolute one.
-fn verbatim(path: &Path) -> Vec<u16> {
+pub(crate) fn verbatim(path: &Path) -> Vec<u16> {
     let as_given = || path.as_os_str().encode_wide().collect();
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
@@ -64,6 +79,10 @@ fn verbatim(path: &Path) -> Vec<u16> {
             }
         }
         _ => return as_given(),
+    }
+    // Without a last backslash `\\?\D:` is the drive as a device, not the folder at its top.
+    if parts.clone().next().is_none() {
+        out.push(r"\");
     }
     for part in parts {
         out.push(r"\");
@@ -97,6 +116,8 @@ mod tests {
         assert_eq!(text(r"C:/a/b"), r"\\?\C:\a\b");
         assert_eq!(text(r"\\server\share\a"), r"\\?\UNC\server\share\a");
         assert_eq!(text(r"\\?\C:\a"), r"\\?\C:\a");
+        assert_eq!(text(r"C:\"), r"\\?\C:\");
+        assert_eq!(text(r"\\server\share\"), r"\\?\UNC\server\share\");
         assert_eq!(text("a"), "a");
         assert_eq!(text("C:a"), "C:a");
     }

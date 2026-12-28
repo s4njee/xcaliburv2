@@ -1,24 +1,26 @@
 //! Durable archive requests and recovery of their privately staged output.
 
-use std::collections::{BTreeMap, HashSet};
+#[cfg(unix)]
+use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Seek, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, ensure};
-use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 
+use super::tree::{Bytes, Dir, Inode, Kind, PinnedDir, Stamp, component};
 use super::{
     Action, Format, PendingArchive, Placement, Progress, Source, Stage, archive_location,
     compress_impl, extract_impl,
 };
 use crate::control::{JobControl, Reservation};
-use crate::tree::{Bytes, Dir, Inode, Kind, PinnedDir, Stamp, component};
-use crate::undo::{EntryRef, LastOperation, OperationKind, StampAliases};
+use crate::report::OperationKind;
+#[cfg(unix)]
+use crate::undo::{EntryRef, LastOperation, StampAliases};
 
 const VERSION: u8 = 1;
 const PREFIX: &str = "archive-";
@@ -31,6 +33,7 @@ pub(crate) fn is_archive_journal(path: &Path) -> bool {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(windows, allow(clippy::large_enum_variant))] // There is one, or very few.
 enum Recipe {
     Compress {
         sources: Vec<Source>,
@@ -89,6 +92,7 @@ struct Ready {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "record", rename_all = "snake_case")]
+#[cfg_attr(windows, allow(clippy::large_enum_variant))] // They live for one write.
 enum Record {
     Plan { plan: Plan },
     Staging { stage: Staging },
@@ -134,7 +138,7 @@ impl Status {
 pub struct ArchiveJob {
     path: PathBuf,
     /// Before `journal`, so it is unregistered before the descriptor closes.
-    _lock: crate::lock::JournalLock,
+    _lock: JournalLock,
     journal: File,
     plan: Plan,
     status: Status,
@@ -189,42 +193,16 @@ impl ArchiveJob {
             name: Bytes(name.into()),
             recipe,
         };
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(directory)?;
-        let pending = tempfile::Builder::new()
-            .prefix(PREFIX)
-            .tempfile_in(directory)?;
-        let (mut journal, path) = pending.into_parts();
-        let lock = crate::lock::JournalLock::acquire(&journal)?;
-        append(&mut journal, &Record::Plan { plan })?;
-        journal.rewind()?;
-        let final_path = path.with_extension("jsonl");
-        path.persist_noclobber(&final_path)?;
-        File::open(directory)?.sync_all()?;
-        Self::read(final_path, lock, journal)
+        let (path, lock, journal) = new_journal(directory, &Record::Plan { plan })?;
+        Self::read(path, lock, journal)
     }
 
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        let journal = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32 | OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
-        ensure!(
-            journal.metadata()?.is_file(),
-            "Archive journal is not a file"
-        );
-        let lock = crate::lock::JournalLock::acquire(&journal)?;
+        let (lock, journal) = open_journal(path)?;
         Self::read(path.to_path_buf(), lock, journal)
     }
 
-    fn read(
-        path: PathBuf,
-        lock: crate::lock::JournalLock,
-        mut journal: File,
-    ) -> anyhow::Result<Self> {
+    fn read(path: PathBuf, lock: JournalLock, mut journal: File) -> anyhow::Result<Self> {
         let mut reader = BufReader::new(&journal);
         let mut buffer = Vec::new();
         ensure!(
@@ -391,7 +369,10 @@ impl ArchiveJob {
             return Ok(false);
         };
         target.sync()?;
+        drop(stage);
         self.clean_stage(target)?;
+        #[cfg(windows)]
+        self.note_for_undo(target)?;
         self.record(Record::Finished {
             stamp,
             at: SystemTime::now(),
@@ -497,21 +478,37 @@ impl ArchiveJob {
     /// away: Undo no longer looks for it.
     pub fn hand_over(&mut self) -> anyhow::Result<()> {
         ensure!(self.status.finished.is_some(), "Archive job isn't finished");
+        #[cfg(windows)]
+        crate::windows::undo::forget_archive(&self.path)?;
         self.record(Record::Undone)
     }
 
+    /// Undo has its own record on Windows, beside the journal. It is written before the job is
+    /// finished, and again if the job was cut off in between.
+    #[cfg(windows)]
+    fn note_for_undo(&self, target: &Dir) -> anyhow::Result<()> {
+        let name = component(self.output_name())?;
+        crate::windows::undo::note_archive(&self.path, target.held(), name, self.kind())
+    }
+
+    fn kind(&self) -> OperationKind {
+        match self.plan.recipe {
+            Recipe::Compress { .. } => OperationKind::Compress,
+            Recipe::Extract { .. } => OperationKind::Extract,
+        }
+    }
+
     /// What undoing this job would take back: its one output.
+    #[cfg(unix)]
     pub(crate) fn last_operation(&self) -> LastOperation {
         LastOperation {
-            kind: match self.plan.recipe {
-                Recipe::Compress { .. } => OperationKind::Compress,
-                Recipe::Extract { .. } => OperationKind::Extract,
-            },
+            kind: self.kind(),
             count: 1,
             name: self.output_name().as_os_str().to_owned(),
         }
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn undo_candidate(&self) -> Option<SystemTime> {
         if self.status.undone {
             None
@@ -520,6 +517,7 @@ impl ArchiveJob {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn undo(
         &mut self,
         trash: &crate::Trash,
@@ -558,6 +556,69 @@ impl ArchiveJob {
         self.record(Record::Undone)?;
         Ok(1)
     }
+}
+
+#[cfg(unix)]
+use crate::lock::JournalLock;
+
+#[cfg(unix)]
+fn new_journal(directory: &Path, plan: &Record) -> anyhow::Result<(PathBuf, JournalLock, File)> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(directory)?;
+    let pending = tempfile::Builder::new()
+        .prefix(PREFIX)
+        .tempfile_in(directory)?;
+    let (mut journal, path) = pending.into_parts();
+    let lock = JournalLock::acquire(&journal)?;
+    append(&mut journal, plan)?;
+    journal.rewind()?;
+    let final_path = path.with_extension("jsonl");
+    path.persist_noclobber(&final_path)?;
+    File::open(directory)?.sync_all()?;
+    Ok((final_path, lock, journal))
+}
+
+#[cfg(unix)]
+fn open_journal(path: &Path) -> anyhow::Result<(JournalLock, File)> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let journal = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32 | OFlags::NONBLOCK.bits() as i32)
+        .open(path)?;
+    ensure!(
+        journal.metadata()?.is_file(),
+        "Archive journal is not a file"
+    );
+    let lock = JournalLock::acquire(&journal)?;
+    Ok((lock, journal))
+}
+
+/// An open journal is locked by itself on Windows.
+#[cfg(windows)]
+struct JournalLock;
+
+#[cfg(windows)]
+fn new_journal(directory: &Path, plan: &Record) -> anyhow::Result<(PathBuf, JournalLock, File)> {
+    fs::create_dir_all(directory)?;
+    let jobs = crate::windows::Dir::open_shown(directory)?;
+    let name = format!("{PREFIX}{}.jsonl", crate::windows::undo::fresh());
+    let mut journal = jobs.new_journal(OsStr::new(&name))?;
+    append(&mut journal, plan)?;
+    journal.rewind()?;
+    jobs.flush_namespace()?;
+    Ok((directory.join(name), JournalLock, journal))
+}
+
+#[cfg(windows)]
+fn open_journal(path: &Path) -> anyhow::Result<(JournalLock, File)> {
+    let (directory, name) = (path.parent().zip(path.file_name())).context("Not a job")?;
+    let journal = crate::windows::Dir::open_shown(directory)?.old_journal(name)?;
+    Ok((JournalLock, journal))
 }
 
 fn append(journal: &mut File, record: &Record) -> anyhow::Result<()> {
@@ -644,10 +705,12 @@ mod tests {
         job.staging(&stage).unwrap();
         let mut truncated = stage.directory.create_file(OsStr::new("item")).unwrap();
         truncated.write_all(b"unfinished archive").unwrap();
+        // A program that ended holds nothing open.
+        drop((truncated, stage.directory));
         let abandoned = stage.temp.keep();
         let journal = job.path().to_path_buf();
         drop(job);
-        OpenOptions::new()
+        fs::OpenOptions::new()
             .append(true)
             .open(&journal)
             .unwrap()
@@ -673,6 +736,7 @@ mod tests {
         job.staging(&stage).unwrap();
         let payload = stage.directory.create_file(OsStr::new("item")).unwrap();
         payload.sync_all().unwrap();
+        drop(payload);
         stage.directory.sync().unwrap();
         job.ready(
             &stage.directory,
@@ -688,6 +752,7 @@ mod tests {
             .directory
             .rename(OsStr::new("item"), &dir, name)
             .unwrap();
+        drop(stage.directory);
         let journal = job.path().to_path_buf();
         drop(job);
         let mut job = ArchiveJob::open(&journal).unwrap();
@@ -719,6 +784,8 @@ mod tests {
         assert!(output.exists());
     }
 
+    /// On Windows Undo recycles the folder with what was put in it since.
+    #[cfg(unix)]
     #[test]
     fn undo_refuses_to_trash_an_extracted_tree_after_a_child_changes() {
         let (_fixture, archive, jobs, mut job) = fixture();

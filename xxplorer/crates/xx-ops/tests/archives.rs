@@ -1,16 +1,25 @@
-#![cfg(unix)]
-
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Cursor};
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use xx_ops::JobControl;
 use xx_ops::archive::{self, EntryKind, Format, Progress};
+
+/// Only the archives have links on Windows: none is made there.
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
+
+/// "The disk is full".
+#[cfg(unix)]
+const NO_SPACE: i32 = 28;
+#[cfg(windows)]
+const NO_SPACE: i32 = 112;
 
 fn quiet(_: Progress) -> io::Result<()> {
     Ok(())
@@ -22,6 +31,7 @@ fn all_writable_formats_roundtrip_and_preserve_internal_links() {
     let source = f.path().join("source");
     fs::create_dir_all(source.join("empty")).unwrap();
     fs::write(source.join("hello"), b"hello world").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(source.join("hello"), fs::Permissions::from_mode(0o751)).unwrap();
     symlink("hello", source.join("link")).unwrap();
     let control = JobControl::default();
@@ -51,14 +61,19 @@ fn all_writable_formats_roundtrip_and_preserve_internal_links() {
             fs::read(output.join("source/hello")).unwrap(),
             b"hello world"
         );
-        assert_eq!(
-            fs::read_link(output.join("source/link")).unwrap(),
-            Path::new("hello")
-        );
-        assert_eq!(
-            fs::metadata(output.join("source/hello")).unwrap().mode() & 0o777,
-            0o751
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                fs::read_link(output.join("source/link")).unwrap(),
+                Path::new("hello")
+            );
+            assert_eq!(
+                fs::metadata(output.join("source/hello")).unwrap().mode() & 0o777,
+                0o751
+            );
+        }
+        #[cfg(windows)]
+        assert!(fs::symlink_metadata(output.join("source/link")).is_err());
         assert!(output.join("source/empty").is_dir());
     }
 }
@@ -158,7 +173,7 @@ fn late_conflicts_and_failures_leave_sources_and_destinations_intact() {
             &control,
             |event| {
                 if matches!(event, Progress::Transferring { done, .. } if done > 0) {
-                    return Err(rustix::io::Errno::NOSPC.into());
+                    return Err(io::Error::from_raw_os_error(NO_SPACE));
                 }
                 Ok(())
             }
@@ -228,12 +243,17 @@ fn tar_hardlinks_preserve_the_same_inode() {
     let output = f.path().join("expanded");
     archive::extract(&file, &output, &JobControl::default(), quiet).unwrap();
     assert_eq!(fs::read(output.join("alias")).unwrap(), b"data");
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(output.join("private")).unwrap().mode() & 0o777,
         0
     );
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(output.join("alias")).unwrap().ino(),
         fs::metadata(output.join("contents")).unwrap().ino()
     );
+    // What is written to one is in the other.
+    fs::write(output.join("alias"), b"both").unwrap();
+    assert_eq!(fs::read(output.join("contents")).unwrap(), b"both");
 }

@@ -128,6 +128,8 @@ impl Pty {
     fn wait_for(&mut self, needle: &[u8]) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
+            // Asked first: what it wrote before it ended is then in what is read.
+            let ended = self.child.try_wait().unwrap();
             self.drain();
             if self
                 .output
@@ -141,7 +143,7 @@ impl Pty {
             {
                 return;
             }
-            if let Some(status) = self.child.try_wait().unwrap() {
+            if let Some(status) = ended {
                 panic!(
                     "child exited {status}: {}",
                     String::from_utf8_lossy(&self.output)

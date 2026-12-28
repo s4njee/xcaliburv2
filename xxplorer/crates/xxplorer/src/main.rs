@@ -107,7 +107,13 @@ fn parse_args() -> Args {
             Some("-h" | "--help") => {
                 println!("Usage: xxplorer [--select] [--new-tab|--new-window] [PATH|URL]...");
                 println!("       xxplorer --download URL... [--to DIR]");
+                println!("       xxplorer --help-llm");
                 std::process::exit(0);
+            }
+            Some(x_term::llm::OPTION) => {
+                std::process::exit(x_term::llm::print(include_str!(
+                    "../../../../docs/llm/xxplorer.md"
+                )));
             }
             Some("-V" | "--version") => {
                 println!("xxplorer {}", env!("CARGO_PKG_VERSION"));
@@ -170,15 +176,53 @@ fn start_logging() {
     tracing_subscriber::registry()
         .with(stderr.and_then(file).with_filter(level))
         .init();
+    #[cfg(windows)]
+    if let Err(error) = xx_core::logs::dump_faults(&folder) {
+        tracing::warn!("crash dumps are off: {error}");
+    }
     xx_core::logs::report_panics(
         folder,
         format!("xxplorer {} ({})", xx_ui::VERSION, xx_ui::COMMIT),
     );
 }
 
+/// Upgrade the app's files to this version's format, or say why it can't go on with them.
+#[cfg(windows)]
+fn ready_files() -> Result<(), xx_core::data_format::Refusal> {
+    let folders = xx_core::data_format::Folders {
+        roaming: xx_core::paths::config_home().join("xxplorer"),
+        local: xx_core::paths::state_home().join("xxplorer"),
+    };
+    if let Some(error) = xx_core::data_format::prepare(&folders, xx_ui::VERSION)? {
+        tracing::warn!("the version of the saved files: {error}");
+    }
+    Ok(())
+}
+
 fn main() {
     #[cfg(windows)]
     xx_winapi::console::attach_to_parent();
+    // The installer too, for a person who asks for it (WIN-K03). Before there is a log, which is
+    // one of the files.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(xx_ui::own_files::ARGUMENT.as_ref()) {
+        if std::env::args_os().len() != 2 {
+            eprintln!("xxplorer: {} goes alone", xx_ui::own_files::ARGUMENT);
+            std::process::exit(2);
+        }
+        match xx_ui::own_files::remove() {
+            Ok(None) => {}
+            Ok(Some(jobs)) => println!(
+                "Kept {}: a copy there isn't finished, and can be resumed.",
+                jobs.display()
+            ),
+            Err(problem) => {
+                eprintln!("xxplorer: {problem}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     start_logging();
     // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
     #[cfg(unix)]
@@ -200,6 +244,13 @@ fn main() {
     {
         xx_sys::login_servers::run_at_login(&xx_core::paths::config_home().join("xxplorer"));
         return;
+    }
+    // The installer, before it removes the program (WIN-S09).
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-folders")) {
+        let done = std::env::current_exe()
+            .and_then(|program| xx_sys::folder_opener::Folders::new(&program).release());
+        std::process::exit(i32::from(done.is_err()));
     }
     xx_core::cloud::may_download();
     #[cfg(debug_assertions)]
@@ -288,6 +339,16 @@ fn main() {
     } else {
         None
     };
+
+    // Alone now, and nothing has read the app's files yet (WIN-C03).
+    #[cfg(windows)]
+    if let Err(refusal) = ready_files() {
+        // A later start gets this message too, not silence.
+        drop(_pipe);
+        tracing::error!("{refusal}");
+        xx_winapi::message::error("xxplorer can't start", &refusal.to_string());
+        std::process::exit(1);
+    }
 
     // The Mac's end-to-end checks (MAC-T3).
     #[cfg(all(target_os = "macos", feature = "test-socket"))]

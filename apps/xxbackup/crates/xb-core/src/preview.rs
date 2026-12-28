@@ -1,12 +1,11 @@
 //! What the exclusions of a plan do to its sources, before a backup (GUI-3).
 
 use crate::job::Result;
-use crate::scan::{Entry, Filter, InterimScanner, Item, Kind, ScanOptions, Scanner};
+use crate::scan::{DiskScanner, Entry, Filter, Item, Kind, ScanOptions, Scanner};
 use crate::select::{Excludes, Patterns, Selection};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::ops::ControlFlow;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -53,17 +52,17 @@ impl Watcher {
 }
 
 impl Filter for Watcher {
-    fn names(&self, directory: &Path, names: &mut Vec<Vec<u8>>) {
+    fn names(&self, directory: &Path, names: &mut Vec<OsString>) {
         let before = names.clone();
         self.selection.names(directory, names);
         if names.len() == before.len() {
             return;
         }
         // Only the file that marks the directory is left.
-        let marker = names.first().map(|name| String::from_utf8_lossy(name));
+        let marker = names.first().map(|name| name.to_string_lossy());
         let marker = marker.unwrap_or_default().into_owned();
         for name in before.into_iter().filter(|name| !names.contains(name)) {
-            self.hit(marker.clone(), directory.join(OsString::from_vec(name)));
+            self.hit(marker.clone(), directory.join(name));
         }
     }
 
@@ -108,7 +107,7 @@ pub fn preview(
         };
         let mut complete = true;
         // What cannot be read is not counted. The backup warns of it.
-        let _ = InterimScanner.scan(root, &options, &mut |item| {
+        let _ = DiskScanner.scan(root, &options, &mut |item| {
             if let Item::Entry(entry) = item {
                 amount.add(&entry);
             }

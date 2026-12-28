@@ -21,6 +21,24 @@ thread_local! {
 /// Read the names of the archives that `f` opens on this thread in `encoding`, instead of guessing. It
 /// counts for ZIP names without the UTF-8 mark and for every tar name. With None, `f` runs as it would
 /// without this call. Jobs have [`crate::job::Matching::encoding`].
+///
+/// # Example
+///
+/// ```
+/// # fn main() -> xc_core::Result<()> {
+/// # let folder = tempfile::tempdir()?;
+/// # let path = folder.path().join("a.tar");
+/// # use std::os::unix::ffi::OsStringExt;
+/// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+/// # tar.append_bytes(std::ffi::OsString::from_vec(b"\x83e\x83X\x83g".to_vec()), b"text")?;
+/// # tar.finish()?;
+/// use xc_core::browse::{ArchiveIndex, Encoding, with_name_encoding};
+///
+/// let index = with_name_encoding(Some(Encoding::ShiftJis), || ArchiveIndex::open(&path))?;
+/// assert_eq!(index.entries().next().unwrap().name, "テスト");
+/// # Ok(())
+/// # }
+/// ```
 pub fn with_name_encoding<T>(encoding: Option<Encoding>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Encoding>);
     impl Drop for Restore {
@@ -68,6 +86,18 @@ pub(crate) fn tar_entry(entry: &Entry) -> Cow<'_, Entry> {
 }
 
 /// An encoding of archive member names.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::Encoding;
+///
+/// let name = b"\x81hr.txt";
+/// assert_eq!(Encoding::Cp437.decode(name), "ühr.txt");
+/// assert_eq!(Encoding::Cp866.decode(name), "Бhr.txt");
+/// // The usual name, for a menu.
+/// assert_eq!(Encoding::ShiftJis.label(), "Shift-JIS");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

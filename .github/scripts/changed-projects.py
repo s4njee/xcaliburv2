@@ -55,7 +55,16 @@ PROJECTS = {
 # checks its own against its command line, so a change there checks them all.
 DOCS_FOLDERS = ("man/", "completions/")
 DOCS_PROJECTS = ("xc", "xs", "tools/xdis", "tools/xdis2", "tools/xdu", "tools/xnet", "tools/xon", "tools/xq",
-                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop")
+                 "tools/xsend", "tools/xsum", "tools/xt", "tools/xtop", "apps/xxbackup")
+# The pages for language models and their checker. Their examples run with the multicall binary, which has
+# every tool that they use.
+LLM_PAGES = ("docs/llm/", "llms.txt", "scripts/llm-docs.py")
+# These tools aren't in the combined program, so their own project runs the examples of their page.
+OWN_LLM_PAGE = {"docs/llm/xxbackup.md": "apps/xxbackup", "docs/llm/xdis2.md": "tools/xdis2",
+                "docs/llm/xnet.md": "tools/xnet", "docs/llm/xsh.md": "tools/xsh",
+                "docs/llm/xv.md": "tools/xv", "docs/llm/xxplorer.md": "xxplorer"}
+# The tools that xc's tests are compared with, in CI and in its development container.
+XC_TOOLS = ("scripts/install-tool.sh", ".devcontainer/xc/")
 # Files whose change can affect every project.
 WORKSPACE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/", ".github/")
 # Crates kept out of CI's default build (heavy or throwaway), matching the workspace's default-members.
@@ -118,6 +127,14 @@ def main():
                     everything = True
                 if f.startswith(DOCS_FOLDERS):
                     changed.update(DOCS_PROJECTS)
+                if f.startswith(XC_TOOLS):
+                    changed.add("xc")
+                if f.startswith(LLM_PAGES):
+                    changed.add("crates/xcalibur")
+                if f == "scripts/llm-docs.py":
+                    changed.update(OWN_LLM_PAGE.values())
+                elif f in OWN_LLM_PAGE:
+                    changed.add(OWN_LLM_PAGE[f])
                 top = project_for(f)
                 if top in PROJECTS:
                     changed.add(top)

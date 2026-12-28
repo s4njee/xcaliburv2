@@ -8,6 +8,7 @@ use xx_core::access::Need;
 use super::{MakeAlias, Shell, ShowOriginal, is_package};
 
 pub(crate) const MAKE: &str = crate::words::on_windows("Create shortcut", "Make alias");
+#[cfg(not(target_os = "linux"))]
 const FAILED: &str =
     crate::words::on_windows("Could not create the shortcut", "Could not make an alias");
 pub(crate) const SHOW: &str = "Show original";

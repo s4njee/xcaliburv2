@@ -46,7 +46,7 @@ pub fn policy(
             authorized_key(role, &path, key)
         }
         Place::Other => Err(Error::invalid_request(
-            "Only s3:// and ssh:// can tell adding from deleting. For a server with SFTP, install \
+            "Roles work with s3:// and ssh:// only. For a server with SFTP, install \
              xxbackup there and use ssh://",
         )),
     }
@@ -117,6 +117,8 @@ fn s3(role: Role, bucket: &str, prefix: &str, region: Option<&str>, lock: bool) 
             "Resource": format!("{bucket}/{below}pending-deletes/*"),
         })),
         Role::Maintenance => {
+            // To get parts out of cold storage, which costs money.
+            statements.push(allow("Thaw", json!("s3:RestoreObject")));
             let mut delete = vec!["s3:DeleteObject"];
             if lock {
                 delete.extend(["s3:DeleteObjectVersion", "s3:GetObjectVersion"]);

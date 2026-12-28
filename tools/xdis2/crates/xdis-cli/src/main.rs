@@ -2,6 +2,10 @@
 //! plan a title, add its files as jobs, and run one job on this host, published through a commit
 //! intent.
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod agent;
 mod bench;
 mod cli;
@@ -43,6 +47,11 @@ fn main() {
     {
         xdis_fleet::serve_xs();
         return;
+    }
+    if x_term::llm::asked() {
+        std::process::exit(x_term::llm::print(include_str!(
+            "../../../../../docs/llm/xdis2.md"
+        )));
     }
     let code = match cli::main() {
         Ok(code) => code,

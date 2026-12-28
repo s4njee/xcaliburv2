@@ -23,6 +23,8 @@ struct State {
     change: AtomicBool,
     active: AtomicUsize,
     peak: AtomicUsize,
+    /// Requests that are to run at once: each waits for that many, however slow the computer.
+    together: AtomicUsize,
     slow: AtomicBool,
     sent_prefix: AtomicBool,
 }
@@ -130,6 +132,11 @@ fn serve(mut connection: TcpStream, state: &State, bytes: &[u8]) {
         if !is_probe {
             let active = state.active.fetch_add(1, SeqCst) + 1;
             state.peak.fetch_max(active, SeqCst);
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while state.peak.load(SeqCst) < state.together.load(SeqCst) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Time for one too many to show itself.
             std::thread::sleep(Duration::from_millis(170));
         }
         let len = last - first + 1;
@@ -139,7 +146,7 @@ fn serve(mut connection: TcpStream, state: &State, bytes: &[u8]) {
                 let middle = first + len / 3;
                 let _ = send(&mut connection, &bytes[first..middle], mutate);
                 state.sent_prefix.store(true, SeqCst);
-                std::thread::sleep(Duration::from_millis(700));
+                std::thread::sleep(Duration::from_secs(2));
                 let _ = send(&mut connection, &bytes[middle..=last], mutate);
             } else if state.disconnect.load(SeqCst) && !is_probe {
                 let cut = first + (len / 3).max(1);
@@ -182,11 +189,13 @@ fn four_connections_by_default_and_configurable_limits() {
     let root = tempfile::tempdir().unwrap();
     let bytes = fixture(5 << 20);
     let server = Server::new(bytes.clone());
+    server.state.together.store(4, SeqCst);
     ok(&xs(root.path(), &[&server.at("/some%20file.img"), "--progress=json"]));
     assert_eq!(fs::read(root.path().join("some file.img")).unwrap(), bytes);
     assert_eq!(server.state.peak.load(SeqCst), 4);
     assert!(server.requests().iter().filter(|r| r.range != Some((0, 0))).all(|r| r.if_range));
     server.state.peak.store(0, SeqCst);
+    server.state.together.store(2, SeqCst);
     ok(&xs(root.path(), &["-j6", "-x2", &server.at("/different.img"), "renamed.img"]));
     assert_eq!(server.state.peak.load(SeqCst), 2);
     assert_eq!(fs::read(root.path().join("renamed.img")).unwrap(), bytes);
@@ -252,7 +261,7 @@ fn ctrl_c_saves_a_prefix_smaller_than_the_periodic_checkpoint() {
         .args(["-j1", &url])
         .spawn()
         .unwrap();
-    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
     while !server.state.sent_prefix.load(SeqCst) {
         if std::time::Instant::now() >= until {
             let _ = child.kill();
@@ -297,6 +306,7 @@ fn the_batch_runs_files_concurrently_and_redirects_do_not_forward_custom_headers
     let root = tempfile::tempdir().unwrap();
     let server = Server::new(fixture(1 << 20));
     let other = Server::new(b"abc".to_vec());
+    server.state.together.store(2, SeqCst);
     let list = root.path().join("urls.txt");
     fs::write(&list, format!("{}\n{}\n", server.at("/one"), server.at("/two"))).unwrap();
     ok(&xs(root.path(), &["--download", "--input-file", "urls.txt", "--dir", "downloads", "-s1"]));

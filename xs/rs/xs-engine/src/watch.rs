@@ -96,6 +96,9 @@ pub fn usage(cli: &Cli) -> Result<(), String> {
         return Err("usage: xs --watch [options] SRC/ DEST".into());
     }
     let sources = &cli.paths[..cli.paths.len() - 1];
+    if sources.iter().any(|source| crate::cli::object_url(source)) {
+        return Err("--watch needs a folder to watch: a bucket does not say what changes in it".into());
+    }
     if sources.iter().any(|source| crate::cli::parse_remote(source).remote) {
         return Err("--watch runs on the source's host: run it there, as a local copy or a push".into());
     }

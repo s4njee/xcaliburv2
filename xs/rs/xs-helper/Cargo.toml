@@ -23,6 +23,9 @@ qrcode = { workspace = true, features = ["std"] }
 aws-lc-rs.workspace = true
 anyhow.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [[bin]]
 name = "xs-helper"
 path = "src/main.rs"

@@ -22,6 +22,13 @@ pub fn once(
     multicall: bool,
 ) -> Result<i32> {
     let countdown = runtime.cli.cmd().is_empty();
+    if let Some(When::After(delay)) = when
+        && delay > Duration::from_hours(24)
+        && !runtime.cli.yes
+        && let Some(code) = refuse_long_wait(runtime)?
+    {
+        return Ok(code);
+    }
     let target = match when {
         Some(When::At(ref target)) => {
             let delta = now.timestamp().duration_until(target.timestamp());
@@ -36,12 +43,9 @@ pub fn once(
             if !delta.is_negative()
                 && delta.unsigned_abs() > Duration::from_hours(24)
                 && !runtime.cli.yes
+                && let Some(code) = refuse_long_wait(runtime)?
             {
-                match confirm(runtime)? {
-                    Some(true) => {}
-                    Some(false) => return Ok(3),
-                    None => return Ok(20),
-                }
+                return Ok(code);
             }
             if delta.is_negative() && runtime.cli.skip_missed {
                 runtime.status.message("skipped a missed timer");
@@ -135,6 +139,15 @@ pub fn once(
     let outcome = process::wait(job, runtime.clock, runtime.cli.grace, runtime.signals)?;
     runtime.completed(&outcome);
     Ok(outcome.code)
+}
+
+/// Asks about a wait of more than a day. The exit code, unless the answer is yes.
+fn refuse_long_wait(runtime: &mut Runtime<'_>) -> Result<Option<i32>> {
+    Ok(match confirm(runtime)? {
+        Some(true) => None,
+        Some(false) => Some(3),
+        None => Some(20),
+    })
 }
 
 fn confirm(runtime: &mut Runtime<'_>) -> Result<Option<bool>> {

@@ -43,6 +43,45 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where a part goes. Dropping it before [`commit`](Self::commit) has to undo everything.
+///
+/// # Example
+///
+/// ```
+/// use std::io::{self, Write};
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::frame::FrameSettings;
+/// use xc_core::stream::part::{PartSettings, PartSink, PartWriter};
+///
+/// /// A part that would go to a server.
+/// #[derive(Default)]
+/// struct Upload(Vec<u8>);
+///
+/// impl Write for Upload {
+///     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+///         self.0.write(bytes)
+///     }
+///     fn flush(&mut self) -> io::Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// impl PartSink for Upload {
+///     type Done = usize;
+///     fn commit(self) -> io::Result<usize> {
+///         // Only now does the server show it.
+///         Ok(self.0.len())
+///     }
+/// }
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let settings = PartSettings::new(FrameSettings::new(Filter::Zstd), 1 << 20);
+/// let mut parts = PartWriter::new(settings, |_| Ok(Upload::default()));
+/// parts.append_bytes("a.txt", b"text")?;
+/// let parts = parts.finish()?;
+/// assert_eq!(parts[0].sink as u64, parts[0].compressed_size);
+/// # Ok(())
+/// # }
+/// ```
 pub trait PartSink: Write {
     /// What a finished part leaves, such as its name.
     type Done;
@@ -389,6 +428,50 @@ impl<S: PartSink> Write for Parts<'_, S> {
 ///
 /// After an error in the output no more members can be added. The part that was being written is gone,
 /// and those that were finished before stay.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::frame::FrameSettings;
+/// use xc_core::stream::meta::{MemberKind, MemberMeta};
+/// use xc_core::stream::part::{FilePart, PartSettings, PartWriter};
+/// use xc_core::stream::walk::Walker;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let source = folder.path().join("source");
+/// std::fs::create_dir(&source)?;
+/// std::fs::write(source.join("a.txt"), "text")?;
+///
+/// let settings = PartSettings::new(FrameSettings::new(Filter::Zstd), 1 << 20);
+/// let mut parts = PartWriter::new(settings, |number| {
+///     FilePart::create(folder.path().join(format!("part-{number}.tar.zst")))
+/// })
+/// // Each part ends with a note about itself.
+/// .trailer(|part| {
+///     let note = format!("{} members", part.members).into_bytes();
+///     Ok(vec![(MemberMeta::new("note.txt", MemberKind::File), note)])
+/// });
+/// for item in Walker::new(&source, "files") {
+///     let record = parts.append_file(&item?, &mut ())?;
+///     assert_eq!(record.part, 0);
+/// }
+/// // Go on in a new part, compressed harder.
+/// parts.roll()?;
+/// parts.set_level(19)?;
+/// for finished in parts.take_finished() {
+///     println!("upload {}", finished.sink.display());
+/// }
+/// parts.append_bytes("extra.txt", b"text")?;
+/// // What comes now can be read without decoding that.
+/// parts.cut()?;
+/// parts.append_bytes("more.txt", b"text")?;
+/// let last = parts.finish()?;
+/// assert_eq!((last.len(), last[0].number), (1, 1));
+/// # Ok(())
+/// # }
+/// ```
 pub struct PartWriter<'a, S: PartSink> {
     tar: TarWriter<Parts<'a, S>>,
     trailer: Option<Box<Trailer<'a>>>,
@@ -576,6 +659,43 @@ impl<'a, S: PartSink> PartWriter<'a, S> {
 }
 
 /// Reads a file that was divided among parts, from any place in it.
+///
+/// # Example
+///
+/// ```
+/// use std::io::{Read, Seek, SeekFrom};
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::frame::{FrameSettings, SeekableDecoder};
+/// use xc_core::stream::meta::{MemberKind, MemberMeta};
+/// use xc_core::stream::part::{FilePart, PartSettings, PartWriter, SpannedReader};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let mut settings = PartSettings::new(FrameSettings::new(Filter::Zstd), 1 << 20);
+/// settings.split = true;
+/// let mut parts = PartWriter::new(settings, |number| {
+///     FilePart::create(folder.path().join(number.to_string()))
+/// });
+/// let contents: Vec<u8> = (0..3_000_000u32).map(|n| n as u8).collect();
+/// let mut meta = MemberMeta::new("large", MemberKind::File);
+/// meta.size = contents.len() as u64;
+/// let record = parts.append(&meta, &contents[..], &mut ())?;
+/// assert!(record.segments.len() > 1);
+/// parts.finish()?;
+///
+/// let mut opened = Vec::new();
+/// for segment in record.segments {
+///     let part = std::fs::File::open(folder.path().join(segment.part.to_string()))?;
+///     opened.push((SeekableDecoder::open(part, Filter::Zstd)?, segment));
+/// }
+/// let (_, mut file) = SpannedReader::new(opened)?;
+/// file.seek(SeekFrom::Start(2_500_000))?;
+/// let mut bytes = [0; 100];
+/// file.read_exact(&mut bytes)?;
+/// assert_eq!(bytes, contents[2_500_000..][..100]);
+/// # Ok(())
+/// # }
+/// ```
 pub struct SpannedReader<R> {
     /// The parts, with what each has of the file and where that is.
     parts: Vec<(R, Range<u64>, u64)>,

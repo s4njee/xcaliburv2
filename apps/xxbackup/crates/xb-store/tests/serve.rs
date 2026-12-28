@@ -222,6 +222,19 @@ fn a_quota_holds() {
 #[test]
 fn lost_connections_do_no_harm() {
     let temp = tempfile::tempdir().unwrap();
+    // A slow or busy computer needs longer connections, or no message ever gets its answer.
+    let whole = {
+        let backend = open(&temp.path().join("whole"), ServeOptions::default());
+        let data = noise(7 << 20);
+        let begin = Instant::now();
+        backend
+            .put_once(&part(&data), &mut data.as_slice())
+            .unwrap();
+        assert!(bytes(backend.get(&part(&data)).unwrap()) == data);
+        begin.elapsed()
+    };
+    fs::remove_dir_all(temp.path().join("whole")).unwrap();
+    let shortest = whole.max(Duration::from_millis(40));
     let count = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&count);
     let backend = ServeStore::with_connection(temp.path().to_str().unwrap(), move || {
@@ -230,18 +243,19 @@ fn lost_connections_do_no_harm() {
         let line = stream.try_clone().unwrap();
         thread::spawn(move || {
             // At another point of the work each time.
-            thread::sleep(Duration::from_millis(40 + number * 13 % 60));
+            thread::sleep(shortest + shortest * (number * 13 % 60) as u32 / 40);
             let _ = line.shutdown(Shutdown::Both);
         });
         Ok(connection(stream))
     });
     let begin = Instant::now();
+    let enough = || begin.elapsed() > Duration::from_secs(4) && count.load(Ordering::Relaxed) > 10;
     thread::scope(|scope| {
         for lane in 0..3 {
-            let backend = &backend;
+            let (backend, enough) = (&backend, &enough);
             scope.spawn(move || {
                 let mut round = 0;
-                while begin.elapsed() < Duration::from_secs(4) {
+                while !enough() {
                     round += 1;
                     let data = noise((7 << 20) + round * 3 + lane);
                     let key = part(&data);
@@ -256,7 +270,6 @@ fn lost_connections_do_no_harm() {
             });
         }
     });
-    assert!(count.load(Ordering::Relaxed) > 10);
     // The server can still do what a lost connection asked for after the same
     // was done on the next one. That leaves a pending file for prune.
     let left: Vec<_> = all_files(temp.path())

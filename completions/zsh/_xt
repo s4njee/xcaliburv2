@@ -41,6 +41,7 @@ _xt() {
 '--quiet[Suppress informational messages]' \
 '-v[Report starts and skipped runs]' \
 '--verbose[Report starts and skipped runs]' \
+'--help-llm[Print this tool'\''s page for language models]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

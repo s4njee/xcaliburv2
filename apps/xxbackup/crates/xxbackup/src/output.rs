@@ -10,7 +10,7 @@ use xb_core::prune::Report;
 use xb_core::retention::Decision;
 use xb_core::snapshots::{Group, GroupBy, Summary, parse_time};
 use xb_core::stats::{Stats, Totals};
-use xb_core::{repair, replicate, rewrite};
+use xb_core::{drill, rekey, repair, replicate, rewrite, tape};
 
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -186,6 +186,40 @@ pub fn snapshots(
     io::stdout().lock().write_all(text.as_bytes())
 }
 
+/// What is on which tape, oldest first.
+pub fn tapes(entries: &[tape::Entry], as_json: bool) -> io::Result<()> {
+    if as_json {
+        return json(&entries);
+    }
+    let titles = [
+        "Written",
+        "File",
+        "Size",
+        "Read back",
+        "Host",
+        "Made",
+        "Label",
+    ];
+    let mut rows = vec![titles.map(str::to_owned).to_vec()];
+    rows.extend(entries.iter().map(|entry| {
+        vec![
+            clean(&entry.time),
+            entry.file.to_string(),
+            size(entry.bytes),
+            if entry.verified { "yes" } else { "no" }.to_owned(),
+            clean(&entry.host),
+            clean(&entry.made),
+            clean(&entry.label),
+        ]
+    }));
+    let mut text = String::new();
+    if !entries.is_empty() {
+        table(&rows, &mut text);
+    }
+    let _ = writeln!(text, "{}", count(entries.len() as u64, "snapshot"));
+    io::stdout().lock().write_all(text.as_bytes())
+}
+
 /// What `forget` keeps and why, and what goes.
 pub fn forget(plan: &[(Group, Vec<Decision>)], dry_run: bool, as_json: bool) -> io::Result<()> {
     let split = |decisions: &[Decision]| {
@@ -270,6 +304,41 @@ pub fn keys(keys: &[Key], as_json: bool) -> io::Result<()> {
     let mut text = String::new();
     table(&rows, &mut text);
     io::stdout().lock().write_all(text.as_bytes())
+}
+
+fn rekeyed(report: &rekey::Report) -> String {
+    let rekey::Report {
+        dry_run,
+        snapshots,
+        parts,
+        bytes,
+        skipped,
+    } = report;
+    let mut text = match snapshots {
+        0 if *skipped == 0 => return "The current key encrypts all snapshots\n".into(),
+        0 => String::new(),
+        _ => format!(
+            "{} {}: {}, {}\n",
+            if *dry_run {
+                "Would encrypt again"
+            } else {
+                "Encrypted again"
+            },
+            count(*snapshots, "snapshot"),
+            count(*parts, "part"),
+            size(*bytes)
+        ),
+    };
+    if *snapshots > 0 && !dry_run {
+        text.push_str("What the earlier key opens goes with the next runs of: xxbackup prune\n");
+    }
+    if *skipped > 0 {
+        text.push_str(&format!(
+            "An earlier key still opens {}\n",
+            count(*skipped, "snapshot")
+        ));
+    }
+    text
 }
 
 fn times(ratio: Option<f64>) -> String {
@@ -402,6 +471,38 @@ fn replicated(report: &replicate::Report) -> String {
     )
 }
 
+fn drilled(report: &drill::Report) -> String {
+    let all = report.full || report.files == report.total_files;
+    let what = if all {
+        "the whole snapshot"
+    } else {
+        "some files of the snapshot"
+    };
+    let seconds = |millis: u64| format!("{:.1} s", millis as f64 / 1000.);
+    let mut text = format!(
+        "Restored {what} {}: {}, {} came back as they were, in {}\n",
+        report.snapshot,
+        count(report.files, "file"),
+        size(report.bytes),
+        seconds(report.millis)
+    );
+    if !all {
+        let all = format!(
+            "{}, {}",
+            count(report.total_files, "file"),
+            size(report.total_bytes)
+        );
+        text.push_str(&match report.estimate() {
+            Some(time) => format!(
+                "At this speed all of it ({all}) would take about {}\n",
+                seconds(time.as_millis() as u64)
+            ),
+            None => format!("The snapshot has {all}\n"),
+        });
+    }
+    text
+}
+
 fn rewritten(report: &rewrite::Report) -> String {
     if report.replaced == 0 {
         return if report.skipped == 0 {
@@ -475,6 +576,25 @@ fn repaired(report: &repair::Report) -> String {
         text.push_str("There is nothing to repair\n");
     }
     text
+}
+
+/// What storage services got from this process.
+pub fn requests(json: bool) {
+    let all = xb_core::requests();
+    if json {
+        let all = serde_json::json!({"requests": {"writes": all.writes, "reads": all.reads,
+            "deletions": all.deletions, "sent": all.sent, "received": all.received}});
+        eprintln!("{all}");
+        return;
+    }
+    eprintln!(
+        "Requests: {} that write or list, {} that read, {}. Sent {}, received {}",
+        all.writes,
+        all.reads,
+        count(all.deletions, "deletion"),
+        size(all.sent),
+        size(all.received),
+    );
 }
 
 fn pruned(report: &Report) -> String {
@@ -609,6 +729,17 @@ impl<'a> Events<'a> {
                 self.clear();
                 writeln!(io::stdout(), "Processing {:?}", path.0)?;
             }
+            Event::Thawing(report) => {
+                self.clear();
+                writeln!(
+                    io::stdout(),
+                    "Waiting for {}, {}, from cold storage, up to {}. Ctrl-C ends the waiting only. \
+                     The same command goes on with it",
+                    count(report.parts, "part"),
+                    size(report.bytes),
+                    xb_core::thaw::time(report.minutes),
+                )?;
+            }
             Event::Pruned(report) => {
                 self.clear();
                 self.reported = true;
@@ -642,10 +773,20 @@ impl<'a> Events<'a> {
                 self.reported = true;
                 io::stdout().write_all(replicated(report).as_bytes())?;
             }
+            Event::Drilled(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(drilled(report).as_bytes())?;
+            }
             Event::Rewritten(report) => {
                 self.clear();
                 self.reported = true;
                 io::stdout().write_all(rewritten(report).as_bytes())?;
+            }
+            Event::Rekeyed(report) => {
+                self.clear();
+                self.reported = true;
+                io::stdout().write_all(rekeyed(report).as_bytes())?;
             }
             Event::Repaired(report) => {
                 self.clear();

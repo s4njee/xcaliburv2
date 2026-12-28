@@ -34,6 +34,7 @@ fn write_observed(
     header[4] = kind;
     let total = header.len() + payload.len();
     let started = activity.then(Instant::now);
+    let holds = control.limiter().holds();
     // The header and the payload go out as they are, in pieces the rate limiter grants: the
     // buffered writer gathers small frames, and a large payload passes straight through it.
     // Unlimited, a frame is one piece, and one of 256 KiB or more is written without a copy.
@@ -54,9 +55,15 @@ fn write_observed(
             output.write_all(&payload[written.max(header.len()) - header.len()..end - header.len()])?;
         }
         written = end;
+        if control.limiter().held() {
+            // These few bytes keep the connection alive only if they leave.
+            output.flush()?;
+        }
         control.note_write(activity);
     }
-    if let (Some(started), Some(link)) = (started, link) {
+    // A time that someone held the copy says nothing about the link.
+    let held = control.limiter().held() || control.limiter().holds() != holds;
+    if let (Some(started), Some(link), false) = (started, link, held) {
         link.observe(total as u64, started.elapsed().as_nanos() as u64, Transport::Queued, link_now(), control.rate_limit());
     }
     Ok(())
@@ -314,6 +321,11 @@ impl<W: Write + Send + 'static> FrameOut<W> {
             })();
             outbox.close();
             control.set_writer_active(false);
+            if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
+                // The peer stopped listening. This side may have nothing more to send, so no other
+                // thread would notice; its reader waits no longer than for the peer's reason.
+                control.request_stop_after(super::LAST_WORD);
+            }
             result
         });
         Self { outbox, handle: Some(handle), _marker: std::marker::PhantomData }

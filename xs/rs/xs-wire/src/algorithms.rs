@@ -19,39 +19,51 @@ impl Checksum64 {
     }
 }
 
+/// A file digest. XXH3-128 has two words, low and high, and leaves the others zero; BLAKE3 has
+/// its 32 bytes in order, each word little-endian.
+pub type Sum = [u64; 4];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileDigest {
     Xxh3_128,
+    Blake3,
 }
 
 impl FileDigest {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Xxh3_128 => "XXH3-128",
+            Self::Blake3 => "BLAKE3",
         }
     }
 
     pub const fn bytes(self) -> usize {
         match self {
             Self::Xxh3_128 => 16,
+            Self::Blake3 => 32,
         }
     }
 
     /// The file digest carried in a directory entry or at the end of a delta.
-    pub fn put(self, e: &mut Encoder, words: [u64; 2]) {
-        match self {
-            Self::Xxh3_128 => {
-                e.raw(&words[0].to_le_bytes()).raw(&words[1].to_le_bytes());
-            }
+    pub fn put(self, e: &mut Encoder, sum: Sum) {
+        for word in &sum[..self.bytes() / 8] {
+            e.raw(&word.to_le_bytes());
         }
     }
 
-    pub fn get(self, d: &mut Decoder<'_>) -> Result<[u64; 2], DecodeError> {
+    pub fn get(self, d: &mut Decoder<'_>) -> Result<Sum, DecodeError> {
+        let mut sum = Sum::default();
+        for (word, bytes) in sum.iter_mut().zip(d.raw(self.bytes())?.as_chunks().0) {
+            *word = u64::from_le_bytes(*bytes);
+        }
+        Ok(sum)
+    }
+
+    /// As `xxh128sum` (the high half first) and `b3sum` print it.
+    pub fn hex(self, sum: Sum) -> String {
         match self {
-            Self::Xxh3_128 => {
-                let bytes = d.raw(self.bytes())?;
-                Ok([u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..].try_into().unwrap())])
-            }
+            Self::Xxh3_128 => format!("{:016x}{:016x}", sum[1], sum[0]),
+            Self::Blake3 => sum.iter().map(|word| format!("{:016x}", word.swap_bytes())).collect(),
         }
     }
 }
@@ -102,10 +114,12 @@ impl ChecksumSuite {
 
     pub const fn from_features(features: u64) -> Self {
         let required = feature::DELTA | feature::DELTA_SEED;
-        if features & required == required {
-            Self { delta: DeltaChecksums { seeded: true, ..Self::LEGACY.delta }, ..Self::LEGACY }
-        } else {
-            Self::LEGACY
+        let file = if features & feature::BLAKE3 != 0 { FileDigest::Blake3 } else { FileDigest::Xxh3_128 };
+        Self {
+            whole_file: file,
+            resume_prefix: file,
+            delta: DeltaChecksums { seeded: features & required == required, digest: file, ..Self::LEGACY.delta },
+            ..Self::LEGACY
         }
     }
 }
@@ -186,7 +200,7 @@ mod tests {
     #[test]
     fn the_default_file_digest_keeps_the_v4_byte_order() {
         let digest = ChecksumSuite::LEGACY.whole_file;
-        let words = [0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09];
+        let words = [0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09, 0, 0];
         let mut e = Encoder::new();
         digest.put(&mut e, words);
         assert_eq!(e.bytes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
@@ -200,6 +214,21 @@ mod tests {
         assert_eq!(ChecksumSuite::from_features(feature::DELTA_SEED), baseline);
         let current = ChecksumSuite::from_features(feature::DELTA | feature::DELTA_SEED);
         assert_eq!(current, ChecksumSuite { delta: DeltaChecksums { seeded: true, ..baseline.delta }, ..baseline });
+    }
+
+    #[test]
+    fn blake3_replaces_every_file_digest_and_no_block_check() {
+        let suite = ChecksumSuite::from_features(feature::BLAKE3 | feature::DELTA | feature::DELTA_SEED);
+        assert_eq!([suite.whole_file, suite.resume_prefix, suite.delta.digest], [FileDigest::Blake3; 3]);
+        assert_eq!((suite.frame, suite.xattr, suite.delta.strong), (Checksum64::Xxh3, Checksum64::Xxh3, Checksum64::Xxh3));
+        assert!(suite.delta.seeded);
+        let sum = [0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09, 0x1817_1615_1413_1211, 0x201f_1e1d_1c1b_1a19];
+        let mut e = Encoder::new();
+        suite.whole_file.put(&mut e, sum);
+        assert_eq!(e.bytes, (1..=32).collect::<Vec<u8>>());
+        assert_eq!(suite.whole_file.get(&mut Decoder::new(&e.bytes)).unwrap(), sum);
+        assert_eq!(suite.whole_file.hex(sum), e.bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        assert!(suite.whole_file.get(&mut Decoder::new(&e.bytes[..31])).is_err());
     }
 
     #[test]

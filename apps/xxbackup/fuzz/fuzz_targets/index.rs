@@ -9,6 +9,7 @@ use xb_format::snapshot::PartRef;
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let Some((len, rest)) = bytes.split_first_chunk::<2>() else {
         return;
     };

@@ -1,11 +1,13 @@
 //! One thread reads what a client asks, and one writes to it.
 
-use crate::config::{Config, Result, failure};
-use crate::jobs::{Jobs, Subscriber};
+use crate::browse::Browser;
+use crate::config::{Config, Result, access, failure};
+use crate::jobs::{Jobs, Subscriber, resolve};
 use crate::log::{Level, log};
+use crate::manage;
+use crate::metrics::Metrics;
 use crate::notify::Notifier;
 use crate::peer::{Peer, Right};
-use crate::plan::Ready;
 use crate::scheduler::Outlooks;
 use crate::store::Store;
 use serde_json::Value;
@@ -13,13 +15,16 @@ use std::collections::HashMap;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use xb_plan::Ready;
 use xb_proto::{
     Call, Failure, FailureKind, Job, Line, Message, Plan, PlanStatus, Plans, Preview, Reply,
-    Status, VERSION, Welcome, read_line, write_line,
+    Repository, RetentionPreview, Service, Settings, Status, VERSION, Welcome, read_line,
+    write_line,
 };
 
 /// For each user, so that nobody can keep the others out.
@@ -35,7 +40,11 @@ pub struct Server {
     pub outlooks: Outlooks,
     pub notifier: Notifier,
     /// Tells the scheduler that plans changed.
+    pub metrics: Arc<Metrics>,
     pub wake: Sender<()>,
+    pub browser: Browser,
+    /// The settings that it started with.
+    pub started: Settings,
     pub system: bool,
     pub since: String,
 }
@@ -225,15 +234,36 @@ impl Connection<'_> {
             | Call::Jobs
             | Call::Subscribe => Right::Read,
             Call::PutRepository(_)
+            | Call::Suggest
+            | Call::Settings
+            | Call::PutSettings(_)
+            | Call::Channels
+            | Call::PutChannel(_)
+            | Call::RemoveChannel { .. }
             | Call::RemoveRepository { .. }
+            | Call::ProbeRepository(_)
+            | Call::CreateRepository { .. }
+            | Call::AboutRepository { .. }
+            | Call::RecoveryKit { .. }
+            | Call::AddKey { .. }
+            | Call::RemoveKey { .. }
+            | Call::Unlock { .. }
             | Call::PutPlan(_)
             | Call::RemovePlan { .. }
             | Call::RunPlan { .. }
+            | Call::DrillPlan { .. }
             | Call::PreviewPlan(_)
             | Call::PreviewSources(_)
             | Call::PreviewRetention { .. }
             | Call::PlanText(_)
+            | Call::PreviewRestore { .. }
             | Call::TestChannel { .. }
+            // The names of files are nothing for everybody.
+            | Call::Snapshots { .. }
+            | Call::Folder { .. }
+            | Call::Changes { .. }
+            | Call::Versions { .. }
+            | Call::Search { .. }
             | Call::Start { .. }
             | Call::Cancel { .. }
             | Call::Answer { .. } => Right::Manage,
@@ -257,6 +287,61 @@ impl Connection<'_> {
                 })
             }
             Call::Plans => self.server.plans(),
+            Call::Suggest => value(&crate::suggest::suggest(self.server.system)),
+            Call::Settings => value(&self.server.service()?),
+            Call::PutSettings(settings) => {
+                config.put_settings(&settings)?;
+                jobs.set(settings.concurrent_jobs, settings.traces);
+                crate::log::set(settings.log);
+                log(Level::Info, "saved the settings");
+                value(&self.server.service()?)
+            }
+            Call::Channels => value(&config.channels(self.server.system)?),
+            Call::PutChannel(channel) => {
+                let name = channel.name.clone();
+                config.put_channel(*channel, self.server.system)?;
+                log(Level::Info, format!("saved the channel {name}"));
+                Ok(Value::Null)
+            }
+            Call::RemoveChannel { name } => {
+                config.remove_channel(&name, self.server.system)?;
+                log(Level::Info, format!("removed the channel {name}"));
+                Ok(Value::Null)
+            }
+            Call::ProbeRepository(repository) => value(&manage::probe(&repository)?),
+            Call::CreateRepository {
+                repository,
+                password,
+                immutable,
+                existing,
+            } => {
+                let (password, lock) = (password.as_ref(), immutable.as_ref());
+                manage::create(config, repository, password, lock, existing)?;
+                Ok(Value::Null)
+            }
+            Call::AboutRepository { repository } => {
+                let repository = config.repository(&repository)?;
+                value(&self.server.browser.about(&repository)?)
+            }
+            Call::RecoveryKit { repository } => {
+                value(&manage::recovery_kit(&config.repository(&repository)?)?)
+            }
+            Call::AddKey {
+                repository,
+                password,
+                recipient,
+            } => {
+                let repository = config.repository(&repository)?;
+                let recipient = recipient.as_deref();
+                value(&manage::add_key(&repository, password.as_ref(), recipient)?)
+            }
+            Call::RemoveKey { repository, key } => {
+                manage::remove_key(&config.repository(&repository)?, &key)?;
+                Ok(Value::Null)
+            }
+            Call::Unlock { repository } => {
+                value(&manage::unlock(&config.repository(&repository)?)?)
+            }
             Call::Sizes => value(&self.server.store.sizes()),
             Call::PutPlan(plan) => {
                 config.put_plan(&plan)?;
@@ -272,14 +357,56 @@ impl Connection<'_> {
                 Ok(Value::Null)
             }
             Call::RunPlan { name } => value(&self.server.run(&name)?),
+            Call::DrillPlan { name } => value(&self.server.drill(&name)?),
             Call::TestChannel { name } => self.server.notifier.test(&name).map(|()| Value::Null),
             Call::PreviewPlan(plan) => value(&preview(*plan)?),
             Call::PreviewSources(plan) => value(&Ready::new(*plan)?.sources()?),
             Call::PreviewRetention { plan, repository } => {
                 let repository = config.repository(&repository)?;
-                value(&Ready::new(*plan)?.kept(&repository)?)
+                value(&kept(&Ready::new(*plan)?, &repository)?)
             }
             Call::PlanText(plan) => value(&config.plan_text(&plan)?.1),
+            Call::PreviewRestore { request } => {
+                let (repository, request) = resolve(config, request)?;
+                value(&self.server.browser.preview(&repository, request)?)
+            }
+            Call::Snapshots { repository } => {
+                let repository = config.repository(&repository)?;
+                value(&self.server.browser.snapshots(&repository)?)
+            }
+            Call::Folder {
+                repository,
+                snapshot,
+                path,
+                after,
+            } => {
+                let repository = config.repository(&repository)?;
+                let browser = &self.server.browser;
+                value(&browser.folder(&repository, &snapshot, &path, after.as_ref())?)
+            }
+            Call::Changes {
+                repository,
+                snapshot,
+                path,
+                deep,
+            } => {
+                let repository = config.repository(&repository)?;
+                let browser = &self.server.browser;
+                value(&browser.changes(&repository, &snapshot, &path, deep)?)
+            }
+            Call::Versions {
+                repository,
+                snapshot,
+                path,
+            } => {
+                let repository = config.repository(&repository)?;
+                let browser = &self.server.browser;
+                value(&browser.versions(&repository, &snapshot, &path)?)
+            }
+            Call::Search { repository, text } => {
+                let repository = config.repository(&repository)?;
+                value(&self.server.browser.search(&repository, &text)?)
+            }
             Call::History {
                 plan,
                 before,
@@ -338,6 +465,28 @@ impl Connection<'_> {
 }
 
 impl Server {
+    fn service(&self) -> Result<Service> {
+        let settings = self.config.settings()?;
+        Ok(Service {
+            // The others were applied when they were saved.
+            restart: settings.metrics != self.started.metrics,
+            settings,
+            folder: self.config.folder().display().to_string(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            format: xb_format::snapshot::FORMAT.into(),
+        })
+    }
+
+    /// Forget old jobs, which also happens at each start.
+    pub fn clean(&self) {
+        let days = self.config.settings().map(|settings| settings.history_days);
+        if let Ok(days) = days
+            && let Err(error) = self.store.clean(days, &x_time::now())
+        {
+            log(Level::Error, format!("cannot clean the history: {error}"));
+        }
+    }
+
     fn plans(&self) -> Result<Value> {
         let (plans, broken) = self.config.plans()?;
         let outlooks = self.outlooks.lock().unwrap().clone();
@@ -363,6 +512,16 @@ impl Server {
         })
     }
 
+    fn drill(&self, name: &str) -> Result<Vec<Job>> {
+        let plan = self.config.plan(name)?;
+        for repository in plan.repositories() {
+            self.config.repository(repository)?;
+        }
+        plan.repositories()
+            .map(|repository| self.jobs.drill(&self.config, &plan, repository, false))
+            .collect()
+    }
+
     /// All destinations, or none when one of them cannot be used.
     fn run(&self, name: &str) -> Result<Vec<Job>> {
         let plan = self.config.plan(name)?;
@@ -378,16 +537,23 @@ impl Server {
 }
 
 fn preview(plan: Plan) -> Result<Preview> {
-    let ready = Ready::new(plan)?;
-    let mut next = Vec::new();
-    if let Some(timing) = ready.timing {
-        let mut last = x_time::now();
-        while next.len() < 5
-            && let Some(run) = timing.next(&last)
-        {
-            next.push(run.start.timestamp().to_string());
-            last = run.planned;
-        }
-    }
-    Ok(Preview { next })
+    let timing = Ready::new(plan)?.timing;
+    let starts = timing.map(|timing| timing.starts(5)).unwrap_or_default();
+    Ok(Preview {
+        next: starts
+            .iter()
+            .map(|start| start.timestamp().to_string())
+            .collect(),
+    })
+}
+
+fn kept(plan: &Ready, repository: &Repository) -> Result<RetentionPreview> {
+    let other = |error: xb_core::job::Error| failure(FailureKind::Other, error.message());
+    let access = access(repository);
+    let repo = access
+        .open(Path::new(&repository.url), &mut |_| Ok(None))
+        .map_err(other)?;
+    let caches = access.caches(&repo).ok();
+    let all = xb_core::snapshots::list(&repo, caches.as_ref()).map_err(other)?;
+    plan.kept(all).map_err(other)
 }

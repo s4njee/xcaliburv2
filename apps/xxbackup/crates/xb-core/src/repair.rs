@@ -453,12 +453,12 @@ impl Repair<'_> {
                 let copied = if dry_run {
                     reader
                         .read_at(record.header_offset, u64::MAX, io::sink())
-                        .map(|_| (0, 0))
+                        .map(|_| ((0, 0), record.clone()))
                 } else {
                     packer.copy(&mut reader, &record)
                 };
                 let target = match copied {
-                    Ok(place) => Target::New(place, record.member.clone()),
+                    Ok((place, new)) => Target::New(place, new.member),
                     Err(error)
                         if is_unusable(&error) || error.kind() == io::ErrorKind::Unsupported =>
                     {
@@ -543,8 +543,12 @@ impl Repair<'_> {
                         .iter()
                         .all(|id| have.contains(id) || cure.chunks.contains_key(id));
                     if found {
-                        for id in chunks.iter().filter(|id| !have.contains(*id)) {
-                            if let Some((info, _)) = place(&cure.chunks[id]) {
+                        for id in chunks.iter_mut().filter(|id| !have.contains(*id)) {
+                            if let Some((info, name)) = place(&cure.chunks[id]) {
+                                // Another one if an earlier key encrypted it.
+                                if let Some(name) = name.file_name() {
+                                    *id = name.to_string_lossy().into_owned();
+                                }
                                 extra.insert(info.id.clone(), info);
                             }
                         }
@@ -639,7 +643,7 @@ pub(crate) fn cannot_sign(
 }
 
 /// Whether `new` stands in the place of `old`.
-fn replaces(new: &Snapshot, old: &Snapshot) -> bool {
+pub(crate) fn replaces(new: &Snapshot, old: &Snapshot) -> bool {
     new.snapshot_id != old.snapshot_id
         && new
             .snapshot_id

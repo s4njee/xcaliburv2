@@ -39,13 +39,33 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Shared flags to cancel and pause one job. Clones refer to the same flags.
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+/// use xc_core::cancel::{self, CancelToken};
+///
+/// let token = CancelToken::new();
+/// token.pause();
+/// assert!(token.is_paused());
+/// let worker = token.clone();
+/// let work = std::thread::spawn(move || {
+///     // Waits here until the token is resumed.
+///     cancel::scope(&worker, || cancel::check())
+/// });
+/// std::thread::sleep(Duration::from_millis(20));
+/// assert!(!work.is_finished());
+/// token.resume();
+/// assert!(work.join().unwrap().is_ok());
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken(Arc<Flags>);
 
@@ -112,6 +132,21 @@ pub fn scope<T>(token: &CancelToken, f: impl FnOnce() -> T) -> T {
 }
 
 /// The token of the job running on this thread, if any.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::cancel::{self, CancelToken};
+///
+/// assert!(cancel::current().is_none());
+/// let token = CancelToken::new();
+/// cancel::scope(&token, || {
+///     // Hand the job's token to a thread that helps with it.
+///     let token = cancel::current().unwrap();
+///     std::thread::spawn(move || cancel::scope(&token, cancel::check)).join().unwrap()
+/// })
+/// .unwrap();
+/// ```
 pub fn current() -> Option<CancelToken> {
     CURRENT.with(|current| current.borrow().clone())
 }
@@ -174,10 +209,70 @@ pub fn read_interruptibly<R: io::Read + AsRawFd>(inner: R) -> impl io::Read {
 #[doc(hidden)]
 pub fn stdin() -> io::Result<impl io::Read> {
     let fd = io::stdin().as_fd().try_clone_to_owned()?;
-    Ok(read_interruptibly(std::fs::File::from(fd)))
+    let ahead = std::mem::take(&mut *ahead());
+    Ok(io::Cursor::new(ahead).chain(read_interruptibly(std::fs::File::from(fd))))
+}
+
+/// What [`look_at_stdin`] has read, for the next [`stdin`].
+static AHEAD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn ahead() -> MutexGuard<'static, Vec<u8>> {
+    AHEAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Let `look` read the start of stdin. The next [`stdin`] reads the same again, and so does the next
+/// look; anything else that reads the descriptor misses it.
+#[doc(hidden)]
+pub fn look_at_stdin<T>(look: impl FnOnce(&mut dyn io::Read) -> T) -> io::Result<T> {
+    let seen = std::mem::take(&mut *ahead());
+    let mut input = Remembering {
+        inner: stdin()?,
+        seen,
+        at: 0,
+    };
+    let result = look(&mut input);
+    *ahead() = input.seen;
+    Ok(result)
+}
+
+struct Remembering<R> {
+    inner: R,
+    seen: Vec<u8>,
+    at: usize,
+}
+
+impl<R: io::Read> io::Read for Remembering<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // A pipe can give a few bytes at a time, and the first read has to tell what the input is.
+        let enough = if self.at == 0 { buf.len().min(64) } else { 1 };
+        while self.seen.len() - self.at < enough {
+            let start = self.seen.len();
+            let read = self.inner.read(buf)?;
+            self.seen.extend_from_slice(&buf[..read]);
+            if self.seen.len() == start {
+                break;
+            }
+        }
+        let read = buf.len().min(self.seen.len() - self.at);
+        buf[..read].copy_from_slice(&self.seen[self.at..][..read]);
+        self.at += read;
+        Ok(read)
+    }
 }
 
 /// The error an operation returns when its job was cancelled.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::ErrorKind;
+/// use xc_core::cancel::Cancelled;
+///
+/// // A caller's own step in a job ends it the same way.
+/// let error = xc_core::Error::from(anyhow::Error::new(Cancelled));
+/// assert!(error.is_cancelled());
+/// assert_eq!(*error.kind(), ErrorKind::Cancelled);
+/// ```
 #[derive(Debug)]
 pub struct Cancelled;
 
@@ -199,6 +294,36 @@ pub fn is_cancelled(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_gives_back_what_it_read() {
+        /// Three bytes at a time, as a pipe may.
+        struct Slow<'a>(&'a [u8]);
+        impl Read for Slow<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let len = buf.len().min(3);
+                self.0.read(&mut buf[..len])
+            }
+        }
+        let all: Vec<u8> = (0..200).collect();
+        let mut input = Remembering {
+            inner: Slow(&all),
+            seen: Vec::new(),
+            at: 0,
+        };
+        let mut first = [0; 100];
+        assert!(input.read(&mut first).unwrap() >= 64);
+        // The next look starts over, and reads less than is there.
+        input.at = 0;
+        assert_eq!(input.read(&mut first[..10]).unwrap(), 10);
+        assert_eq!(first[..10], all[..10]);
+        assert!(all.starts_with(&input.seen) && input.seen.len() >= 64);
+        input.at = 0;
+        let mut again = Vec::new();
+        input.read_to_end(&mut again).unwrap();
+        assert_eq!(again, all);
+        assert_eq!(input.seen, all);
+    }
 
     #[test]
     fn tokens_are_per_scope_and_restored() {

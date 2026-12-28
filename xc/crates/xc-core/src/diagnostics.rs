@@ -101,6 +101,22 @@ pub fn scope<T>(handler: impl Fn(&Warning) + 'static, f: impl FnOnce() -> T) -> 
 }
 
 /// Report `warning` to this thread's handler, if any.
+///
+/// # Example
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+/// use xc_core::diagnostics::{self, Warning};
+///
+/// // A caller that adds a step of its own to a job reports the way the engine does.
+/// let seen = Arc::new(Mutex::new(Vec::new()));
+/// let sink = seen.clone();
+/// diagnostics::scope(
+///     move |warning| sink.lock().unwrap().push(warning.clone()),
+///     || diagnostics::warn(Warning::OtherFilesystem { path: "/mnt/disk".into() }),
+/// );
+/// assert_eq!(seen.lock().unwrap().len(), 1);
+/// ```
 pub fn warn(warning: Warning) {
     // Release the borrow before calling, so a handler may itself do engine work.
     if let Some(handler) = HANDLER.with(|current| current.borrow().clone()) {

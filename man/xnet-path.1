@@ -4,21 +4,36 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xnet\-path \- Measure latency and packet loss along a path (planned)
+xnet\-path \- Measure latency and packet loss along a path
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxnet path\fR [\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIHOST\fR> 
+\fBxnet path\fR [\fB\-\-json\fR] [\fB\-\-max\-hops\fR] [\fB\-\-names\fR] [\fB\-\-probes\fR] [\fB\-\-color\fR] [\fB\-\-timeout\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIHOST\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Measure latency and packet loss along a path (planned)
+Measure latency and packet loss along a path
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
 .TP
 \fB\-\-json\fR
-Write interface rates as JSON
+Write machine\-readable JSON
+.TP
+\fB\-\-max\-hops\fR \fI<N>\fR [default: 30]
+Maximum number of hops
+.TP
+\fB\-\-names\fR
+Resolve peer names with reverse DNS (sends PTR queries; process view)
+.TP
+\fB\-\-probes\fR \fI<N>\fR [default: 3]
+Probes sent per hop
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+When to use colour: auto, always or never
+.TP
+\fB\-\-timeout\fR \fI<SECONDS>\fR [default: 1]
+Wait this many seconds for each hop\*(Aqs replies
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

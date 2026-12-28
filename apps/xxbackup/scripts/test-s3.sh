@@ -37,6 +37,8 @@ XXB_TEST_S3_LOCK="s3://locked/conformance$settings" \
     cargo test --locked -p xb-store --test backend locked_objects_stay_in_s3 -- --ignored --exact
 XXB_TEST_LOCKED="s3://locked/repository$settings" XXB_TEST_UNLOCKED="s3://xxbackup/no-lock$settings" \
     cargo test --locked -p xxbackup --test local a_locked_repository_keeps_what_is_deleted -- --ignored --exact
+XXB_TEST_CREATE="s3://locked/made$settings" \
+    cargo test --locked -p xxbackupd --test daemon a_repository_with_locked_objects_is_made_in_s3 -- --ignored --exact
 
 # SEC-5: the policy of each role allows just that role. The server wants them as the policy of the
 # bucket, so each one gets its user as the principal. It does not know s3:ObjectCreationOperation,

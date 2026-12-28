@@ -395,7 +395,7 @@ fn fit_left(text: &str, w: usize, unicode: bool) -> String {
 }
 
 /// A path for a row: valid UTF-8 as it is, controls and other bytes as `\#ooo`.
-fn display_name(name: &[u8], unicode: bool) -> String {
+pub(crate) fn display_name(name: &[u8], unicode: bool) -> String {
     let mut out = String::new();
     for chunk in name.utf8_chunks() {
         for c in chunk.valid().chars() {
@@ -589,6 +589,8 @@ struct Ui {
     errors: ErrorTally,
     /// The folder the transfer wrote into, for the closing line (UX-U1).
     into: Option<String>,
+    /// `--tui`: the whole terminal is this display's.
+    screen: Option<crate::tui::Screen>,
 }
 
 /// Errors printed at once of each kind; the rest are counted by folder (UX-U33).
@@ -786,6 +788,10 @@ impl Ui {
             }
             return;
         }
+        if self.screen.is_some() {
+            self.draw_screen(&t, now);
+            return;
+        }
         let (term_cols, term_rows) = terminal_size();
         let columns = if self.tty { term_cols.saturating_sub(1) } else { 99 };
         let theme = self.theme;
@@ -886,30 +892,7 @@ impl Ui {
         let mut frame: Vec<Line> = Vec::new();
         let mut rows = MAX_ROWS.min(term_rows.saturating_sub(2));
         let snaps: Vec<Snap> = (0..SLOTS).map(sample).collect();
-        let mut visible = Vec::new();
-        let mut small_active = false;
-        for (index, snap) in snaps.iter().enumerate() {
-            if !snap.active {
-                continue;
-            }
-            if now <= snap.started || now - snap.started < ROW_DELAY {
-                small_active = true;
-                continue;
-            }
-            visible.push(index);
-            let rate = &mut self.file_rates[index];
-            if rate.started != snap.started {
-                let seconds = (now - snap.started) as f64 / 1e9;
-                *rate = FileRate { started: snap.started, time: now, bytes: snap.done, rate: snap.done as f64 / seconds };
-            } else if now > rate.time {
-                let elapsed = (now - rate.time) as f64 / 1e9;
-                let current = (snap.done - rate.bytes).max(0) as f64 / elapsed;
-                rate.rate += (current - rate.rate) * elapsed.min(1.0);
-                rate.time = now;
-                rate.bytes = snap.done;
-            }
-        }
-        visible.sort_by_key(|&index| snaps[index].started);
+        let (visible, small_active) = self.rate_files(&snaps, now);
         let small = state(|state| state.small_completed.load(Relaxed));
         let show_small = rows > 0 && (self.small_shown || small_active || small > 0);
         self.small_shown = show_small;
@@ -941,42 +924,7 @@ impl Ui {
                 frame.push(Line::new());
                 continue;
             };
-            let snap = &snaps[index];
-            let frac = if snap.size > 0 { snap.done as f64 / snap.size as f64 } else { 1.0 };
-            let pct = format!("{:>3}%", (frac.clamp(0.0, 1.0) * 100.0) as u32);
-            // Fields keep their widths, so the bar holds still while the numbers change.
-            let mut tail = Line::default();
-            if columns >= 95 {
-                tail.push(Ink::Plain, " ");
-                push_bar(&mut tail, frac, (columns / 6).clamp(16, 30), &theme);
-                tail.push(Ink::Plain, " ");
-                tail.push(Ink::Percent, pct);
-                let size = snap.size.max(0) as u64;
-                let sizes =
-                    if !theme.colored() { fmt_size(size) } else { size_pair(snap.done.clamp(0, snap.size.max(0)) as u64, size) };
-                tail.push(Ink::Plain, "  ");
-                tail.push(Ink::Size, format!("{sizes:>12}"));
-            } else {
-                tail.push(Ink::Plain, " ");
-                tail.push(Ink::Percent, pct);
-            }
-            if columns >= 55 {
-                let rate = self.file_rates[index].rate;
-                tail.push(Ink::Plain, "  ");
-                tail.push(Ink::Speed, format!("{:>8}", format!("{}/s", rate_size(rate))));
-                let eta = if rate > 1.0 && snap.size > snap.done {
-                    format!("ETA {}", fmt_eta((snap.size - snap.done) as f64 / rate))
-                } else {
-                    String::new()
-                };
-                tail.push(Ink::Plain, "  ");
-                tail.push(Ink::Eta, format!("{eta:<11}"));
-            }
-            let name_width = columns.saturating_sub(2 + tail.width());
-            let mut line = Line::default();
-            line.push(Ink::Plain, format!("  {}", fit_left(&display_name(&snap.name, self.unicode), name_width, self.unicode)));
-            line.0.extend(tail.0);
-            frame.push(line);
+            frame.push(self.file_line(&snaps[index], index, columns));
         }
         if show_small {
             let mut line = Line::default();
@@ -986,6 +934,114 @@ impl Ui {
         }
         frame.push(total);
         let _ = self.region.draw(&frame);
+    }
+
+    /// Bring the speeds of the files in flight up to date: those to show, the oldest first, and
+    /// whether there are others, too new for that.
+    fn rate_files(&mut self, snaps: &[Snap], now: u64) -> (Vec<usize>, bool) {
+        let mut visible = Vec::new();
+        let mut small_active = false;
+        for (index, snap) in snaps.iter().enumerate() {
+            if !snap.active {
+                continue;
+            }
+            if now <= snap.started || now - snap.started < ROW_DELAY {
+                small_active = true;
+                continue;
+            }
+            visible.push(index);
+            let rate = &mut self.file_rates[index];
+            if rate.started != snap.started {
+                let seconds = (now - snap.started) as f64 / 1e9;
+                *rate = FileRate { started: snap.started, time: now, bytes: snap.done, rate: snap.done as f64 / seconds };
+            } else if now > rate.time {
+                let elapsed = (now - rate.time) as f64 / 1e9;
+                let current = (snap.done - rate.bytes).max(0) as f64 / elapsed;
+                rate.rate += (current - rate.rate) * elapsed.min(1.0);
+                rate.time = now;
+                rate.bytes = snap.done;
+            }
+        }
+        visible.sort_by_key(|&index| snaps[index].started);
+        (visible, small_active)
+    }
+
+    /// The row of a file in flight.
+    fn file_line(&self, snap: &Snap, index: usize, columns: usize) -> Line {
+        let frac = if snap.size > 0 { snap.done as f64 / snap.size as f64 } else { 1.0 };
+        let pct = format!("{:>3}%", (frac.clamp(0.0, 1.0) * 100.0) as u32);
+        // Fields keep their widths, so the bar holds still while the numbers change.
+        let mut tail = Line::default();
+        if columns >= 95 {
+            tail.push(Ink::Plain, " ");
+            push_bar(&mut tail, frac, (columns / 6).clamp(16, 30), &self.theme);
+            tail.push(Ink::Plain, " ");
+            tail.push(Ink::Percent, pct);
+            let size = snap.size.max(0) as u64;
+            let sizes =
+                if !self.theme.colored() { fmt_size(size) } else { size_pair(snap.done.clamp(0, snap.size.max(0)) as u64, size) };
+            tail.push(Ink::Plain, "  ");
+            tail.push(Ink::Size, format!("{sizes:>12}"));
+        } else {
+            tail.push(Ink::Plain, " ");
+            tail.push(Ink::Percent, pct);
+        }
+        if columns >= 55 {
+            let rate = self.file_rates[index].rate;
+            tail.push(Ink::Plain, "  ");
+            tail.push(Ink::Speed, format!("{:>8}", format!("{}/s", rate_size(rate))));
+            let eta = if rate > 1.0 && snap.size > snap.done {
+                format!("ETA {}", fmt_eta((snap.size - snap.done) as f64 / rate))
+            } else {
+                String::new()
+            };
+            tail.push(Ink::Plain, "  ");
+            tail.push(Ink::Eta, format!("{eta:<11}"));
+        }
+        let name_width = columns.saturating_sub(2 + tail.width());
+        let mut line = Line::default();
+        line.push(Ink::Plain, format!("  {}", fit_left(&display_name(&snap.name, self.unicode), name_width, self.unicode)));
+        line.0.extend(tail.0);
+        line
+    }
+
+    /// One frame of `--tui`, after what its keys ask for.
+    fn draw_screen(&mut self, t: &Totals, now: u64) {
+        let context = crate::context::current();
+        let live = &context.live;
+        let Some(mut screen) = self.screen.take() else { return };
+        screen.sample(t.bytes, now);
+        if screen.keys(live, self.rate_b, now) {
+            // Back to the usual display, which the next call draws.
+            crate::tui::close();
+            return;
+        }
+        let snaps: Vec<Snap> = (0..SLOTS).map(sample).collect();
+        let (visible, _) = self.rate_files(&snaps, now);
+        let (columns, rows) = terminal_size();
+        let deleting = stats().deleting.load(Relaxed).then(|| stats().deleted.load(Relaxed));
+        let left = t.bytes_total.saturating_sub(t.bytes);
+        let going = !t.scanning && !live.paused() && left > 0 && self.rate_b > 1.0;
+        let frame = crate::tui::Frame {
+            columns,
+            rows,
+            elapsed: fmt_eta(now as f64 / 1e9),
+            fraction: t.frac,
+            files: (t.files, t.files_total),
+            bytes: (t.bytes, t.bytes_total),
+            seen: t.seen,
+            scanning: t.scanning,
+            deleting,
+            speed: self.rate_b,
+            files_speed: self.rate_f,
+            wire_speed: self.rate_wire,
+            eta: going.then(|| fmt_eta(left as f64 / self.rate_b)),
+            errors: self.errors.summary(),
+            flight: visible.iter().map(|&index| self.file_line(&snaps[index], index, columns.saturating_sub(1))).collect(),
+            small: state(|state| state.small_completed.load(Relaxed)),
+        };
+        screen.draw(&frame, live, &self.theme, now);
+        self.screen = Some(screen);
     }
 
     fn completion(&self, failed: bool) -> Line {
@@ -1109,6 +1165,8 @@ pub struct Settings {
     pub pushing: bool,
     pub compress: bool,
     pub dry_run: bool,
+    /// `--tui`, and what the copy is called there.
+    pub full_screen: Option<Vec<u8>>,
 }
 
 /// Whether progress is on: asked for, else on when stderr is a terminal unless
@@ -1131,6 +1189,7 @@ pub fn start(settings: Settings) {
     // The suite's colours, where standard error is a terminal; XS_COLORS changes them.
     let mut theme = Theme::detect(tty, ColorChoice::Auto, Some("XS_COLORS"));
     theme.unicode = unicode;
+    let screen = settings.full_screen.filter(|_| tty).and_then(|title| crate::tui::Screen::open(display_name(&title, unicode)));
     let ui = Ui {
         mode: settings.mode,
         tty,
@@ -1159,6 +1218,7 @@ pub fn start(settings: Settings) {
         own_name: !crate::cli::as_rsync(),
         errors: ErrorTally::default(),
         into: None,
+        screen,
     };
     if ui.mode == Mode::Json {
         let direction = if ui.pushing { "push" } else { "pull" };
@@ -1215,6 +1275,9 @@ pub fn stop(ok: bool, code: i32) {
     state(|state| state.on.store(false, Relaxed));
     let Some(mut ui) = state(|state| state.ui.lock().unwrap().take()) else { return };
     let now = now_ns();
+    if ui.screen.take().is_some() {
+        crate::tui::close();
+    }
     if ui.mode == Mode::Json {
         if !state(|state| state.done.swap(true, Relaxed)) {
             ui.json_totals(&totals(ui.pushing), now, Some((ok && code == 0, code)));
@@ -1293,6 +1356,32 @@ fn totals_line(
     events.line(if complete.is_some() { Kind::Done } else { Kind::Progress }, &fields)
 }
 
+/// What `--metrics` shows: name, Prometheus type, what it is, and the value now.
+pub(crate) fn metrics() -> Vec<(&'static str, &'static str, &'static str, f64)> {
+    let context = crate::context::current();
+    let stats = &context.stats;
+    let t = totals(false);
+    let (workers, allowed) = context.live.workers();
+    let flag = |on: bool| f64::from(u8::from(on));
+    vec![
+        ("elapsed_seconds", "gauge", "Time since the run began.", now_ns() as f64 / 1e9),
+        ("copied_files", "gauge", "Files copied so far.", t.files as f64),
+        ("copied_bytes", "gauge", "Bytes of files copied so far.", t.bytes as f64),
+        ("planned_files", "gauge", "Files to copy, as far as known.", t.files_total as f64),
+        ("planned_bytes", "gauge", "Bytes to copy, as far as known.", t.bytes_total as f64),
+        ("checked_files", "gauge", "Files looked at so far.", t.seen as f64),
+        ("deleted_entries", "gauge", "Entries deleted so far.", stats.deleted.load(Relaxed) as f64),
+        ("sent_bytes", "gauge", "Bytes sent to the other end.", stats.wire_sent.load(Relaxed) as f64),
+        ("received_bytes", "gauge", "Bytes received from the other end.", stats.wire_recv.load(Relaxed) as f64),
+        ("scanning", "gauge", "1 while folders are still being listed.", flag(t.scanning)),
+        ("paused", "gauge", "1 while the copy is held.", flag(context.live.paused())),
+        ("limit_bytes_per_second", "gauge", "The rate it may use; 0 for no limit.", context.live.rate() as f64),
+        ("workers", "gauge", "Worker threads of this end.", workers as f64),
+        ("workers_allowed", "gauge", "Worker threads that may work now.", allowed as f64),
+        ("exit_code", "gauge", "The worst per-file error so far, as an exit code.", f64::from(context.code.load(Relaxed))),
+    ]
+}
+
 /// The start of a `--progress=json` run that may end before its display starts (XDO-02):
 /// what `complete` needs to write `start` and `done` then.
 pub fn want_json(dry_run: bool) {
@@ -1342,6 +1431,7 @@ pub fn complete(code: i32) {
 
 /// Put the cursor back if the display hid it: for exits that skip `stop`.
 pub fn restore_cursor() {
+    crate::tui::close();
     x_term::live::restore_cursor();
 }
 
@@ -1360,6 +1450,14 @@ pub fn ui_write(to_stderr: bool, text: &[u8]) {
     let mut guard = context.progress.ui.lock().unwrap();
     if let Some(ui) = guard.as_mut().filter(|ui| ui.live && ui.region.is_drawn()) {
         let _ = ui.region.clear();
+    }
+    // While the whole terminal is the display's, what would go there waits.
+    let to_terminal = if to_stderr { io::stderr().is_terminal() } else { io::stdout().is_terminal() };
+    if let Some(screen) = guard.as_mut().and_then(|ui| ui.screen.as_mut()).filter(|_| to_terminal) {
+        if crate::tui::keep(to_stderr, text) {
+            screen.say(text);
+            return;
+        }
     }
     if to_stderr {
         let mut stderr = io::stderr().lock();

@@ -15,7 +15,7 @@ own plans. A more specific `AGENTS.md` (`xxplorer/`, `apps/xxbackup/`, `apps/xxv
 | `tools/` | The other tools: xdis, xdis2, xdisk (plan only), xdu, xnet, xon, xq, xsend, xsh, xsum, xt, xtop, xv |
 | `crates/` | Shared code: `common/` (the `x-*` libraries), `gui/blackbird`, `xcalibur` (all tools in one binary) |
 | `backlog-*.md` | Suite backlogs: LLM work, planned utilities, the xv app |
-| `docs/llm/` | How to *use* the tools, for language models. `llms.txt` is made from it |
+| `docs/llm/` | How to *use* the tools, for language models. `llms.txt` and `docs/llm/SKILL.md` are made from it |
 | `docs/legacy/`, `legacy/` | Old backlogs and the retired C++ xs. History only |
 
 Text written before 2026-12-22 may name `apps/` and `tools/` projects without their parent folder.

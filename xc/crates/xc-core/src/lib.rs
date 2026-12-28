@@ -18,11 +18,12 @@
 //!
 //! The supported API is the modules [`job`], [`questions`],
 //! [`capabilities`], [`browse`], [`worker`], [`progress`], [`cancel`],
-//! [`diagnostics`], [`error`] and [`messages`], with [`archive::Format`], and [`codec::Filter`] and the
-//! estimates in [`codec`]. It follows
-//! semantic versioning, and `cargo semver-checks` checks it in CI. Items
-//! hidden from these docs exist for the `xc` and `xct` command lines and may
-//! change in any release. See `docs/api-stability.md`.
+//! [`diagnostics`], [`error`], [`messages`], [`resources`], [`envelope`], [`restore`] and [`stream`],
+//! with [`archive::Format`], and [`codec::Filter`] and the estimates in [`codec`]. It follows semantic
+//! versioning. Items hidden from these docs exist for the `xc` and `xct` command lines and may change
+//! in any release. See `docs/api-stability.md`.
+//!
+//! Every function has a place in an example, its own or that of its type.
 
 #![deny(missing_docs)]
 
@@ -59,6 +60,7 @@ pub mod progress;
 pub mod questions;
 #[doc(hidden)]
 mod read_only;
+#[doc(hidden)]
 pub mod reproducible;
 pub mod resources;
 pub mod restore;
@@ -124,6 +126,16 @@ const _: () = {
 
 /// Fail with [`cancel::Cancelled`] if the job running on this thread was
 /// cancelled. See [`cancel`].
+///
+/// # Example
+///
+/// ```
+/// use xc_core::cancel::{self, CancelToken};
+///
+/// let token = CancelToken::new();
+/// token.cancel();
+/// assert!(cancel::scope(&token, xc_core::check_interrupt).is_err());
+/// ```
 pub fn check_interrupt() -> io::Result<()> {
     cancel::check()
 }

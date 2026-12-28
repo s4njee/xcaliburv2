@@ -31,8 +31,9 @@ pub(super) fn finish(
             Some(Action::Copy(details.clone())),
         ),
     };
-    // A Mac has no D-Bus: the notification centre, only while xxplorer is behind (MAC-H2).
-    #[cfg(target_os = "macos")]
+    // A Mac and Windows have no D-Bus: the system's notices, only while xxplorer is behind
+    // (MAC-H2, WIN-S10).
+    #[cfg(any(target_os = "macos", windows))]
     {
         if cx.active_window().is_none() {
             let reveal = match action {

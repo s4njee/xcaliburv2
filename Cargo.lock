@@ -796,6 +796,9 @@ name = "asyncband"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f8bb6c71aaeab1228c642815ce997b9a9a6ae8fe37f774afcf22361acbd349e"
+dependencies = [
+ "hashbrown 0.17.2",
+]
 
 [[package]]
 name = "atomic"
@@ -2371,7 +2374,6 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix 1.1.6",
@@ -4527,8 +4529,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c12c7d84ec422feb2f064117d572447998381e5c219fcad69fe19f10d0b7aaea"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -6179,6 +6179,9 @@ name = "libbz2-rs-sys"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5314d1d545fce0307c770d791adf20d997e0b63b64e1ffeed8a920e290eabe4"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "libc"
@@ -6267,6 +6270,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
  "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
+name = "libz-sys"
+version = "1.1.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+dependencies = [
+ "cc",
+ "libc",
  "pkg-config",
  "vcpkg",
 ]
@@ -7417,7 +7432,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.6.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -8289,7 +8304,12 @@ dependencies = [
  "opendal-layer-chaos",
  "opendal-layer-retry",
  "opendal-layer-timeout",
+ "opendal-service-azblob",
+ "opendal-service-b2",
+ "opendal-service-gcs",
  "opendal-service-s3",
+ "opendal-service-swift",
+ "opendal-service-webdav",
 ]
 
 [[package]]
@@ -8376,6 +8396,82 @@ dependencies = [
 ]
 
 [[package]]
+name = "opendal-service-azblob"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50fd15099ca41a64aec9e147292b9c1ebc558c1fcd42fb93ebe2df88957a3976"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "crc-fast",
+ "http",
+ "log",
+ "opendal-core",
+ "opendal-service-azure-common",
+ "quick-xml 0.42.0",
+ "reqsign-azure-storage",
+ "reqsign-command-execute-tokio",
+ "reqsign-core",
+ "reqsign-file-read-tokio",
+ "serde",
+ "sha2 0.11.3",
+ "uuid",
+]
+
+[[package]]
+name = "opendal-service-azure-common"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6b11d51b7cf63d3f905023f46abd5fb9188b08f95de5615d4b24ee1f6403b6f"
+dependencies = [
+ "http",
+ "opendal-core",
+]
+
+[[package]]
+name = "opendal-service-b2"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd9fc3aaf178afde5a3a1ebc9037e292de579d8fbf12d886639da7814d390876"
+dependencies = [
+ "asyncband",
+ "bytes",
+ "http",
+ "log",
+ "opendal-core",
+ "reqsign-b2",
+ "reqsign-core",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+]
+
+[[package]]
+name = "opendal-service-gcs"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47b854b51ffbec59a5185aa45d267bce4a591309fd051928de31f58f842ab9e1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "crc-fast",
+ "http",
+ "log",
+ "opendal-core",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "reqsign-command-execute-tokio",
+ "reqsign-core",
+ "reqsign-file-read-tokio",
+ "reqsign-google",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "opendal-service-s3"
 version = "0.60.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8395,6 +8491,44 @@ dependencies = [
  "reqsign-file-read-tokio",
  "serde",
  "url",
+]
+
+[[package]]
+name = "opendal-service-swift"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc6d0b9778ec5f25f279056d3c02899116a3e521bc75feb37e40a255ee4589fc"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "hmac 0.13.0",
+ "http",
+ "log",
+ "opendal-core",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "reqsign-core",
+ "reqsign-openstack-keystone",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "uuid",
+]
+
+[[package]]
+name = "opendal-service-webdav"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15641f07bb6b92b11e764d59d17badb69a416c3b59f829bdd3e3c70245fb0db0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "http",
+ "log",
+ "opendal-core",
+ "quick-xml 0.42.0",
+ "serde",
 ]
 
 [[package]]
@@ -9992,8 +10126,10 @@ version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "973cb8c06065ae231a314dc288cc0db85eed2bc7ae65b51c85b7548a709a279e"
 dependencies = [
+ "reqsign-azure-storage",
  "reqsign-core",
  "reqsign-crypto-rustcrypto",
+ "reqsign-google",
 ]
 
 [[package]]
@@ -10031,6 +10167,41 @@ dependencies = [
  "reqsign-aws-core",
  "reqsign-core",
  "serde",
+]
+
+[[package]]
+name = "reqsign-azure-storage"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "517ebd7e7b1b2ecaa7fc082e8c6154aa61baafd1b1648964011a3c2557c7aa1a"
+dependencies = [
+ "anyhow",
+ "asyncband",
+ "base64 0.23.1",
+ "bytes",
+ "form_urlencoded",
+ "http",
+ "log",
+ "pem 4.0.0",
+ "percent-encoding",
+ "reqsign-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "reqsign-b2"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73fefd60df644d5375d0c18a047dcc8e18f64d26b866b14919a627723929eb2d"
+dependencies = [
+ "bytes",
+ "http",
+ "jiff 1.1.1",
+ "log",
+ "reqsign-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -10087,6 +10258,41 @@ dependencies = [
  "anyhow",
  "reqsign-core",
  "tokio",
+]
+
+[[package]]
+name = "reqsign-google"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "770d3f8627dfb8a5dc4f46711d48c3fb73fe099e0f48e8652cf450af0e7bf4e0"
+dependencies = [
+ "asyncband",
+ "base64 0.23.1",
+ "bytes",
+ "form_urlencoded",
+ "hex",
+ "http",
+ "log",
+ "percent-encoding",
+ "reqsign-aws-v4",
+ "reqsign-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "reqsign-openstack-keystone"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffc8092c287b5e44c1fed568996dce1a571309258b69f5747f36bd9d30b020d9"
+dependencies = [
+ "http",
+ "log",
+ "percent-encoding",
+ "reqsign-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -14924,6 +15130,7 @@ dependencies = [
  "xb-format",
  "xb-store",
  "xc-core",
+ "xs-scan",
  "zeroize",
  "zstd 0.13.6",
 ]
@@ -14933,6 +15140,7 @@ name = "xb-format"
 version = "0.0.1"
 dependencies = [
  "age",
+ "age-core",
  "base64 0.22.1",
  "bech32",
  "blake3",
@@ -14955,7 +15163,23 @@ dependencies = [
 name = "xb-fuse"
 version = "0.0.1"
 dependencies = [
+ "fuser",
  "xb-core",
+ "xb-format",
+]
+
+[[package]]
+name = "xb-plan"
+version = "0.0.1"
+dependencies = [
+ "jiff 0.2.46",
+ "jsonschema",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "x-time",
+ "xb-core",
+ "xb-proto",
 ]
 
 [[package]]
@@ -14966,6 +15190,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -14978,9 +15203,13 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "http",
+ "iroh",
  "jiff 0.2.46",
  "md-5 0.10.6",
  "opendal",
+ "reqsign-azure-storage",
+ "reqsign-command-execute-tokio",
+ "reqsign-file-read-tokio",
  "russh-sftp",
  "rustix 1.1.6",
  "serde_json",
@@ -14989,6 +15218,8 @@ dependencies = [
  "tokio",
  "url",
  "xb-format",
+ "xs-blast",
+ "xs-helper",
  "xs-wire",
  "zstd 0.13.6",
 ]
@@ -15007,6 +15238,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "x-config",
  "x-time",
  "xb-proto",
 ]
@@ -15133,6 +15365,7 @@ name = "xcalibur"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "x-term",
  "xc-cli",
  "xdis",
  "xdu",
@@ -15536,6 +15769,7 @@ dependencies = [
  "serde_json",
  "signal-hook 0.4.6",
  "x-docs",
+ "x-hosts",
  "x-sockets",
  "x-term",
 ]
@@ -15591,6 +15825,7 @@ dependencies = [
 name = "xs"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "libc",
  "mimalloc",
  "tempfile",
@@ -15682,6 +15917,7 @@ dependencies = [
  "xc-core",
  "xs-browse",
  "xs-download",
+ "xs-scan",
  "xs-wire",
  "xx-image",
  "xxhash-rust",
@@ -15700,6 +15936,7 @@ dependencies = [
  "noq",
  "qrcode",
  "rustls",
+ "tempfile",
  "tokio",
  "xs-access",
  "xs-wire",
@@ -15708,6 +15945,14 @@ dependencies = [
 [[package]]
 name = "xs-rs-workspace"
 version = "0.0.0"
+
+[[package]]
+name = "xs-scan"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "xs-wire"
@@ -15778,6 +16023,7 @@ dependencies = [
  "x-config",
  "x-hosts",
  "x-link",
+ "x-term",
  "xs-engine",
  "xs-wire",
  "zeroize",
@@ -15797,6 +16043,7 @@ dependencies = [
  "rand 0.10.5",
  "rayon",
  "rustix 1.1.6",
+ "serde_json",
  "shake",
  "slh-dsa",
  "tempfile",
@@ -15885,7 +16132,6 @@ name = "xtop"
 version = "0.1.0"
 dependencies = [
  "crossterm",
- "futures-core",
  "libc",
  "libloading",
  "ratatui",
@@ -15903,6 +16149,7 @@ dependencies = [
  "x-config",
  "x-docs",
  "x-hosts",
+ "x-term",
 ]
 
 [[package]]
@@ -16124,7 +16371,9 @@ dependencies = [
 name = "xx-archive"
 version = "0.0.1"
 dependencies = [
+ "libbz2-rs-sys",
  "libc",
+ "libz-sys",
  "lzma-sys",
  "tempfile",
  "zstd-sys",
@@ -16175,6 +16424,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
  "unicode-normalization",
+ "url",
  "xx-winapi",
 ]
 
@@ -16500,14 +16750,17 @@ dependencies = [
  "jiff 0.2.46",
  "regex",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "tar",
  "tempfile",
  "x-docs",
+ "x-term",
  "xb-core",
  "xb-format",
  "xb-fuse",
+ "xb-plan",
  "xb-proto",
  "xc-core",
  "zstd 0.13.6",
@@ -16523,14 +16776,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "xxbackup-tray"
+version = "0.0.1"
+dependencies = [
+ "jiff 0.2.46",
+ "ksni",
+ "serde",
+ "xb-proto",
+]
+
+[[package]]
 name = "xxbackupd"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
  "ctrlc",
+ "getrandom 0.3.4",
+ "hex",
  "jiff 0.2.46",
  "nix 0.32.0",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -16540,7 +16806,9 @@ dependencies = [
  "x-time",
  "xb-core",
  "xb-format",
+ "xb-plan",
  "xb-proto",
+ "zeroize",
 ]
 
 [[package]]
@@ -16561,7 +16829,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
+ "x-term",
  "xx-core",
  "xx-du",
  "xx-ops",
@@ -16708,8 +16978,6 @@ dependencies = [
 [[package]]
 name = "zbus"
 version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -16743,9 +17011,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.6.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe"
+checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -16754,17 +17022,16 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.6",
  "serde",
  "serde_repr",
- "socket2",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winnow 1.0.5",
- "zbus_macros 6.6.0",
+ "zbus_macros 6.9.0",
  "zbus_utils",
  "zcheapstr",
+ "zocket",
  "zruntime",
 ]
 
@@ -16809,9 +17076,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.6.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26"
+checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -17063,6 +17330,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
+name = "zocket"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17f93525a9098423fbb5e6106aec63a65c00ef72ead7e25b8c494b68ba6ce66c"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "zopfli"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17076,15 +17353,15 @@ dependencies = [
 
 [[package]]
 name = "zruntime"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac67096b97c00742108c4674db6bb6178adb78c4b66a506b0e4a7a9593aa5d9e"
+checksum = "48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23"
 dependencies = [
  "futures-core",
  "futures-io",
- "rustix 1.1.6",
- "socket2",
+ "libc",
  "windows-sys 0.61.2",
+ "zocket",
 ]
 
 [[package]]

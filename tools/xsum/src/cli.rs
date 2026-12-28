@@ -66,6 +66,10 @@ struct Cli {
     #[arg(long, global = true, default_value = "auto")]
     color: ColorChoice,
 
+    /// Print this tool's page for language models
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
+
     /// Explicit regular files relative to the current directory
     #[arg(value_name = "FILE")]
     files: Vec<PathBuf>,
@@ -85,6 +89,9 @@ enum Command {
         /// Trust matching file size and modification time
         #[arg(long)]
         quick: bool,
+        /// Print the differences as one JSON document
+        #[arg(long)]
+        json: bool,
     },
     /// Generate a post-quantum signing key and its .pub file
     Keygen {
@@ -129,6 +136,9 @@ pub fn main() -> ExitCode {
             return ExitCode::from(error.exit_code() as u8);
         }
     };
+    if cli.help_llm {
+        return ExitCode::from(x_term::llm::print(include_str!("../../../docs/llm/xsum.md")) as u8);
+    }
     if cli.command.is_none()
         && cli.recursive.is_none()
         && cli.check.is_none()
@@ -153,7 +163,7 @@ fn report(result: Result<u8>) -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("xsum: {error:#}");
-            ExitCode::FAILURE
+            ExitCode::from(crate::status::exit_code(&error))
         }
     }
 }
@@ -162,11 +172,35 @@ fn run(cli: &Cli, status: &mut Status) -> Result<u8> {
     let algorithm = cli.algo.unwrap_or_default();
     let mut output = BufWriter::new(io::stdout().lock());
     let code = match &cli.command {
-        Some(Command::Diff { left, right, quick }) => {
+        Some(Command::Diff {
+            left,
+            right,
+            quick,
+            json,
+        }) => {
             let comparison = peer::compare(left, right, algorithm, *quick, |count, total| {
                 status.progress("Comparing file contents", count, total);
             })?;
             status.clear();
+            if *json {
+                let differences: Vec<_> = comparison
+                    .differences
+                    .iter()
+                    .map(|(path, change)| {
+                        let change = match change {
+                            Difference::OnlyLeft => "only_left",
+                            Difference::OnlyRight => "only_right",
+                            Difference::Changed => "changed",
+                        };
+                        serde_json::json!({ "change": change, "path": path.to_string_lossy() })
+                    })
+                    .collect();
+                let same = differences.is_empty();
+                let answer = serde_json::json!({ "same": same, "differences": differences });
+                writeln!(output, "{answer}")?;
+                output.flush()?;
+                return Ok(u8::from(!same));
+            }
             for (path, change) in &comparison.differences {
                 let label = match change {
                     Difference::OnlyLeft => "ONLY LEFT",

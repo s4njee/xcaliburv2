@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xdis_global_optspecs
-    string join \n config= db= v/verbose h/help V/version
+    string join \n config= db= v/verbose help-llm h/help V/version
 end
 
 function __fish_xdis_needs_command
@@ -27,6 +27,7 @@ end
 complete -c xdis -n "__fish_xdis_needs_command" -l config -d 'Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings]' -r -F
 complete -c xdis -n "__fish_xdis_needs_command" -l db -d 'Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]' -r -F
 complete -c xdis -n "__fish_xdis_needs_command" -s v -l verbose -d 'Debug detail in the run log (logs/RUN.log beside the ledger)'
+complete -c xdis -n "__fish_xdis_needs_command" -l help-llm -d 'Print how to use xdis, written for a language model'
 complete -c xdis -n "__fish_xdis_needs_command" -s h -l help -d 'Print help'
 complete -c xdis -n "__fish_xdis_needs_command" -s V -l version -d 'Print version'
 complete -c xdis -n "__fish_xdis_needs_command" -f -a "run" -d 'Start a run, or resume the unfinished run with the same input, output and options'
@@ -110,10 +111,12 @@ complete -c xdis -n "__fish_xdis_using_subcommand run; and __fish_seen_subcomman
 complete -c xdis -n "__fish_xdis_using_subcommand run; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c xdis -n "__fish_xdis_using_subcommand runs" -l config -d 'Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings]' -r -F
 complete -c xdis -n "__fish_xdis_using_subcommand runs" -l db -d 'Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]' -r -F
+complete -c xdis -n "__fish_xdis_using_subcommand runs" -l json -d 'Print them as one JSON document'
 complete -c xdis -n "__fish_xdis_using_subcommand runs" -s v -l verbose -d 'Debug detail in the run log (logs/RUN.log beside the ledger)'
 complete -c xdis -n "__fish_xdis_using_subcommand runs" -s h -l help -d 'Print help'
 complete -c xdis -n "__fish_xdis_using_subcommand status" -l config -d 'Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings]' -r -F
 complete -c xdis -n "__fish_xdis_using_subcommand status" -l db -d 'Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]' -r -F
+complete -c xdis -n "__fish_xdis_using_subcommand status" -l json -d 'Print it as one JSON document, or null when there is no run'
 complete -c xdis -n "__fish_xdis_using_subcommand status" -s v -l verbose -d 'Debug detail in the run log (logs/RUN.log beside the ledger)'
 complete -c xdis -n "__fish_xdis_using_subcommand status" -s h -l help -d 'Print help'
 complete -c xdis -n "__fish_xdis_using_subcommand view" -l file -d 'The frame file [default: live.json beside the ledger]' -r -F
@@ -125,6 +128,7 @@ complete -c xdis -n "__fish_xdis_using_subcommand failures" -l job -d 'Only this
 complete -c xdis -n "__fish_xdis_using_subcommand failures" -l config -d 'Config file (also XDIS_CONFIG) [default: ~/.config/xcalibur/xdis.toml, or ~/.config/xdis/xdis.toml while only that exists, or built-in local-only settings]' -r -F
 complete -c xdis -n "__fish_xdis_using_subcommand failures" -l db -d 'Ledger database (also XDIS_DB) [default: ~/.local/state/xcalibur/xdis/xdis.db, or ~/.local/state/xdis/xdis.db while only that exists]' -r -F
 complete -c xdis -n "__fish_xdis_using_subcommand failures" -l tsv -d 'Tab-separated, one file a line: job, xxh3, size, mtime_ns, failed_at, run, path, error'
+complete -c xdis -n "__fish_xdis_using_subcommand failures" -l json -d 'Print them as one JSON document'
 complete -c xdis -n "__fish_xdis_using_subcommand failures" -s v -l verbose -d 'Debug detail in the run log (logs/RUN.log beside the ledger)'
 complete -c xdis -n "__fish_xdis_using_subcommand failures" -s h -l help -d 'Print help'
 complete -c xdis -n "__fish_xdis_using_subcommand doctor" -l worker -d 'Check only this worker; repeat for several [default: every worker]' -r

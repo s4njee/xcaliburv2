@@ -11,7 +11,7 @@ use std::{
 use xx_core::{path_codec, windows_path::validate_new_name};
 use xx_winapi::{
     directory::validate_stage_name,
-    file_identity::{FileId, Reliability, Stamp, VolumeGuid, valid_component},
+    file_identity::{FileId, Reliability, Stamp, VolumeGuid, share_id, valid_component},
 };
 
 pub use xx_winapi::directory::rename::{NameCase, RenameStamp};
@@ -582,8 +582,7 @@ impl Proof {
 
 /// The part of an identity that Windows also gives through a network share.
 pub(super) fn anywhere(serial: u64, id: [u8; 16]) -> (u32, [u8; 8]) {
-    let (short, _) = id.split_first_chunk().expect("16 bytes");
-    (serial as u32, *short)
+    (serial as u32, share_id(id))
 }
 
 fn observe(dir: &Dir, name: &OsStr) -> io::Result<Option<RenameStamp>> {

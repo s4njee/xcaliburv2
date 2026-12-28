@@ -9,6 +9,7 @@ use xb_core::{ServeOptions, serve};
 mod common;
 
 fuzz_target!(|bytes: &[u8]| {
+    let _threads = common::ThreadsEnd::new();
     let Some((flags, bytes)) = bytes.split_first() else {
         return;
     };
@@ -18,6 +19,8 @@ fuzz_target!(|bytes: &[u8]| {
         read_only: flags & 2 != 0,
         restrict: vec![fence.inside.clone()],
         quota: (flags & 4 != 0).then_some(1000),
+        // It would listen on the network.
+        udp_ports: None,
     };
     // The starting inputs name a repository in the current directory.
     std::env::set_current_dir(&fence.inside).unwrap();

@@ -32,6 +32,15 @@ impl DragFiles {
     }
 }
 
+/// How files on disk were dropped.
+struct DroppedBy {
+    keys: gpui::Modifiers,
+    /// From another program: with no key held they are copied, since they may still be its own.
+    external: bool,
+    /// With the right button: a menu asks.
+    ask: bool,
+}
+
 pub(super) struct DragPreview(pub(super) String);
 
 impl DragPreview {
@@ -198,12 +207,10 @@ fn on_one_disk(paths: &[PathBuf], destination: &Path) -> bool {
     let (to, of) = (disk(destination.metadata()), |path: &PathBuf| {
         disk(path.symlink_metadata())
     });
-    // The drive or share the item's own folder is on, whatever leads there.
+    // The drive or share the item's own folder is on, whatever leads there. A drive can be
+    // mounted in a folder of another.
     #[cfg(windows)]
-    let disk = |folder: &Path| {
-        let folder = folder.canonicalize().ok()?;
-        Some(folder.components().next()?.as_os_str().to_owned())
-    };
+    let disk = |folder: &Path| xx_sys::mounts::root_of(folder).ok();
     #[cfg(windows)]
     let (to, of) = (disk(destination), |path: &PathBuf| {
         path.symlink_metadata().ok()?;
@@ -296,6 +303,16 @@ impl Shell {
         }
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.recv().await;
+            // Files that aren't on disk yet are written there first, then copied (WIN-D02).
+            #[cfg(windows)]
+            if matches!(result, Ok(Err(_))) && clipboard::offers_files() {
+                let _ = this.update(cx, |this, cx| {
+                    if !this.held_by_draft("Pasting a copy", cx) {
+                        this.copy_received("paste", clipboard::receive_files, destination, cx);
+                    }
+                });
+                return;
+            }
             // No files: a picture or text becomes one (MAC-S12, UI-30).
             if !move_items && matches!(result, Ok(Err(_))) {
                 let contents = cx.background_spawn(async { clipboard::read_contents() });
@@ -316,6 +333,36 @@ impl Shell {
                 }
                 Ok(Err(error)) => this.status_notice(format!("Cannot paste files · {error:#}"), cx),
                 Err(_) => this.status_notice("File clipboard stopped".into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Copy files to `destination` that `receive` gets from another program, which may take long.
+    fn copy_received(
+        &mut self,
+        what: &str,
+        receive: impl FnOnce() -> anyhow::Result<Vec<PathBuf>> + Send + 'static,
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        const GETTING: &str = "Getting the files from their program…";
+        self.status_notice(GETTING.into(), cx);
+        let what = what.to_owned();
+        let received = cx.background_spawn(async move { receive() });
+        cx.spawn(async move |this, cx| {
+            let received = received.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice.as_deref() == Some(GETTING) {
+                    this.notice = None;
+                    cx.notify();
+                }
+                match received {
+                    Ok(files) => crate::operations::enqueue(files, destination, Transfer::Copy, cx),
+                    Err(error) => {
+                        this.status_notice(format!("Cannot {what} files · {error:#}"), cx)
+                    }
+                }
             });
         })
         .detach();
@@ -678,10 +725,15 @@ impl Shell {
         // It returns only when the button is let go, and the windows go on meanwhile. So it
         // can't run while one of them is being updated, as here.
         cx.spawn(async move |this, cx| {
-            if let Err(error) = xx_sys::drag_out::drag(&paths) {
-                let text = format!("Couldn't drag it out of the window · {error}");
-                let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
-            }
+            use xx_sys::drag_out::End;
+            let text = match xx_sys::drag_out::drag(&paths) {
+                Ok(End::Taken | End::Nowhere) => return,
+                Ok(End::MoreRights(program)) => format!(
+                    "{program} has more rights than xxplorer, so Windows doesn't let files be dropped on it"
+                ),
+                Err(error) => format!("Couldn't drag it out of the window · {error}"),
+            };
+            let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
         })
         .detach();
     }
@@ -722,8 +774,11 @@ impl Shell {
             }
             return;
         }
+        let offered = xx_sys::dropped::is_offer(&paths);
         if destination == xx_desktop::places::trash_files_dir() {
-            self.trash_items(paths, window, cx);
+            if !offered {
+                self.trash_items(paths, window, cx);
+            }
             return;
         }
         if let Some(reason) =
@@ -732,7 +787,62 @@ impl Shell {
             self.status_notice(reason, cx);
             return;
         }
-        let keys = window.modifiers();
+        // Not on disk yet, so there is only copying (WIN-D02).
+        if offered {
+            if !self.held_by_draft("Copying and linking", cx)
+                && let Some(files) = xx_sys::dropped::take(&paths)
+            {
+                self.copy_received("copy the dropped", move || files.wait(), destination, cx);
+            }
+            return;
+        }
+        // Windows tells which keys are held during its drags, and GPUI knows of none (WIN-D03).
+        #[cfg(windows)]
+        if external && let Some(held) = xx_sys::dropped::held() {
+            use xx_sys::dropped::Held;
+            // Dragged out of a window and back into the same folder: it stays.
+            if held == Held::Nothing && paths.iter().all(|p| p.parent() == Some(&destination)) {
+                return;
+            }
+            let by = DroppedBy {
+                keys: gpui::Modifiers {
+                    control: matches!(held, Held::Copy | Held::Link),
+                    shift: matches!(held, Held::Move | Held::Link),
+                    ..Default::default()
+                },
+                external: held == Held::Nothing,
+                ask: held == Held::Menu,
+            };
+            // The other program waits until this returns.
+            cx.spawn_in(window, async move |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.drop_on_disk(paths, destination, by, window, cx)
+                });
+            })
+            .detach();
+            return;
+        }
+        let by = DroppedBy {
+            keys: window.modifiers(),
+            external,
+            ask: false,
+        };
+        self.drop_on_disk(paths, destination, by, window, cx);
+    }
+
+    fn drop_on_disk(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        by: DroppedBy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DroppedBy {
+            keys,
+            external,
+            ask,
+        } = by;
         if makes_alias(keys) {
             if !self.held_by_draft("Making an alias", cx) {
                 self.make_aliases(paths, destination, cx);
@@ -750,6 +860,7 @@ impl Shell {
             return;
         }
         let operation = match (keys.control, keys.shift) {
+            _ if ask => None,
             (true, true) => Some(Transfer::Link),
             (true, false) => Some(Transfer::Copy),
             (false, true) => Some(Transfer::Move),
@@ -773,6 +884,16 @@ impl Shell {
             }
             return;
         }
+        self.show_drop_menu(paths, destination, window, cx);
+    }
+
+    fn show_drop_menu(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.list_focus, cx);
         let mut choices = vec![
             MenuItem::new("drop-copy", "Copy here"),

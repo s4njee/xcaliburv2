@@ -1,17 +1,34 @@
 //! `notify`'s Windows part doesn't say when changes were lost, which leaves a busy folder wrong
 //! on screen. This says so, in the same words as the other systems' parts.
+//!
+//! A folder on another computer is looked after for as long as it is wanted (WIN-L03): once its
+//! server is back it is watched and read again, and where the server can't tell of changes, the
+//! folder is looked at now and then (see `keep`).
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use notify::event::Flag;
 use notify::{Event, EventKind, RecursiveMode};
 use xx_winapi::folder_watch::{FolderWatch, Heard};
+use xx_winapi::volumes::is_remote;
+
+use crate::keep::{Folder, Kept, Tell, Waits};
 
 pub(crate) struct Native {
     events: Sender<notify::Result<Event>>,
-    watches: HashMap<PathBuf, FolderWatch>,
+    watches: HashMap<PathBuf, Watch>,
+}
+
+/// Dropping either ends it.
+#[expect(dead_code, reason = "kept for their drops")]
+enum Watch {
+    Here(FolderWatch),
+    Remote(Kept),
 }
 
 pub(crate) fn native(events: Sender<notify::Result<Event>>) -> notify::Result<Native> {
@@ -21,6 +38,49 @@ pub(crate) fn native(events: Sender<notify::Result<Event>>) -> notify::Result<Na
     })
 }
 
+/// What is watched, and who is told.
+#[derive(Clone)]
+struct Wanted {
+    /// The path asked for, which is `folder` or a file in it.
+    whole: PathBuf,
+    folder: PathBuf,
+    only: Option<OsString>,
+    below: bool,
+    events: Sender<notify::Result<Event>>,
+}
+
+impl Wanted {
+    fn changed(&self, names: Vec<OsString>) {
+        let paths: Vec<_> = names
+            .into_iter()
+            .filter(|name| {
+                (self.only.as_ref()).is_none_or(|only| {
+                    only.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
+                })
+            })
+            .map(|name| match &self.only {
+                Some(_) => self.whole.clone(),
+                None => self.folder.join(name),
+            })
+            .collect();
+        if !paths.is_empty() {
+            let _ = self.events.send(Ok(Event {
+                paths,
+                ..Event::new(EventKind::Any)
+            }));
+        }
+    }
+
+    fn follow(&self, ended: impl Fn() + Send + 'static) -> io::Result<FolderWatch> {
+        let wanted = self.clone();
+        FolderWatch::new(&self.folder, self.below, move |heard| match heard {
+            Heard::Changed(names) => wanted.changed(names),
+            Heard::Lost => wanted.lost(),
+            Heard::Ended => ended(),
+        })
+    }
+}
+
 impl Native {
     pub(crate) fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
         // A file is watched through its folder.
@@ -28,41 +88,21 @@ impl Native {
             Some((folder, name)) if path.is_file() => (folder.to_owned(), Some(name.to_owned())),
             _ => (path.to_owned(), None),
         };
-        let below = only.is_none() && mode == RecursiveMode::Recursive;
-        let whole = path.to_owned();
-        let events = self.events.clone();
+        let wanted = Wanted {
+            whole: path.to_owned(),
+            folder,
+            below: only.is_none() && mode == RecursiveMode::Recursive,
+            only,
+            events: self.events.clone(),
+        };
         // One that ended is replaced.
         self.watches.remove(path);
-        let watch = FolderWatch::new(&folder.clone(), below, move |heard| {
-            let event = match heard {
-                Heard::Changed(names) => {
-                    let paths: Vec<_> = names
-                        .into_iter()
-                        .filter(|name| {
-                            (only.as_ref()).is_none_or(|only| {
-                                only.to_string_lossy().to_lowercase()
-                                    == name.to_string_lossy().to_lowercase()
-                            })
-                        })
-                        .map(|name| match &only {
-                            Some(_) => whole.clone(),
-                            None => folder.join(name),
-                        })
-                        .collect();
-                    if paths.is_empty() {
-                        return;
-                    }
-                    Event {
-                        paths,
-                        ..Event::new(EventKind::Any)
-                    }
-                }
-                Heard::Lost | Heard::Ended => Event::new(EventKind::Other)
-                    .set_flag(Flag::Rescan)
-                    .add_path(whole.clone()),
-            };
-            let _ = events.send(Ok(event));
-        })
+        let watch = if is_remote(path) {
+            Kept::start(wanted, Waits::default()).map(Watch::Remote)
+        } else {
+            let lost = wanted.clone();
+            (wanted.follow(move || lost.lost())).map(Watch::Here)
+        }
         .map_err(|error| notify::Error::io(error).add_path(path.to_owned()))?;
         self.watches.insert(path.to_owned(), watch);
         Ok(())
@@ -71,5 +111,35 @@ impl Native {
     pub(crate) fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
         self.watches.remove(path);
         Ok(())
+    }
+}
+
+impl Folder for Wanted {
+    type Watch = FolderWatch;
+
+    fn watch(&self, ended: Sender<Tell>) -> io::Result<FolderWatch> {
+        self.follow(move || {
+            let _ = ended.send(Tell::Ended);
+        })
+    }
+
+    fn look(&self) -> Option<u64> {
+        let mut sum = 0_u64;
+        for entry in std::fs::read_dir(&self.folder).ok()? {
+            let entry = entry.ok()?;
+            let data = entry.metadata().ok()?;
+            let mut hasher = DefaultHasher::new();
+            (entry.file_name(), data.len(), data.is_dir()).hash(&mut hasher);
+            data.modified().ok().hash(&mut hasher);
+            // They come in any order.
+            sum = sum.wrapping_add(hasher.finish());
+        }
+        Some(sum)
+    }
+
+    fn lost(&self) {
+        let _ = self.events.send(Ok(Event::new(EventKind::Other)
+            .set_flag(Flag::Rescan)
+            .add_path(self.whole.clone())));
     }
 }

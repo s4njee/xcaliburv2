@@ -1,0 +1,14 @@
+[package]
+name = "xs-scan"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Walks a directory tree on several threads and hands out each directory's entries with their metadata"
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -535,16 +535,11 @@ fn device(meta: &std::fs::Metadata) -> Option<u64> {
     Some(std::os::unix::fs::MetadataExt::dev(meta))
 }
 
-/// Windows shows a mounted folder as a link.
-#[cfg(windows)]
-fn device(_: &std::fs::Metadata) -> Option<u64> {
-    None
-}
-
 /// `dir`'s subfolders as the tree shows them under `opts`, in natural name order. Symlinks to
 /// folders count as folders; mount points are marked. Opening `dir` is the only hard error.
 pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfolder>> {
     let listed = crate::fs::hidden_names(dir, opts);
+    #[cfg(unix)]
     let dir_dev = std::fs::metadata(dir).ok().and_then(|m| device(&m));
     let mut out = Vec::new();
     for item in std::fs::read_dir(dir)? {
@@ -557,6 +552,18 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
         }
         let Ok(kind) = item.file_type() else { continue };
         let link = kind.is_symlink();
+        // What a link leads to isn't looked at: it may be on another computer (WIN-P06). A drive
+        // mounted in a folder isn't a link.
+        #[cfg(windows)]
+        let (link, drive) = {
+            use std::os::windows::fs::FileTypeExt;
+            if link && !kind.is_symlink_dir() {
+                continue;
+            }
+            let drive = link && crate::fs::leads_to_a_drive(&item.path());
+            (link && !drive, drive)
+        };
+        #[cfg(unix)]
         let meta = if link {
             match std::fs::metadata(item.path()) {
                 Ok(m) if m.is_dir() => m,
@@ -569,6 +576,11 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
             }
         } else {
             continue;
+        };
+        #[cfg(windows)]
+        let meta = match item.metadata() {
+            Ok(meta) if link || drive || kind.is_dir() => meta,
+            _ => continue,
         };
         // Windows keeps "hidden" with the item, not in its name.
         #[cfg(windows)]
@@ -585,7 +597,10 @@ pub fn list_subfolders(dir: &Path, opts: &ListOptions) -> io::Result<Vec<Subfold
             path: dir.join(&name),
             hidden,
             link,
+            #[cfg(unix)]
             mount_point: !link && dir_dev.is_some() && dir_dev != device(&meta),
+            #[cfg(windows)]
+            mount_point: drive,
             has_children: None,
         });
     }
@@ -605,10 +620,17 @@ const PROBE_LIMIT: usize = 5_000;
 
 /// Whether `dir` has a subfolder the tree would show under `opts` (for its chevron). An
 /// unreadable folder has none; a huge one is assumed to have some after [`PROBE_LIMIT`], and so
-/// is one that is online only, which opening downloads.
+/// is one that is online only, which opening downloads, and a link on Windows.
 pub fn has_subfolders(dir: &Path, opts: &ListOptions) -> bool {
     let _local = crate::cloud::no_downloads();
     if crate::cloud::online_only(dir) {
+        return true;
+    }
+    // Looking into a link could reach another computer.
+    #[cfg(windows)]
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink())
+        && !crate::fs::leads_to_a_drive(dir)
+    {
         return true;
     }
     let Ok(items) = std::fs::read_dir(dir) else {
@@ -621,8 +643,11 @@ pub fn has_subfolders(dir: &Path, opts: &ListOptions) -> bool {
         }
         let Ok(item) = item else { continue };
         let Ok(kind) = item.file_type() else { continue };
+        #[cfg(unix)]
         let is_dir = kind.is_dir()
             || (kind.is_symlink() && std::fs::metadata(item.path()).is_ok_and(|m| m.is_dir()));
+        #[cfg(windows)]
+        let is_dir = kind.is_dir() || std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind);
         if !is_dir {
             continue;
         }

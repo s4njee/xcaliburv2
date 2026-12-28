@@ -199,7 +199,7 @@ impl Compression {
             } else {
                 File::create(archive)
             }
-            .with_context(|| format!("opening {}", archive.display()))?;
+            .with_context(|| super::cannot_open(archive))?;
             if tape::is_device(&file) {
                 ensure!(
                     !verify || device_path,
@@ -797,7 +797,7 @@ fn open_reader<T>(
         };
         return payload(&mut Stream(record::decode(configured, input)?));
     }
-    let file = File::open(archive).with_context(|| format!("opening {}", archive.display()))?;
+    let file = File::open(archive).with_context(|| super::cannot_open(archive))?;
     if tape::is_device(&file) {
         let raw = tape::Reader::new(pipeline::PipeReader::new(file), options.record_size)?;
         let mut input = BufReader::with_capacity(options.record_size, raw);
@@ -847,6 +847,13 @@ fn open_reader<T>(
         return Ok(result);
     }
     let kind = file.metadata()?.file_type();
+    if kind.is_dir() {
+        let reason = super::listing::io_reason(&std::io::Error::from_raw_os_error(libc::EISDIR));
+        return Err(super::fatal(format!(
+            "{}: Cannot read: {reason}\nxct: At beginning of tape, quitting now",
+            archive.display()
+        )));
+    }
     if kind.is_fifo() {
         return with_fifo_reader(options, archive, file, explicit, finish, payload);
     }

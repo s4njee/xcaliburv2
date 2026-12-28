@@ -1,10 +1,15 @@
 //! The CLI consumes the same job stream as the daemon.
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(println)]
+extern crate x_term;
+
 mod browse;
 mod cli;
 mod daemon;
 mod fake;
 mod output;
+mod plan;
 
 use clap::{ArgMatches, FromArgMatches};
 use cli::{KeyCommand, Options, Outcome, Select};
@@ -17,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use xb_core::drill::DrillOptions;
 use xb_core::dump::{self, Archive};
 use xb_core::engine::{self, Access, BackupOptions, CheckOptions, ImportOptions};
 use xb_core::hooks::Hooks;
@@ -24,10 +30,10 @@ use xb_core::job::{
     Answer, Error, ErrorKind, Event, JobControl, JobHandle, JobPath, QuestionKind, Reporter,
     Request, Result, Secret, Status,
 };
-use xb_core::keys::{self, Prompts};
+use xb_core::keys::{self, Prompts, Way};
 use xb_core::prune::PruneOptions;
 use xb_core::repair::RepairOptions;
-use xb_core::repository::Repository;
+use xb_core::repository::{Limits, Repository};
 use xb_core::restore::{Overwrite, RestoreOptions};
 use xb_core::retention::{self, Policy};
 use xb_core::rewrite::RewriteOptions;
@@ -35,15 +41,23 @@ use xb_core::role::{self, Role};
 use xb_core::select::{Excludes, files_from};
 use xb_core::snapshots::{self, Filter};
 use xb_core::stdin::Input;
-use xb_core::{ledger, lock, password, repository, signing};
-use xb_format::SecretString;
-use xb_format::snapshot::{Compression, LockMode, ObjectLock};
 #[cfg(feature = "fuse")]
-use xb_fuse as _;
+use xb_core::view::View;
+use xb_core::{ledger, lock, password, repository, signing, tape};
+use xb_format::SecretString;
+use xb_format::snapshot::{Compression, LockMode, ObjectLock, Speed, Thaw};
 use xc_core::cancel::{self, CancelToken};
 use xc_core::envelope::PluginPrompts;
 
 fn main() -> ExitCode {
+    if x_term::llm::asked() {
+        let code = x_term::llm::print(include_str!("../../../../../docs/llm/xxbackup.md"));
+        return if code == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let matches = match cli::command().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => {
@@ -60,7 +74,11 @@ fn main() -> ExitCode {
         }
     };
     let options = Options::from_arg_matches(&matches).expect("clap validated global arguments");
-    match run(&matches, &options) {
+    let result = run(&matches, &options);
+    if options.requests {
+        output::requests(options.json);
+    }
+    match result {
         Ok(code) => code,
         Err(error) => failure(options.json, error.kind().code(), &error.message()),
     }
@@ -95,14 +113,18 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
         "find" => browse::find(&parsed(args), options),
         "diff" => browse::diff(&parsed(args), options),
         "dump" => dump(&parsed(args), options),
+        "mount" => mount(&parsed(args), options),
         "restore" => restore(parsed(args), options),
         "export" => copy_out(&parsed(args), options),
+        "tapes" => tapes(&parsed(args), options),
         "copy" => copy(&parsed(args), options),
         "replicate" => replicate(&parsed(args), options),
         "import-tar" => import_tar(parsed(args), options),
         "check" => check(&parsed(args), options),
+        "drill" => drill(parsed(args), options),
         "forget" => forget(&parsed(args), options),
         "prune" => prune(&parsed(args), options),
+        "plan" => plan::run(parsed(args), options),
         "rewrite" => rewrite(parsed(args), options),
         "repair" => repair(parsed(args), options),
         "key" => key(&parsed(args), options),
@@ -120,11 +142,7 @@ fn run(matches: &ArgMatches, options: &Options) -> Result<ExitCode> {
             let repo = options.repo.clone().unwrap_or_else(|| "example".into());
             follow(fake::fake_job(repo, path.clone(), outcome)?, options)
         }
-        _ => Ok(failure(
-            options.json,
-            "not_implemented",
-            &format!("xxbackup {name} is not yet implemented"),
-        )),
+        _ => unreachable!("clap knows no other commands"),
     }
 }
 
@@ -153,7 +171,10 @@ fn access(options: &Options, no_lock: bool) -> Access {
         cache: options.cache_dir.clone(),
         retry_lock: options.retry_lock.unwrap_or_default(),
         no_lock,
-        limit_upload: options.limit_upload,
+        limits: Limits {
+            upload: options.limit_upload,
+            download: options.limit_download,
+        },
     }
 }
 
@@ -308,7 +329,7 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
         name: args.stdin_filename.into(),
         command: job_paths(std::mem::take(&mut sources)),
     });
-    if sources.is_empty() && input.is_none() {
+    if sources.is_empty() && input.is_none() && args.app.is_empty() {
         return Err(Error::invalid_request("There is nothing to back up"));
     }
     let request = Request::Backup {
@@ -337,6 +358,7 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
             files_cache: Some(args.files_cache),
             threads: args.threads,
             input,
+            apps: args.app,
             fs_snapshot: args.fs_snapshot,
             hooks: Hooks {
                 before: args.run_before,
@@ -352,9 +374,15 @@ fn backup(args: cli::Backup, options: &Options) -> Result<ExitCode> {
 }
 
 fn serve(args: cli::Serve) -> Result<ExitCode> {
-    if io::stdin().is_terminal() {
+    let failed = |error| Error::io(error, "serve", Path::new("the client"));
+    if args.id {
+        println!("{}", xb_core::computer_id().map_err(failed)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !args.listen && io::stdin().is_terminal() {
         return Err(Error::invalid_request(
-            "A client starts this through ssh. Use --repo ssh://USER@HOST/PATH on the other computer",
+            "A client starts this through ssh. Use --repo ssh://USER@HOST/PATH on the other computer, \
+             or --listen here",
         ));
     }
     let options = xb_core::ServeOptions {
@@ -362,13 +390,23 @@ fn serve(args: cli::Serve) -> Result<ExitCode> {
         read_only: args.read_only,
         restrict: args.restrict_to_path,
         quota: args.quota,
+        udp_ports: args.udp_ports,
     };
+    if args.listen {
+        let listening = xb_core::ListenOptions {
+            allow: args.allow,
+            port: args.port,
+            alone: args.direct,
+        };
+        xb_core::listen(&listening, &options, |line| eprintln!("{line}")).map_err(failed)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     // Rust's stdout looks for line ends in everything.
     let served = io::stdout()
         .as_fd()
         .try_clone_to_owned()
         .and_then(|output| xb_core::serve(io::stdin().lock(), File::from(output), &options));
-    served.map_err(|error| Error::io(error, "serve", Path::new("the client")))?;
+    served.map_err(failed)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -420,18 +458,65 @@ fn import_tar(args: cli::ImportTar, options: &Options) -> Result<ExitCode> {
 }
 
 fn copy_out(args: &cli::Export, options: &Options) -> Result<ExitCode> {
+    let Some(destination) = &args.destination else {
+        return to_tape(args, options);
+    };
     let request = Request::Export {
         repo: repo(options)?.into(),
         snapshot: args.snapshot.clone(),
-        destination: args.destination.clone().into(),
+        destination: destination.clone().into(),
     };
-    into_other(
-        request,
-        &args.destination,
-        &args.other,
-        &args.select,
-        options,
-    )
+    into_other(request, destination, &args.other, &args.select, options)
+}
+
+fn to_tape(args: &cli::Export, options: &Options) -> Result<ExitCode> {
+    let device = args.to_tape.clone().expect("clap asks for one of both");
+    let filter = filter(&args.select)?;
+    let path = repo(options)?;
+    let request = Request::Export {
+        repo: path.clone().into(),
+        snapshot: args.snapshot.clone(),
+        destination: device.clone().into(),
+    };
+    let drive = tape::Drive::open(tape::Options {
+        device,
+        label: args.tape.label.clone(),
+        overwrite: args.tape.overwrite_tape,
+        verify: !args.tape.no_verify,
+        catalog: args.tape.catalog.clone().or_else(tape::usual_catalog),
+    })?;
+    let from_access = access(options, args.other.no_lock);
+    let from = from_access.open(&path, &mut |attempt| Ok(ask(&path, attempt)))?;
+    let password = match (args.other.encryption, &args.other.dest_password_file) {
+        (cli::Encryption::Off, _) => None,
+        (cli::Encryption::Age, Some(file)) => Some(password::Source::File(file.clone()).read()?),
+        (cli::Encryption::Age, None) => Some(new_password()?),
+    };
+    let copy = tape::Copy {
+        compression: args.other.compression.into(),
+        password,
+    };
+    let (job, written) = engine::start_tape(request, (from_access, from), filter, copy, drive)?;
+    let code = follow(job, options)?;
+    if let Some(entry) = written.get()
+        && !options.json
+        && !options.quiet
+    {
+        println!(
+            "Written to the tape as file {}, {}, with the label {}",
+            entry.file,
+            output::size(entry.bytes),
+            entry.label
+        );
+    }
+    Ok(code)
+}
+
+fn tapes(args: &cli::Tapes, options: &Options) -> Result<ExitCode> {
+    let path = args.catalog.clone().or_else(tape::usual_catalog);
+    let path = path.ok_or_else(|| Error::invalid_request("set HOME or give --catalog"))?;
+    output::tapes(&tape::catalog(&path)?, options.json)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn copy(args: &cli::Copy, options: &Options) -> Result<ExitCode> {
@@ -591,17 +676,7 @@ fn key(args: &cli::Key, options: &Options) -> Result<ExitCode> {
             let mut access = access(options, false);
             // The old password is needed itself, to find what it opens.
             access.identity = None;
-            let mut old = None;
-            let source = access.password.take();
-            let repo = access.open(&path, &mut |attempt| {
-                let password = match &source {
-                    Some(_) if attempt > 1 => None,
-                    Some(source) => Some(source.read()?),
-                    None => ask(&path, attempt),
-                };
-                old = password.as_ref().map(|old| Secret::new(old.expose()));
-                Ok(password)
-            })?;
+            let (repo, old) = open_with_password(&mut access, &path)?;
             let _lease = access.lock_exclusive(&repo)?;
             let old = old.ok_or_else(|| {
                 Error::invalid_request("the repository is not encrypted and has no password")
@@ -609,12 +684,74 @@ fn key(args: &cli::Key, options: &Options) -> Result<ExitCode> {
             let id = keys::change_password(&repo, &old, &new(new_password_file)?)?;
             said(format!("Changed the password. The new key is {id}"));
         }
+        KeyCommand::Rotate {
+            rewrite,
+            recipient,
+            new_password_file,
+            remove_others,
+            sign,
+        } => {
+            let path = repo(options)?;
+            let mut access = access(options, false);
+            let (repo, old) = open_with_password(&mut access, &path)?;
+            let lease = access.lock_exclusive(&repo)?;
+            let password = match new_password_file {
+                Some(file) => Some(password::Source::File(file.clone()).read()?),
+                None if !recipient.is_empty() => None,
+                // With an age key, nothing says what its public key is.
+                None => Some(old.map_or_else(new_password, Ok)?),
+            };
+            let mut ways: Vec<Way> = password.map(Way::Password).into_iter().collect();
+            ways.extend(recipient.iter().cloned().map(Way::Recipient));
+            let (repo, ids) = keys::rotate(&repo, &ways, *remove_others, access.prompts.as_ref())?;
+            said(format!(
+                "The repository has a new key, which these open: {}\nRecovery kits from before do \
+                 not open what comes now, so print a new one: xxbackup key export",
+                ids.join(", ")
+            ));
+            if *rewrite {
+                // The job locks it itself.
+                drop(lease);
+                let sign = sign.clone().map(Into::into);
+                let job = engine::start_rekey(path.into(), repo, access, sign)?;
+                return follow(job, options);
+            }
+            said(
+                "Whoever has the old key can still read what is stored already, until: xxbackup \
+                 key rewrite"
+                    .into(),
+            );
+        }
+        KeyCommand::Rewrite { dry_run, sign } => {
+            let request = Request::Rekey {
+                repo: repo(options)?.into(),
+                dry_run: *dry_run,
+                sign: sign.clone().map(Into::into),
+            };
+            return follow(engine::start(request, access(options, false))?, options);
+        }
         KeyCommand::Export { file } => {
             let (_, repo) = open(options)?;
             export(&repo, &self::repo(options)?, file, options)?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Also gives the password, if that opened the repository.
+fn open_with_password(access: &mut Access, path: &Path) -> Result<(Repository, Option<Secret>)> {
+    let mut used = None;
+    let source = access.password.take();
+    let repo = access.open(path, &mut |attempt| {
+        let password = match &source {
+            Some(_) if attempt > 1 => None,
+            Some(source) => Some(source.read()?),
+            None => ask(path, attempt),
+        };
+        used = password.as_ref().map(|it| Secret::new(it.expose()));
+        Ok(password)
+    })?;
+    Ok((repo, used))
 }
 
 /// Write the recovery kit. Its text says what to do with it.
@@ -734,6 +871,50 @@ fn dump(args: &cli::Dump, options: &Options) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(feature = "fuse")]
+fn mount(args: &cli::Mount, options: &Options) -> Result<ExitCode> {
+    let filter = filter(&args.select)?;
+    if !args.target.is_dir() {
+        return Err(Error::invalid_request(format!(
+            "{} is not a directory",
+            args.target.display()
+        )));
+    }
+    let (access, repo) = open(options)?;
+    let lease = (!args.no_lock)
+        .then(|| access.lock_shared(&repo))
+        .transpose()?;
+    let caches = access.caches(&repo).ok();
+    let mut found = snapshots::list(&repo, caches.as_ref())?;
+    found.retain(|snapshot| filter.matches(snapshot));
+    let count = found.len();
+    let view = View::new(repo, caches, lease, found)?;
+    xb_fuse::mount(view, &args.target, args.allow_other, |mut unmount| {
+        let set = ctrlc::set_handler(move || {
+            if let Err(error) = unmount() {
+                eprintln!("error: cannot unmount: {error}");
+            }
+        });
+        set.map_err(|error| Error::invalid_request(error.to_string()))?;
+        if !options.quiet {
+            let s = if count == 1 { "" } else { "s" };
+            eprintln!(
+                "{count} snapshot{s} in {}. Ctrl-C or `umount` ends this",
+                args.target.display()
+            );
+        }
+        Ok(())
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(feature = "fuse"))]
+fn mount(_: &cli::Mount, _: &Options) -> Result<ExitCode> {
+    Err(Error::invalid_request(
+        "this xxbackup was built without `mount`",
+    ))
+}
+
 fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
     let bytes = args.snapshot.as_bytes();
     let (name, path) = match bytes.iter().position(|&byte| byte == b':') {
@@ -749,6 +930,8 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
         target: args.target.into(),
         filter: Box::new(filter(&args.select)?),
         options: Box::new(RestoreOptions {
+            only: Vec::new(),
+            measure: false,
             path: path.map(|path| JobPath(path.into())),
             include: args.include,
             exclude: args.exclude,
@@ -764,6 +947,34 @@ fn restore(args: cli::Restore, options: &Options) -> Result<ExitCode> {
             threads: args.threads,
             dry_run: args.dry_run,
             repository: None,
+            scratch: false,
+            thaw: args.thaw.map(|speed| Thaw {
+                speed: match speed {
+                    cli::Thaw::Bulk => Speed::Bulk,
+                    cli::Thaw::Standard => Speed::Standard,
+                    cli::Thaw::Expedited => Speed::Expedited,
+                },
+                days: args.thaw_days,
+            }),
+            thaw_every: None,
+        }),
+    };
+    let access = access(options, args.no_lock);
+    follow(engine::start(request, access)?, options)
+}
+
+fn drill(args: cli::Drill, options: &Options) -> Result<ExitCode> {
+    let request = Request::Drill {
+        repo: repo(options)?.into(),
+        snapshot: args.snapshot,
+        filter: Box::new(filter(&args.select)?),
+        options: Box::new(DrillOptions {
+            full: args.full,
+            files: args.files,
+            bytes: args.size,
+            scratch: args.scratch.map(Into::into),
+            command: args.command,
+            timeout: args.timeout.map(|time| time.as_secs().max(1)),
         }),
     };
     let access = access(options, args.no_lock);

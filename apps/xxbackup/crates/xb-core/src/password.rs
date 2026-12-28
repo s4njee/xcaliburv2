@@ -4,7 +4,7 @@
 use crate::job::{Error, ErrorKind, Result, Secret};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -81,17 +81,42 @@ fn from_command(command: &OsStr) -> Result<Secret> {
             format!("the password command {reason}"),
         )
     };
-    // It can ask on the terminal through stdin and stderr.
+    // It can ask on the terminal through stdin and stderr. Where nobody sits at one, what it says belongs
+    // to the error: a service would write it among its own messages. A file takes it, because a
+    // pipe stays open as long as something that the command left running has it.
+    let watched = io::stdin().is_terminal() || io::stderr().is_terminal();
+    let mut said = (!watched).then(tempfile::tempfile).transpose()?;
+    let stderr = match &said {
+        Some(file) => file.try_clone()?.into(),
+        None => Stdio::inherit(),
+    };
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(command)
         .stdout(Stdio::piped())
+        .stderr(stderr)
         .spawn()
         .map_err(|error| failed(format!("did not start: {error}")))?;
     let result = secret(child.stdout.take().expect("stdout is piped"));
     let status = child.wait()?;
     if !status.success() {
-        return Err(failed(format!("failed with {status}")));
+        let reason = said.as_mut().map(last_words).transpose()?;
+        let reason = reason.filter(|reason| !reason.is_empty());
+        let reason = reason.map_or_else(String::new, |reason| format!(": {reason}"));
+        return Err(failed(format!("failed with {status}{reason}")));
     }
     result.map_err(|error| failed(format!("gave no password: {error}")))
+}
+
+/// The end of what a command said, in one line.
+fn last_words(file: &mut File) -> io::Result<String> {
+    const MOST: u64 = 600;
+    let len = file.seek(io::SeekFrom::End(0))?;
+    file.seek(io::SeekFrom::Start(len.saturating_sub(MOST)))?;
+    let mut bytes = Vec::new();
+    file.take(MOST).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    Ok(words.join(" "))
 }

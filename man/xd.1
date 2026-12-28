@@ -8,7 +8,7 @@ xd \- fd \-x, with the commands spread over xdis\*(Aqs workers
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxd\fR [\fB\-x\fR|\fB\-\-exec\fR] [\fB\-X\fR|\fB\-\-exec\-batch\fR] [\fB\-j\fR|\fB\-\-threads\fR] [\fB\-\-xd\-files\fR] [\fB\-\-xd\-hosts\fR] [\fB\-\-xd\-local\-only\fR] [\fB\-\-xd\-fresh\fR] [\fB\-\-xd\-env\fR] [\fB\-\-xd\-apply\-deletes\fR] [\fB\-\-xd\-dry\-run\fR] [\fB\-\-progress\fR] [\fB\-\-xd\-help\fR] [\fIFD ARGUMENTS\fR] 
+\fBxd\fR [\fB\-x\fR|\fB\-\-exec\fR] [\fB\-X\fR|\fB\-\-exec\-batch\fR] [\fB\-j\fR|\fB\-\-threads\fR] [\fB\-\-xd\-files\fR] [\fB\-\-xd\-hosts\fR] [\fB\-\-xd\-local\-only\fR] [\fB\-\-xd\-fresh\fR] [\fB\-\-xd\-env\fR] [\fB\-\-xd\-apply\-deletes\fR] [\fB\-\-xd\-dry\-run\fR] [\fB\-\-progress\fR] [\fB\-\-xd\-help\fR] [\fB\-\-help\-llm\fR] [\fIFD ARGUMENTS\fR] 
 .SH DESCRIPTION
 .B xd
 is
@@ -63,6 +63,9 @@ auto, always, never, or json: the suite\*(Aqs NDJSON events on stderr (docs/even
 .TP
 \fB\-\-xd\-help\fR
 show this help
+.TP
+\fB\-\-help\-llm\fR
+print how to use xd, written for a language model
 .TP
 [\fIFD ARGUMENTS\fR]
 

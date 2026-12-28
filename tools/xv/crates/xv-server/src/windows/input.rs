@@ -171,8 +171,8 @@ fn character(character: char) -> Vec<INPUT> {
     for &unit in character.encode_utf16(&mut units).iter() {
         for release in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
             events.push(key(match named {
-                Some(wVk) => KEYBDINPUT {
-                    wVk,
+                Some(code) => KEYBDINPUT {
+                    wVk: code,
                     dwFlags: release,
                     ..Default::default()
                 },

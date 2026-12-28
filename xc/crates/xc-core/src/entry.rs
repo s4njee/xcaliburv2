@@ -560,7 +560,8 @@ pub fn source_walk<'a>(
             } else {
                 fs::symlink_metadata(&disk)
             })
-            .with_context(|| format!("{}: Cannot stat", disk.display()))?;
+            .with_context(|| format!("{}: Cannot stat", disk.display()))
+            .map_err(|error| error.at_member(&path))?;
             if !metadata.is_dir() && !accept_leaf(&path, depth, &metadata) {
                 continue;
             }
@@ -583,7 +584,8 @@ pub fn source_walk<'a>(
             let kind = if metadata.is_symlink() {
                 Kind::Symlink(
                     fs::read_link(&disk)
-                        .with_context(|| format!("{}: Cannot readlink", path.display()))?,
+                        .with_context(|| format!("{}: Cannot readlink", path.display()))
+                        .map_err(|error| error.at_member(&path))?,
                 )
             } else if metadata.is_file() {
                 Kind::File
@@ -629,7 +631,8 @@ pub fn source_walk<'a>(
                                 settings.directory_atime,
                                 settings.follow_symlinks,
                             )
-                            .with_context(|| format!("{}: Cannot open", path.display()))?;
+                            .with_context(|| format!("{}: Cannot open", path.display()))
+                            .map_err(|error| error.at_member(&path))?;
                             match settings.order {
                                 DirectoryOrder::Native => {}
                                 DirectoryOrder::Name => children.sort_by(|a, b| a.0.cmp(&b.0)),

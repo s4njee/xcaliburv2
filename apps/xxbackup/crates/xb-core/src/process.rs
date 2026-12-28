@@ -1,15 +1,18 @@
 //! Commands that a backup runs. None outlives its time or a cancelled job.
 
 use crate::job::{Error, Result};
+use std::fs::File;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a command has to end after it was asked to.
 const PATIENCE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
+/// Bytes of an answer. Part of one would be a wrong one.
+const MOST: u64 = 16 << 20;
 
 /// Ends the command with all that it has started, if it still runs.
 struct Guard(Child);
@@ -69,6 +72,50 @@ pub(crate) fn run(
     }
 }
 
+/// Called after the last byte of an input, with a check for cancellation. An
+/// error prevents the snapshot.
+pub(crate) type Ending = dyn FnOnce(&dyn Fn() -> Result<()>) -> Result<()>;
+
+/// Start a command and read what it writes. It ends at the latest when the
+/// second value is dropped, which has to be called to know that it did well.
+pub(crate) fn pipe(command: &mut Command, name: &str) -> Result<(ChildStdout, Box<Ending>)> {
+    let mut errors = tempfile::tempfile()?;
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(errors.try_clone()?)
+        .process_group(0)
+        .spawn()
+        .map_err(|error| Error::invalid_request(format!("cannot run {name}: {error}")))?;
+    let mut child = Guard(child);
+    let output = child.0.stdout.take().expect("stdout is piped");
+    let name = name.to_owned();
+    let end: Box<Ending> = Box::new(move |cancelled| {
+        loop {
+            if let Some(status) = child.0.try_wait()? {
+                if status.success() {
+                    return Ok(());
+                }
+                let said = start_of(&mut errors, 4 << 10)?;
+                return Err(Error::invalid_request(format!(
+                    "{name} failed ({status}), so there is no snapshot: {}",
+                    said.trim()
+                )));
+            }
+            cancelled()?;
+            thread::sleep(POLL);
+        }
+    });
+    Ok((output, end))
+}
+
+fn start_of(file: &mut File, len: u64) -> Result<String> {
+    std::io::Seek::rewind(file)?;
+    let mut bytes = Vec::new();
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Run a command that has to succeed, and get what it prints.
 pub(crate) fn output(
     command: &mut Command,
@@ -80,15 +127,13 @@ pub(crate) fn output(
     let (mut out, mut err) = (tempfile::tempfile()?, tempfile::tempfile()?);
     command.stdout(out.try_clone()?).stderr(err.try_clone()?);
     let status = run(command, name, timeout, cancelled)?;
-    let mut text = String::new();
-    let from = if status.success() { &mut out } else { &mut err };
-    std::io::Seek::rewind(from)?;
-    let mut bytes = Vec::new();
-    from.take(64 << 10).read_to_end(&mut bytes)?;
-    text.push_str(&String::from_utf8_lossy(&bytes));
     if status.success() {
-        return Ok(text);
+        if out.metadata()?.len() > MOST {
+            return Err(Error::invalid_request(format!("{name} prints too much")));
+        }
+        return start_of(&mut out, MOST);
     }
+    let text = start_of(&mut err, 64 << 10)?;
     Err(Error::invalid_request(format!(
         "{name} failed ({status}): {}",
         text.trim()

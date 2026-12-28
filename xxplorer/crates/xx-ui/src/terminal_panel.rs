@@ -215,6 +215,10 @@ impl TerminalPanel {
     }
 
     fn dropped(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        // Those have no path to type.
+        if xx_sys::dropped::is_offer(paths) {
+            return;
+        }
         if let Ok(terminal) = &mut self.terminal {
             terminal.drop_files(paths);
             window.focus(&self.focus, cx);

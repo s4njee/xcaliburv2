@@ -215,7 +215,7 @@ impl TrashInfo {
             .parse::<jiff::civil::DateTime>()
             .ok()
             .and_then(|at| at.to_zoned(jiff::tz::TimeZone::system()).ok())
-            .map(|at| SystemTime::from(at.timestamp()));
+            .and_then(|at| crate::dates::from_timestamp(at.timestamp()));
         Self { original, deleted }
     }
 

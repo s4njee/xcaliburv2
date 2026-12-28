@@ -13,6 +13,7 @@ use xs_wire::output::file_type;
 use xs_wire::OutputEvent;
 
 use crate::protocol::Options;
+use xs_wire::algorithms::FileDigest;
 
 fn human() -> u8 {
     crate::context::with(|context| context.human.load(Ordering::Relaxed))
@@ -137,6 +138,8 @@ pub struct Output {
     dry_run: bool,
     /// A pulling client's destination: where its copy of each item is.
     destination: Option<PathBuf>,
+    /// `%C`'s.
+    digest: FileDigest,
     chmod_rules: Vec<crate::perms::PermissionRule>,
     ordered: bool,
     /// Items left as they are read `NAME is uptodate` (`-vv` without `-i`).
@@ -242,6 +245,7 @@ impl Output {
             file_flags: options.fileflags,
             dry_run: options.dry_run,
             destination: None,
+            digest: if options.blake3 { FileDigest::Blake3 } else { FileDigest::Xxh3_128 },
             chmod_rules: options.chmod_rules.clone(),
             ordered: !io::stdout().is_terminal(),
             uptodate: options.name_unchanged && options.itemize_level == 0 && !options.output_attrs,
@@ -442,17 +446,15 @@ impl Output {
                 b'G' => metadata().map(|m| m.gid().to_string().into_bytes()).unwrap_or_default(),
                 // Preserve the default whole-file checksum in the output format.
                 b'C' => {
-                    let digest = xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file;
+                    let digest = self.digest;
                     let sum = self
                         .own_copy(event)
                         .filter(|_| transferred && !self.dry_run)
                         .and_then(|path| crate::scan::file_sum(&path, digest).ok());
-                    sum.map_or_else(|| vec![b' '; 2 * digest.bytes()], |sum| sum_hex(sum).into_bytes())
+                    sum.map_or_else(|| vec![b' '; 2 * digest.bytes()], |sum| digest.hex(sum).into_bytes())
                 }
                 // The file digest size, excluding delta block sums.
-                b'c' if self.pushing && transferred => {
-                    xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file.bytes().to_string().into_bytes()
-                }
+                b'c' if self.pushing && transferred => self.digest.bytes().to_string().into_bytes(),
                 b'c' => b"0".to_vec(),
                 // Daemon-only (`%a %h %P %u %g`) and unknown escapes stay as written, as rsync's.
                 _ => {
@@ -478,11 +480,6 @@ impl Output {
 }
 
 /// `%B`: `rwxr-sr-x`, with the set-id and sticky bits as `ls` shows them.
-/// An XXH3-128 sum as rsync's `%C` (and `xxh128sum`) print it: the high half first.
-fn sum_hex([low, high]: [u64; 2]) -> String {
-    format!("{high:016x}{low:016x}")
-}
-
 fn permission_string(mode: u32) -> String {
     let mut out = [b'-'; 9];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -577,7 +574,7 @@ pub(crate) fn escape_name(name: &[u8], raw_names: bool) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fmt_count, fmt_num, fmt_num_at, fmt_size, fmt_size_at, permission_string, sum_hex};
+    use super::{fmt_count, fmt_num, fmt_num_at, fmt_size, fmt_size_at, permission_string};
     use super::{rsync_order, Line};
 
     /// As rsync 3.5.1 printed them for this tree, with each `--delete-WHEN` (P2-4).
@@ -628,7 +625,7 @@ mod tests {
         std::fs::write(&path, b"hello").unwrap();
         // `printf hello | xxh128sum`
         let digest = xs_wire::algorithms::ChecksumSuite::LEGACY.whole_file;
-        assert_eq!(sum_hex(crate::scan::file_sum(&path, digest).unwrap()), "b5e9c1ad071b3e7fc779cfaa5e523818");
+        assert_eq!(digest.hex(crate::scan::file_sum(&path, digest).unwrap()), "b5e9c1ad071b3e7fc779cfaa5e523818");
         let _ = std::fs::remove_file(&path);
     }
 

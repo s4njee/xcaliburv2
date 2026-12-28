@@ -19,7 +19,7 @@ use xb_core::ledger::{self, Ledger};
 use xb_core::lock::{Lease, Mode};
 use xb_core::prune::{MaxUnused, PruneOptions, Report, prune};
 use xb_core::repository::Repository;
-use xb_core::scan::InterimScanner;
+use xb_core::scan::DiskScanner;
 use xb_core::snapshots::list;
 use xb_format::snapshot::{Compression, Config, EntryType, Object, Snapshot, SnapshotId, Store};
 use xb_format::{RepositoryIdentity, SecretString, SigningKey, TrustedKeys};
@@ -530,7 +530,7 @@ fn an_interrupted_backup_keeps_its_parts() {
     let failed = backup(
         &broken,
         &spec,
-        &InterimScanner,
+        &DiskScanner,
         None,
         &mut index,
         &mut Silent,

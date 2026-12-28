@@ -1,15 +1,16 @@
 //! The verified resume prefix in NEED and DATA, as `Sender::on_need`,
 //! `Receiver::generate_dir` and `Receiver::data` write it in src/remote.cpp.
 //!
-//! A nonzero prefix carries the size and the XXH3-128 of the destination bytes the
+//! A nonzero prefix carries the size and the digest (XXH3-128, or BLAKE3 when that was agreed) of the destination bytes the
 //! receiver already has. A zero prefix is only its size, one `var(0)`, with no sums.
 
+use crate::algorithms::{FileDigest, Sum};
 use crate::codec::{DecodeError, Decoder, Encoder};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ResumePrefix {
     pub size: i64,
-    pub sum: [u64; 2],
+    pub sum: Sum,
 }
 
 impl ResumePrefix {
@@ -17,18 +18,25 @@ impl ResumePrefix {
         self.size == 0
     }
 
-    /// `var(size)`, then the two sums when the size is nonzero.
-    pub fn put(&self, e: &mut Encoder) {
+    /// `var(size)`, then the digest's words, each a var, when the size is nonzero.
+    pub fn put(&self, e: &mut Encoder, digest: FileDigest) {
         e.var(self.size.max(0) as u64);
         if self.size > 0 {
-            e.var(self.sum[0]).var(self.sum[1]);
+            for word in &self.sum[..digest.bytes() / 8] {
+                e.var(*word);
+            }
         }
     }
 
-    pub fn get(d: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+    pub fn get(d: &mut Decoder<'_>, digest: FileDigest) -> Result<Self, DecodeError> {
         let raw = d.var()?;
         let size = i64::try_from(raw).map_err(|_| DecodeError::Invalid("bad resume prefix".into()))?;
-        let sum = if size > 0 { [d.var()?, d.var()?] } else { [0, 0] };
+        let mut sum = Sum::default();
+        if size > 0 {
+            for word in &mut sum[..digest.bytes() / 8] {
+                *word = d.var()?;
+            }
+        }
         Ok(Self { size, sum })
     }
 }
@@ -50,9 +58,11 @@ pub fn verified(offered: Option<&ResumePrefix>, prefix: i64, total: i64, attempt
 mod tests {
     use super::*;
 
+    const XXH3: FileDigest = FileDigest::Xxh3_128;
+
     fn prefix_bytes(prefix: ResumePrefix) -> Vec<u8> {
         let mut e = Encoder::new();
-        prefix.put(&mut e);
+        prefix.put(&mut e, XXH3);
         e.into_bytes()
     }
 
@@ -60,23 +70,23 @@ mod tests {
     fn a_zero_prefix_is_a_single_var_zero() {
         assert_eq!(prefix_bytes(ResumePrefix::default()), [0]);
         let mut d = Decoder::new(&[0]);
-        assert_eq!(ResumePrefix::get(&mut d).unwrap(), ResumePrefix::default());
+        assert_eq!(ResumePrefix::get(&mut d, XXH3).unwrap(), ResumePrefix::default());
         assert!(d.is_empty());
     }
 
     #[test]
     fn a_nonzero_prefix_is_the_size_then_low_and_high_sums() {
-        let prefix = ResumePrefix { size: 2 * 1024 * 1024, sum: [0x0302_0100, 0x0706_0504] };
+        let prefix = ResumePrefix { size: 2 * 1024 * 1024, sum: [0x0302_0100, 0x0706_0504, 0, 0] };
         // 2 MiB is LEB128 0x80 0x80 0x80 0x01; the sums follow little-value-first.
         assert_eq!(prefix_bytes(prefix), [0x80, 0x80, 0x80, 0x01, 0x80, 0x82, 0x88, 0x18, 0x84, 0x8a, 0x98, 0x38]);
         let encoded = prefix_bytes(prefix);
         let mut d = Decoder::new(&encoded);
-        assert_eq!(ResumePrefix::get(&mut d).unwrap(), prefix);
+        assert_eq!(ResumePrefix::get(&mut d, XXH3).unwrap(), prefix);
     }
 
     #[test]
     fn the_receivers_prefix_checks_are_exact() {
-        let offered = ResumePrefix { size: 100, sum: [1, 2] };
+        let offered = ResumePrefix { size: 100, sum: [1, 2, 0, 0] };
         assert!(verified(Some(&offered), 100, 200, 0, 100, false));
         assert!(verified(Some(&offered), 0, 200, 1, 0, false));
         assert!(!verified(None, 1, 200, 0, 1, false), "unoffered prefix");

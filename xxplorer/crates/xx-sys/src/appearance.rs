@@ -165,6 +165,10 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::{read, watch};
 
+/// What Windows' Settings say (WIN-X02, WIN-X03).
+#[cfg(windows)]
+pub use xx_winapi::ui_preferences::{Appearance as Windows, follow, single_click};
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@ xq \- A job queue: long commands run one after another in the background
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxq\fR [\fB\-\-queue\-host\fR] [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-max\-total\fR] [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBxq\fR [\fB\-\-queue\-host\fR] [\fB\-j\fR|\fB\-\-parallel\fR] [\fB\-\-max\-total\fR] [\fB\-\-json\fR] [\fB\-a\fR|\fB\-\-all\fR] [\fB\-\-state\fR] [\fB\-\-since\fR] [\fB\-\-format\fR] [\fB\-W\fR|\fB\-\-watch\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-color\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
 .B xq
 queues commands and runs them in the background, one after another or a few at once, kept by a
@@ -70,6 +70,9 @@ Print more
 .TP
 \fB\-\-color\fR \fI<WHEN>\fR [default: auto]
 Colour: auto, always or never
+.TP
+\fB\-\-help\-llm\fR
+Print this tool\*(Aqs page for language models
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)

@@ -5,6 +5,7 @@
 //! name or authorize traversal through an ancestor of the drive/share/volume root.
 
 pub mod attributes;
+pub mod content;
 pub mod copy;
 pub mod delete;
 pub mod disk_usage;
@@ -49,11 +50,11 @@ use windows_sys::Win32::{
         RtlNtStatusToDosError, STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
     },
     Storage::FileSystem::{
-        DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-        FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
-        FileBasicInfo, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
+        DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        FILE_WRITE_ATTRIBUTES, FileBasicInfo, SYNCHRONIZE, SetFileInformationByHandle,
     },
     System::{IO::IO_STATUS_BLOCK, WindowsProgramming::FILE_CREATED},
 };
@@ -169,7 +170,9 @@ impl StagedWriter<'_> {
 
 impl Directory {
     /// Walk an already absolute verbatim path from its drive, UNC share or volume root.
-    /// Each child directory is acquired from the previous handle without following junctions.
+    /// Each child directory is acquired from the previous handle without following junctions or
+    /// symbolic links. A folder that a drive is mounted in leads to that drive: only an
+    /// administrator can make one, and it is where the drive is.
     pub fn open_verbatim(path: &Path) -> io::Result<Self> {
         validate_path(path)?;
         let mut components = path.components();
@@ -178,20 +181,52 @@ impl Directory {
         };
         let mut root = prefix.as_os_str().to_os_string();
         root.push("\\");
-        let root = OpenOptions::new()
-            .access_mode(DIRECTORY_ACCESS)
-            .share_mode(SHARE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(Path::new(&root))?;
-        let mut dir = Self::from_file(root)?;
+        let mut dir = Self::open_root(Path::new(&root), SHARE)?;
         for component in components {
             match component {
                 Component::RootDir => (),
-                Component::Normal(name) => dir = dir.open_dir(name)?,
+                Component::Normal(name) => {
+                    dir = match dir.open_dir(name) {
+                        Err(error) if is_link_refusal(&error) => match dir.drive_in(name, SHARE)? {
+                            Some((_, root)) => Self::open_root(&root, SHARE)?,
+                            None => return Err(error),
+                        },
+                        child => child?,
+                    }
+                }
                 _ => return Err(invalid("Expected a literal Windows path component")),
             }
         }
         Ok(dir)
+    }
+
+    /// The top folder of a drive, a share or a volume, by its path with a last backslash.
+    fn open_root(root: &Path, share: u32) -> io::Result<Self> {
+        let root = OpenOptions::new()
+            .access_mode(DIRECTORY_ACCESS)
+            .share_mode(share)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root)?;
+        Self::from_file(root)
+    }
+
+    /// The folder `name` itself, and the root of the volume that is mounted in it, if one is.
+    fn drive_in(&self, name: &OsStr, share: u32) -> io::Result<Option<(MetadataHandle, PathBuf)>> {
+        let folder = self.relative_open(
+            component_wide(name)?,
+            RelativeOpen {
+                access: ENTRY_ACCESS,
+                share,
+                options: FILE_DIRECTORY_FILE,
+                disposition: FILE_OPEN,
+                attributes: 0,
+                // The item itself is opened, which follows nothing.
+                object_attributes: 0,
+                retry_locks: true,
+            },
+        )?;
+        let folder = MetadataHandle(folder);
+        Ok(link_copy::volume_of(&folder)?.map(|root| (folder, root)))
     }
 
     fn from_file(file: File) -> io::Result<Self> {
@@ -430,26 +465,24 @@ impl Directory {
             return Ok(FlushStatus::Unconfirmed(limit));
         }
         let before = self.stamp()?;
-        // SAFETY: the held directory remains live. ReOpenFile returns a new owned handle to
-        // the same file object, with explicit directory and no-follow flags and no create mode.
-        let raw = unsafe {
-            ReOpenFile(
-                self.0.0.as_raw_handle(),
-                GENERIC_WRITE | DIRECTORY_ACCESS,
-                SHARE,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
+        // An empty name opens the held folder itself again. ReOpenFile can't add the right to
+        // write to a folder, and without it nothing is flushed.
+        let opened = self.relative_open_itself(
+            Vec::new(),
+            RelativeOpen {
+                access: DIRECTORY_ACCESS | FILE_ADD_FILE,
+                share: SHARE,
+                options: FILE_DIRECTORY_FILE,
+                disposition: FILE_OPEN,
+                attributes: 0,
+                object_attributes: 0,
+                retry_locks: true,
+            },
+        );
+        let reopened = match opened {
+            Ok(file) => Self::from_file(file)?,
+            Err(error) => return flush_result(Err(error)),
         };
-        if raw == INVALID_HANDLE_VALUE {
-            return flush_result(Err(io::Error::last_os_error()));
-        }
-        if raw.is_null() {
-            return Err(io::Error::other(
-                "Windows returned no directory flush handle",
-            ));
-        }
-        // SAFETY: the successful ReOpenFile call returned a valid newly owned handle.
-        let reopened = Self::from_file(File::from(unsafe { OwnedHandle::from_raw_handle(raw) }))?;
         let after = reopened.stamp()?;
         if before.reliability != Reliability::Strong
             || after.reliability != Reliability::Strong
@@ -662,17 +695,17 @@ impl Directory {
     fn relative_open(&self, wide: Vec<u16>, request: RelativeOpen) -> io::Result<File> {
         let strict = request.object_attributes & OBJ_DONT_REPARSE != 0;
         if !strict || request.disposition != FILE_OPEN {
-            return self.relative_open_with_security(wide, request, None);
+            return self.relative_open_itself(wide, request);
         }
         let mut again = request;
-        let result = self.relative_open_with_security(wide.clone(), again, None);
-        if !matches!(&result, Err(error) if is_reparse(error)) {
+        let result = self.relative_open_itself(wide.clone(), again);
+        if !matches!(&result, Err(error) if is_link_refusal(error)) {
             return result;
         }
         // Windows also refuses what a cloud provider keeps. Open the item itself, which follows
         // nothing either, and accept only that kind.
         again.object_attributes &= !OBJ_DONT_REPARSE;
-        let file = MetadataHandle(self.relative_open_with_security(wide, again, None)?);
+        let file = MetadataHandle(self.relative_open_itself(wide, again)?);
         if file.is_cloud_item()? {
             Ok(file.0)
         } else {
@@ -680,12 +713,7 @@ impl Directory {
         }
     }
 
-    fn relative_open_with_security(
-        &self,
-        mut wide: Vec<u16>,
-        request: RelativeOpen,
-        security: Option<&crate::private_directory::PrivateDirectory>,
-    ) -> io::Result<File> {
+    fn relative_open_itself(&self, mut wide: Vec<u16>, request: RelativeOpen) -> io::Result<File> {
         let RelativeOpen {
             access,
             share,
@@ -709,16 +737,15 @@ impl Directory {
             RootDirectory: self.0.0.as_raw_handle(),
             ObjectName: &unicode,
             Attributes: object_attributes,
-            SecurityDescriptor: security
-                .map_or(ptr::null(), |descriptor| descriptor.as_ptr().cast()),
+            SecurityDescriptor: ptr::null(),
             SecurityQualityOfService: ptr::null(),
         };
         let open = || {
             let mut handle: HANDLE = ptr::null_mut();
             let mut status_block = IO_STATUS_BLOCK::default();
             // SAFETY: the directory owns the live root handle, the name points to a stable counted
-            // UTF-16 buffer, and handle/status_block are writable native output objects. Any optional
-            // security descriptor is kept live by the caller, and no EA buffer is supplied.
+            // UTF-16 buffer, and handle/status_block are writable native output objects. No
+            // security descriptor or EA buffer is supplied.
             let status = unsafe {
                 NtCreateFile(
                     &mut handle,
@@ -902,7 +929,8 @@ fn reparse() -> io::Error {
     unsupported(REPARSE)
 }
 
-fn is_reparse(error: &io::Error) -> bool {
+/// Whether a folder or an item was refused because a link is in the way.
+pub fn is_link_refusal(error: &io::Error) -> bool {
     error.raw_os_error().is_none() && error.to_string() == REPARSE
 }
 

@@ -105,7 +105,14 @@ impl Problem {
             ),
             Kind::Denied => format!("You don't have permission to open “{name}”."),
             Kind::Missing => format!("“{}” doesn't exist.", self.path.display()),
-            Kind::Unmounted { volume, .. } => format!("“{volume}” isn't mounted."),
+            Kind::Unmounted { volume, .. } => {
+                let there = if cfg!(windows) {
+                    "connected"
+                } else {
+                    "mounted"
+                };
+                format!("“{volume}” isn't {there}.")
+            }
             Kind::Disconnected { server } => format!("The connection to {server} was lost."),
             Kind::NotResponding { server } => {
                 format!("“{server}” isn't responding. xxplorer keeps trying.")
@@ -194,6 +201,8 @@ pub fn classify(error: &io::Error, network: bool) -> Kind {
         Some(code) if network && DROPPED.contains(&code) => Kind::Disconnected {
             server: String::new(),
         },
+        // FVE_E_LOCKED_VOLUME: BitLocker has the drive. The doctor says so.
+        Some(code) if code as u32 == 0x8031_0000 => Kind::Denied,
         // ERROR_DIRECTORY: the path is there, but not as a folder.
         Some(267) => Kind::Missing,
         _ if error.kind() == io::ErrorKind::PermissionDenied => Kind::Denied,

@@ -1397,7 +1397,8 @@ impl<W: Write> Driver<'_, W> {
                 && unit.stamp.mtime_ns == candidate.stamp.mtime_ns;
             match state {
                 UnitState::Failed if keep_failure => {
-                    self.summary.already_settled += 1;
+                    self.settled += 1;
+                    self.summary.failed_before += 1;
                     remove_dir(&self.layout.unit_dir(unit.id))?;
                     continue;
                 }
@@ -2059,6 +2060,11 @@ impl<W: Write> Driver<'_, W> {
                     break;
                 };
                 self.lease_task(wi, next, task_id, TaskState::Queued)?;
+                // A second link to the file makes gzip and others refuse it.
+                let unit = self.open.get_mut(&next.unit).expect("open");
+                if unit.chunks[next.idx as usize].unstage(&self.opts.job) {
+                    remove_dir(&self.layout.tasks_dir(next.unit))?;
+                }
                 if !self.send_run_task(wi, task_id)? {
                     break;
                 }

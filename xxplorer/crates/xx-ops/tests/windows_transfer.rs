@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use xx_core::names::Rules;
 use xx_ops::windows::Dir;
 use xx_ops::windows::delete::ReadOnlyPolicy;
 use xx_ops::{Job, JobOutcome, JobProgress, Transfer, Trash, pending_jobs};
@@ -267,6 +268,10 @@ fn a_folder_is_copied_whole_and_undo_recycles_the_copy() -> Result {
     })?;
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert_eq!((entered, outcome.completed), (8, 1));
+    assert!(
+        !outcome.cached_writes,
+        "a drive of this computer confirms it"
+    );
     assert!(bytes >= 300_014);
     whole(&fixture.album())?;
     whole(&fixture.to.join("Album"))?;
@@ -368,6 +373,100 @@ fn a_taken_name_is_a_question_with_three_answers() -> Result {
     assert!(names.contains(&"note.TXT".into()), "{names:?}");
     assert_eq!(job.undo(&Trash)?, 0, "what it replaced is gone");
     fixture.tidy()
+}
+
+/// Two files whose names differ only in case, in a new folder that tells case apart, as WSL's do.
+fn two_cases(folder: &Path) -> Result {
+    fs::create_dir(folder)?;
+    let made = Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(folder)
+        .arg("enable")
+        .output()?;
+    assert!(made.status.success(), "{made:?}");
+    fs::write(folder.join("note.txt"), b"small")?;
+    fs::write(folder.join("NOTE.txt"), b"capital")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a Windows that lets folders tell case apart"]
+fn names_that_differ_in_case_each_folder_by_its_own_rule() -> Result {
+    let fixture = Fixture::new(None)?;
+    let (small, capital) = ("note.txt", "NOTE.txt");
+    let ours = fixture.from.join("two");
+    two_cases(&ours)?;
+    assert!(Rules::of(&ours).case_sensitive);
+    assert!(!Rules::of(&fixture.to).case_sensitive);
+    let copy = |sources: &[PathBuf], to: &Path| {
+        Job::create(&fixture.jobs, sources, to, Transfer::Copy, |_| Ok(()))
+    };
+
+    // Both can't be in an ordinary folder, and neither replaces the other.
+    let both = [ours.join(small), ours.join(capital)];
+    assert!(copy(&both, &fixture.to).is_err());
+    let mut job = copy(std::slice::from_ref(&ours), &fixture.to)?;
+    let outcome = run(&mut job)?;
+    assert_eq!(outcome.errors.len(), 1);
+    assert!(!fixture.to.join("two").exists());
+    job.discard()?;
+    assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
+
+    // In a folder that tells them apart, only the same spelling is a conflict.
+    let theirs = fixture.to.join("apart");
+    two_cases(&theirs)?;
+    fs::remove_file(theirs.join(small))?;
+    fs::write(theirs.join("NOTE (2).txt"), b"other")?;
+    done(&mut copy(&both[..1], &theirs)?)?;
+    assert_eq!(fs::read(theirs.join(small))?, b"small");
+    let mut job = copy(&both[..1], &theirs)?;
+    assert!(run(&mut job)?.errors[0].conflict);
+    assert_eq!(job.keep_both(0)?, OsStr::new("note (2).txt"));
+    done(&mut job)?;
+    assert_eq!(fs::read(theirs.join("note (2).txt"))?, b"small");
+    assert_eq!(fs::read(theirs.join("NOTE (2).txt"))?, b"other");
+    assert_eq!(fs::read(theirs.join(capital))?, b"capital");
+
+    // Merged into an ordinary folder, the second one asks.
+    let plain = fixture.to.join("two");
+    fs::create_dir(&plain)?;
+    let mut job = copy(std::slice::from_ref(&ours), &fixture.to)?;
+    assert!(run(&mut job)?.errors[0].conflict);
+    let merge = job.merge(0)?;
+    run(&mut job)?;
+    for (at, source) in merge.sources.iter().enumerate() {
+        let mut one = copy(std::slice::from_ref(source), &merge.destination)?;
+        let outcome = run(&mut one)?;
+        assert_eq!(outcome.errors.len(), at);
+        if at == 1 {
+            assert!(outcome.errors[0].conflict);
+            assert!(one.keep_both(0)?.to_str().unwrap().contains(" (2)"));
+            done(&mut one)?;
+        }
+    }
+    assert_eq!(fs::read_dir(&plain)?.count(), 2);
+    fixture.tidy()
+}
+
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn on_a_stick_a_name_in_other_case_is_taken() -> Result {
+    on_sticks(|stick| {
+        let fixture = Fixture::new(Some(stick))?;
+        assert!(!Rules::of(&fixture.to).case_sensitive);
+        let (taken, note) = (fixture.to.join("NOTE.txt"), fixture.from.join("note.TXT"));
+        fs::write(&taken, b"older")?;
+        fs::write(&note, b"new")?;
+        let mut job = Job::create(&fixture.jobs, &[note], &fixture.to, Transfer::Copy, |_| {
+            Ok(())
+        })?;
+        assert!(run(&mut job)?.errors[0].conflict);
+        assert_eq!(job.keep_both(0)?, OsStr::new("note (2).TXT"));
+        done_on_a_stick(&mut job)?;
+        assert_eq!(fs::read(&taken)?, b"older");
+        assert_eq!(fs::read(fixture.to.join("note (2).TXT"))?, b"new");
+        fixture.tidy()
+    })
 }
 
 #[test]
@@ -542,6 +641,69 @@ fn a_copy_stopped_anywhere_goes_on() -> Result {
     )
 }
 
+/// T-NAME-01 for jobs (WIN-C01): halves of characters, which no text can hold, in the names of the
+/// folder that is copied, what is in it and where it goes. The journal and Undo keep them.
+#[test]
+fn names_that_are_no_text_survive_a_stop_and_undo() -> Result {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let odd = |half: u16, rest: &str| {
+        let units: Vec<u16> = [half].into_iter().chain(rest.encode_utf16()).collect();
+        OsString::from_wide(&units)
+    };
+    for operation in [Transfer::Copy, Transfer::Move] {
+        for at in 0.. {
+            let fixture = Fixture::new(None)?;
+            let source = fixture.from.join(odd(0xd800, " folder"));
+            let inner = odd(0xdc00, ".txt");
+            fs::create_dir(&source)?;
+            fs::write(source.join(&inner), b"inner")?;
+            // The same but for the half: one mustn't become the other.
+            fs::write(source.join(odd(0xdc01, ".txt")), b"other")?;
+            let to = fixture.to.join(odd(0xdbff, ""));
+            fs::create_dir(&to)?;
+            let target = to.join(source.file_name().unwrap());
+            let whole = |folder: &Path| -> Result {
+                assert_eq!(fs::read(folder.join(&inner))?, b"inner");
+                assert_eq!(fs::read(folder.join(odd(0xdc01, ".txt")))?, b"other");
+                assert_eq!(fs::read_dir(folder)?.count(), 2);
+                Ok(())
+            };
+            let sources = std::slice::from_ref(&source);
+            let mut job = Job::create(&fixture.jobs, sources, &to, operation, |_| Ok(()))?;
+            let mut left = at;
+            let stopped = job.run(|_| {
+                if left == 0 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                left -= 1;
+                Ok(())
+            });
+            let (path, ended) = (job.path().to_owned(), stopped.is_ok());
+            drop(job);
+            if !ended {
+                let pending = pending_jobs(&fixture.jobs);
+                assert_eq!(pending.len(), 1, "{operation:?} stopped at {at}");
+                assert_eq!(pending[0].destination, to);
+            }
+            done(&mut Job::open(&path)?)?;
+            whole(&target)?;
+            assert_eq!(source.try_exists()?, operation == Transfer::Copy);
+
+            // As after a restart.
+            let undone = xx_ops::UndoHistory::new(fixture.jobs.clone()).undo(&Trash)?;
+            assert_eq!(undone, Some(1), "{operation:?} stopped at {at}");
+            whole(&source)?;
+            assert!(!target.try_exists()?);
+            if ended {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_copy_stopped_anywhere_can_be_given_up() -> Result {
     stop_everywhere(
@@ -687,6 +849,187 @@ fn an_original_changed_while_it_moves_is_kept() -> Result {
     whole(&fixture.to.join("Album"))?;
     job.skip(0)?;
     fixture.tidy()
+}
+
+/// What a swap puts in the place of a file: as long, and with the same dates and attributes.
+fn twin_of(data: &[u8]) -> Vec<u8> {
+    data.iter().map(|byte| byte ^ 0x55).collect()
+}
+
+/// Every file below `folder`, in our own hidden folders too.
+fn files_in(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            files_in(&entry.path(), found)?;
+        } else {
+            found.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Put another file where the original of that name is, which goes to `aside`. False if Windows
+/// did not allow it at this moment, or the original is gone.
+fn swap(from: &Path, name: &str, aside: &Path) -> io::Result<bool> {
+    let mut files = Vec::new();
+    files_in(from, &mut files)?;
+    let Some(path) = files
+        .into_iter()
+        .find(|path| path.ends_with(name) || path.ends_with("item"))
+    else {
+        return Ok(false);
+    };
+    let (data, meta) = match (fs::read(&path), fs::metadata(&path)) {
+        (Ok(data), Ok(meta)) => (data, meta),
+        _ => return Ok(false),
+    };
+    let folder = path.parent().expect("a file's folder");
+    let above = fs::metadata(folder)?;
+    if fs::rename(&path, aside).is_err() {
+        return Ok(false);
+    }
+    fs::write(&path, twin_of(&data))?;
+    let dates = |meta: &fs::Metadata| {
+        io::Result::Ok(
+            FileTimes::new()
+                .set_modified(meta.modified()?)
+                .set_created(meta.created()?),
+        )
+    };
+    let file = File::options().write(true).open(&path)?;
+    file.set_times(dates(&meta)?)?;
+    drop(file);
+    // The dates of its folder tell nothing either.
+    if let Ok(folder) = File::options()
+        .access_mode(0x100)
+        .custom_flags(0x0200_0000)
+        .open(folder)
+    {
+        folder.set_times(dates(&above)?)?;
+    }
+    Ok(true)
+}
+
+/// Swap a file for another at every report a job makes, once each. The other must not be lost,
+/// and what was selected must not arrive as something else.
+fn swap_everywhere(
+    second: Option<PathBuf>,
+    operation: Transfer,
+    selected: &str,
+    name: &str,
+) -> Result {
+    let (mut swaps, mut refused) = (0, 0);
+    for at in 0.. {
+        let fixture = Fixture::new(second.clone())?;
+        let sources = [fixture.from.join(selected)];
+        let mut job = Job::create(&fixture.jobs, &sources, &fixture.to, operation, |_| Ok(()))?;
+        let original = fs::read(fixture.album().join(name))?;
+        let twin = twin_of(&original);
+        let aside = fixture.from.parent().unwrap().join("aside");
+        let (mut left, mut last, mut swapped) = (at, None, false);
+        let result = job.run(|progress| {
+            if last.is_none() {
+                if left == 0 {
+                    last = Some(format!("{progress:?}"));
+                    swapped = swap(&fixture.from, name, &aside)?;
+                }
+                left -= 1;
+            }
+            Ok(())
+        });
+        let when = format!("{operation:?} of {selected}, {name} swapped at {at}, {last:?}");
+        let outcome = result.map_err(|error| format!("{when}: {error:#}"))?;
+        let Some(_) = last else {
+            assert!(at > 3, "{when}: only {at} steps");
+            assert!(swaps > 0, "{when}: no swap");
+            assert!(refused > 0, "{when}: none was noticed");
+            return Ok(());
+        };
+        if !swapped {
+            continue;
+        }
+        swaps += 1;
+        refused += usize::from(!outcome.errors.is_empty());
+        assert_eq!(fs::read(&aside)?, original, "{when}");
+        let contents = |folder: &Path| -> Result<Vec<Vec<u8>>> {
+            let mut files = Vec::new();
+            files_in(folder, &mut files)?;
+            let named = files.into_iter().filter(|path| {
+                path.ends_with(name) || path.file_name() == Some(OsStr::new("item"))
+            });
+            Ok(named.map(fs::read).collect::<io::Result<_>>()?)
+        };
+        let (here, there) = (contents(&fixture.from)?, contents(&fixture.to)?);
+        for data in here.iter().chain(&there) {
+            assert!(*data == original || *data == twin, "{when}: a mixed file");
+        }
+        assert!(
+            here.contains(&twin) || operation == Transfer::Move && there.contains(&twin),
+            "{when}: the other file is lost, {:?}",
+            outcome.errors
+        );
+        if selected.ends_with(name) {
+            assert!(!there.contains(&twin), "{when}: it arrived as another");
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_file_swapped_during_a_copy_is_noticed() -> Result {
+    swap_everywhere(None, Transfer::Copy, r"Album\Été 雪\b.bin", r"Été 雪\b.bin")
+}
+
+#[test]
+fn a_file_swapped_during_a_move_on_one_drive_is_noticed() -> Result {
+    swap_everywhere(None, Transfer::Move, r"Album\Été 雪\b.bin", r"Été 雪\b.bin")
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_file_swapped_while_it_moves_between_drives_is_kept() -> Result {
+    swap_everywhere(
+        second_drive(),
+        Transfer::Move,
+        r"Album\Été 雪\b.bin",
+        r"Été 雪\b.bin",
+    )
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn a_file_swapped_in_a_folder_that_moves_between_drives_is_kept() -> Result {
+    for name in ["a.txt", r"Été 雪\b.bin"] {
+        swap_everywhere(second_drive(), Transfer::Move, "Album", name)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a second drive"]
+fn what_is_added_while_a_move_between_drives_removes_the_original_stays() -> Result {
+    let fixture = Fixture::new(second_drive())?;
+    let mut job = fixture.job(Transfer::Move)?;
+    let mut late = None;
+    let outcome = job.run(|progress| {
+        if matches!(progress, JobProgress::SourcePurgeStarted { .. }) {
+            let mut files = Vec::new();
+            files_in(&fixture.from, &mut files)?;
+            let beside = files.into_iter().find(|path| path.ends_with("b.bin"));
+            let path = beside.unwrap().with_file_name("late.txt");
+            fs::write(&path, b"written during the removal")?;
+            late = Some(path);
+        }
+        Ok(())
+    })?;
+    let error = format!("{:#}", outcome.errors[0].error);
+    assert!(
+        error.contains("late.txt was added after the copy"),
+        "{error}"
+    );
+    assert_eq!(fs::read(late.unwrap())?, b"written during the removal");
+    whole(&fixture.to.join("Album"))
 }
 
 #[test]
@@ -1050,4 +1393,44 @@ fn links_are_refused_for_a_stick_before_anything_is_written() -> Result {
         assert_eq!(fs::read_dir(&fixture.to)?.count(), 0);
         fixture.tidy()
     })
+}
+
+/// WIN-O05: a copy on ReFS shares its blocks with the original, so a file can be copied that is
+/// larger than what is free. Elsewhere the same is refused before anything is written.
+#[test]
+#[ignore = "needs a ReFS disk"]
+fn a_copy_on_refs_needs_no_space() -> Result {
+    let disk = PathBuf::from(std::env::var_os("XXPLORER_TEST_REFS").expect("a ReFS disk"));
+    let fixture = Fixture::new(None)?;
+    let folder = tempfile::tempdir_in(&disk)?;
+    let (from, to) = (folder.path().join("large"), folder.path().join("to"));
+    fs::create_dir(&to)?;
+    const MB: u64 = 1 << 20;
+    let data: Vec<u8> = (0..MB as u32).map(|n| (n % 251) as u8).collect();
+    let size = 600 * MB;
+    let mut file = File::create(&from)?;
+    for _ in 0..600 {
+        io::Write::write_all(&mut file, &data)?;
+    }
+    file.sync_all()?;
+    drop(file);
+    // Windows reserves this without writing anything.
+    let (free, _) = xx_core::fs::free_space(&disk)?;
+    File::create(folder.path().join("filler"))?.set_len(free - 400 * MB)?;
+    let (left, _) = xx_core::fs::free_space(&disk)?;
+    assert!(left < size, "{left} bytes are free, for {size}");
+
+    let sources = [from.clone()];
+    let mut job = Job::create(&fixture.jobs, &sources, &to, Transfer::Copy, |_| Ok(()))?;
+    let outcome = job.run(|_| Ok(()))?;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let copy = to.join("large");
+    assert_eq!(fs::metadata(&copy)?.len(), size);
+    let mut file = File::open(&copy)?;
+    let mut part = vec![0; data.len()];
+    for _ in 0..600 {
+        io::Read::read_exact(&mut file, &mut part)?;
+        assert!(part == data);
+    }
+    Ok(())
 }

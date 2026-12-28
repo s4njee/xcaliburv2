@@ -125,16 +125,16 @@ pub(crate) fn open(
                                 }),
                         );
                     }
-                    Some(Fix::Chmod { path, from, to }) => {
-                        let (path, from, to) = (path.clone(), *from, *to);
+                    Some(fix @ (Fix::Chmod { .. } | Fix::ClearReadOnly(_))) => {
+                        let fix = fix.clone();
                         let on_fixed = on_fixed.clone();
                         let target = target.clone();
                         buttons = buttons.child(Button::new("Fix it").id(3).on_activate(
                             move |window, cx| {
                                 close(cx);
-                                match xx_core::access::apply_chmod(&path, from, to) {
+                                match xx_core::access::apply(&fix) {
                                     Ok(()) => on_fixed(window, cx),
-                                    // It changed meanwhile, or chmod was refused: check
+                                    // It changed meanwhile, or that was refused: check
                                     // again and show what is true now.
                                     Err(_) => diagnose_and_open(
                                         vec![(target.clone(), need)],
@@ -153,7 +153,7 @@ pub(crate) fn open(
                     Button::new("Close")
                         .id(1)
                         .variant(
-                            if fix.as_ref().is_some_and(|f| matches!(f, Fix::Chmod { .. })) {
+                            if fix.as_ref().is_some_and(|f| !matches!(f, Fix::Command(_))) {
                                 Variant::Outline
                             } else {
                                 Variant::Default

@@ -31,6 +31,7 @@ _xd() {
 '--xd-apply-deletes[delete a file here when its remote command deleted it (if unchanged)]' \
 '--xd-dry-run[print each command and where it may run, and run nothing]' \
 '--xd-help[show this help]' \
+'--help-llm[print how to use xd, written for a language model]' \
 '*::operands:_files' \
 && ret=0
 }

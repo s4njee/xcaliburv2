@@ -90,6 +90,40 @@ pub struct MemberRecord {
 /// An error while the output is written, or a [cancelled](crate::cancel) job, leaves a member half
 /// written. Nothing more can be added then. Other errors come before anything is written, and the next
 /// member can follow.
+///
+/// # Example
+///
+/// ```
+/// use std::io::Write;
+/// use xc_core::codec::Filter;
+/// use xc_core::stream::frame::{FrameSettings, FramedEncoder};
+/// use xc_core::stream::meta::Keep;
+/// use xc_core::stream::tap::Blake3;
+/// use xc_core::stream::tar::{SourceStatus, TarWriter};
+/// use xc_core::stream::walk::WalkItem;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let path = folder.path().join("a.txt");
+/// std::fs::write(&path, "text")?;
+/// let item = WalkItem::new(&path, "a.txt", Keep::Everyday)?;
+///
+/// let encoder = FramedEncoder::new(Vec::new(), FrameSettings::new(Filter::Zstd))?;
+/// let mut tar = TarWriter::new(encoder);
+/// let record = tar.append_file(&item, &mut ())?;
+/// assert_eq!(record.source, SourceStatus::Consistent);
+/// // The next member starts a frame.
+/// assert_eq!(tar.position(), record.end);
+/// tar.get_mut().cut()?;
+/// // A file that others write to is read again if it changed, at most twice more.
+/// let (record, hash) = tar.append_file_again(&item, 2, Blake3::new)?;
+/// assert_eq!((record.end, hash), (tar.position(), blake3::hash(b"text")));
+/// println!("{} bytes so far", tar.get_ref().uncompressed_bytes());
+/// let (compressed, _) = tar.finish()?.finish()?;
+/// # let _ = compressed;
+/// # Ok(())
+/// # }
+/// ```
 pub struct TarWriter<W> {
     output: W,
     position: u64,
@@ -119,6 +153,30 @@ impl<W: Write> TarWriter<W> {
 
     /// Store every name of a file with its contents. By default [`append_file`](Self::append_file)
     /// stores a file that has several names once, and the other names as hard links to the first.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use xc_core::stream::meta::MemberKind;
+    /// use xc_core::stream::tar::TarWriter;
+    /// use xc_core::stream::walk::Walker;
+    ///
+    /// # fn main() -> xc_core::Result<()> {
+    /// let folder = tempfile::tempdir()?;
+    /// std::fs::write(folder.path().join("a"), "text")?;
+    /// std::fs::hard_link(folder.path().join("a"), folder.path().join("b"))?;
+    /// let kinds = |mut tar: TarWriter<Vec<u8>>| -> xc_core::Result<Vec<MemberKind>> {
+    ///     Walker::new(folder.path(), "")
+    ///         .map(|item| Ok(tar.append_file(&item?, &mut ())?.meta.kind))
+    ///         .collect()
+    /// };
+    /// let linked = kinds(TarWriter::new(Vec::new()))?;
+    /// assert_eq!(linked, [MemberKind::File, MemberKind::Hardlink("a".into())]);
+    /// let twice = kinds(TarWriter::new(Vec::new()).without_links())?;
+    /// assert_eq!(twice, [MemberKind::File, MemberKind::File]);
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn without_links(mut self) -> Self {
         self.links = None;
@@ -391,6 +449,31 @@ impl<R: Read> Contents<'_, R> {
 }
 
 /// Reads the contents of one member, with holes as zeros, from any place in it.
+///
+/// # Example
+///
+/// ```
+/// use std::io::Cursor;
+/// use xc_core::stream::tar::{MemberReader, TarWriter};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let mut tar = TarWriter::new(Vec::new());
+/// tar.append_bytes("a.txt", b"one")?;
+/// tar.append_bytes("b.txt", b"two")?;
+/// let mut input = Cursor::new(tar.finish()?);
+///
+/// // Go through all of it.
+/// let (mut offset, mut names) = (0, Vec::new());
+/// while let Some((meta, member)) = MemberReader::next(input, offset)? {
+///     names.push(meta.path);
+///     offset = member.end();
+///     input = member.into_inner();
+/// #   if names.len() == 2 { break }
+/// }
+/// assert_eq!(names, ["a.txt", "b.txt"].map(std::path::PathBuf::from));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
 pub struct MemberReader<R> {
     input: R,

@@ -1,22 +1,30 @@
 //! Repository storage backends for xxbackup.
 
+mod cloud;
+mod cold;
+#[cfg(feature = "iroh")]
+pub mod iroh;
 mod key;
 mod limit;
 mod local;
 mod object_lock;
+mod rclone;
 mod remote;
+mod requests;
 pub mod serve;
 mod sftp;
 mod ssh;
 mod window;
 
-pub use limit::Limited;
+pub use limit::{Limited, Limits};
 pub use local::LocalStore;
 pub use remote::RemoteStore;
+pub use requests::{Requests, requests};
 pub use serve::ServeStore;
 pub use sftp::SftpStore;
-pub use xb_format::snapshot::{Object, ObjectLock, Store};
+pub use xb_format::snapshot::{Cold, Object, ObjectLock, Store, Thaw};
 
+use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
@@ -144,9 +152,19 @@ impl<T: Backend + ?Sized> Backend for Arc<T> {
 
 /// Whether an address names remote storage. Everything else is a path.
 pub fn is_address(address: &str) -> bool {
-    ["s3://", "sftp://", "ssh://"]
-        .iter()
-        .any(|scheme| address.starts_with(scheme))
+    RemoteStore::is_address(address)
+        || address.starts_with("sftp://")
+        || ["ssh://", "ssh+udp://", "iroh://", "iroh+udp://"]
+            .iter()
+            .any(|scheme| address.starts_with(scheme))
+}
+
+/// `ssh+udp://` and `iroh+udp://` are the same places, but large objects go there over UDP.
+pub(crate) fn over_udp(address: &str) -> (Cow<'_, str>, bool) {
+    match address.split_once("+udp://") {
+        Some((scheme @ ("ssh" | "iroh"), rest)) => (format!("{scheme}://{rest}").into(), true),
+        _ => (address.into(), false),
+    }
 }
 
 /// What an address says about a repository, without a look at it.
@@ -159,16 +177,17 @@ pub enum Place {
     },
     /// The path is below the home directory if it is relative.
     Ssh { path: String },
-    /// SFTP or a directory.
+    /// Storage without roles, or a directory.
     Other,
 }
 
 pub fn place(address: &str) -> io::Result<Place> {
+    let address = &*over_udp(address).0;
     if address.starts_with("ssh://") {
         let path = ssh::Target::parse("ssh://", address)?.root;
         return Ok(Place::Ssh { path });
     }
-    if RemoteStore::is_address(address) {
+    if address.starts_with("s3://") {
         return remote::place(address);
     }
     Ok(Place::Other)
@@ -176,10 +195,19 @@ pub fn place(address: &str) -> io::Result<Place> {
 
 /// Open remote storage. The error is `InvalidInput` for a wrong address.
 pub fn open_address(address: &str) -> io::Result<Arc<dyn Backend>> {
+    let plain = over_udp(address).0;
+    let place_is = |scheme: &str| plain.split_once("://").is_some_and(|(it, _)| it == scheme);
     Ok(if address.starts_with("sftp://") {
         Arc::new(SftpStore::open(address)?)
-    } else if address.starts_with("ssh://") {
+    } else if place_is("ssh") {
         Arc::new(ServeStore::open(address)?)
+    } else if place_is("iroh") {
+        #[cfg(feature = "iroh")]
+        {
+            Arc::new(iroh::open(address)?)
+        }
+        #[cfg(not(feature = "iroh"))]
+        return Err(ErrorKind::Unsupported.into());
     } else {
         Arc::new(RemoteStore::open(address)?)
     })

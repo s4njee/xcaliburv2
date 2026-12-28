@@ -1,4 +1,4 @@
-packages := "-p xb-console -p xb-core -p xb-format -p xb-fuse -p xb-proto -p xb-store -p xb-ui -p xxbackup -p xxbackup-desktop -p xxbackupd"
+packages := "-p xb-console -p xb-core -p xb-format -p xb-fuse -p xb-proto -p xb-store -p xb-ui -p xxbackup -p xxbackup-desktop -p xxbackup-tray -p xxbackupd"
 
 default: build
 

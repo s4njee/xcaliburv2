@@ -55,6 +55,23 @@ mod windows {
             .ok_or_else(|| error("It has no drive letter".into()))
     }
 
+    /// Asks for the password in a window of Windows' own, so that it never comes here.
+    pub(super) fn ask_to_unlock(block: &str) -> Result<()> {
+        let letter = letter(block)?;
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let program = std::path::Path::new(&windows).join(r"System32\bdeunlock.exe");
+        let started = std::process::Command::new(program)
+            .arg(format!("{letter}:"))
+            .spawn();
+        match started {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(error(
+                "it is locked with BitLocker, which this Windows doesn't have".into(),
+            )),
+            Err(e) => Err(error(e.to_string())),
+        }
+    }
+
     pub(super) fn rename(block: &str, label: &str) -> Result<()> {
         xx_winapi::volumes::set_label(letter(block)?, label).map_err(|e| {
             error(match e.kind() {
@@ -126,6 +143,12 @@ pub fn mount(block: &str) -> Result<PathBuf> {
         diskutil(&["mount", block], None)?;
         macos::mounted_at(block)
     }
+}
+
+/// Let Windows ask for the password of a drive locked with BitLocker (WIN-H04).
+#[cfg(windows)]
+pub fn ask_to_unlock(block: &str) -> Result<()> {
+    windows::ask_to_unlock(block)
 }
 
 /// Unlock an encrypted volume and mount it. The passphrase goes over a pipe, never in an argument.
@@ -389,10 +412,21 @@ const LINUX: &str = "linux";
 const LUKS: &str = "crypto_LUKS";
 const LVM: &str = "LVM2_member";
 
-/// Why macOS can't open `v` (MAC-E9), if it is a drive listed only to say so. It can still be
-/// ejected.
+/// Why macOS (MAC-E9) or Windows (WIN-H02) can't open `v`, if it is a drive listed only to say
+/// so. It can still be ejected.
 pub fn unreadable(v: &Volume) -> Option<String> {
-    if !cfg!(target_os = "macos") || v.mount_point.is_some() || v.kind != VolumeKind::Local {
+    if v.mount_point.is_some() || v.kind != VolumeKind::Local {
+        return None;
+    }
+    if cfg!(windows) {
+        return (!v.locked).then(|| {
+            format!(
+                "Windows can't read “{}”: it isn't formatted, or it was formatted for Linux or a Mac.",
+                v.label
+            )
+        });
+    }
+    if !cfg!(target_os = "macos") {
         return None;
     }
     let why = match v.fs_type.as_str() {
@@ -945,6 +979,8 @@ mod tests {
         let why = unreadable(&volumes[1]);
         if cfg!(target_os = "macos") {
             assert!(why.unwrap().contains("LUKS"));
+        } else if cfg!(windows) {
+            assert!(why.unwrap().contains("formatted for Linux"));
         } else {
             // On Linux a locked LUKS drive is unlocked, not explained.
             assert_eq!(why, None);

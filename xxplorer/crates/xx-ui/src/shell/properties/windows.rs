@@ -169,6 +169,12 @@ mod tests {
         });
         visual.run_until_parked();
         let view = view_of(&shell, visual);
+        view.update(visual, |view, _| {
+            let info = view.info.as_ref().unwrap();
+            assert!(!info.owner.is_empty());
+            let rights = info.rights.as_deref();
+            assert_eq!(rights, Some("You can read, change and delete it"));
+        });
         let bits = || std::fs::metadata(&file).unwrap().file_attributes() & 3;
         for (read_only, hidden) in [(true, false), (true, true), (false, false)] {
             view.update(visual, |view, cx| {

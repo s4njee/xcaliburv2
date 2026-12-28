@@ -150,6 +150,7 @@ pub(super) fn plan_exec(
         collect: Collect::Output,
         path: None,
         fail_on_exit: true,
+        copy_input: false,
     })];
     Ok((specs, now))
 }
@@ -244,6 +245,7 @@ pub(super) fn plan_xd(
         collect: Collect::Changes,
         path: Some(path),
         fail_on_exit: false,
+        copy_input: false,
     };
     Ok((vec![TaskSpec::Exec(spec)], now))
 }
@@ -254,12 +256,29 @@ impl TaskSpec {
         matches!((self, job), (TaskSpec::Exec(e), Job::Xd(_)) if e.input.is_none())
     }
 
+    /// Before an xd command runs on this machine: it works on the real file, so what is staged for
+    /// other machines goes away, and from now on only this machine may run it. Says whether it
+    /// was staged.
+    pub(super) fn unstage(&mut self, job: &Job) -> bool {
+        match (self, job) {
+            (TaskSpec::Exec(e), Job::Xd(_)) => e.input.take().is_some(),
+            _ => false,
+        }
+    }
+
     /// The spec to send to a worker, and the working directory a local xd task runs in. An xd
     /// command is expanded here, as fd would expand it (E13.2): on this machine with the real
     /// path, in the real directory (E13.3); elsewhere with the path in the mirror (E13.4).
     pub(super) fn for_worker(&self, job: &Job, local: bool) -> (Value, Option<String>) {
-        let (TaskSpec::Exec(e), Job::Xd(x)) = (self, job) else {
-            return (self.to_value(), None);
+        let (e, x) = match (self, job) {
+            (TaskSpec::Exec(e), Job::Xd(x)) => (e, x),
+            // What is staged here is a link to the user's file; a worker elsewhere has its own.
+            (TaskSpec::Exec(e), _) if local => {
+                let mut e = e.clone();
+                e.copy_input = true;
+                return (serde_json::to_value(e).expect("serializes"), None);
+            }
+            _ => return (self.to_value(), None),
         };
         let mut e = e.clone();
         let printed = e.path.clone().unwrap_or_default();

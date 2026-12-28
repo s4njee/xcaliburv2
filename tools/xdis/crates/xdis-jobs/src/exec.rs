@@ -60,6 +60,9 @@ pub struct ExecSpec {
     /// A non-zero exit fails the task (E9). Otherwise it is reported in the manifest (E13.5).
     #[serde(default)]
     pub fail_on_exit: bool,
+    /// The input is another name of the user's own file, so the command gets a copy.
+    #[serde(default)]
+    pub copy_input: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,9 +206,44 @@ fn utf8(path: &Path) -> Result<String, TaskError> {
     })
 }
 
+/// The folder in a task's output directory that has the command's own copy of its input.
+const INPUT_COPY_DIR: &str = ".xdis-input";
+
+/// Copies the input with its time and permissions. It takes no space where the disk can clone.
+fn copy_input(from: &Path, dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        fs::remove_dir_all(dir)?;
+    }
+    let to = dir.join(from.file_name().expect("a file has a name"));
+    fs::create_dir_all(dir)?;
+    fs::copy(from, &to)?;
+    // A read-only file can be opened to read, which is enough for its owner to set the time.
+    fs::File::open(&to)?.set_modified(from.metadata()?.modified()?)
+}
+
 /// Runs one task: the command in `input_dir`, then `verify`, then collects what `spec` asks for
 /// into `output_dir` with a manifest.
 pub fn execute(
+    spec: &ExecSpec,
+    input_dir: &Path,
+    output_dir: &Path,
+    cancel: &CancelToken,
+) -> Result<ExecManifest, TaskError> {
+    let input = spec.input.as_ref().map(|i| input_dir.join(i));
+    let Some(input) = input.filter(|i| spec.copy_input && i.is_file()) else {
+        return execute_in(spec, input_dir, output_dir, cancel);
+    };
+    let dir = output_dir.join(INPUT_COPY_DIR);
+    let result = copy_input(&input, &dir)
+        .map_err(|e| io_error("copy", &input, e))
+        .and_then(|()| execute_in(spec, &dir, output_dir, cancel));
+    let removed = fs::remove_dir_all(&dir);
+    let manifest = result?;
+    removed.map_err(|e| io_error("remove", &dir, e))?;
+    Ok(manifest)
+}
+
+fn execute_in(
     spec: &ExecSpec,
     input_dir: &Path,
     output_dir: &Path,
@@ -352,6 +390,7 @@ mod tests {
             collect,
             path: None,
             fail_on_exit: true,
+            copy_input: false,
         }
     }
 
@@ -386,6 +425,36 @@ mod tests {
         assert_eq!(check_output(&o, &s).unwrap(), m);
         fs::write(o.join("out.txt"), "HELLO!").unwrap();
         assert!(check_output(&o, &s).is_err());
+    }
+
+    #[test]
+    fn a_copied_input_can_be_written_without_harm() {
+        let (_t, i, o) = dirs();
+        let mut s = spec(
+            &[
+                "sh",
+                "-c",
+                "tr a-z A-Z < \"$1\" > \"$2\"; echo no > \"$1\"",
+                "sh",
+                "{input}",
+                "{output}",
+            ],
+            Collect::Output,
+        );
+        s.copy_input = true;
+        // Twice, as after a failure: the second try begins with the same input.
+        for _ in 0..2 {
+            execute(&s, &i, &o, &CancelToken::new()).unwrap();
+            assert_eq!(fs::read_to_string(o.join("out.txt")).unwrap(), "HELLO");
+            assert_eq!(fs::read_to_string(i.join("a b.txt")).unwrap(), "hello");
+        }
+        assert!(!o.join(INPUT_COPY_DIR).exists());
+        let time = i.join("a b.txt").metadata().unwrap().modified().unwrap();
+        copy_input(&i.join("a b.txt"), &o.join("copy")).unwrap();
+        assert_eq!(
+            o.join("copy/a b.txt").metadata().unwrap().modified().unwrap(),
+            time
+        );
     }
 
     #[test]

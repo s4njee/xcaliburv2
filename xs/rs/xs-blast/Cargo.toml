@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "A rate-based UDP transport for xs: AEAD on 64 KiB chunks, RaptorQ repair instead of retransmits, paced batched sends"
+description = "A rate-based UDP transport for xs, as a library and a program: AEAD on 64 KiB chunks, RaptorQ repair instead of retransmits, paced batched sends"
 
 [dependencies]
 raptorq.workspace = true

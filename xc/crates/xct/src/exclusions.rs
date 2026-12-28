@@ -1,7 +1,7 @@
 //! Directory-local exclusions and GNU tar's built-in exclusion families.
 use super::names::{self, MatchOptions, Pattern, Rules};
 use anyhow::{Context, Result, ensure};
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -357,7 +357,7 @@ struct Frame {
 pub(super) struct WalkFilter<'a> {
     globals: &'a [Pattern],
     directories: RuleView<'a>,
-    absolute: bool,
+    prefix: &'a [u8],
     verbose: bool,
     atime: atime::Mode,
     follow_symlinks: bool,
@@ -368,7 +368,7 @@ impl<'a> WalkFilter<'a> {
     pub fn new(
         globals: &'a [Pattern],
         directories: RuleView<'a>,
-        absolute: bool,
+        prefix: &'a [u8],
         verbose: bool,
         atime: atime::Mode,
         follow_symlinks: bool,
@@ -376,7 +376,7 @@ impl<'a> WalkFilter<'a> {
         Self {
             globals,
             directories,
-            absolute,
+            prefix,
             verbose,
             atime,
             follow_symlinks,
@@ -385,12 +385,14 @@ impl<'a> WalkFilter<'a> {
     }
 
     pub fn visit(&mut self, member: WalkMember<'_>) -> Result<WalkDecision> {
-        let absolute;
-        let name = if self.absolute {
-            absolute = Path::new("/").join(member.path);
-            &absolute
-        } else {
+        // Patterns see the name as given, with what the member name goes without.
+        let full;
+        let name = if self.prefix.is_empty() {
             member.path
+        } else {
+            let rest = member.path.strip_prefix(".").unwrap_or(member.path);
+            full = Path::new(OsStr::from_bytes(self.prefix)).join(rest);
+            &full
         };
         let bytes = names::member_bytes(name);
         if !member.directory {

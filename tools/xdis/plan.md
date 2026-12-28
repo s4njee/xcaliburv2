@@ -860,6 +860,9 @@ Step 8 notes (E9):
 - Staging hard-links the input into `tasks/0/` (copying across filesystems). The link changes the source's
   ctime, so the unit's stamp is recorded again after staging (`Ledger::set_unit_stamp`); size, mtime and inode
   must be unchanged.
+- On this machine that link is the user's own file, so a command gets a copy of it as `{input}` (since 2026-12-26). It
+  takes no space where the filesystem can clone. Without this, a command that wrote into its input damaged the original
+  while xdis said "Original retained". Test: `a_command_cannot_harm_its_input`.
 - Publishing goes through E6. `--output` links the result without replacing anything. `--in-place` replaces the
   input when the output has the same extension, and otherwise writes the output beside the input without
   replacing anything.
@@ -900,6 +903,9 @@ Step 8 notes (E13, `xd`):
   rather than `<scratch>/xd/<task>/root/`. The worker runs in `tasks/0`. Anything that is not a regular file
   (a symlink or a directory) runs only on the local worker. `--xd-dry-run` shows `local` or `any worker` for
   each command.
+- The link goes away before a command starts on this machine, because `gzip` and others refuse a file with a second
+  one (LLM-G13, 2026-12-26). From then on only this machine may run that command in this run. Test:
+  `xd_on_this_machine_adds_no_link_to_the_file`.
 - Publishing a new file is a no-replace hard link (copying across filesystems). Identical content already there
   counts as published. A changed input is replaced only when its stamp is unchanged. Any other case is a
   conflict: the unit fails, the message names the staged copy, and the exit status is 1. Deletions are
@@ -1189,7 +1195,10 @@ Step 10 notes (2026-12-08, the full Dekai run):
   - `xdis failures` lists them (`--tsv` for scripts: job, xxh3, size, mtime_ns, failed_at, run, path,
     error). `--retry-failures` encodes them again.
   - A run with failures stays active, and keeps its `errors.log`. The exit code is 1 only when this
-    invocation had new failures. `xd` is not affected: like fd, it runs every command each time.
+    invocation had new failures: a scheduled run over a library with one file that can never convert
+    would otherwise fail for ever (LLM-G12). The summary, the `failed_before` of `--progress=json` and
+    `xdis status --json` name them on every run. `xd` is not affected: like fd, it runs every command
+    each time.
   - Tests: `a_failed_page_keeps_the_original_and_is_not_encoded_again` (resume, `--fresh`,
     `--retry-failures`, the record and its hash), `a_changed_file_is_no_longer_a_known_failure`,
     and ledger tests for the record and the V3 upgrade.

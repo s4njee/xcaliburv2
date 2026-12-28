@@ -97,7 +97,7 @@ pub fn to_paths(items: &[String]) -> Vec<PathBuf> {
         .iter()
         .filter_map(|s| {
             if s.contains("://") || s.starts_with("file:") {
-                url::Url::parse(s).ok()?.to_file_path().ok()
+                xx_core::paths::from_file_url(&url::Url::parse(s).ok()?)
             } else {
                 Some(PathBuf::from(s))
             }

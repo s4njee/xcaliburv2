@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use xs_wire::algorithms::FileDigest;
+use xs_wire::algorithms::{FileDigest, Sum};
 use xs_wire::resume::ResumePrefix;
 
 const PREFIX_BUFFER: usize = 256 * 1024;
@@ -17,7 +17,7 @@ fn open_destination(path: &Path) -> io::Result<File> {
 
 /// Hash exactly `size` bytes from the start. A short read is an error, as
 /// `hash_prefix_fd` treats a zero-length read as EIO.
-fn hash_prefix(file: &mut File, size: i64, digest: FileDigest) -> io::Result<[u64; 2]> {
+fn hash_prefix(file: &mut File, size: i64, digest: FileDigest) -> io::Result<Sum> {
     if size < 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative resume prefix"));
     }

@@ -85,7 +85,7 @@ fn fixture_with(
         config.repo_id = repo_id;
         // The recovery has nothing but the printed page (SEC-2).
         let page = identity
-            .recovery_kit(&config.repo_id, "/fixture", time)
+            .recovery_kit(&[], &config.repo_id, "/fixture", time)
             .unwrap();
         std::io::Write::write_all(&mut &file, page.as_bytes()).unwrap();
         config.part_target_size = 16 << 20;

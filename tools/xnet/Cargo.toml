@@ -11,12 +11,13 @@ publish = false
 clap = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+signal-hook.workspace = true
+x-hosts.workspace = true
 x-term.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 nix = { workspace = true, features = ["net"] }
-signal-hook.workspace = true
 x-sockets.workspace = true
 
 [dev-dependencies]

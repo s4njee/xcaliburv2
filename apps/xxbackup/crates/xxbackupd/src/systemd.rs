@@ -4,9 +4,10 @@
 use crate::log::{Level, log};
 use std::env;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::os::unix::net::UnixDatagram;
 use std::process::{Child, Command, Stdio};
+use std::thread;
 use std::time::Duration;
 
 /// `sd_notify`. Without systemd it does nothing.
@@ -78,18 +79,29 @@ impl Awake {
             command
         };
         // `cat` ends with this process, however that ends, and the lock with it.
-        let child = command
+        let warn = |reason: &dyn std::fmt::Display| {
+            log(
+                Level::Warning,
+                format!("the computer may sleep during jobs: {reason}"),
+            );
+        };
+        let mut child = command
             .arg("cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .inspect_err(|error| {
-                log(
-                    Level::Warning,
-                    format!("the computer may sleep during jobs: {error}"),
-                );
+            .inspect_err(|error| warn(error))
+            .ok();
+        // What it says, such as that it may not do this, is a line of the log like all others.
+        if let Some(errors) = child.as_mut().and_then(|child| child.stderr.take()) {
+            thread::spawn(move || {
+                for line in BufReader::new(errors).split(b'\n').map_while(Result::ok) {
+                    warn(&String::from_utf8_lossy(&line));
+                }
             });
-        Self(child.ok())
+        }
+        Self(child)
     }
 }
 

@@ -34,6 +34,26 @@ pub(crate) struct ArchiveCompression {
 ///
 /// What each takes in this build is [`Filter::levels`] and
 /// [`Format::support`](crate::archive::Format::support).
+///
+/// # Example
+///
+/// ```
+/// use std::io::Read;
+/// use std::path::Path;
+/// use xc_core::codec::Filter;
+///
+/// let filter = Filter::from_suffix(Path::new("log.gz")).unwrap();
+/// assert_eq!(filter, Filter::Gzip);
+/// assert!(filter.suffixes().contains(&".gz"));
+/// filter.check_available()?;
+/// assert!(filter.check_level(Some(9)).is_ok() && filter.check_level(Some(10)).is_err());
+///
+/// let compressed = zstd::encode_all(&b"text"[..], 3)?;
+/// let mut text = String::new();
+/// Filter::detect(&compressed).reader(&compressed[..])?.read_to_string(&mut text)?;
+/// assert_eq!(text, "text");
+/// # Ok::<(), xc_core::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Filter {
@@ -79,11 +99,24 @@ impl<R: Read> Read for Source<R> {
 }
 
 /// A decoder's output, with its errors sorted into input and data errors.
-pub(crate) struct Decoded<D>(pub D);
+///
+/// After an error each read fails with it again. What decoders do then differs: some go on with
+/// other data, or report the end.
+pub(crate) struct Decoded<D> {
+    pub decoder: D,
+    failed: Option<(io::ErrorKind, String)>,
+}
 
-impl<D: Read> Read for Decoded<D> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf).map_err(|error| {
+impl<D: Read> Decoded<D> {
+    pub(crate) fn new(decoder: D) -> Self {
+        Self {
+            decoder,
+            failed: None,
+        }
+    }
+
+    fn sorted(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.decoder.read(buf).map_err(|error| {
             if error
                 .get_ref()
                 .is_some_and(|inner| inner.is::<FromSource>())
@@ -96,6 +129,19 @@ impl<D: Read> Read for Decoded<D> {
                 | io::ErrorKind::InvalidData
                 | io::ErrorKind::Interrupted => error,
                 _ => io::Error::new(io::ErrorKind::InvalidData, error),
+            }
+        })
+    }
+}
+
+impl<D: Read> Read for Decoded<D> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some((kind, message)) = &self.failed {
+            return Err(io::Error::new(*kind, message.clone()));
+        }
+        self.sorted(buf).inspect_err(|error| {
+            if error.kind() != io::ErrorKind::Interrupted {
+                self.failed = Some((error.kind(), error.to_string()));
             }
         })
     }
@@ -195,7 +241,7 @@ impl Filter {
         if self == Self::None {
             return Ok(Box::new(reader));
         }
-        Ok(Box::new(Decoded(self.decoder(Source(reader))?)))
+        Ok(Box::new(Decoded::new(self.decoder(Source(reader))?)))
     }
 
     pub(crate) fn decoder<R: Read>(self, reader: R) -> Result<Decoder<R>> {

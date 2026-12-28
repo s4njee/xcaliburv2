@@ -2,7 +2,7 @@
 //! an unclassified error or a panic (backlog API-5).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use xc_core::archive::{self, Format};
@@ -18,6 +18,7 @@ fn formats() -> Vec<(Format, &'static str)> {
         (Format::Tar(Filter::Bzip2), "tar.bz2"),
         (Format::Tar(Filter::Xz), "tar.xz"),
         (Format::Tar(Filter::Zstd), "tar.zst"),
+        (Format::Tar(Filter::Lz4), "tar.lz4"),
     ];
     if cfg!(feature = "libarchive") {
         formats.extend([(Format::Zip, "zip"), (Format::SevenZip, "7z")]);
@@ -136,7 +137,10 @@ fn inputs_that_are_not_archives() {
 #[test]
 fn damaged_compressed_streams() {
     let mut report = Vec::new();
-    for filter in [Filter::Gzip, Filter::Bzip2, Filter::Xz, Filter::Zstd] {
+    for filter in Filter::STREAMS {
+        if filter.check_available().is_err() {
+            continue;
+        }
         let mut good = Vec::new();
         filter
             .encode(
@@ -152,7 +156,20 @@ fn damaged_compressed_streams() {
         for (case, bytes) in damage(&good) {
             let result = filter
                 .reader(io::Cursor::new(bytes))
-                .and_then(|mut reader| Ok(io::copy(&mut reader, &mut io::sink())?));
+                .and_then(|mut reader| {
+                    io::copy(&mut reader, &mut io::sink()).map_err(|error| {
+                        // A caller that reads on gets the same error, not other data or the end.
+                        for _ in 0..3 {
+                            let again = reader.read(&mut [0; 512]).unwrap_err();
+                            assert_eq!(
+                                (again.kind(), again.to_string()),
+                                (error.kind(), error.to_string()),
+                                "{filter:?} {case}"
+                            );
+                        }
+                        error.into()
+                    })
+                });
             if let Err(error) = result {
                 report.push(format!("{filter:?} {case}: {} ({error:#})", error.code()));
             }
@@ -164,4 +181,26 @@ fn damaged_compressed_streams() {
         .collect();
     println!("{}", report.join("\n"));
     assert!(bad.is_empty(), "misclassified:\n{bad:#?}");
+}
+
+/// Found by fuzzing: reading on after the first damaged block panicked.
+#[test]
+fn a_damaged_lz4_file_does_not_stop_the_program() {
+    let mut bytes = b"\x02\x21\x4c\x18\x03\0\0\0\x2e\xe7".to_vec();
+    bytes.extend(b"\x21\x4c\x18\x03\0\0\0\x2e\x10");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.tar.lz4");
+    fs::write(&path, bytes).unwrap();
+    for error in [
+        xc_core::browse::ArchiveIndex::open(&path).err().unwrap(),
+        archive::visit(&path, |_, _| Ok(())).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                error.kind(),
+                ErrorKind::Corrupt { .. } | ErrorKind::Truncated
+            ),
+            "{error:#}"
+        );
+    }
 }

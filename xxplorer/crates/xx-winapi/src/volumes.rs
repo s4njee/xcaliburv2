@@ -1,13 +1,15 @@
 //! What a path's volume says about itself, asked without opening the item.
 
+use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Component, Path, Prefix};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
+use windows_sys::Win32::Foundation::ERROR_UNRECOGNIZED_VOLUME;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-    GetVolumeNameForVolumeMountPointW, SetVolumeLabelW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, SetVolumeLabelW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
@@ -28,7 +30,11 @@ fn wide(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
 
 /// Bytes the user may still write in `folder`, their quota counted, and the volume's size.
 pub fn free_space(folder: &Path) -> io::Result<(u64, u64)> {
-    let path = wide(folder.as_os_str())?;
+    let mut path = crate::names::verbatim(folder);
+    if path.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    path.push(0);
     let (mut free, mut total) = (0, 0);
     // SAFETY: `path` is NUL-terminated, both results outlive the call, and the third may be null.
     let done = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, null_mut()) };
@@ -36,6 +42,23 @@ pub fn free_space(folder: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((free, total))
+}
+
+/// Where the volume that holds `path` begins: a drive, a share, or the folder that a drive is
+/// mounted in. Links on the way are followed, so `path` has to be there. Two paths on one volume
+/// get the same answer.
+pub fn root_of(path: &Path) -> io::Result<PathBuf> {
+    let real = wide(path.canonicalize()?.as_os_str())?;
+    // The root is no longer than the path, but for a last backslash.
+    let mut root = vec![0; real.len() + 2];
+    // SAFETY: `real` is NUL-terminated and `root` as long as it is said to be.
+    let found = unsafe { GetVolumePathNameW(real.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+    if found == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = root.iter().position(|&unit| unit == 0);
+    root.truncate(end.unwrap_or(root.len()));
+    Ok(OsString::from_wide(&root).into())
 }
 
 /// Name the volume of drive `letter`; empty for no name. Windows lets only an administrator name a
@@ -85,6 +108,17 @@ pub struct DriveLetter {
     /// What is in it. None for an empty card reader, and for another computer's drive, which
     /// isn't asked.
     pub volume: Option<VolumeInfo>,
+    /// Why Windows can't open what is in it.
+    pub closed: Option<Closed>,
+}
+
+/// Something is in the drive, but Windows doesn't show its files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Closed {
+    /// Encrypted with BitLocker, and not unlocked.
+    Locked,
+    /// Not formatted, or for another system.
+    Unknown,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -119,17 +153,41 @@ pub fn drive_letters() -> Vec<DriveLetter> {
                 6 => DriveKind::Ram,
                 _ => return None,
             };
-            let volume = (kind != DriveKind::Remote).then(|| volume_info(&root));
+            let (volume, closed) = match kind {
+                DriveKind::Remote => (None, None),
+                _ => match volume_info(&root) {
+                    Ok(volume) => (Some(volume), None),
+                    Err(error) => (None, closed(&error)),
+                },
+            };
             Some(DriveLetter {
                 letter,
                 kind,
-                volume: volume.flatten(),
+                volume,
+                closed,
             })
         })
         .collect()
 }
 
-fn volume_info(root: &[u16; 4]) -> Option<VolumeInfo> {
+/// Whether the drive is locked with BitLocker.
+pub fn is_locked(letter: char) -> bool {
+    let root = [letter as u16, u16::from(b':'), u16::from(b'\\'), 0];
+    volume_info(&root).is_err_and(|error| closed(&error) == Some(Closed::Locked))
+}
+
+/// An empty drive is not closed.
+fn closed(error: &io::Error) -> Option<Closed> {
+    // FVE_E_LOCKED_VOLUME
+    const LOCKED: u32 = 0x8031_0000;
+    match error.raw_os_error()? as u32 {
+        LOCKED => Some(Closed::Locked),
+        ERROR_UNRECOGNIZED_VOLUME => Some(Closed::Unknown),
+        _ => None,
+    }
+}
+
+fn volume_info(root: &[u16; 4]) -> io::Result<VolumeInfo> {
     let text = |wide: &[u16]| {
         let end = wide.iter().position(|&unit| unit == 0);
         String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])
@@ -151,14 +209,19 @@ fn volume_info(root: &[u16; 4]) -> Option<VolumeInfo> {
             filesystem.as_mut_ptr(),
             filesystem.len() as u32,
         );
+        // Before anything else changes it.
+        let error = (found == 0).then(io::Error::last_os_error);
         SetThreadErrorMode(before, null_mut());
-        found
+        error
     };
+    if let Some(error) = found {
+        return Err(error);
+    }
     // SAFETY: as above.
     let named = unsafe {
         GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
     };
-    (found != 0).then(|| VolumeInfo {
+    Ok(VolumeInfo {
         label: text(&label),
         filesystem: text(&filesystem),
         read_only: flags & FILE_READ_ONLY_VOLUME != 0,
@@ -185,6 +248,25 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_drive_is_told_from_an_empty_one() {
+        let of = |code: u32| closed(&io::Error::from_raw_os_error(code as i32));
+        assert_eq!(of(0x8031_0000), Some(Closed::Locked));
+        assert_eq!(of(1005), Some(Closed::Unknown));
+        // Not ready, as an empty card reader.
+        assert_eq!(of(21), None);
+        let system = std::env::var("SystemDrive").unwrap();
+        assert!(!is_locked(system.chars().next().unwrap()));
+    }
+
+    #[test]
+    fn a_folder_with_a_very_long_path_has_space() {
+        let folder = tempfile::tempdir().unwrap();
+        let deep = folder.path().join("d".repeat(200)).join("e".repeat(200));
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(free_space(&deep).unwrap().0 > 0);
+    }
+
+    #[test]
     fn the_temporary_folder_has_space_and_shares_are_remote() {
         let folder = std::env::temp_dir();
         let (free, total) = free_space(&folder).unwrap();
@@ -194,5 +276,9 @@ mod tests {
         assert!(is_remote(Path::new(r"\\?\UNC\server\share")));
         assert!(!is_remote(Path::new("relative")));
         assert!(free_space(&folder.join("not there")).is_err());
+        let root = root_of(&folder).unwrap();
+        assert_eq!(root.components().count(), 2);
+        assert_eq!(free_space(&root).unwrap().1, total);
+        assert!(root_of(&folder.join("not there")).is_err());
     }
 }

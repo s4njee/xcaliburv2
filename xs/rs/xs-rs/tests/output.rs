@@ -229,6 +229,16 @@ fn next(server: &mut Server) -> xs_wire::Frame {
     read_frame(&mut server.output).unwrap().expect("a frame from xs")
 }
 
+/// The next frame after the destination's name, which may come with the greeting.
+fn after_name(server: &mut Server) -> xs_wire::Frame {
+    let frame = next(server);
+    if frame.kind == frame_type::DEST {
+        next(server)
+    } else {
+        frame
+    }
+}
+
 #[test]
 fn the_rust_server_refuses_a_malformed_output_configuration_before_creating_the_destination() {
     let root = temp_root("malformed-output");
@@ -237,7 +247,7 @@ fn the_rust_server_refuses_a_malformed_output_configuration_before_creating_the_
         let mut server = open_server(feature::CORE | feature::DIR_OUTPUT, &root);
         assert_eq!(next(&mut server).kind, frame_type::HELLO);
         write_frame(&mut server.input, frame_type::OUTPUT_CONFIG, &payload).unwrap();
-        let frame = next(&mut server);
+        let frame = after_name(&mut server);
         assert_eq!(frame.kind, frame_type::MSG, "{payload:?}");
         let message = Message::decode(&frame.payload).unwrap();
         assert_eq!(message.kind, msg_kind::FATAL);

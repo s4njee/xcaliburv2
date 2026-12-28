@@ -1,5 +1,5 @@
-//! Job notices on a Mac (MAC-H2): finished and failed jobs, shown by the notification centre
-//! while xxplorer is in the background, with Show (and Undo, for a job that can be undone).
+//! Job notices on a Mac and Windows (MAC-H2, WIN-S10): finished and failed jobs, shown by the
+//! system while xxplorer is in the background, with Show (and Undo, for a job that can be undone).
 //! A click on the notice itself also shows. Each notice remembers what its buttons act on.
 
 use std::collections::HashMap;
@@ -109,5 +109,7 @@ pub(crate) fn post(mut notice: Notice, reveal: Vec<PathBuf>, undo: Option<Undo>,
         }
     }
     notices.pending.insert(id.clone(), Pending { reveal, undo });
-    xx_sys::user_notifications::post(&id, &notice);
+    // On Windows the call lets other events in, which the windows can't take during an update.
+    cx.spawn(async move |_| xx_sys::user_notifications::post(&id, &notice))
+        .detach();
 }

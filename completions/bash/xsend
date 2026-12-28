@@ -23,7 +23,7 @@ _xsend() {
 
     case "${cmd}" in
         xsend)
-            opts="-r -h -V --lan-only --xv-config-dir --recursive --clip --code --pair --name --help --version"
+            opts="-r -h -V --lan-only --xv-config-dir --recursive --clip --code --pair --name --help-llm --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

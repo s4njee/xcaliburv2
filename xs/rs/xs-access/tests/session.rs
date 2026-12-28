@@ -313,7 +313,8 @@ async fn a_file_the_server_closed_is_opened_again() {
 async fn until(watch: &mut Watch, folder: &str) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     while !seen.contains(folder) {
-        let changes = tokio::time::timeout(Duration::from_secs(10), watch.next()).await.expect("no change came").unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(10), watch.next()).await;
+        let changes = next.unwrap_or_else(|_| panic!("no change came in {folder:?}, only {seen:?}")).unwrap();
         assert!(!changes.everything);
         seen.extend(changes.folders.into_iter().map(|folder| String::from_utf8(folder).unwrap()));
     }

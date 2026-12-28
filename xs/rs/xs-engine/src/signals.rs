@@ -40,6 +40,8 @@ extern "C" {
 static SERVER: AtomicBool = AtomicBool::new(false);
 static COOPERATIVE_IO: AtomicBool = AtomicBool::new(false);
 pub static IO_CANCELLED: AtomicBool = AtomicBool::new(false);
+/// It was SIGINT, which a terminal's Ctrl-C sends to the programs that this one started too.
+pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Downloads and device imaging cooperate so they can save a prefix or clean up a backup.
 pub fn cooperative_io() {
@@ -109,7 +111,8 @@ pub fn install(server: bool) {
             stop_watching();
         }
         if COOPERATIVE_IO.load(Ordering::Acquire) {
-            IO_CANCELLED.store(true, Ordering::Relaxed);
+            INTERRUPTED.store(signal == SIGINT, Ordering::Relaxed);
+            IO_CANCELLED.store(true, Ordering::Release);
             // A second signal can still end a stuck I/O operation immediately.
             if unsafe { sigwait(&set, &mut signal) } != 0 {
                 return;

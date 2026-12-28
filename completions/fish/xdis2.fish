@@ -1,6 +1,6 @@
 # Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
 function __fish_xdis2_global_optspecs
-    string join \n config= db= socket= h/help V/version
+    string join \n config= db= socket= help-llm h/help V/version
 end
 
 function __fish_xdis2_needs_command
@@ -27,6 +27,7 @@ end
 complete -c xdis2 -n "__fish_xdis2_needs_command" -l config -d 'The settings file [default: ~/.config/xcalibur/xdis2.toml, or $XCAL_XDIS2_CONFIG]' -r -F
 complete -c xdis2 -n "__fish_xdis2_needs_command" -l db -d 'The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS2_DB]' -r -F
 complete -c xdis2 -n "__fish_xdis2_needs_command" -l socket -d 'Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]' -r -F
+complete -c xdis2 -n "__fish_xdis2_needs_command" -l help-llm -d 'Print how to use xdis2, written for a language model'
 complete -c xdis2 -n "__fish_xdis2_needs_command" -s h -l help -d 'Print help'
 complete -c xdis2 -n "__fish_xdis2_needs_command" -s V -l version -d 'Print version'
 complete -c xdis2 -n "__fish_xdis2_needs_command" -f -a "plan" -d 'List what a title would make, one line per file, without adding or running anything'

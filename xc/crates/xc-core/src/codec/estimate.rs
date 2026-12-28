@@ -21,6 +21,7 @@ pub struct Throughput {
     pub bytes_per_sec: f64,
 }
 
+#[doc(hidden)]
 /// What an archive will be like, as far as samples of its contents tell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Estimate {
@@ -38,6 +39,21 @@ pub struct Estimate {
 /// of some MiB from all over it. A candidate that is too slow to finish the sample in its part of
 /// `budget` is judged by what it did in that time, and by one piece of up to 4 MiB on each thread at
 /// the least. Uses the threads and memory that [`resources`](crate::resources) allows.
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+/// use xc_core::codec::{Filter, calibrate};
+///
+/// let sample = "a line that repeats\n".repeat(10_000);
+/// let candidates = [(Filter::Zstd, Some(3)), (Filter::Gzip, Some(6))];
+/// let results = calibrate(sample.as_bytes(), &candidates, Duration::from_millis(200))?;
+/// let best = results.iter().max_by(|a, b| a.ratio.total_cmp(&b.ratio)).unwrap();
+/// println!("{:?}: {:.1} times smaller, {:.0} bytes a second", best.filter, best.ratio, best.bytes_per_sec);
+/// assert!(best.ratio > 10.0);
+/// # Ok::<(), xc_core::Error>(())
+/// ```
 pub fn calibrate(
     sample: &[u8],
     candidates: &[(Filter, Option<u32>)],
@@ -75,6 +91,15 @@ pub fn calibrate(
 
 /// Whether compressing `data`, the start of a file, is likely a waste of time: it begins as a
 /// compressed format does, or its bytes look random.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::codec::looks_incompressible;
+///
+/// assert!(looks_incompressible(b"\xff\xd8\xff\xe0 and the rest of a photo"));
+/// assert!(!looks_incompressible("plain text ".repeat(500).as_bytes()));
+/// ```
 pub fn looks_incompressible(data: &[u8]) -> bool {
     const STARTS: [&[u8]; 17] = [
         b"\xff\xd8\xff",
@@ -301,6 +326,7 @@ fn quickly(
     Ok(all)
 }
 
+#[doc(hidden)]
 /// The level that compresses best among those that finish in time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Choice {

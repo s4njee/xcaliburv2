@@ -27,6 +27,7 @@ _xdu() {
 '-r[Never trash or delete anything]' \
 '--read-only[Never trash or delete anything]' \
 '--apparent[Start with file lengths instead of the space used on disk]' \
+'--help-llm[Print this tool'\''s page for language models]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \

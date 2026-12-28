@@ -4,6 +4,7 @@ use super::*;
 use crate::key::{self, PENDING_PREFIX};
 use crate::{Backend, LocalStore, Store};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,6 +26,8 @@ pub struct ServeOptions {
     pub restrict: Vec<PathBuf>,
     /// The most bytes that a repository may take.
     pub quota: Option<u64>,
+    /// UDP ports for clients that send their data that way. Each needs one at a time.
+    pub udp_ports: Option<RangeInclusive<u16>>,
 }
 
 fn refused(message: impl Into<String>) -> io::Error {
@@ -278,6 +281,8 @@ impl Server<'_> {
                 }
                 out.var(self.store()?.map_or(Ok(0), |store| store.clean(before))?);
             }
+            // The reader of the connection does it.
+            Op::Udp => return Err(ErrorKind::Unsupported.into()),
         }
         Ok(out.into_bytes())
     }
@@ -338,7 +343,7 @@ pub fn serve(
     options: &ServeOptions,
 ) -> io::Result<()> {
     let output = Mutex::new(output);
-    let send = |kind: u8, parts: &[&[u8]]| {
+    let send = &|kind: u8, parts: &[&[u8]]| {
         let mut output = output.lock().unwrap();
         write_frame_parts(&mut *output, kind, parts)?;
         output.flush()
@@ -352,7 +357,11 @@ pub fn serve(
             return output.flush();
         }
     };
-    let features = if options.append_only { APPEND_ONLY } else { 0 };
+    let udp_ports = options.udp_ports.as_ref().filter(|_| !options.read_only);
+    let mut features = if options.append_only { APPEND_ONLY } else { 0 };
+    if udp_ports.is_some() {
+        features |= UDP;
+    }
     let mut hello = Encoder::new();
     hello.str(PROTOCOL).var(VERSION).var(features);
     send(HELLO, &[&hello.into_bytes()])?;
@@ -399,9 +408,44 @@ pub fn serve(
         for _ in 0..WORKERS {
             scope.spawn(work);
         }
+        // The workers go on until this has ended too. It does so soon after the client.
+        let udp = |frame: &Frame, ports| -> io::Result<()> {
+            let mut request = Decoder::new(&frame.payload);
+            let mut number = Encoder::new();
+            number.var(request.var().map_err(bad)?);
+            let (mut stream, answer) = match fast::listen(ports, &mut request) {
+                Ok(made) => made,
+                Err(error) => {
+                    number.byte(number_of(error.kind()));
+                    return send(FAILED, &[&number.bytes, error.to_string().as_bytes()]);
+                }
+            };
+            let sender = sender.clone();
+            scope.spawn(move || {
+                loop {
+                    match read_frame_with_limit(&mut stream, MAX_FRAME) {
+                        Ok(Some(frame)) if frame.kind == Op::Write as u8 => {
+                            sender.send(frame).expect("the receiver is there");
+                        }
+                        Ok(None) => return,
+                        // The client may wait for answers to what never came.
+                        _ => break,
+                    }
+                }
+                let _ = send(BROKEN, &[]);
+            });
+            send(DONE, &[&number.bytes, &answer])
+        };
+        let mut udp_ports = udp_ports;
         let end = loop {
             match read_frame_with_limit(&mut input, MAX_FRAME).map_err(broken) {
                 Ok(None) => break Ok(()),
+                Ok(Some(frame)) if frame.kind == Op::Udp as u8 => {
+                    // One for each connection.
+                    if let Err(error) = udp(&frame, udp_ports.take()) {
+                        break Err(error);
+                    }
+                }
                 Ok(Some(frame)) => sender.send(frame).expect("the receiver is there"),
                 Err(error) => break Err(error),
             }

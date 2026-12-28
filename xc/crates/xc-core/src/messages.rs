@@ -54,11 +54,29 @@ pub fn catalogue() -> impl Iterator<Item = &'static Message> {
 }
 
 /// The message for the name of a limit, as [`ErrorKind::LimitExceeded`] has it.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::messages;
+///
+/// assert_eq!(messages::limit("member count").unwrap().english, "member count");
+/// assert!(messages::limit("no such limit").is_none());
+/// ```
 pub fn limit(name: &str) -> Option<&'static Message> {
     LIMITS.iter().find(|message| message.english == name)
 }
 
 /// What to do about an error: the message behind [`ErrorKind::suggestion`].
+///
+/// # Example
+///
+/// ```
+/// use xc_core::{ErrorKind, messages};
+///
+/// let hint = messages::suggestion(&ErrorKind::PasswordRequired).unwrap();
+/// println!("{}: {}", hint.id, hint.english);
+/// ```
 pub fn suggestion(kind: &ErrorKind) -> Option<&'static Message> {
     let code = match kind {
         // They say the same.

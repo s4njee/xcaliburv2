@@ -1,0 +1,63 @@
+# How cargo-nextest runs xc's tests. `just test-all`, `just test-fast` and scripts/ci.sh pass this file.
+# It isn't .config/nextest.toml, which would apply to every project of the workspace.
+nextest-version = "0.9.100"
+
+[test-groups]
+# Tests that read a terminal's screen while xc draws on it.
+terminal = { max-threads = 2 }
+
+[profile.default]
+fail-fast = false
+# A test that takes longer is named at the end, and scripts/slow-tests.py lists it in CI.
+slow-timeout = "5s"
+status-level = "fail"
+final-status-level = "slow"
+
+[profile.default.junit]
+path = "junit.xml"
+
+# These measure time or memory, so nothing runs beside them.
+[[profile.default.overrides]]
+filter = '''
+binary(cancel_latency) | binary(interaction_budgets) | binary(stream_memory) | binary(index_memory)
+| test(=probing_tells_archives_compressed_files_and_disk_images_apart)
+| test(=many_files_in_an_encrypted_7z_take_no_longer_than_their_bytes)
+| test(=browse::tree::tests::listing_one_directory_of_a_million_entries_does_not_walk_the_index)
+'''
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = 'binary(progress_tty)'
+test-group = "terminal"
+
+# `just test-fast`: without the tests that take more than a few seconds.
+[profile.fast]
+default-filter = '''
+not (
+  binary(cancel_latency) | binary(interaction_budgets) | binary(stream_memory) | binary(index_memory)
+  | binary(random_trees) | binary(damaged_tar) | binary(salvage) | binary(parallel_extract)
+  | binary(rewrite_jobs) | binary(encryption_keys) | binary(hardware_keys) | binary(signing_keys)
+  | binary(volumes) | binary(desktop) | binary(progress_events) | binary(manifest_signatures)
+  | binary(age) | binary(expect) | binary(select_members)
+  | test(=probing_tells_archives_compressed_files_and_disk_images_apart)
+  | test(=browse::tests::members_of_a_tar_xz_and_tar_bz2_are_read_from_their_own_blocks)
+  | test(=browse::tree::tests::listing_one_directory_of_a_million_entries_does_not_walk_the_index)
+  | test(=envelope::tests::an_encrypted_archive_is_read_only_where_it_has_to_be)
+  | test(=codec::estimate::tests::estimates_are_near_the_size)
+  | test(=codec::blocks::tests::blocks_make_one_stream_that_every_reader_takes)
+  | test(=a_job_can_be_paused_in_process_and_through_the_worker)
+  | test(=a_budget_chooses_the_level) | test(=a_preset_is_a_level_for_every_format)
+  | test(=a_list_of_ten_thousand_names_gives_exactly_those)
+  | test(=gnu_tar_finishes_later_members_after_a_source_shrinks_or_changes)
+  | test(=many_files_in_an_encrypted_7z_take_no_longer_than_their_bytes)
+  | test(=writes_7z_archives_that_only_the_password_opens)
+  | test(=outboard_reads_verify_sparse_ranges_and_survive_rewrites)
+  | test(=every_help_example_runs_as_printed)
+  | test(=an_archive_inside_age_can_be_changed)
+  | test(=an_extraction_does_what_its_dry_run_says)
+  | test(=every_format_and_option_works_and_leaves_no_copy)
+  | test(=gnu_tar_deletion_reports_read_write_and_deleted_records)
+  | test(=zip_many_tiny_files_interoperate_with_python)
+  | test(=json_progress_goes_on_while_the_archive_waits_to_be_read)
+)
+'''

@@ -2,7 +2,8 @@
 //!
 //! A [`Restorer`] writes members below one folder: in any order, under any names, and from anywhere,
 //! such as a [`MemberReader`](crate::stream::tar::MemberReader) or a file of the caller's own. Nothing
-//! gets out of that folder, whatever the names and links in an archive say.
+//! gets out of that folder, whatever the names and links in an archive say. A symlink that leads out of
+//! it is refused, unless [`RestorePolicy::links_out`] is set.
 //!
 //! ```
 //! use xc_core::restore::{RestorePolicy, Restorer};
@@ -67,6 +68,22 @@ pub enum Permissions {
 /// What to restore, and what to do about files that are there. By default as
 /// [`Request::Extract`](crate::job::Request::Extract) does it: nothing is replaced, and files belong to
 /// whoever restores them.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::questions::OnConflict;
+/// use xc_core::restore::{Owner, Permissions, RestorePolicy};
+///
+/// // As a program that was started by root restores a system from a backup it trusts.
+/// let mut policy = RestorePolicy::everything();
+/// policy.conflicts = OnConflict::Replace;
+/// policy.links_out = true;
+///
+/// // As anybody restores some files.
+/// let policy = RestorePolicy::default();
+/// assert_eq!((policy.owner, policy.permissions), (Owner::Current, Permissions::Usual));
+/// ```
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct RestorePolicy {
@@ -80,6 +97,14 @@ pub struct RestorePolicy {
     pub times: bool,
     /// Which extended attributes, ACLs, flags and labels they get.
     pub keep: Keep,
+    /// Whether symlinks that are absolute or lead out of the folder are restored as they are stored,
+    /// as a backup of a whole system needs. If not, which is the default also in
+    /// [`everything`](Self::everything), they are refused with
+    /// [`ErrorKind::UnsafePath`](crate::ErrorKind::UnsafePath).
+    ///
+    /// The restorer itself never goes through such a link: a member below one is refused. Programs
+    /// that use the folder later do follow it, so set this only for archives whose maker is trusted.
+    pub links_out: bool,
 }
 
 impl Default for RestorePolicy {
@@ -90,6 +115,7 @@ impl Default for RestorePolicy {
             permissions: Permissions::Usual,
             times: true,
             keep: Keep::Everyday,
+            links_out: false,
         }
     }
 }
@@ -137,6 +163,38 @@ type Ask<'a> = dyn FnMut(&Conflict) -> Result<Answer> + Send + 'a;
 ///
 /// A file that replaces another does so when it is complete. A new file is visible while it is written,
 /// and removed if that fails. After an error in a member the next ones can go on.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::questions::{Answer, OnConflict, Resolution, Scope};
+/// use xc_core::restore::{RestoreOutcome, RestorePolicy, Restorer};
+/// use xc_core::stream::meta::{MemberKind, MemberMeta};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// std::fs::write(folder.path().join("a.txt"), "mine")?;
+/// let mut policy = RestorePolicy::default();
+/// policy.conflicts = OnConflict::Ask;
+/// let mut restorer = Restorer::new(folder.path(), policy)?.ask(|conflict| {
+///     assert_eq!(conflict.path, std::path::Path::new("a.txt"));
+///     Ok(Answer::Conflict { resolution: Resolution::Backup, scope: Scope::Job })
+/// });
+///
+/// let mut meta = MemberMeta::new("a.txt", MemberKind::File);
+/// meta.size = 6;
+/// let outcome = restorer.restore(&meta, "a.txt", &mut &b"backup"[..])?;
+/// let RestoreOutcome::Restored { backup: Some(backup), .. } = outcome else {
+///     unreachable!("the old file is kept under another name");
+/// };
+/// println!("the old file is now {}", backup.display());
+/// // A second name for it.
+/// restorer.link("b.txt", "a.txt")?;
+/// restorer.finish()?;
+/// assert_eq!(std::fs::read(folder.path().join("b.txt"))?, b"backup");
+/// # Ok(())
+/// # }
+/// ```
 pub struct Restorer<'a> {
     extractor: Extractor,
     resolver: Option<Resolver<'static>>,
@@ -158,7 +216,7 @@ impl<'a> Restorer<'a> {
     /// Restore below `root`, which is created if it isn't there.
     pub fn new(root: &Path, policy: RestorePolicy) -> Result<Self> {
         std::fs::create_dir_all(root)?;
-        let extractor = Extractor::with_policy(
+        let mut extractor = Extractor::with_policy(
             root,
             ExtractPolicy {
                 existing: if policy.conflicts == OnConflict::Fail {
@@ -182,6 +240,7 @@ impl<'a> Restorer<'a> {
                 strip: 0,
             },
         )?;
+        extractor.allow_links_out(policy.links_out);
         let mut restorer = Self {
             extractor,
             resolver: None,

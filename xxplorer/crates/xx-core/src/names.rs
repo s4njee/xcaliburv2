@@ -102,12 +102,15 @@ impl Rules {
         }
     }
 
-    /// Windows' own disks ignore case and keep accents apart. A folder can be made to tell case
-    /// apart, as WSL does (WIN-P02), which isn't looked up yet.
+    /// Windows' own disks ignore case and keep accents apart. A single folder can be made to tell
+    /// case apart, as WSL does. One that can't be asked is taken to be as most are.
     #[cfg(windows)]
-    pub fn of(_: &Path) -> Rules {
+    pub fn of(folder: &Path) -> Rules {
+        use xx_winapi::directory::{Directory, rename::NameCase};
+        let case = std::fs::canonicalize(folder)
+            .and_then(|folder| Directory::open_verbatim(&folder)?.name_case());
         Rules {
-            case_sensitive: false,
+            case_sensitive: matches!(case, Ok(NameCase::Sensitive)),
             form_sensitive: true,
         }
     }

@@ -260,6 +260,9 @@ pub mod feature {
     /// server's HELLO answer ends with its word (a var) and its `--version` line (a str); the
     /// client sends its word in EXTENDED_CONFIG. Each side uses the bits both words have.
     pub const EXTENDED: u64 = 1 << 62;
+    /// xs only: `-c`, resume prefixes and DELTA_END use BLAKE3, not XXH3-128
+    /// (`--checksum-choice=blake3`). A client offers it only when asked to.
+    pub const BLAKE3: u64 = 1 << 63;
 }
 
 /// The second word of feature bits (`feature::EXTENDED`).
@@ -338,6 +341,8 @@ pub mod extended {
     pub const RATE_SCHEDULE: u64 = 1 << 27;
     /// `--dedup`: of large files that are the same, one is sent and the receiver copies it.
     pub const DEDUP: u64 = 1 << 28;
+    /// `--immutable`: a push's receiver holds a new file whose name is a BLAKE3 against it.
+    pub const IMMUTABLE: u64 = 1 << 29;
 }
 
 /// The boolean options of HELLO, one byte each, in `WIRE_V3_BOOL_OPTS` order.

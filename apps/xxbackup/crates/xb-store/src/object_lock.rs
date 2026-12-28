@@ -3,13 +3,14 @@
 //! OpenDAL cannot ask for it, so this adds the headers to its uploads and
 //! signs them again.
 
+use crate::requests::transport;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use jiff::{Timestamp, ToSpan};
 use md5::{Digest, Md5};
 use opendal::reqsign_core::{self, Context, ProvideCredential, SignRequest};
 use opendal::services::reqsign_aws_v4::{Credential, DefaultCredentialProvider, RequestSigner};
-use opendal::{Buffer, HttpBody, HttpTransport, HttpTransporter, Operator};
+use opendal::{Buffer, HttpBody, HttpTransport, Operator};
 use std::io::{self, ErrorKind};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -155,34 +156,84 @@ impl HttpTransport for Locking {
             opendal::Error::new(opendal::ErrorKind::Unexpected, "cannot lock the object")
                 .set_source(error)
         })?;
-        HttpTransporter::default()
+        transport()
             .fetch(http::Request::from_parts(parts, body))
             .await
     }
 }
 
-/// Until when storage keeps an object.
-pub(crate) async fn retained(operator: &Operator, name: &str) -> io::Result<Option<Timestamp>> {
+/// The headers that S3 has for an object. OpenDAL does not give all of them.
+pub(crate) async fn head(operator: &Operator, name: &str) -> io::Result<http::HeaderMap> {
     let signed = operator.presign_stat(name, SIGNED).await.map_err(other)?;
     let mut request = http::Request::head(signed.uri().clone());
     for (name, value) in signed.header() {
         request = request.header(name, value);
     }
     let request = request.body(Buffer::new()).map_err(other)?;
-    let response = HttpTransporter::default()
-        .send(request)
+    let response = transport().send(request).await.map_err(other)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(io::Error::new(
+            kind(status),
+            format!("S3 did not say how it keeps {name}: {status}"),
+        ));
+    }
+    Ok(response.headers().clone())
+}
+
+pub(crate) fn kind(status: http::StatusCode) -> ErrorKind {
+    match status.as_u16() {
+        401 | 403 => ErrorKind::PermissionDenied,
+        404 => ErrorKind::NotFound,
+        _ => ErrorKind::Other,
+    }
+}
+
+/// Send a request about an object that OpenDAL does not have, and return what
+/// S3 says.
+pub(crate) async fn ask(
+    operator: &Operator,
+    credentials: &Credentials,
+    name: &str,
+    method: http::Method,
+    query: &str,
+    body: String,
+) -> io::Result<(http::StatusCode, String)> {
+    // This has the address, with the bucket and the prefix, and the region.
+    let signed = operator.presign_stat(name, SIGNED).await.map_err(other)?;
+    let mut address = Url::parse(&signed.uri().to_string()).map_err(other)?;
+    let region = address
+        .query_pairs()
+        .find(|(name, _)| name == "X-Amz-Credential")
+        .and_then(|(_, scope)| region(&scope).map(str::to_owned))
+        .ok_or_else(|| other("the address of the object has no signature"))?;
+    address.set_query(Some(query));
+    let (mut parts, body) = http::Request::builder()
+        .method(method)
+        .uri(address.as_str())
+        .header(http::header::CONTENT_LENGTH, body.len())
+        // S3 demands it for these requests.
+        .header(
+            "content-md5",
+            BASE64_STANDARD.encode(Md5::digest(body.as_bytes())),
+        )
+        .body(Buffer::from(body))
+        .map_err(other)?
+        .into_parts();
+    credentials.sign(&mut parts, &region).await?;
+    let response = transport()
+        .send(http::Request::from_parts(parts, body))
         .await
         .map_err(other)?;
-    if !response.status().is_success() {
-        return Err(other(format!(
-            "S3 did not say how long {name} is locked: {}",
-            response.status()
-        )));
-    }
-    let Some(date) = response
-        .headers()
-        .get("x-amz-object-lock-retain-until-date")
-    else {
+    let status = response.status();
+    let said = String::from_utf8_lossy(&response.into_body().to_vec()).into_owned();
+    Ok((status, said))
+}
+
+/// Until when storage keeps an object.
+pub(crate) async fn retained(operator: &Operator, name: &str) -> io::Result<Option<Timestamp>> {
+    let headers = head(operator, name).await?;
+    let Some(date) = headers.get("x-amz-object-lock-retain-until-date") else {
         return Ok(None);
     };
     let date = date.to_str().map_err(other)?;
@@ -196,48 +247,19 @@ pub(crate) async fn extend(
     lock: ObjectLock,
     name: &str,
 ) -> io::Result<()> {
-    // This has the address, with the bucket and the prefix, and the region.
-    let signed = operator.presign_stat(name, SIGNED).await.map_err(other)?;
-    let mut address = Url::parse(&signed.uri().to_string()).map_err(other)?;
-    let region = address
-        .query_pairs()
-        .find(|(name, _)| name == "X-Amz-Credential")
-        .and_then(|(_, scope)| region(&scope).map(str::to_owned))
-        .ok_or_else(|| other("the address of the object has no signature"))?;
-    address.set_query(Some("retention="));
     let body = format!(
         "<Retention xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Mode>{}</Mode>\
          <RetainUntilDate>{}</RetainUntilDate></Retention>",
         mode(lock),
         written(until(lock)?)
     );
-    let (mut parts, body) = http::Request::put(address.as_str())
-        .header(http::header::CONTENT_LENGTH, body.len())
-        // S3 demands it for this request.
-        .header(
-            "content-md5",
-            BASE64_STANDARD.encode(Md5::digest(body.as_bytes())),
-        )
-        .body(Buffer::from(body))
-        .map_err(other)?
-        .into_parts();
-    credentials.sign(&mut parts, &region).await?;
-    let response = HttpTransporter::default()
-        .send(http::Request::from_parts(parts, body))
-        .await
-        .map_err(other)?;
-    let status = response.status();
+    let put = http::Method::PUT;
+    let (status, said) = ask(operator, credentials, name, put, "retention=", body).await?;
     if status.is_success() {
         return Ok(());
     }
-    let kind = match status.as_u16() {
-        401 | 403 => ErrorKind::PermissionDenied,
-        404 => ErrorKind::NotFound,
-        _ => ErrorKind::Other,
-    };
-    let said = String::from_utf8_lossy(&response.into_body().to_vec()).into_owned();
     Err(io::Error::new(
-        kind,
+        kind(status),
         format!("S3 did not lock {name}: {status} {said}"),
     ))
 }

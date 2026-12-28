@@ -8,7 +8,7 @@ xdis2 \- Queues of distributed video encodes (the rebuild of xdis)
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxdis2\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+\fBxdis2\fR [\fB\-\-config\fR] [\fB\-\-db\fR] [\fB\-\-socket\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -25,6 +25,9 @@ The fleet ledger [default: ~/.local/state/xcalibur/xdis2/fleet.db, or $XCAL_XDIS
 .TP
 \fB\-\-socket\fR \fI<PATH>\fR
 Coordinator socket [default: $XDG_RUNTIME_DIR/xcalibur/xdis2.sock]
+.TP
+\fB\-\-help\-llm\fR
+Print how to use xdis2, written for a language model
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

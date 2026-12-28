@@ -1846,6 +1846,22 @@ receipt.write_text(json.dumps([recipe_id, out.stat().st_size]))
     };
     assert_eq!(queued.len(), 1);
     assert_eq!(Some(queued[0].id), jobs[1].xq_id);
+
+    // Adding again does not hide that an episode failed, unless its next try is queued.
+    let id = jobs[1].id;
+    let failed = xdis_core::JobState::Failed;
+    store().set_job_state(id, failed, Some("no")).unwrap();
+    assert!(add().status.success());
+    let stopped = f
+        .command(&["job", "stop", &id.to_string()])
+        .env("XCAL_XQ_DIR", &xq_dir)
+        .output()
+        .unwrap();
+    assert!(stopped.status.success());
+    let again = add();
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert_eq!(again.status.code(), Some(1), "{said}");
+    assert!(said.contains(&format!("xdis2 job retry {id}")), "{said}");
 }
 
 #[test]
@@ -4329,6 +4345,17 @@ fn a_script_of_the_users_own_filters_the_picture() {
     assert_eq!(count("inverted"), 3, "{log:?}");
 }
 
+/// Text that does not shrink on the way: 16 bytes for each of `words`.
+fn noise(words: usize) -> String {
+    let mut word = 1_u64;
+    std::iter::repeat_with(|| {
+        word = word.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        format!("{word:016x}")
+    })
+    .take(words)
+    .collect()
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]
@@ -4336,15 +4363,7 @@ fn a_running_copy_follows_a_new_bandwidth() {
     let f = FleetFixture::empty();
     let source = f.fixture.root().join("library").join(EPISODE);
     let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
-    // Text that does not shrink on the way.
-    let mut word = 1_u64;
-    let noise: Vec<String> = std::iter::repeat_with(|| {
-        word = word.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        format!("{word:016x}")
-    })
-    .take(5 << 16)
-    .collect();
-    media["noise"] = json!(noise.concat());
+    media["noise"] = json!(noise(5 << 16));
     std::fs::write(&source, media.to_string()).unwrap();
     f.fixture.add();
     let text = std::fs::read_to_string(&f.hosts).unwrap();
@@ -4394,6 +4413,88 @@ fn a_running_copy_follows_a_new_bandwidth() {
     assert!(client.wait().unwrap().success());
     let north = fleet_host(&f, "north");
     assert_eq!(north["normal_bandwidth"], "64K");
+}
+
+/// A long queue copies sources to a worker almost without a pause. Those of published episodes are
+/// deleted during a copy too, or its disk gets full.
+#[test]
+fn a_worker_makes_room_while_a_source_is_copied_to_it() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_DELAY", "0");
+    });
+    // One worker, so the first source is there when the second one comes.
+    let drained = f.command(&["fleet", "drain", "south"]).status().unwrap();
+    assert!(drained.success());
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let cached = |store: &xdis_store::Store| -> Vec<String> {
+        let sources = store.sources().unwrap();
+        let north = sources.into_iter().filter(|source| source.host == "north");
+        north.map(|source| source.key).collect()
+    };
+    let [old] = &cached(&store)[..] else {
+        panic!("{}", f.diagnostics());
+    };
+
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let slow = hosts.replace("slots = 1\n", "slots = 1\nbandwidth = \"256K\"\n");
+    std::fs::write(&f.hosts, &slow).unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || fleet_host(&f, "north")["bandwidth"] == "256K",
+        || f.diagnostics(),
+    );
+    let first = root.join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
+    // More than a minute at that speed.
+    media["noise"] = json!(noise(1 << 20));
+    let second = first.with_file_name(EPISODE.replace("S01E02", "S01E03"));
+    std::fs::write(&second, media.to_string()).unwrap();
+    f.fixture.add();
+    let mut client = f
+        .command(&["job", "run", "2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The part file of the copy.
+    let copying = || !files_named(&root.join("north"), ".source.mkv").is_empty();
+    await_child(coordinator.0.as_mut().unwrap(), copying, || f.diagnostics());
+    assert_eq!(
+        cached(&store),
+        std::slice::from_ref(old),
+        "{}",
+        f.diagnostics()
+    );
+
+    // No disk has that much, so there is always too little.
+    let short = slow.replace(
+        "slots = 1\n",
+        "slots = 1\nmin_scratch_free_mib = 999999999\n",
+    );
+    std::fs::write(&f.hosts, &short).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while cached(&store).contains(old) && copying() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(
+        copying() && !cached(&store).contains(old),
+        "nothing was deleted during the copy: {}",
+        f.diagnostics()
+    );
+
+    // The copy was not disturbed.
+    std::fs::write(&f.hosts, short.replace("bandwidth = \"256K\"\n", "")).unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || cached(&store).iter().any(|key| key != old),
+        || f.diagnostics(),
+    );
+    client.kill().unwrap();
+    client.wait().unwrap();
+    assert!(first.is_file() && second.is_file());
 }
 
 /// G22.1: a file that changed or went away is found, and `--decode` finds one that does not play,
@@ -4732,9 +4833,19 @@ fn a_machine_follows_its_schedule() {
     use x_time::jiff::{ToSpan, tz::TimeZone};
 
     let f = FleetFixture::new();
-    // Far from every machine that runs this, or not: the times are the zone's.
-    let zone = TimeZone::get("Pacific/Auckland").unwrap();
-    let now = x_time::now().with_time_zone(zone);
+    // Far from every machine that runs this, or not: the times are the zone's. It is one where the
+    // day does not end soon, or the text would say "from tomorrow 00:01", and where no clock change
+    // is near. At least one of the two always is.
+    let (zone, now) = ["Pacific/Auckland", "Europe/Berlin"]
+        .into_iter()
+        .map(|zone| {
+            (
+                zone,
+                x_time::now().with_time_zone(TimeZone::get(zone).unwrap()),
+            )
+        })
+        .find(|(_, now)| (6..22).contains(&now.hour()))
+        .unwrap();
     let clock = |at: x_time::jiff::Zoned| format!("{:02}:{:02}", at.hour(), at.minute());
     let from = clock(now.checked_sub(2.hours()).unwrap());
     // At least a minute, for a slow machine to see the first state.
@@ -4742,7 +4853,7 @@ fn a_machine_follows_its_schedule() {
     let text = std::fs::read_to_string(&f.hosts).unwrap();
     let at = text.find("slots = 1\n").unwrap() + "slots = 1\n".len();
     let schedule = format!(
-        "time_zone = \"Pacific/Auckland\"\nyield = true\n[[host.xdis.schedule]]\nfrom = \"{from}\"\nto = \"{to}\"\nslots = 2\n"
+        "time_zone = \"{zone}\"\nyield = true\n[[host.xdis.schedule]]\nfrom = \"{from}\"\nto = \"{to}\"\nslots = 2\n"
     );
     let name = text[..at].rsplit("name = \"").next().unwrap();
     let name = name.split('"').next().unwrap().to_owned();
@@ -5796,6 +5907,47 @@ fn a_real_sdr_clip_keeps_its_colour_tags() {
             "{o}"
         );
     }
+    // And its colours, which the wrong matrix moves by up to 40 steps (G21.8). The averages are
+    // made here: FFmpeg's scaler shifts chroma by where a file says that its samples are.
+    let mean = |file: &Path| -> Vec<f64> {
+        let o = Command::new(runtime.join("bin/ffmpeg"))
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(file)
+            .args(["-frames:v", "24", "-pix_fmt", "yuv420p10le"])
+            .args(["-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let (bytes, _) = o.stdout.as_chunks::<2>();
+        let mut means = Vec::new();
+        let frame = 320 * 240 * 3 / 2;
+        assert_eq!(bytes.len(), 24 * frame);
+        for (start, width, height, block) in [
+            (0, 320, 240, 40),
+            (320 * 240, 160, 120, 20),
+            (320 * 240 * 5 / 4, 160, 120, 20),
+        ] {
+            for (top, left) in
+                (0..height / block).flat_map(|y| (0..width / block).map(move |x| (y, x)))
+            {
+                let mut sum = 0.0;
+                for at in (0..24).flat_map(|n| (0..block * block).map(move |i| (n, i))) {
+                    let (n, i) = at;
+                    let (y, x) = (top * block + i / block, left * block + i % block);
+                    sum += f64::from(u16::from_le_bytes(bytes[n * frame + start + y * width + x]));
+                }
+                means.push(sum / (24 * block * block) as f64 / 4.0);
+            }
+        }
+        means
+    };
+    let (was, is) = (mean(&path), mean(&f.output()));
+    let worst = was
+        .iter()
+        .zip(&is)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 3.0, "off by {worst:.1}: {was:.0?} became {is:.0?}");
 }
 
 /// A fleet with a progressive source, so pieces can be cut from it. Its remote hosts have no

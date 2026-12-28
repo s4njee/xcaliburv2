@@ -133,6 +133,8 @@ PLAN
 # shellcheck disable=SC2329 # within runs it
 planned() { xxbackup daemon --system history ann | grep -q "retain with disk: succeeded"; }
 within 150 planned || { xxbackup daemon --system plans; fail "the plan did not run"; }
+journalctl -u xxbackupd XXBACKUP_PLAN=ann XXBACKUP_KIND=backup XXBACKUP_STATE=succeeded -o cat --no-pager |
+    grep -q "Succeeded" || fail "the journal has no fields"
 xxbackup daemon --system plans
 rm /etc/xxbackup/plans/ann.toml
 

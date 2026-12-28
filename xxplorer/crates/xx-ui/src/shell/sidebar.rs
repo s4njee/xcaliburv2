@@ -913,6 +913,7 @@ impl Shell {
                         crate::spring::mark_dropped(cx);
                         if xx_sys::ark_dnd::is_ark_marker(paths.paths())
                             || xx_sys::link_dnd::from_paths(paths.paths()).is_some()
+                            || xx_sys::dropped::is_offer(paths.paths())
                         {
                             return;
                         }

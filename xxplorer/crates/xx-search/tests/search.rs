@@ -426,7 +426,6 @@ fn items_the_mac_hides_are_skipped_like_dot_files() {
 }
 
 /// S35: an archive is a result for the names in it, only when asked to look.
-#[cfg(unix)]
 #[test]
 fn names_inside_archives() {
     let dir = tempfile::tempdir().unwrap();
@@ -442,7 +441,13 @@ fn names_inside_archives() {
         fs::write(file, b"words").unwrap();
     }
     let tar = |name: &str, how: &str, what: &[&str]| {
-        let done = std::process::Command::new("tar")
+        // Another program may be called `tar` on Windows, and takes `C:` for a machine.
+        let program = if cfg!(windows) {
+            r"C:\Windows\System32\tar.exe"
+        } else {
+            "tar"
+        };
+        let done = std::process::Command::new(program)
             .arg("-C")
             .arg(root.join("in"))
             .arg(how)
@@ -467,7 +472,10 @@ fn names_inside_archives() {
     )
     .unwrap();
     fs::write(root.join("not.tar"), b"just some text").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("plain.tar", root.join("link.tar")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file("plain.tar", root.join("link.tar")).unwrap();
 
     let options = Options {
         archives: Some(xx_search::Archives::new(|path| {
@@ -484,7 +492,7 @@ fn names_inside_archives() {
                 let name = hit.path.file_name().unwrap().to_string_lossy().into_owned();
                 let inside = hit
                     .inside
-                    .map(|i| format!("{}+{}", i.first.display(), i.more));
+                    .map(|i| format!("{}+{}", i.first.display(), i.more).replace('\\', "/"));
                 (name, inside.unwrap_or_default())
             }))
         })
@@ -546,4 +554,18 @@ fn names_inside_archives() {
     let mut little = options.clone();
     little.archives.as_mut().unwrap().unpacked_limit = 0;
     assert_eq!(found("report small", &little).1, 2);
+}
+
+/// Most Windows programs stop at 260 letters.
+#[test]
+fn finds_what_has_a_very_long_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = (0..4).fold(dir.path().to_owned(), |at, _| at.join("l".repeat(100)));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("report.txt"), b"total due").unwrap();
+    for query in ["report", "content:\"total due\""] {
+        let found = run(dir.path(), query, &Options::default());
+        assert_eq!(found.len(), 1, "{query}: {found:?}");
+        assert!(found.iter().all(|path| path.ends_with("report.txt")));
+    }
 }

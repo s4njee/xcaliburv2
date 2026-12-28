@@ -36,6 +36,9 @@ jobs:
           git worktree add "$RUNNER_TEMP/base" HEAD^1
           (cd "$RUNNER_TEMP/base" && build)
           cp target/release/xc "$RUNNER_TEMP/xc-base"
+          # Cargo goes by file times. These files are older than the build above, so without this it
+          # would take the base's programs and build scripts for this version's.
+          git ls-files -z | xargs -0 touch -c -h
           build
       - name: Compare
         run: |

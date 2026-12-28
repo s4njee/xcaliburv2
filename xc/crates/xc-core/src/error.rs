@@ -210,6 +210,22 @@ impl ErrorKind {
 /// worker process. [`ErrorReport::to_error`] turns it back into an error
 /// with the same kind, message and paths; the chain of underlying error
 /// values is not kept.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::{Error, ErrorKind, ErrorReport};
+///
+/// let error = Error::truncated("the archive ends early").in_archive("a.tar".as_ref());
+/// let report = ErrorReport::from(&error);
+/// assert_eq!(report.code(), "truncated");
+/// // Send it to another process, or keep it in a history.
+/// let text = serde_json::to_string(&report).unwrap();
+/// let back: ErrorReport = serde_json::from_str(&text).unwrap();
+/// let error = back.to_error();
+/// assert_eq!(*error.kind(), ErrorKind::Truncated);
+/// assert_eq!(error.archive(), Some("a.tar".as_ref()));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorReport {
     /// What went wrong.
@@ -259,6 +275,30 @@ impl fmt::Display for ErrorReport {
 
 /// An engine error: a kind, the paths it concerns, and the English message
 /// with its context.
+///
+/// # Example
+///
+/// ```
+/// use std::path::Path;
+/// use xc_core::{Error, ErrorKind};
+///
+/// let cause = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+/// let error = Error::io(cause, "opening", Path::new("a.tar"))
+///     .in_archive(Path::new("a.tar"))
+///     .at_member(Path::new("a.txt"))
+///     .context("reading the archive");
+/// assert_eq!(*error.kind(), ErrorKind::PermissionDenied);
+/// assert_eq!(error.member(), Some(Path::new("a.txt")));
+/// // One line for each layer of a dialog, or all of it for a log.
+/// assert_eq!(error.layers()[0], "reading the archive");
+/// assert!(error.message().starts_with("reading the archive: "));
+///
+/// // What is underneath stays visible.
+/// assert!(error.is::<std::io::Error>());
+/// let cause = error.downcast_ref::<std::io::Error>().unwrap();
+/// assert_eq!(cause.kind(), std::io::ErrorKind::PermissionDenied);
+/// assert!(error.causes().count() >= 1);
+/// ```
 pub struct Error(Box<Repr>);
 
 struct Repr {
@@ -334,6 +374,18 @@ impl Error {
     }
 
     /// An `InvalidRequest` error: the request's options are wrong.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use xc_core::{Error, ErrorKind};
+    ///
+    /// // These are for a program that reports its own problems as the engine does.
+    /// assert_eq!(*Error::invalid_request("no archive named").kind(), ErrorKind::InvalidRequest);
+    /// assert_eq!(Error::corrupt("bad header").code(), "corrupt");
+    /// assert_eq!(Error::unsupported_format("not one I know").code(), "unsupported_format");
+    /// assert_eq!(Error::source_changed("a.txt changed").code(), "source_changed");
+    /// ```
     pub fn invalid_request(message: impl fmt::Display + Send + Sync + 'static) -> Self {
         Self::new(ErrorKind::InvalidRequest, message)
     }
@@ -379,6 +431,16 @@ impl Error {
     }
 
     /// The same error, message and chain, as `kind`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use xc_core::{Error, ErrorKind};
+    ///
+    /// let error = Error::corrupt("wrong checksum").with_kind(ErrorKind::WrongPassword);
+    /// assert_eq!(*error.kind(), ErrorKind::WrongPassword);
+    /// assert_eq!(error.message(), "wrong checksum");
+    /// ```
     pub fn with_kind(mut self, kind: ErrorKind) -> Self {
         self.0.kind = kind;
         self
@@ -509,6 +571,25 @@ impl Error {
 /// chain each one wraps and into the payload of each `io::Error`, so that a
 /// frontend's own error types and markers stay visible after a trip through
 /// the engine or a codec.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::{Error, error};
+///
+/// #[derive(Debug)]
+/// struct Mine;
+/// impl std::fmt::Display for Mine {
+///     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+///         f.write_str("mine")
+///     }
+/// }
+/// impl std::error::Error for Mine {}
+///
+/// // A program's own error comes back out of the engine's.
+/// let error = Error::from(anyhow::Error::new(Mine)).into_anyhow().context("a step failed");
+/// assert!(error::causes(&error).any(|cause| cause.is::<Mine>()));
+/// ```
 pub fn causes(error: &anyhow::Error) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
     walk(error.as_ref())
 }
@@ -536,6 +617,7 @@ fn walk<'a>(
     })
 }
 
+#[doc(hidden)]
 /// `error` with any engine error at its top replaced by the chain it wraps,
 /// for a frontend that downcasts its own error types after a trip through
 /// the engine. Context added above an engine error is kept.
@@ -695,6 +777,18 @@ pub(crate) fn input_size_overflow() -> Error {
 /// `anyhow::Context` for engine errors: the context joins the chain inside
 /// the engine error, so the kind is kept and the chain reads, and
 /// downcasts, as it would with `anyhow` alone.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::ErrorKind;
+/// use xc_core::error::Context;
+///
+/// let read = std::fs::read("/no/such/file").with_context(|| "reading the list".to_owned());
+/// let error = read.context("the backup can't start").unwrap_err();
+/// assert!(error.message().starts_with("the backup can't start: reading the list: "));
+/// assert!(matches!(error.kind(), ErrorKind::Io { .. }));
+/// ```
 pub trait Context<T> {
     /// Wrap the error with `context`.
     fn context<C>(self, context: C) -> Result<T>

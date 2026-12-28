@@ -527,3 +527,22 @@ fn one_file_system_stops_at_mount_points() {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+/// `--help-llm` (LLM-D2) also works with options in $XSYNC_OPTS, and isn't there under rsync's name.
+#[test]
+fn help_llm_prints_the_page_and_names_the_index() {
+    let run = |program: &Path, args: &[&str]| Command::new(program).args(args).env("XSYNC_OPTS", "--trash").output().unwrap();
+    let output = run(&xs_rs(), &["--help-llm"]);
+    assert!(output.status.success(), "{output:?}");
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.starts_with("# xs: "), "{page}");
+    assert!(page.trim_end().ends_with("/docs/llm/index.md"), "{page}");
+    let output = run(&xs_rs(), &["-a", "--help-llm"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let rsync = dir.path().join("rsync");
+    std::os::unix::fs::symlink(xs_rs(), &rsync).unwrap();
+    let output = run(&rsync, &["--help-llm"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty() && String::from_utf8_lossy(&output.stderr).contains("unknown option"), "{output:?}");
+}

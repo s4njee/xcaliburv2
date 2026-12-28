@@ -2,7 +2,8 @@
 # Fetch the libarchive source xxplorer bundles on macOS (MAC-Z1, plan §11 2026-12-16) into
 # third_party/, checked against a pinned SHA-256. The Mac build compiles it into the app through
 # crates/xx-archive/build.rs, because macOS's own libarchive (3.7.4) can't read RAR5 archives
-# that 3.8 reads. Linux uses the system's. Safe to re-run.
+# that 3.8 reads. The Windows build needs it too, since Windows has none. Linux uses the
+# system's. Safe to re-run.
 #
 # The tarball is the release Martin Matuska signed (key 659C84C0E23EA1FA97E0B58CC040B508D63D2B36);
 # the hash below was taken after that signature was checked.
@@ -24,6 +25,11 @@ if [[ "${got%% *}" != "$SHA256" ]]; then
     echo "libarchive-$VERSION.tar.xz has SHA-256 ${got%% *}, expected $SHA256" >&2
     exit 1
 fi
-tar -xJf "$tmp/src.tar.xz" -C "$tmp"
+tar=tar
+if [[ "${OSTYPE:-}" == msys* ]]; then
+    # Git's tar may have no xz; Windows' own has.
+    tar="$(cygpath "$SYSTEMROOT")/System32/tar.exe"
+fi
+"$tar" -xJf "$tmp/src.tar.xz" -C "$tmp"
 mv "$tmp/libarchive-$VERSION" "$DEST"
 echo "libarchive $VERSION in $DEST"

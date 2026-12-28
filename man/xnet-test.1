@@ -4,35 +4,47 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xnet\-test \- Measure throughput in both directions (planned)
+xnet\-test \- Measure throughput in both directions
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxnet test\fR [\fB\-\-hosts\fR] [\fB\-\-json\fR] [\fB\-\-duration\fR] [\fB\-\-limit\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIHOST\fR] 
+\fBxnet test\fR [\fB\-\-hosts\fR] [\fB\-\-json\fR] [\fB\-\-duration\fR] [\fB\-\-names\fR] [\fB\-\-color\fR] [\fB\-\-limit\fR] [\fB\-\-streams\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIHOST\fR] 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
-Measure throughput in both directions (planned)
+Measure throughput in both directions
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
 .TP
 \fB\-\-hosts\fR \fI<SELECTOR>\fR
-Test every pair in this host selection
+Test every pair in this hosts.toml selection sequentially
 .TP
 \fB\-\-json\fR
-Write interface rates as JSON
+Write machine\-readable JSON
 .TP
 \fB\-\-duration\fR \fI<SECONDS>\fR [default: 10]
-Test duration in seconds
+Total test duration in seconds, shared by its phases
+.TP
+\fB\-\-names\fR
+Resolve peer names with reverse DNS (sends PTR queries; process view)
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+When to use colour: auto, always or never
 .TP
 \fB\-\-limit\fR \fI<RATE>\fR
-Cap test traffic at RATE
+Cap test traffic at RATE (100M = bits/s; 10MB/s, 1MiB/s = bytes/s)
+.TP
+\fB\-\-streams\fR \fI<N>\fR [default: 4]
+Number of streams in the multi\-stream phases (1 runs only single\-stream phases)
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Skip the confirmation prompt for \-\-hosts
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
 [\fIHOST\fR]
-Host to test
+Host to test (a hosts.toml name, or an ssh destination)
 .SH "SEE ALSO"
 .BR xnet (1)

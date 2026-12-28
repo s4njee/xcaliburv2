@@ -1,0 +1,27 @@
+[package]
+name = "xb-plan"
+description = "What backup plans say, and what is wrong with them"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+jiff.workspace = true
+serde_json.workspace = true
+toml = { workspace = true, features = ["std", "serde", "parse", "display"] }
+toml_edit.workspace = true
+x-time.workspace = true
+xb-core.workspace = true
+xb-proto.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.60.2", default-features = false }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

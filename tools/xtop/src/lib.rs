@@ -7,6 +7,7 @@ pub mod drive_view;
 pub mod drives;
 pub mod history;
 pub mod model;
+pub mod once;
 mod remote;
 pub mod run;
 pub mod terminal;

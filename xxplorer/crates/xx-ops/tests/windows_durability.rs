@@ -32,12 +32,7 @@ fn local_file_and_directory_report_the_native_flush_outcomes() -> io::Result<()>
     fs::create_dir(&folder)?;
     fs::write(folder.join(name), b"different data")?;
     let namespace = held.flush_namespace()?;
-    println!("NTFS namespace flush on the retained, renamed directory: {namespace:?}");
-    assert!(matches!(
-        namespace,
-        FlushStatus::Acknowledged
-            | FlushStatus::Unconfirmed(FlushLimit::Unsupported(_) | FlushLimit::AccessDenied)
-    ));
+    assert_eq!(namespace, FlushStatus::Acknowledged);
     assert_eq!(fs::read(moved.join(name))?, payload);
     assert_eq!(fs::read(folder.join(name))?, b"different data");
 

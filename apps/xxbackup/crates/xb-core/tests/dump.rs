@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use xb_core::dedup::MemoryIndex;
-use xb_core::dump::{Archive, dump};
+use xb_core::dump::{Archive, dump, save};
 use xb_core::job::Silent;
+use xb_core::restore::RestoreOptions;
 use xb_format::snapshot::{Location, Repository, Snapshot};
 use xb_store::LocalStore;
 
@@ -118,4 +119,51 @@ fn a_tar_has_every_entry_once_and_in_order() {
         names,
         ["a.txt", "copy-of-a.txt", "deep", "deep/b.txt", "link2"]
     );
+}
+
+#[test]
+fn some_of_a_folder_is_saved_as_an_archive() {
+    let place = place();
+    let target = place.dir.path().join("some.tar");
+    let options = |only: &[&str]| RestoreOptions {
+        path: Some("/docs".into()),
+        only: only.iter().map(|path| (*path).into()).collect(),
+        ..RestoreOptions::default()
+    };
+    let save = |only: &[&str], archive| {
+        let options = options(only);
+        let to = target.as_path();
+        let saved = save(
+            &place.repo,
+            &place.snapshot,
+            &options,
+            archive,
+            to,
+            &mut Silent,
+        );
+        saved.map_err(|error| error.to_string())
+    };
+    save(&["/docs/deep"], Some(Archive::Tar)).unwrap();
+    let mut names = Vec::new();
+    for entry in tar::Archive::new(fs::File::open(&target).unwrap())
+        .entries()
+        .unwrap()
+    {
+        names.push(entry.unwrap().path().unwrap().into_owned());
+    }
+    assert!(names.contains(&"deep/b.txt".into()), "{names:?}");
+    assert!(
+        names.iter().all(|name| name.starts_with("deep")),
+        "{names:?}"
+    );
+    // What is there stays, and nothing half done is left behind.
+    let before = fs::read(&target).unwrap();
+    let error = save(&["/docs/deep"], Some(Archive::Tar)).unwrap_err();
+    assert!(error.contains("exists already"), "{error}");
+    assert_eq!(fs::read(&target).unwrap(), before);
+    fs::remove_file(&target).unwrap();
+    let count = || fs::read_dir(place.dir.path()).unwrap().count();
+    let files = count();
+    assert!(save(&["/docs/nothing"], Some(Archive::Tar)).is_err());
+    assert_eq!(count(), files);
 }

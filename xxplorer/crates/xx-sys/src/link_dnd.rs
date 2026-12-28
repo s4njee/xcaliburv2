@@ -4,6 +4,7 @@
 //! entry there too: the link's text, which is no file's path because it isn't absolute.
 //! [`from_paths`] reads it back. On Linux xxplorer's patched GPUI does that
 //! (`scripts/patch-gpui.sh`), and on a Mac [`install`].
+//! On Windows [`crate::dropped`] does.
 
 use std::path::{Path, PathBuf};
 

@@ -1,6 +1,7 @@
-//! Which programs stand in the way of an operation, for its message (WIN-O07).
+//! What stands in the way of an operation, for its message: a program (WIN-O07), or a drive or
+//! share that is gone (WIN-CI02).
 
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
 use std::time::{Duration, Instant};
 
 use xx_winapi::errors::FileFailure;
@@ -20,8 +21,11 @@ impl Default for Blame {
 
 impl Blame {
     /// `error`, which came of working with `paths`, with the programs that have those open if that
-    /// can be why.
+    /// can be why, or with the drive that isn't there any more.
     pub fn name(&mut self, error: anyhow::Error, paths: &[&Path]) -> anyhow::Error {
+        if let Some(gone) = gone(&error, paths) {
+            return error.context(gone);
+        }
         let code = (error.chain())
             .find_map(|cause| cause.downcast_ref::<std::io::Error>()?.raw_os_error())
             .map(FileFailure::from_win32);
@@ -57,6 +61,33 @@ impl Blame {
     }
 }
 
+/// Windows says "path not found" of everything on a drive that was unplugged.
+fn gone(error: &anyhow::Error, paths: &[&Path]) -> Option<String> {
+    // Not found, no such drive or device, not ready, or gone since.
+    const DRIVE: [i32; 10] = [2, 3, 15, 21, 31, 55, 433, 1006, 1167, 1617];
+    // The server or its share doesn't answer.
+    const SHARE: [i32; 9] = [53, 59, 64, 67, 121, 1231, 1232, 1236, 1256];
+    let code =
+        (error.chain()).find_map(|cause| cause.downcast_ref::<std::io::Error>()?.raw_os_error())?;
+    paths.iter().find_map(|path| {
+        let Component::Prefix(prefix) = path.components().next()? else {
+            return None;
+        };
+        match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                let letter = char::from(letter);
+                let gone = (DRIVE.contains(&code) || SHARE.contains(&code))
+                    && std::fs::metadata(format!("{letter}:\\")).is_err();
+                gone.then(|| format!("The drive {letter}: isn't connected"))
+            }
+            Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _) => SHARE
+                .contains(&code)
+                .then(|| format!("“{}” doesn't answer", server.display())),
+            _ => None,
+        }
+    })
+}
+
 fn list(mut names: Vec<String>) -> String {
     names.sort();
     names.dedup();
@@ -81,6 +112,26 @@ mod tests {
         assert_eq!(of("a.exe"), "a.exe");
         assert_eq!(of("b a b"), "a and b");
         assert_eq!(of("e d c b a"), "a, b, c and 2 more");
+    }
+
+    #[test]
+    fn a_drive_that_is_gone_is_named() {
+        let letters = xx_winapi::volumes::letters();
+        let free = ('D'..='Z').find(|&at| letters & (1 << (at as u32 - 'A' as u32)) == 0);
+        let lost = format!("{}:\\folder", free.unwrap());
+        let named = |code, path: &str| {
+            let error = anyhow::Error::new(std::io::Error::from_raw_os_error(code));
+            let here = std::env::temp_dir();
+            let named = Blame::default().name(error, &[&here, Path::new(path)]);
+            named.to_string()
+        };
+        let expected = format!("The drive {}: isn't connected", free.unwrap());
+        for code in [3, 21] {
+            assert_eq!(named(code, &lost), expected);
+        }
+        // A full disk isn't a missing one.
+        assert_ne!(named(112, &lost), expected);
+        assert_eq!(named(64, r"\\nas\media\a"), "“nas” doesn't answer");
     }
 
     #[test]

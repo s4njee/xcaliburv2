@@ -10,6 +10,11 @@ publish = false
 [dependencies]
 xb-core.workspace = true
 
+# In Rust all the way, so it needs no library, only `fusermount3` for users other than root.
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser.workspace = true
+xb-format.workspace = true
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

@@ -81,7 +81,7 @@ fn applies(args: &[OsString]) -> bool {
     let stop = |arg: &OsString| {
         let name = arg.as_bytes().split(|&byte| byte == b'=').next().unwrap_or_default();
         // A plan has the options it was made with.
-        [OFF, "--server", "--browse", "--help", "--version", "--install", "--upgrade", "--download", "--apply"]
+        [OFF, "--server", "--browse", "--help", crate::HELP_LLM, "--version", "--install", "--upgrade", "--download", "--apply"]
             .iter()
             .any(|option| option.as_bytes() == name)
     };
@@ -95,9 +95,11 @@ fn applies(args: &[OsString]) -> bool {
             "help",
             "import",
             "mv",
+            "pack",
             "place",
             "trash",
             "undo",
+            "unpack",
             crate::backup::KEEPER,
             crate::trash::KEEPER,
         ]

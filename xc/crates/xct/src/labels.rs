@@ -188,16 +188,6 @@ pub(super) fn test_archive(options: &Options, archive: &Path, listing: &Listing)
                 "This does not look like a tar archive\nxct: Exiting with failure status due to previous errors"
             ));
         }
-        Err(error) if error.to_string() == format!("opening {}", archive.display()) => {
-            let text = error.root_cause().to_string();
-            let message = text
-                .rsplit_once(" (os error ")
-                .map_or(text.as_str(), |(msg, _)| msg);
-            return Err(fatal(format!(
-                "{}: Cannot open: {message}",
-                archive.display()
-            )));
-        }
         Err(error) => return Err(error),
     };
     let patterns = options

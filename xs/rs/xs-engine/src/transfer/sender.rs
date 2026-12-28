@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -22,6 +22,7 @@ use crate::compression::CompressionLink;
 use crate::delta::{DeltaSignature, DELTA_THRESHOLD};
 use crate::ffi;
 use crate::idmap;
+use crate::live::Doing;
 use crate::memory::Sizes;
 use crate::output::Output;
 use crate::protocol::{self, bad, decode_err, feature, frame_type, msg_kind, rec, Attrs, Options, T_DIR, T_REG};
@@ -222,6 +223,8 @@ struct Sending<'a> {
     /// A send that failed only because the writer thread had stopped: the receiver went
     /// away, usually after a fatal message of its own that says why. Said only if none came.
     held: Mutex<Option<String>>,
+    /// The receiver stopped listening; the reader waits for its reason.
+    lost: AtomicBool,
     control: Arc<IoControl>,
     /// `--relative` and `--files-from`: the directories and entries chosen up front.
     selection: Option<&'a scan::Selection>,
@@ -447,8 +450,16 @@ impl Sending<'_> {
         let peer_gone =
             matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe);
         if stopped_writer(error) || peer_gone {
-            self.held.lock().unwrap().get_or_insert_with(|| error.to_string());
-        } else {
+            if !stopped_writer(error) {
+                self.held.lock().unwrap().get_or_insert_with(|| error.to_string());
+            }
+            self.lost.store(true, Ordering::Relaxed);
+            self.abort();
+            // Not at once: the reader would then miss the reason, which may be in the pipe already.
+            self.control.request_stop_after(super::LAST_WORD);
+            return;
+        }
+        {
             let mut failed = self.failed.lock().unwrap();
             if !*failed {
                 *failed = true;
@@ -662,7 +673,7 @@ fn send_part(
         let digest = ChecksumSuite::from_features(features).whole_file;
         for entry in entries.iter_mut().filter(|entry| entry.meta.kind == T_REG) {
             match scan::file_sum(&entry.path, digest) {
-                Ok(sum) => entry.meta.sum = sum,
+                Ok(sum) => entry.meta.sum = Some(Box::new(sum)),
                 Err(error) => crate::errors::report(
                     crate::errors::PARTIAL,
                     &format!("source checksum read failed on \"{}\": {}", entry.path.display(), crate::errors::describe(&error)),
@@ -1024,6 +1035,9 @@ fn send_large(
     };
     if !prefix.is_empty() {
         opts.resumed(rel, prefix.size);
+        // As rsync counts it: the file is transferred, and this much of it was there.
+        crate::progress::sent(prefix.size.max(0) as u64);
+        crate::progress::stats().matched_bytes.fetch_add(prefix.size.max(0) as u64, Ordering::Relaxed);
     }
     // OPT-B1: a local copy's receiver takes the file from where it is. It is opened here first,
     // so that one that cannot be read is reported as any other.
@@ -1213,7 +1227,7 @@ fn send_delta(
         }
         Err(error) => {
             crate::errors::open_failed(&entry.path, Some(rel), &error);
-            (0, 2u8, [0u64; 2])
+            (0, 2u8, Default::default())
         }
     };
     flush_data(s, block, compress)?;
@@ -1372,6 +1386,9 @@ enum SendJob {
     Read(ReadTask),
 }
 
+/// How long a worker that is held back (`live`) waits before it looks again.
+pub(super) const HELD_BACK: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// A sending worker, as the C++ pool's: walks directories and reads what NEEDs ask for until
 /// DATA_END is out or the transfer stops. Half prefer walking (`scan_workers`), but reads come
 /// first for everyone once 64 are queued (`q1_soft_limit`).
@@ -1380,13 +1397,21 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
     NEXT_DATA_LANE.with(|cell| cell.set(worker));
     let mut block = Vec::new();
     let mut contents = Vec::new();
+    let context = crate::context::current();
+    let live = &context.live;
     loop {
         let mut idle = false;
+        let mut held = false;
         let job = {
             let mut state = s.work.lock().unwrap();
             loop {
                 if state.aborted {
                     return;
+                }
+                // Waits outside the lock, and not for a wake that is meant for one that works.
+                if live.holds_back(worker) && !state.ended {
+                    held = true;
+                    break None;
                 }
                 let walk_first = prefers_walk && state.tasks.len() < 64;
                 let walk = |state: &mut WorkState| state.next_walk();
@@ -1410,17 +1435,27 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
                     idle = true;
                     break None;
                 }
+                live.is_at(worker, Doing::Waiting);
                 state = s.work_changed.wait(state).unwrap();
             }
         };
-        if idle {
+        if idle || held {
+            if held {
+                live.is_at(worker, Doing::Held);
+            }
             if let Err(error) = flush_data(s, &mut block, s.compress) {
                 s.fail(&error);
                 return;
             }
+            if held {
+                // This worker may have been woken for work it now leaves to the others.
+                s.work_changed.notify_one();
+                std::thread::sleep(HELD_BACK);
+            }
             continue;
         }
         let Some(job) = job else {
+            live.is_at(worker, Doing::Waiting);
             // No more reads: put this worker's partial block on the wire before the
             // last worker sends DATA_END, so DATA never follows the end marker.
             if let Err(error) = flush_data(s, &mut block, s.compress) {
@@ -1442,6 +1477,7 @@ fn send_worker(s: &Sending, prefers_walk: bool, worker: usize) {
             }
             return;
         };
+        live.is_at(worker, if matches!(job, SendJob::Walk(_)) { Doing::Listing } else { Doing::Reading });
         let result = match job {
             SendJob::Walk(walk) => walk.run(s).and_then(|()| s.walked()),
             SendJob::Read(task) => {
@@ -1503,7 +1539,8 @@ fn queue_need(s: &Sending, payload: &[u8]) -> io::Result<()> {
             .dest_entries
             .get(previous as usize)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "protocol error: bad NEED index"))?;
-        let prefix = if s.resume { ResumePrefix::get(&mut d).map_err(decode_err)? } else { ResumePrefix::default() };
+        let digest = ChecksumSuite::from_features(s.features).resume_prefix;
+        let prefix = if s.resume { ResumePrefix::get(&mut d, digest).map_err(decode_err)? } else { ResumePrefix::default() };
         let candidate = if s.delta {
             let value = d.byte().map_err(decode_err)?;
             if value > 1 {
@@ -1691,6 +1728,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
         twins: (opts.extended & xs_wire::consts::extended::DEDUP != 0).then(twin::Sent::default),
         failed: Mutex::new(false),
         held: Mutex::new(None),
+        lost: AtomicBool::new(false),
         control,
         selection: root.selection.as_ref(),
         next_dir: AtomicU32::new(0),
@@ -1704,6 +1742,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
     let jobs = crate::parallel::sender_jobs(opts.jobs);
     s.work.lock().unwrap().workers = jobs;
     link.set_workers(jobs);
+    crate::context::with(|context| context.live.set_workers(jobs));
     s.push_walks(QueuedWalk::Task(WalkTask {
         parent_plus1: 0,
         pidx: 0,
@@ -1725,6 +1764,7 @@ pub fn run_sender<R: Read, W: Write + Send + 'static>(
             crate::context::spawn_scoped(scope, move || send_worker(s, prefers_walk, worker));
         }
         let code = read_replies(s, input, keepalive, local_output);
+        crate::context::with(|context| context.live.end());
         // Whatever ended it, the walk and the workers stop now; frames already queued still go out.
         s.abort();
         s.tx.close();
@@ -1824,7 +1864,7 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
             }
             // A worker's failure has been sent already; this read only stopped for it.
             Err(_) if s.has_failed() => return Ok(2),
-            Err(error) if !s.opts.am_server && super::lost_connection(&error) => {
+            Err(error) if !s.opts.am_server && (super::lost_connection(&error) || s.control.stop_requested()) => {
                 if !s.report_held() {
                     return Ok(super::connection_closed("sender"));
                 }
@@ -1911,6 +1951,8 @@ fn read_replies<R: Read>(s: &Sending, input: &mut R, keepalive: bool, mut local_
         match action {
             Ok(Some(code)) => return Ok(if s.has_failed() { 2 } else { code }),
             Ok(None) => {}
+            // What was asked for before the receiver stopped can no longer be done.
+            Err(_) if s.lost.load(Ordering::Relaxed) => {}
             Err(error) => {
                 s.fail(&error);
                 return Ok(2);

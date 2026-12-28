@@ -8,8 +8,6 @@
 //!
 //! Nothing is deleted in the copy. It has its own retention.
 
-// interim until xs LIB-5
-
 use crate::dedup::is_unusable;
 use crate::job::{self, Error, Event, Phase, Reporter, Result};
 use crate::repository::KEYS;

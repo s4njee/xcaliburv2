@@ -131,6 +131,10 @@ pub(super) fn write_job(r: &Receiving, job: WholeJob) -> io::Result<()> {
     let mut event = job.event;
     match &job.contents {
         Contents::Records(records, bytes) => {
+            if r.opts.immutable && !crate::immutable::fits(&job.name, &records[bytes.clone()]) {
+                r.wrong_content(&job.final_path);
+                return Ok(());
+            }
             match write_whole(
                 &job.dir,
                 &job.name,
@@ -320,7 +324,7 @@ pub(super) fn open_infile(
         chunks: Default::default(),
         delta,
         cloned,
-        delta_sum: [0, 0],
+        delta_sum: Default::default(),
         ok: true,
         slot: crate::progress::FileSlot::claim(&scan::join_rel(&dir.rel, &entry.name), total),
     })
@@ -559,6 +563,8 @@ pub(super) fn process_data(
                     Entry::Vacant(vacant) => {
                         if prefix.size > 0 {
                             added_bytes += prefix.size as u64;
+                            // What was here is not sent.
+                            crate::progress::stats().matched_bytes.fetch_add(prefix.size as u64, Ordering::Relaxed);
                         }
                         let restore =
                             if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
@@ -679,7 +685,7 @@ pub(super) fn process_data(
                 }
                 crate::perms::apply_attrs(&opts.chmod_rules, &mut attrs, T_REG);
                 ids.apply(&mut attrs, opts);
-                let mut delta_sum = [0u64; 2];
+                let mut delta_sum = xs_wire::algorithms::Sum::default();
                 if is_delta {
                     delta_sum = ChecksumSuite::from_features(features).delta.digest.get(&mut d).map_err(decode_err)?;
                 }
@@ -696,6 +702,8 @@ pub(super) fn process_data(
                     Entry::Vacant(vacant) => {
                         if prefix.size > 0 {
                             added_bytes += prefix.size as u64;
+                            // What was here is not sent.
+                            crate::progress::stats().matched_bytes.fetch_add(prefix.size as u64, Ordering::Relaxed);
                         }
                         let restore =
                             if prefix.size > 0 { offered.copied().unwrap_or_default() } else { ResumePrefix::default() };
@@ -860,7 +868,20 @@ pub(super) fn finish_ready(
     } else {
         true
     };
-    if !prefix_ok || status != 0 || !ok || !verified {
+    let fits = !opts.immutable || !(prefix_ok && status == 0 && ok && verified) || {
+        let infile = infiles.get(&key).unwrap();
+        // The last sparse range may have been all zeros beyond the current end.
+        if infile.file.metadata()?.len() != total as u64 {
+            infile.file.set_len(total as u64)?;
+        }
+        let name = infile.final_path.file_name().unwrap_or_default().as_bytes();
+        let fits = crate::immutable::file_fits(name, &infile.file).unwrap_or(false);
+        if !fits {
+            r.wrong_content(&infile.final_path);
+        }
+        fits
+    };
+    if !prefix_ok || status != 0 || !ok || !verified || !fits {
         let mut infile = infiles.remove(&key).unwrap();
         r.partial_failure.store(true, Ordering::Relaxed);
         let keep = infile.worth_keeping(opts).filter(|_| status == 2);

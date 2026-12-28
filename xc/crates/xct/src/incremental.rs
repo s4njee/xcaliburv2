@@ -307,14 +307,20 @@ impl Run {
             Ok(target) => target,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let leaf = name.file_name().context("snapshot must be a file")?;
-                fs::canonicalize(xc_core::parent_of(name))?.join(leaf)
+                fs::canonicalize(xc_core::parent_of(name))
+                    .with_context(|| super::cannot_open(name))?
+                    .join(leaf)
             }
             Err(error) => {
-                return Err(error).with_context(|| format!("opening snapshot {}", name.display()));
+                return Err(error).with_context(|| super::cannot_open(name));
             }
         };
         let metadata = match fs::symlink_metadata(&target) {
             Ok(meta) => {
+                if meta.is_dir() {
+                    return Err(io::Error::from_raw_os_error(libc::EISDIR))
+                        .with_context(|| super::cannot_open(name));
+                }
                 ensure!(meta.is_file(), "snapshot must be a regular file");
                 Some(meta)
             }
@@ -964,7 +970,13 @@ fn tempdir(parent: &Dir) -> Result<OsString> {
 
 /// Move and delete what the dump directory `data` says, before the folder `name` is extracted. With
 /// no name, only move.
-pub(super) fn restore(root: &Destination, name: Option<&Path>, data: &[u8]) -> Result<()> {
+/// `delete` says whether a child that the backup no longer has may go. It gets the child's name.
+pub(super) fn restore(
+    root: &Destination,
+    name: Option<&Path>,
+    data: &[u8],
+    mut delete: impl FnMut(&OsStr) -> Result<bool>,
+) -> Result<()> {
     let strip = 0; // The names have been changed before.
     let dir_name = name
         .map(|name| restore_name(root, name, strip))
@@ -1082,7 +1094,8 @@ pub(super) fn restore(root: &Destination, name: Option<&Path>, data: &[u8]) -> R
             Some(b'D') => !directory,
             Some(b'Y') => directory,
             _ => false,
-        } {
+        } && delete(&name)?
+        {
             if directory {
                 dir.remove_dir_all(&name)?;
             } else {

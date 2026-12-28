@@ -650,7 +650,7 @@ fn up_to_date(opts: &Options, digest: FileDigest, before: &Stat, entry: &EntryMe
         return false;
     }
     if opts.checksum {
-        return scan::file_sum(target, digest).is_ok_and(|sum| sum == entry.sum);
+        return scan::file_sum(target, digest).is_ok_and(|sum| entry.sum.as_deref() == Some(&sum));
     }
     // As rsync, --size-only is asked first.
     opts.size_only || (!opts.ignore_times && same_mtime(opts, before, &entry.attrs))
@@ -2404,7 +2404,7 @@ pub(super) fn generate(r: &Receiving, dir: ParsedDir) -> io::Result<()> {
             } else {
                 ResumePrefix::default()
             };
-            prefix.put(&mut f);
+            prefix.put(&mut f, resume_digest);
             if !prefix.is_empty() {
                 prefixes.insert(index, prefix);
             }

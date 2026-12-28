@@ -138,7 +138,7 @@ fn main() {
         xb_core::backup::backup(
             &repo,
             &common::spec(&source),
-            &xb_core::scan::InterimScanner,
+            &xb_core::scan::DiskScanner,
             None,
             &mut index,
             &mut xb_core::job::Silent,

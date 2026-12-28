@@ -2849,6 +2849,7 @@ dependencies = [
  "xc-core",
  "xs-browse",
  "xs-download",
+ "xs-scan",
  "xs-wire",
  "xx-image",
  "zeroize",
@@ -2862,6 +2863,13 @@ dependencies = [
  "xs-browse",
  "xs-engine",
  "xs-wire",
+]
+
+[[package]]
+name = "xs-scan"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

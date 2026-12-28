@@ -1,8 +1,8 @@
 use super::manifest::{self, AliasRoot, Checker, Checksums, Header};
 use super::restore_kit::{self, Kit, Lists};
 use super::{
-    Compression, Config, Encryption, Entry, EntryList, EntryType, FORMAT, Hashes, Location,
-    PartRef, Snapshot, SnapshotId, SnapshotInfo,
+    Cold, Compression, Config, Encryption, Entry, EntryList, EntryType, FORMAT, Hashes, Location,
+    PartRef, Snapshot, SnapshotId, SnapshotInfo, Thaw,
 };
 use crate::hash_all;
 use crate::layers::{self, ContentKey};
@@ -42,6 +42,18 @@ pub trait Store {
     fn snapshot_names(&self) -> io::Result<Vec<String>>;
     /// The names of the objects directly in `snapshots/`.
     fn checkpoint_names(&self) -> io::Result<Vec<String>>;
+    /// Whether some objects may be in cold storage.
+    fn may_be_cold(&self) -> bool {
+        false
+    }
+    /// What is so if this object is.
+    fn cold(&self, _key: &str) -> io::Result<Option<Cold>> {
+        Ok(None)
+    }
+    /// Ask for an object that is in cold storage. It costs money.
+    fn thaw(&self, _key: &str, _how: Thaw) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl<T: Store + ?Sized> Store for Arc<T> {
@@ -57,6 +69,15 @@ impl<T: Store + ?Sized> Store for Arc<T> {
     fn checkpoint_names(&self) -> io::Result<Vec<String>> {
         (**self).checkpoint_names()
     }
+    fn may_be_cold(&self) -> bool {
+        (**self).may_be_cold()
+    }
+    fn cold(&self, key: &str) -> io::Result<Option<Cold>> {
+        (**self).cold(key)
+    }
+    fn thaw(&self, key: &str, how: Thaw) -> io::Result<()> {
+        (**self).thaw(key, how)
+    }
 }
 
 pub struct Repository<S> {
@@ -64,10 +85,14 @@ pub struct Repository<S> {
     config: Config,
     identity: Option<RepositoryIdentity>,
     content_key: Option<ContentKey>,
+    /// Those that were replaced, the newest first. They open older objects.
+    earlier: Vec<(RepositoryIdentity, ContentKey)>,
     signer: Option<SigningKey>,
 }
 
 type StoredPart = PartReader<Box<dyn Object>>;
+/// The tar of a part and the key of its content IDs.
+type Decoded<'a> = (Box<dyn Object>, Option<&'a [u8; 32]>);
 
 impl<S: Store> Repository<S> {
     pub fn init(store: S, config: Config) -> io::Result<Self> {
@@ -162,18 +187,51 @@ impl<S: Store> Repository<S> {
             config,
             identity,
             content_key,
+            earlier: Vec::new(),
             signer: None,
         })
     }
 
-    /// The identity that opens everything, if the repository is encrypted.
+    /// The identity for all new objects, if the repository is encrypted.
     pub fn identity(&self) -> Option<&RepositoryIdentity> {
         self.identity.as_ref()
+    }
+
+    /// Also read what identities have encrypted that were replaced since. The
+    /// newest comes first.
+    pub fn with_earlier(mut self, identities: Vec<RepositoryIdentity>) -> io::Result<Self> {
+        if self.identity.is_none() && !identities.is_empty() {
+            return Err(invalid("a plain repository has no identities"));
+        }
+        for identity in identities {
+            let key = identity.content_key(&self.config.repo_id)?;
+            self.earlier.push((identity, key));
+        }
+        Ok(self)
+    }
+
+    /// The identities that were replaced, the newest first.
+    pub fn earlier(&self) -> impl Iterator<Item = &RepositoryIdentity> {
+        self.earlier.iter().map(|(identity, _)| identity)
+    }
+
+    /// Whether the object is encrypted as new ones are, and not for an
+    /// identity that was replaced.
+    pub fn is_current(&self, key: &str) -> io::Result<bool> {
+        if self.earlier.is_empty() {
+            return Ok(true);
+        }
+        Ok(self.decrypt_any(self.store.open(key)?)?.1 == 0)
     }
 
     /// Sign the snapshots that are made from now on.
     pub fn sign_with(&mut self, key: SigningKey) {
         self.signer = Some(key);
+    }
+
+    /// Do not sign from now on, and give the key back.
+    pub fn stop_signing(&mut self) -> Option<SigningKey> {
+        self.signer.take()
     }
 
     /// Whether the snapshot says that it is signed and has a signature.
@@ -263,9 +321,24 @@ impl<S: Store> Repository<S> {
     }
 
     pub(super) fn decrypt(&self, object: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
+        Ok(self.decrypt_any(object)?.0)
+    }
+
+    /// Also tells which identity it was: 0 is the one for new objects.
+    fn decrypt_any(&self, object: Box<dyn Object>) -> io::Result<(Box<dyn Object>, usize)> {
         match &self.identity {
-            Some(identity) => identity.decrypt(object),
-            None => Ok(object),
+            Some(identity) => {
+                layers::decrypt_with(std::iter::once(identity).chain(self.earlier()), object)
+            }
+            None => Ok((object, 0)),
+        }
+    }
+
+    /// The key for the content IDs of an identity.
+    fn content_key_of(&self, identity: usize) -> Option<&[u8; 32]> {
+        match identity {
+            0 => self.content_key.as_deref(),
+            _ => Some(&self.earlier[identity - 1].1),
         }
     }
 
@@ -368,7 +441,7 @@ impl<S: Store> Repository<S> {
         if self.identity.is_some() {
             return Ok(false);
         }
-        let reader = PartReader::open_with_key(self.open_part(part)?, None)?;
+        let reader = PartReader::open_with_key(self.open_part(part)?.0, None)?;
         let mut index = serde_json::to_vec(&Index {
             format: 1,
             members: reader.records().to_vec(),
@@ -403,12 +476,16 @@ impl<S: Store> Repository<S> {
         Ok(stored)
     }
 
-    fn decode_part(&self, input: Box<dyn Object>) -> io::Result<Box<dyn Object>> {
-        layers::open_part(self.config.compression, self.decrypt(input)?)
+    /// The decoded tar and the key of its content IDs, which is that of the
+    /// identity that it was written with.
+    fn decode_part(&self, input: Box<dyn Object>) -> io::Result<Decoded<'_>> {
+        let (input, identity) = self.decrypt_any(input)?;
+        let tar = layers::open_part(self.config.compression, input)?;
+        Ok((tar, self.content_key_of(identity)))
     }
 
-    /// The decoded tar, after a look at its stored size.
-    fn open_part(&self, part: &PartRef) -> io::Result<Box<dyn Object>> {
+    /// The same, after a look at its stored size.
+    fn open_part(&self, part: &PartRef) -> io::Result<Decoded<'_>> {
         part.validate()?;
         let mut stored = self.store.open(&part.tar_key_for(&self.config)?)?;
         if stored.seek(SeekFrom::End(0))? != part.size {
@@ -423,10 +500,10 @@ impl<S: Store> Repository<S> {
     /// copy of its index, which serves when the sidecar is lost or damaged:
     /// [`PartReader::index_source`] tells.
     pub fn part_reader(&self, part: &PartRef) -> io::Result<PartReader<Box<dyn Object>>> {
-        let decoded = self.open_part(part)?;
+        let (decoded, key) = self.open_part(part)?;
         match self.sidecar(part)? {
             Some(index) => PartReader::from_index(decoded, &index, self.content_key.is_some()),
-            None => PartReader::open_with_key(decoded, self.content_key.as_deref()),
+            None => PartReader::open_with_key(decoded, key),
         }
     }
 
@@ -468,8 +545,8 @@ impl<S: Store> Repository<S> {
                     Some(part.size),
                     &part.id,
                 )?;
-                let tar = self.decode_part(stored)?;
-                let reader = PartReader::open_with_key(tar, self.content_key.as_deref())?;
+                let (tar, key) = self.decode_part(stored)?;
+                let reader = PartReader::open_with_key(tar, key)?;
                 if reader.index_source() != IndexSource::Trailer {
                     return Err(invalid("the index in the part is damaged"));
                 }
@@ -490,11 +567,11 @@ impl<S: Store> Repository<S> {
             Some(part.size),
             &part.id,
         )?;
-        let mut tar = self.decode_part(stored)?;
+        let (mut tar, key) = self.decode_part(stored)?;
         let index = self.store.open(&part.index_key_for(&self.config)?)?;
         let bytes = self.read_sidecar(part, index)?;
         let size = tar.seek(SeekFrom::End(0))?;
-        let records = check_index(&mut tar, size, &bytes, self.content_key.as_deref())?;
+        let records = check_index(&mut tar, size, &bytes, key)?;
         let reader = PartReader::from_index(tar, &bytes, self.content_key.is_some())?;
         Ok((reader, records))
     }
@@ -803,6 +880,19 @@ impl<S: Store> SnapshotWriter<'_, S> {
             ));
         }
         self.check_part(&info)?;
+        self.add(Part {
+            info,
+            records,
+            sidecar: None,
+        })
+    }
+
+    /// List a part that was written again in the place of one that the
+    /// snapshot before this one had for itself. Other snapshots may list it
+    /// too, but this one needs none of them, so it can be a standalone one.
+    pub fn replace_part(&mut self, info: PartRef) -> io::Result<()> {
+        self.check_part(&info)?;
+        let records = self.repo.part_records(&info)?;
         self.add(Part {
             info,
             records,
@@ -1344,6 +1434,11 @@ fn put_reusable(
     hash: &str,
 ) -> io::Result<()> {
     match store.put_once(key, data) {
+        // Nothing in cold storage can be read. It was complete when it went there,
+        // and its name is that of the content.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && store.cold(key)?.is_some() => {
+            Ok(())
+        }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             verify(&mut store.open(key)?, Some(size), hash)
         }

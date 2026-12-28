@@ -16,6 +16,10 @@ use xv::{files, list, serve, ssh, view};
 use xv_ctl::{Reply, Request};
 
 fn main() -> ExitCode {
+    if x_term::llm::asked() {
+        let page = include_str!("../../../../../docs/llm/xv.md");
+        return ExitCode::from(x_term::llm::print(page) as u8);
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {

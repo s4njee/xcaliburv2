@@ -444,13 +444,17 @@ struct Identity {
     id: [u8; 16],
     created: i64,
     directory: bool,
+    /// On FAT, exFAT or a share: see [`Reliability::InPlace`]. Nothing moves in this job, and an
+    /// item that was moved since is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_place: bool,
 }
 
 impl Identity {
     fn capture(stamp: Stamp) -> io::Result<Self> {
         if !stamp.delete_pending
-            && let (Reliability::Strong, Some(volume), FileId::Full { serial, id }) =
-                (stamp.reliability, stamp.volume_guid, stamp.file_id)
+            && stamp.reliability.is_tracked()
+            && let (Some(volume), FileId::Full { serial, id }) = (stamp.volume_guid, stamp.file_id)
         {
             return Ok(Self {
                 volume: volume.as_bytes(),
@@ -458,6 +462,7 @@ impl Identity {
                 id,
                 created: stamp.created,
                 directory: stamp.directory,
+                in_place: stamp.reliability == Reliability::InPlace,
             });
         }
         Err(io::Error::other(RecheckError::WeakIdentity))
@@ -492,8 +497,9 @@ impl Plan {
                 || !siblings.insert((item.parent, &item.name))
                 || item.identity.volume != self.parent.identity.volume_guid
                 || item.identity.serial != self.parent.identity.volume_serial
-                || item.identity.id == [0; 16]
-                || item.identity.created <= 0
+                || item.identity.in_place != self.parent.identity.in_place
+                || !item.identity.in_place
+                    && (item.identity.id == [0; 16] || item.identity.created <= 0)
                 || !patch.validate_observed(item.identity.directory, item.before)
             {
                 return Err(invalid("Invalid Windows attribute plan item"));
@@ -567,7 +573,9 @@ fn capture(parent: &Dir, name: &OsStr, patch: AttributePatch) -> io::Result<Plan
             }
             let stamp = frame.directory.observe_attributes(&child.name)?;
             let next = Identity::capture(stamp)?;
-            if next.id != child.id
+            // Some exFAT and server listings leave the ID out.
+            let unnumbered = next.in_place && child.id == [0; 16];
+            if next.id != child.id && !unnumbered
                 || next.directory != child.directory
                 || next.volume != identity.volume
                 || next.serial != identity.serial

@@ -482,13 +482,14 @@ xxbackup/
                  serve client, rclone. Blocking API over an internal tokio runtime.
     xb-core/     The engine: scan, files cache, chunk, dedup index, pipeline, backup, restore,
                  forget/prune, check/repair, copy, catalog, locks, jobs/events/questions.
+    xb-plan/     What plans say and what is wrong with them. For the daemon and `xxbackup plan`.
     xb-proto/    Serde types: daemon IPC, server protocol, console API. Versioned.
     xxbackup/    CLI (restic-shaped), also `xxbackup serve`.
     xxbackupd/   Daemon: scheduler, job queue, IPC server, notifications, metrics, console agent.
     xb-ui/       GPUI views. Depends on xb-proto (talks to the daemon), gpui, mkit.
     xxbackup-desktop/  GUI binary.
     xb-console/  Fleet console server (axum + Postgres). M5.
-    xb-fuse/     FUSE mount (fuser). Optional feature.
+    xb-fuse/     FUSE mount (fuser), on Linux. Feature `fuse`, on by default.
 ```
 
 Dependency direction: `xxbackup-desktop → xb-ui → xb-proto`; `xxbackupd, xxbackup → xb-core →
@@ -1382,6 +1383,21 @@ Built-in recipes: PostgreSQL (`pg_basebackup` or `pg_dump -Fc` per DB), MySQL/Ma
 **Done when:** each recipe has an e2e test restoring into a fresh server and comparing a checksum
 query.
 
+**Status report · 2026-12-25 · Implemented; tested with real servers on macOS with Linux arm64 containers**
+
+- `backup --app KIND[,OPTION=VALUE...]` and `[[app]]` in plans take [recipes](crates/xb-core/src/apps.rs) for
+  `postgres`, `mysql` (also MariaDB), `sqlite` and `container`, together with files. [Usage and restores](docs/apps.md).
+- With `container=` the server's own tools run in its container. Passwords stay in there, or in the files that
+  the tools read anyway.
+- A recipe that fails prevents the snapshot. A paused container goes on after success, failure and cancel.
+- `scripts/test-apps.sh` fills PostgreSQL 17, MySQL 8.4 and MariaDB 11.8, backs them up while they are written to,
+  restores into new servers and compares checksums. The same for the volumes of a container. SQLite is in the
+  normal tests, with a writer running.
+- **Open:** `pg_basebackup` and `mariadb-backup`, which copy whole servers and suit very large ones, are not
+  there. Podman has not run. Dumps are read in full each time, so only what is stored is incremental.
+  SQLite needs room for a copy in the temporary directory. The app shows `[[app]]` and cannot edit it.
+  CI does not run the script.
+
 **BAK-11 — Dry run and estimates** · M2 · S · BAK-2
 `--dry-run` reports files and bytes that would be read, new data estimate, and dedup ratio, writing
 nothing.
@@ -1491,6 +1507,22 @@ cached range reads.
 **Done when:** `rsync -a` out of the mount equals `restore`; `ls` of a 100k-entry directory in
 < 1 s.
 
+**Status report · 2026-12-25 · Implemented and verified on Linux arm64**
+
+- `mount DIR` shows the [view](crates/xb-core/src/view.rs) of the engine with [fuser](crates/xb-fuse/src/linux.rs),
+  which needs no library. It runs until Ctrl-C or `umount`, and prune waits for it. `--allow-other` lets other
+  users in as far as the modes of the files allow.
+- `snapshots/ID/` has the files. `hosts/HOST/TIME`, `tags/TAG/TIME` and `latest` are links to it, and so are the
+  files in `versions/PATH/`, one for each content that the file had.
+- A manifest goes into a temporary database when somebody first looks into its snapshot. Chunks that were read stay
+  in memory, up to 128 MiB.
+- `scripts/test-mount.sh` compares `rsync -aHX` out of a mount with a restore, as root in a container: modes, owners,
+  times, hard links, devices, attributes and contents are the same. The first `ls` of 100 000 names took 0.7 s in
+  a release build.
+- **Open:** `ls -l` of the same took 10 s and rsync 91 s, about 1 ms for each file. Nothing reads ahead, so a large file
+  from slow storage comes chunk by chunk. New snapshots show up only in a new mount. ACLs are not shown. macOS
+  has no mounts.
+
 **RES-7 — Remote partial restore** · M2 · M · FMT-3, STO-2
 Range reads planned from the seek table and age STREAM offsets; coalesce nearby ranges; cold
 storage aware (STO-8).
@@ -1516,6 +1548,22 @@ scratch location, compare against `files.b3`, optionally run a user script (e.g.
 report pass/fail and time-to-restore (measured RTO).
 **Done when:** a drill on a deliberately corrupted repository fails loudly and alerts; drill
 results feed the "0 errors" of 3-2-1-1-0.
+
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- `xxbackup drill` restores up to 100 random files with at most 1 GiB (`--files`, `--size`), or everything with
+  `--full`, to a private temporary folder. It reads them back, compares them with the snapshot, whose `files.b3`
+  was checked first, and deletes them. `--command` runs a script on them, which decides too.
+- It says how long the restore took. From a sample of 16 MiB or more it also guesses how long all would take.
+- `[drill]` in a plan has its own times. A drill takes the newest snapshot of the plan from each destination, waits for
+  the plan's conditions and never runs beside its backup. One that was missed or stopped is made up for.
+- A drill that fails is a failure for all channels of `notify.toml`. A good one is a success, except for a `ping`,
+  which only hears of good backups. The "0" of 3-2-1-1-0 needs a good last check or drill, and no bad one.
+- **Tests:** a flipped byte and a lost part make the drill fail, and nothing stays behind
+  ([local.rs](crates/xxbackup/tests/local.rs)); the daemon starts one on its own and tells a webhook
+  ([daemon.rs](crates/xxbackupd/tests/daemon.rs)).
+- **Open:** the plan editor of the app keeps `[drill]` and cannot change it. A drill as another user than the one who
+  made the backup can fail on files that this user may not read. The guess was not compared with a real large restore.
 
 ### Epic STO — Storage backends
 
@@ -1563,6 +1611,9 @@ custom endpoints, path-style.
   8 MiB chunks. Reads fetch a window that grows while the reading is sequential.
 - [`test-s3.sh`](scripts/test-s3.sh) runs the conformance suite and a whole backup and restore
   against a server in a container. The suite also passes in memory with 30% of the calls failing.
+- A server can refuse an object that is there before it has read the new one, and close the connection. The
+  client then sees only a broken connection. So after each failed attempt `put_once` looks whether the object is
+  there (found on 2026-12-26 by `test-s3.sh` on GitHub, [test](crates/xb-store/tests/refused.rs)).
 - **Decision:** the test server is Versity Gateway. MinIO's repository is archived and
   its images are gone from the registries.
 - **Open:** checksum headers, a CI job for the script, and a manual run on AWS, which needs an
@@ -1614,7 +1665,7 @@ storage checks on upload (BLAKE3 of part = name), Prometheus metrics.
 **Done when:** an append-only client cannot delete or overwrite (tests); a part whose bytes do
 not hash to its name is rejected.
 
-**Status report · 2026-12-24 · Implemented over ssh; iroh, HTTPS and metrics are open**
+**Status report · 2026-12-25 · Implemented over ssh and iroh (XS-3); HTTPS and metrics are open**
 
 - `xxbackup serve` ([server](crates/xb-store/src/serve/server.rs)) takes `--append-only`,
   `--read-only`, `--restrict-to-path DIR` and `--quota SIZE`. A line in `authorized_keys` with
@@ -1625,7 +1676,7 @@ not hash to its name is rejected.
 - The server compares every upload with its digest, and a part with its name.
 - [`test-ssh.sh`](scripts/test-ssh.sh) runs backups and each role through OpenSSH, with a server on
   Linux arm64 and a client on a Mac.
-- **Open:** iroh (XS-3), HTTPS and Prometheus metrics. A quota counts what is there when the
+- **Open:** HTTPS and Prometheus metrics. A quota counts what is there when the
   first upload of a connection comes, so clients at the same time can pass it together.
   An upload that a lost connection cut off can leave a file until prune.
 
@@ -1633,9 +1684,28 @@ not hash to its name is rejected.
 Via OpenDAL with the same conformance suite.
 **Done when:** suite passes on each emulator available (Azurite, fake-gcs-server).
 
+**Status report · 2026-12-25 · Implemented; B2 is untested**
+
+- The addresses are `azure://`, `gs://`, `b2://`, `swift://` and `webdav+https://`. [docs/storage.md](docs/storage.md)
+  has them all, with the credentials of each.
+- [`RemoteStore`](crates/xb-store/src/remote.rs) publishes in three ways: with a condition (S3, Azure, Google),
+  under another name that a move without overwriting changes (WebDAV), or after a look (B2 and Swift, which have no
+  condition). `Capabilities::atomic_create` is false for the last.
+- `scripts/test-cloud.sh` passed the conformance suite and a backup, prune and restore with Azurite, fake-gcs-server,
+  Swift's all-in-one image and Apache's WebDAV, on macOS arm64 with the servers in containers.
+- **Open:** no run on a real cloud. B2 has no emulator. Keystone logins are untested. There are no roles for Azure and Google,
+  and no Object Lock.
+
 **STO-7 — rclone backend** · M4 · S · STO-1
 Spawn `rclone serve restic`-style or `rclone rcat`/`cat` for anything else.
 **Done when:** conformance suite passes through rclone to a local remote.
+
+**Status report · 2026-12-25 · Implemented and verified on macOS arm64**
+
+- `rclone://REMOTE/PATH` starts [`rclone serve webdav`](crates/xb-store/src/rclone.rs) on a free port of this computer with a
+  random password, and stops it with the store, also when xxbackup is killed.
+- `scripts/test-cloud.sh rclone` passed the conformance suite and a backup, prune and restore in a directory.
+- **Open:** no run with a remote in a cloud.
 
 **STO-8 — Cost-aware and cold storage** · M4 · M · STO-2
 Storage class per object kind (metadata hot, parts cold: Glacier IR / Deep Archive / Azure
@@ -1644,10 +1714,32 @@ request-count accounting.
 **Done when:** a restore from a cold-tier repository issues thaw requests only for needed parts and
 reports the expected wait.
 
+**Status report · 2026-12-25 · Implemented and verified on macOS arm64**
+
+- `?class=NAME` holds for the content of parts only ([docs/storage.md](docs/storage.md)). `restore` looks at the parts it
+  needs, says how many are cold and how long they take, and asks for them only with `--thaw bulk|standard|expedited`.
+  It asks once, waits, and can be run again.
+- `--limit-download`, and `--requests` for the number of requests and bytes. OpenDAL has timeouts and retries (STO-2).
+- `cargo test -p xb-core --test restore` restores one file and sees one request for the only part it needs.
+  `cargo test -p xb-store --test cold` checks the requests to S3 with a small imitation, and
+  `scripts/test-cloud.sh azure` those to Azure with Azurite.
+- **Open:** no run on AWS or Azure. `check --read-data`, `dump`, `mount` and `replicate` cannot ask for parts.
+
 **STO-9 — Tape export** · M5 · M · FMT-8
 `export --standalone --to-tape /dev/nst0` using xc's Linux tape support, with a label and a
 catalog entry; restore from tape with stock `tar`.
 **Done when:** export and restore work against `mhvtl` in CI.
+
+**Status report · 2026-12-26 · Implemented, tested with an imitated drive**
+
+- `export SNAPSHOT --to-tape /dev/nst0` writes one tar with a volume label and a standalone repository that has a
+  password of its own ([tape](crates/xb-core/src/tape.rs), over `stream::tape` of xc). Parts go to the drive as they
+  are made. It goes behind the last file unless `--overwrite-tape` is given, and is read back.
+- The catalog is `tapes.jsonl` on the computer with the drive, and `xxbackup tapes` shows it.
+- [`test-tape.sh`](scripts/test-tape.sh) uses the `st` driver of the kernel with a drive of `tgt` over iSCSI and one of
+  `scsi_debug` instead of `mhvtl`, which would need a kernel module built from source. GNU tar restores two files of
+  one tape. The test fills the tape too, and finds a tape that lost its contents.
+- **Open:** a real drive, more than one tape for a copy, and a way to keep the drive running if parts come slowly.
 
 ### Epic SEC — Security and cryptography
 
@@ -1759,16 +1851,63 @@ key.
 **Done when:** after rotation and rewrite, the old identity decrypts nothing new and the doomsday
 suite passes with the new key.
 
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- `key rotate` gives the repository a new identity and removes all other ways in, after
+  `--remove-others` if there are more than are given anew. The old identity stays in `keys/`,
+  wrapped for the new one, so old backups stay readable for whoever has the new key
+  ([keys](crates/xb-core/src/keys.rs)). A second new object, the new identity wrapped for itself,
+  tells the key of a recovery kit from the key of a person.
+- `key rewrite`, or `key rotate --rewrite`, writes parts and snapshots again for the new key, member
+  for member ([rekey](crates/xb-core/src/rekey.rs)). Standalone snapshots stay standalone. Signed ones
+  need `--sign`. An interrupted run goes on with the parts of the snapshots that it had finished.
+- Content IDs depend on the key. So between rotation and rewrite, changed files are stored without
+  looking at what the old key had stored, and after it the next backup reads every file once.
+- Prune and repair read parts of both keys and write only for the new one.
+- `scripts/doomsday.sh` has the mode `rotated`, whose repository was written with another key. It passed on
+  Debian, with the page of the new recovery kit.
+- **Open:** an unfinished backup keeps its parts for the old key until it is complete. Old key wrappers
+  stay in replicas until somebody removes them there. An old recovery kit is accepted until the
+  first backup after a rotation. The IDs of all chunks are in memory during a rewrite, 64 bytes for each.
+
 **SEC-8 — KMS and Vault** · M5 · M · SEC-2
 age plugin recipients wrapping the identity with AWS KMS, GCP KMS, Azure Key Vault, HashiCorp
 Vault Transit; documented break-glass procedure.
 **Done when:** daemon unattended start fetches the identity via Vault in an e2e test; revoking the
 Vault policy stops new backups with a clear error.
 
+**Status report · 2026-12-25 · Implemented for Vault with password commands; the clouds are only described**
+
+- No plugin of our own: the password command asks the key service with its own program, and [the
+  guide](docs/daemon.md#from-a-key-service) says how. The computer has a password of its own, wrapped by a key that never
+  leaves the service. The password opens the identity. Age plugins still work with `--identity`.
+- The error of a job has the end of what the command said ([password](crates/xb-core/src/password.rs)). Before, the service only
+  gave the exit code and let the text into its log, whose format it broke.
+- [test-vault.sh](scripts/test-vault.sh) runs OpenBao, which speaks as Vault does, and the service. A backup gets its password from there.
+  Without the policy the next one fails with "permission denied" and saves nothing, the password is in no file, and
+  a person restores without the key service. It passed on Linux arm64 and runs nightly in CI.
+- **Open:** the commands for AWS, Google and Azure are from their documentation and were not run. The nightly run is new.
+
 **SEC-9 — Supply chain** · M5 · M · FD-1
 cargo-deny/vet in CI, `cargo-auditable` binaries, CycloneDX SBOM, reproducible builds verified by
 a second builder, minisign-signed releases.
 **Done when:** two independent builds of a tag are bit-identical; release artifacts verify.
+
+**Status report · 2026-12-26 · In progress: signatures are open**
+
+- [package-linux.sh](scripts/package-linux.sh) gives the same `.deb`, `.rpm` and tar for the same commit and tools: paths
+  of the computer are taken out of the programs, times are that of the commit, lists are sorted, and the
+  random numbers that a library puts in the app while it is built have a fixed seed.
+- [test-reproducible.sh](scripts/test-reproducible.sh) builds twice in different folders and compares. It passed on
+  Linux arm64 for all packages. The [workflow](../../.github/workflows/xxbackup-packages.yml) builds again on a second
+  machine, for x86-64.
+- cargo-deny checks the suite in CI, with the root `deny.toml`.
+- The programs carry the list of their libraries (`cargo-auditable`), and a CycloneDX SBOM of each is beside the
+  packages. [check-lists.py](scripts/check-lists.py) compares the two in the workflow.
+- [vet.sh](scripts/vet.sh) runs cargo-vet for the four programs, with the public reviews of Mozilla, Google, the
+  Bytecode Alliance, ISRG and Zcash. Of 1,129 libraries for all systems, 164 have full reviews there. The other
+  963 are exemptions, and 2 are partly reviewed: [nobody we know of has reviewed them](supply-chain/README.md). The check notices what is new.
+- **Open:** signatures. They need a key of the owner, and there is no release with xxbackup yet.
 
 ### Epic RET — Retention, integrity and replication
 
@@ -1866,7 +2005,7 @@ name-diff + transfer, via xs for ssh/iroh targets).
 **Done when:** replicating 100 GiB to an xs target saturates a 1 Gb/s link; B passes `check
 --read-data` independently.
 
-**Status report · 2026-12-25 · Implemented over xxbackup's own storage; xs targets wait for LIB-5**
+**Status report · 2026-12-25 · Implemented (XS-4 for other computers)**
 
 - `copy DEST [SNAPSHOT...]` reads snapshots and writes them into another repository, which has its
   own keys and shares what it has already. Snapshots that are there with the same time, host, paths
@@ -1935,6 +2074,15 @@ Use `xs-scan` for BAK-1; until it exists, `// interim until xs LIB-1` walker usi
 getdents64/statx in the same shape.
 **Done when:** scan of 1M files is within 10% of `xs -an` on the same tree.
 
+**Status report · 2026-12-25 · Implemented and measured on Linux arm64**
+
+- [scan](crates/xb-core/src/scan.rs) hands the tree to `xs_scan::Scan`, with the filters of the backup, and gives its entries
+  to the engine as before. The walker of xb-core is gone. Stamps are the same, so the files cache stays valid.
+- 1,010,101 entries, a million of them empty files, on the disk of a container with 6 processors: 1.1 s, with a warm cache.
+  `xs -an` to an empty folder took 2.6 to 2.9 s, and does more, such as sorting out what to send. To repeat it:
+  `how_long_a_scan_takes` in the [tests](crates/xb-core/tests/scan.rs).
+- **Open:** x86-64, a cold cache, and the budget for a whole backup without changes (§8.1) on the reference PC.
+
 **XS-2 — Server protocol on xs-wire** · M2 · M · xs LIB-2
 `xxbackup serve` frame types on xs-wire framing over ssh stdio: HELLO with protocol id and feature
 bits, PUT_ONCE (streamed, BLAKE3 verified), GET/GET_RANGE, LIST, DELETE (refused when append-only),
@@ -1961,14 +2109,51 @@ of client node ids; used later by fleet agents (FLT-2).
 **Done when:** a laptop behind NAT backs up to a home server behind another NAT with no port
 forwarding.
 
+**Status report · 2026-12-26 · Implemented; without a direct way it is too slow for backups**
+
+- `xxbackup serve --listen --allow ID --restrict-to-path DIR` lets in the computers with these IDs, and
+  `serve --id` prints that of this one. A repository is `iroh://ID/PATH`, or `iroh://ID@HOST:PORT/PATH` with
+  `--direct`, which uses no lookup and no relay ([iroh](crates/xb-store/src/iroh.rs), over `xs_helper::session`).
+- All computers that a server lets in have the same rights. The program ends no connection of its own when a computer
+  is taken off the list; start the server again.
+- Tested on a Mac: backup, a server that goes away and comes back, restore, append-only, the limit to a folder, and
+  a computer that the server does not know ([test](crates/xxbackup/tests/iroh.rs)).
+- [`test-iroh.sh`](scripts/test-iroh.sh) backs up between two container networks with address translation, on GitHub.
+  They mostly find no direct way there. The public relays then let through about 55 KB/s, with up to 15 s there and
+  back, so 50 MB took longer than 15 minutes. The client warns of it, and the server tells which way is used.
+- A private relay on the Mac carried 50 MB in 3 to 7 s, and in 15 s with a limit of 4 MB/s.
+- **Open:** a relay of one's own as an option, a direct way through two real routers, and measurements over a real line.
+
 **XS-4 — Replication via xs** · M3 · S · RET-5, xs LIB-5
 RET-5's transfer step uses xs's engine to ssh/iroh targets (parallel, verified-prefix resume).
 **Done when:** an interrupted replication resumes without resending completed parts.
+
+**Status report · 2026-12-25 · Done with xxbackup's own transport**
+
+- `replicate` compares names and sends what is missing, eight objects at a time, with a digest check at both ends.
+  `ssh://` and `iroh://` targets go through `serve`, which survives lost connections (XS-2, XS-3).
+- xs has `--immutable` for this (LIB-5), but its transfer would go past the rules of `serve`: append-only, one folder,
+  a quota, and part names that match their content. So it is not used.
+- A [test](crates/xxbackup/tests/iroh.rs) kills a replication and counts that the next one sends only what is missing.
+- **Open:** parts that were on their way when the command was killed start again, at most eight of 128 MiB.
 
 **XS-5 — xs-blast for long fat links** · M5 · M · XS-4, xs LIB-4
 Optional UDP rate-based transport for replication over high-BDP WAN links.
 **Done when:** ≥ 3× TCP throughput at 100 ms RTT / 0.5% loss in the netem lab, with BLAKE3
 verification.
+
+**Status report · 2026-12-26 · Implemented and measured on Linux x86-64**
+
+- `ssh+udp://` and `iroh+udp://` send the data of objects of 1 MiB and more with `xs-blast`, for `replicate` and for
+  backups ([fast](crates/xb-store/src/serve/fast.rs)). `serve --udp-ports` allows it. Requests, answers, the key of the
+  stream and all rules of the server stay on the SSH or iroh connection.
+- If the port does not answer, or the stream breaks off three times, the data goes over the connection, and the user is
+  told. [Tests](crates/xb-store/tests/udp.rs) do this, and lose datagrams.
+- [`test-udp.sh`](scripts/test-udp.sh) copies 200 MB between two network namespaces at 1 Gbit/s with netem, on GitHub:
+  25 MB/s, against 0.33 MB/s for SSH with CUBIC and 11 MB/s with BBR. `check --read-data` then reads every part.
+- The test found that `xs-blast` slowed itself down below about 56 Mbit/s. That is fixed in `xs/`.
+- **Open:** a real long line, restores over UDP, `iroh+udp://` without a host, and lines that lose more than 2 %,
+  where `xs-blast` slows down to 1 Mbit/s.
 
 ### Epic DMN — Daemon and automation
 
@@ -2025,7 +2210,7 @@ are tested with a fake clock.
 - AC power comes from `/sys` or `pmset`, a metered network from NetworkManager, idle time from logind or
   `ioreg`. What cannot be found out does not hold up a backup.
 - `Request::Retain` forgets and prunes as one job after each good backup of a plan.
-- **Open:** drills come with RES-8. The conditions were not tried on a laptop with Linux. A failed run waits
+- **Open:** the conditions were not tried on a laptop with Linux. A failed run waits
   for the next time in the schedule. Destinations are all backed up directly; copies between repositories are not
   in the plan yet.
 
@@ -2061,10 +2246,32 @@ Prometheus endpoint (last success time, duration, bytes, dedup, errors per plan)
 JSON logs to journald with structured fields; Grafana dashboard JSON in `docs/`.
 **Done when:** the dashboard renders from a test Prometheus scrape.
 
+**Status report · 2026-12-25 · Implemented; the dashboard was not opened in Grafana yet**
+
+- `metrics`, `traces` and `log` in `daemon.toml`. All are off without it, and metrics on an address that other computers
+  reach log a warning. A port that is taken stops the metrics and not the backups.
+- Each job gets an OTLP trace with a span for each phase. `curl` sends it, as it does messages.
+- Entries in the journal have fields, over its own socket. Values cannot add fields.
+- [grafana-dashboard.json](docs/grafana-dashboard.json) asks only for what the daemon has, which a
+  [test](crates/xxbackupd/tests/daemon.rs) with a real daemon checks.
+- **Open:** Prometheus and Grafana themselves have not read any of it, and neither has an OpenTelemetry collector.
+
 **DMN-7 — Policy as code** · M4 · S · DMN-3
 `xxbackup plan validate|import|export|diff`; schema published; works with config management
 (Ansible example).
 **Done when:** invalid plans fail validation with line/column errors.
+
+**Status report · 2026-12-25 · Implemented and verified on macOS and Linux arm64**
+
+- `xxbackup plan validate FILE...` needs no daemon and says `FILE:LINE:COLUMN: what is wrong`, also for settings
+  that parse and make no sense. `--json` has the same as a list.
+- `plan import`, `plan export` and `plan diff` speak to the daemon. `diff` compares what the plans say and not
+  their text, and exits with 3 if an import would change something. `export` keeps comments, and `import` checks
+  all files before the first goes in.
+- The [schema](docs/plan.schema.json) is for editors. A [test](crates/xb-plan/src/file.rs) fails if it lacks a setting.
+- What a plan may say moved from the daemon to [`xb-plan`](crates/xb-plan/src/lib.rs), so both programs find the same mistakes.
+- [docs/daemon.md](docs/daemon.md) has an example for Ansible. **Open:** it was not run with a real Ansible, and an import does not carry
+  comments into the daemon's files. Copying the file does.
 
 **DMN-8 — RPO monitoring** · M3 · S · DMN-3
 Each plan has an RPO; the daemon (and console) alert when the last successful snapshot is older,
@@ -2089,7 +2296,7 @@ reconnect and "daemon not running" empty state with a start button (polkit).
 - [`link.rs`](crates/xb-ui/src/link.rs) follows the daemon and connects again every second. Tests take the
   service away under the window and bring it back. In a dialog the Tab key stays inside.
 - **Open:** Linux with Wayland and X11, and the start button with systemd and polkit. The search in the title
-  bar comes with GUI-5.
+  bar came with GUI-11.
 
 **GUI-2 — Overview dashboard** · M3 · M · GUI-1, RET-6
 Stat cards, 3-2-1-1-0 checklist per plan (copies, media, offsite, immutable, last verification),
@@ -2117,7 +2324,7 @@ keeps), schedule preview (next 5 runs).
   when the file has a mistake. Before, the daemon replaced such a file.
 - **Not as in the artboard:** folders are lines of text without sizes and without a folder dialog. There is no
   dry run against the repository, no kind of next run, and no tag that is never forgotten. Databases, command
-  output, drills, copies between repositories, part sizes and upload limits are not in a plan yet.
+  output, copies between repositories, part sizes and upload limits are not in a plan yet.
 - **Open:** a plan cannot be removed or renamed here, and repositories are added with `xxbackup daemon add`.
 
 **GUI-4 — Jobs and progress** · M3 · M · GUI-1
@@ -2138,6 +2345,19 @@ Timeline (by plan/host, zoomable), tree of a snapshot from the catalog, file ver
 Mount / Download as archive / Copy path.
 **Done when:** matches `Snapshots.dc.html`; 1M-entry snapshot browsable within budget.
 
+**Status report · 2026-12-25 · Implemented; mounting from the app is not tried yet**
+
+- [`snapshots.rs`](crates/xb-ui/src/snapshots.rs) shows the timeline, the folders, what changed and the versions
+  of a file. The daemon ([`browse.rs`](crates/xxbackupd/src/browse.rs)) reads them from the catalog and keeps a
+  repository open for ten minutes after the last question.
+- In a snapshot with a million files a folder opens in 5 ms and its changes take 140 ms at most (Apple silicon,
+  release build). Versions are searched for two seconds at a time, the newest first, and appear as they are found.
+- **Not as in the artboard:** the panel does not name the part and member that have a file, because the catalog
+  does not know them, and it has no Compare. A list ends after 200,000 rows.
+- **Open:** the Mount button on a Linux desktop. It runs `xxbackup mount` under `$XDG_RUNTIME_DIR/xxbackup`, also
+  after the window closes, and is not there for the repositories of the computer's service, whose passwords only
+  root can read. macOS has no mount yet.
+
 **GUI-6 — Restore wizard** · M4 · M · GUI-5, RES-4
 What (selection), where (original location / other folder / download as archive), conflicts (xc
 policies), verify, dry-run summary, then progress (GUI-4). Questions from xc's conflict model
@@ -2145,15 +2365,55 @@ appear as dialogs.
 **Done when:** matches `Restore.dc.html`; restore to original location requires an explicit
 confirmation naming how many files will be replaced.
 
+**Status report · 2026-12-25 · Implemented; differences from the artboard below**
+
+- [`restore.rs`](crates/xb-ui/src/restore.rs) asks the daemon for a dry run after every change, and cannot start
+  before its answer. When files would be replaced or deleted, in any place, a second question names how many.
+  A test checks both, and Escape at each step.
+- `only` in the options of a restore names files byte for byte, so that no name is taken for a pattern. The new
+  job `dump` writes an archive, or one file as it is, and never replaces a file. A dry run also finds how much
+  has to be read from the repository.
+- **Not as in the artboard:** there is no Ask each time, because the second question takes its place, and no
+  choice about owners and attributes, which are always restored as far as the daemon may. It shows no signature.
+- **Open:** ZIP and 7z need a daemon built with the feature `zip`, and the wizard says so when it was not. Folders
+  are typed, without a dialog to choose one. It cannot ask for parts in cold storage.
+
 **GUI-7 — Repositories** · M4 · M · GUI-1, SEC-2
 List with backend, encryption, immutability window, size, dedup, last check, health; add/init
 wizard per backend with connection test; keys tab (add/remove, print recovery kit); actions
 check, prune, unlock, replicate.
 **Done when:** matches `Repositories.dc.html`; init wizard creates S3 + object lock on MinIO.
 
+**Status report · 2026-12-25 · Implemented; differences from the artboard below**
+
+- [`storage.rs`](crates/xb-ui/src/storage.rs) is the page and [`storage_dialog.rs`](crates/xb-ui/src/storage_dialog.rs)
+  has its dialogs. The daemon opens a repository once to tell its keys and its lock. The commands to restore
+  without xxbackup are those that restored an encrypted test repository in a Debian container.
+- [`manage.rs`](crates/xxbackupd/src/manage.rs) of the daemon tests a place, makes or adds a repository, adds and
+  removes keys, gives out the recovery kit and ends locks that were left behind. `scripts/test-s3.sh` makes a
+  repository with Object Lock this way on Versity Gateway, which took the place of MinIO.
+- A new repository needs a connection test first. Compliance mode asks a second time. After an encrypted
+  repository is made the dialog goes on to its recovery kit, which it saves in a new file with mode 0600.
+- The daemon refuses to remove the key that it uses itself, and to replace a password file.
+- **Not as in the artboard:** keys have no names, since the format stores none. In place of the last full read and
+  unused space are the last check and the last restore drill, because the daemon measures neither. The location
+  of a tape is missing with the tape itself.
+- **Open:** key rotation is only in the command line. Settings of a repository, such as limits, cannot be edited.
+  Replication needs both ends in the list, and a new copy cannot be added there first. Credentials of storage
+  services stay in the environment of the daemon. The text field of mkit does not erase a typed password from
+  memory.
+
 **GUI-8 — Settings** · M4 · S · GUI-1
 Daemon, notifications, bandwidth, appearance (UI scale), about (versions of xc, xs, format).
 **Done when:** every setting persists and applies without restart where possible.
+
+**Status 2026-12-25: done.** The page changes `daemon.toml` and `notify.toml` through the daemon, which
+keeps the comments in them. All settings count at once, but for the address for metrics, and the page says
+so. Channels can be added, changed, tested and removed, and the list shows no more of an address than its
+host. Limits are per repository and count from the next job. The size of text is kept in
+`~/.config/xcalibur/xxbackup/desktop.json`, or comes from `XCAL_XXBACKUP_SCALE`. A daemon test and a
+window test cover saving. Checked on the Mac (arm64) with pictures at 80, 100 and 130%. Open: About says
+that xc and xs are of the same build and not their versions, because they have no numbers of their own yet.
 
 **GUI-9 — Onboarding (3-2-1 in five minutes)** · M4 · M · GUI-3, GUI-7
 First run: pick what to protect (suggested: home, /etc, databases detected), pick a local disk and
@@ -2162,18 +2422,71 @@ it was saved), run the first backup and a first drill.
 **Done when:** a new user reaches a scored 3-2-1-1-0 plan without leaving the wizard (usability
 test with the owner).
 
+**Status report · 2026-12-25 · Implemented; the usability test with the owner is open**
+
+- [`guide.rs`](crates/xb-ui/src/guide.rs) has five steps: what to protect, a copy near, a copy elsewhere,
+  recovery kits, and the first backup with a drill and the score. It opens by itself when the service has no plan
+  and no repository, and from the overview while there is no plan. Repositories are made in the dialog of GUI-7.
+- [`suggest.rs`](crates/xxbackupd/src/suggest.rs) of the daemon looks for homes, `/etc`, other disks, and
+  databases, also in containers of Docker. Only homes are chosen at first, and `/etc` for the daemon of the
+  system, because a database that asks for a password would let the whole backup fail.
+- For each encrypted repository somebody has to say that its kit is in a safe place. The copy elsewhere can be
+  left out for now, and the guide says which rules that breaks.
+- The plan runs daily, keeps 7 days, 4 weeks and 12 months, prunes, warns after 3 days, and has a drill every
+  30 days. A plan that is there already is never replaced.
+- Checked on the Mac (arm64) with a window test and with a real daemon that began empty: backups to two test
+  folders, drills from both, 3 of 5 rules met, as neither is locked or on other media.
+- **Open:** a run on a Linux desktop, a real offsite place, and detection of real databases.
+
 **GUI-10 — Tray and notifications** · M4 · S · GUI-1, DMN-5
 StatusNotifierItem with state (ok/running/warning/failed), "Back up now", open app.
 **Done when:** works on KDE Plasma Wayland.
+
+**Status report · 2026-12-25 · Implemented; not yet seen on KDE Plasma**
+
+- [`xxbackup-tray`](crates/xxbackup-tray) is a program of its own without a window or graphics libraries. Its icon
+  has a shape for each state. The menu says in words how the backups are, runs a plan, and opens the app. An error
+  of a click comes as a message of the desktop. The messages about jobs are those of DMN-5.
+- The Settings page of the app lets it start after each login, with an entry in `~/.config/autostart`.
+- `scripts/test-tray.sh` runs it in a Debian container on a D-Bus session of its own with the real daemon and a
+  stand-in for the tray: it starts before both, says each state, runs a backup, shows one that failed, opens the
+  app and ends. It passes on Linux arm64.
+- **Open:** a look at it in KDE Plasma on Wayland, which the story asks for, and in GNOME, which needs an
+  extension for tray icons. Only the daemon of one user or of the computer is shown, not both.
 
 **GUI-11 — Global search** · M4 · M · GUI-5, RES-2
 Title bar search across all snapshots (name, path, hash), results grouped by file with version
 count, open in browser or restore directly.
 **Done when:** search budget of RES-2 holds through the GUI.
 
+**Status report · 2026-12-25 · Implemented; only tried on macOS so far**
+
+- The daemon answers `search` for one repository with `Catalog::search`: a part of the path that reaches into the
+  name, a pattern with `*` or `?`, or a whole BLAKE3. Each file comes once, with its versions, its snapshots and
+  the newest of them. At most 200 come, and the page says when there are more.
+- [`search.rs`](crates/xb-ui/src/search.rs) asks all repositories at once, never one twice at a time. If there are
+  snapshots whose lists were not read yet, it shows what is known and goes on.
+- Over 365 snapshots of 1M files (synthetic, release build, Mac, warm) a search took at most 0.33 s in the
+  catalog. The socket and the window add little, but that was not measured with a repository of this size.
+- There is no artboard for the page.
+- **Open:** Linux. The first search in a repository reads the lists of all snapshots. Matches come in the order of
+  their paths and not by how well they fit.
+
 **GUI-12 — Accessibility and keyboard** · M4 · S · GUI-*
 §8.3 walkthrough; shortcuts sheet.
 **Done when:** every screen is usable by keyboard only; contrast test passes.
+
+**Status report · 2026-12-25 · Implemented; screen readers and Linux are open**
+
+- [`keys.rs`](crates/xb-ui/src/keys.rs): a page or dialog scrolls to the control that the Tab key gets to. The files,
+  the timeline and the matches are one stop each, and arrow keys go through all rows, also those that are not
+  drawn. Page Up and Page Down scroll any page.
+- F1, or the button at the bottom, opens a sheet with the shortcuts. Ctrl and a digit opens a section, Ctrl+F the
+  search, and Ctrl+B starts a backup.
+- Tests do without the mouse: the snapshot browser, the search, the sections, the sheet, and a page that is longer
+  than its window. The contrast test of GUI-1 passes at 4.5:1.
+- **Open:** nobody has used it with a screen reader. The rows of these lists do not tell it which one has the
+  keyboard. Hosts and Reports have only a text so far.
 
 ### Epic FLT — Enterprise fleet
 
@@ -2281,10 +2594,40 @@ User guide (docs site like Blackbird's), CLI reference, runbooks (restore a host
 ransomware response, rotate keys, migrate repository), and "restore without xxbackup" guide.
 **Done when:** runbooks are exercised in a tabletop drill.
 
+**Status report · 2026-12-25 · Implemented; no docs site, and no person has tried the runbooks**
+
+- [README](README.md), a [user guide](docs/guide.md) and [runbooks](docs/runbooks.md) for a computer that is gone, a
+  lost password, ransomware, a new key, new storage and a damaged repository. [RECOVERY.md](docs/RECOVERY.md) is the
+  guide for a restore without xxbackup. The reference of the commands is the generated man pages.
+- [`test-runbooks.py`](scripts/test-runbooks.py) stands in for the tabletop drill: it brings about each situation, runs
+  the commands of the page as they are printed, and compares the files. It passes on macOS.
+- Writing them found that `--help` described `copy`, `export`, `forget` and `serve` with the text of a group of
+  options, and that an old recovery kit could pass for a current one right after `key rewrite`. Both are fixed.
+- **Open:** the steps with systemd and with cloud services are not run by the test. The suite has no docs site, so
+  these are pages in the repository.
+
 **QA-5 — Packaging** · M4 · M · —
 Static musl CLI/daemon, AUR (`-git` and release), AppImage for the desktop, deb/rpm, container
 image for `serve` and the console, systemd units and polkit policy.
 **Done when:** fresh installs on Arch, Debian and Fedora VMs run a backup from the packaged files.
+
+**Status report · 2026-12-25 · Implemented for Debian, Fedora and Arch; there is no AppImage**
+
+- [packaging/](packaging/README.md): `xxbackup` with static programs, units, polkit policy, manuals and completions,
+  and `xxbackup-desktop` with the app and the tray icon. [package-linux.sh](scripts/package-linux.sh) makes `.deb`, `.rpm`
+  and a tar. No package turns a service on, and removing one leaves settings and backups.
+- [test-packages.sh](scripts/test-packages.sh) installs them on fresh Debian 13 and Fedora 43 with systemd, in
+  containers and not in VMs, on arm64. The service makes a backup by a plan, and the restore is the same. The app was opened on
+  a virtual X screen with Vulkan in software, which was its first run on Linux.
+- The [server image](packaging/server/Dockerfile) takes backups over ssh from keys with a role. The console is not
+  built yet (FLT-1), so it has no image.
+- PKGBUILDs for the AUR, `xxbackup-git` and `xxbackup`. The [workflow](../../.github/workflows/xxbackup-packages.yml) builds the first
+  one, and the other packages on x86-64 and arm64. Its first run passed.
+- Trying them found that a restore refused symlinks that lead out of the target (RES-4), and that `daemon add` ignored
+  `XXB_PASSWORD_FILE`. Both are fixed.
+- **Open:** an AppImage needs the AppImage runtime from another project. xxbackup is not part of
+  the releases of the suite, and nothing is in the AUR or a registry, which is for the owner to decide. A real
+  desktop with Wayland was not tried.
 
 **QA-6 — Format freeze and external review** · M6 · M · all FMT, SEC
 Third-party cryptography and format review; fix findings; declare format v1 frozen.
@@ -2294,8 +2637,8 @@ Third-party cryptography and format review; fix findings; declare format v1 froz
 
 ## 11. Milestones
 
-Current: **M4**. M1 and M2 are in `main`. The stories of M3 are implemented except XS-3 and XS-4, which wait
-for LIB-3 and LIB-5 of xs. Replication to a second site works over the storage backends until then.
+Current: **M5 without the fleet**. The owner skips the console and its stories (FLT-1 to FLT-6, FLT-8) for now, so what
+is left are the signatures of SEC-9. SEC-8, STO-9 and XS-5 are implemented. M1 to M4 are in `main`.
 
 **M1 state · 2026-12-24.** The stories are implemented except XS-1, which waits for
 xs LIB-1. Two exit criteria are open (BAK-2): throughput within 2× of §8.1, and a
@@ -2441,8 +2784,37 @@ the dependencies identified in the story descriptions.
 | 2026-12-25 | `xxbackupd` and its IPC run on threads, like the engine. There are few connections, and tokio would add a second way to do things. It asks polkit through `pkcheck` and logind through `systemd-inhibit`, so it needs no D-Bus library. |
 | 2026-12-25 | DMN-3: snapshots of a plan have the tag `plan:NAME`, and its retention looks only at these from this host. So it never touches snapshots that people made, and a plan can change its sources. |
 | 2026-12-25 | DMN-5: `curl` and `notify-send` send messages, as in xq, in the place of `lettre` and a D-Bus library. The daemon runs as root and so links no HTTP, mail or TLS client for them. |
+| 2026-12-25 | SEC-7: a rotation deletes the wrappers of the old identity, as `key remove` does, and wraps the old identity for the new one. No objects of a new kind, so format v1 stays, with a note in its specification. |
+| 2026-12-25 | BAK-10: recipes store logical dumps, uncompressed so that they deduplicate, below `/xxbackup-apps`. A failed recipe prevents the whole snapshot, because one without its database looks complete. |
+| 2026-12-25 | STO-6: storage without a condition for writes is allowed. A look comes first, and only `config.json` has a name that two computers could choose. |
+| 2026-12-25 | STO-8: the class is part of the address and not of the config, so no format changes. Asking for cold parts costs money, so it needs `--thaw`. |
+| 2026-12-25 | STO-7: rclone serves WebDAV and not restic's protocol, which has fixed names for objects. |
+| 2026-12-25 | RES-6: links lead from hosts, tags and versions to one tree for each snapshot, so a file has one inode. `mount` is in every build, since fuser needs no C library. |
 | 2026-12-25 | GUI-1: the app opens a connection for each request and one for events, so a slow answer holds up nothing else. |
 | 2026-12-25 | RET-7: a rewrite writes only new lists. Prune alone packs parts again and deletes, so there is one place that has to be right. |
 | 2026-12-25 | RET-5: a replica is the same repository, with its ID and keys, so replication needs no password and works by name alone. It deletes nothing, so that a mistake or an attack in one place does not reach the other. |
 | 2026-12-25 | RET-4: a repair changes and deletes nothing. `--sign` repairs only what the same key has signed, so nobody vouches for snapshots of others. `latest` prefers a successor to what it replaces. |
 | 2026-12-25 | GUI-3: previews of exclusions and retention are calls of the daemon, because the app never links the engine. They need the right to manage, since they read folders as the daemon. |
+| 2026-12-25 | GUI-6: a restore from the app names files with `only` and not with patterns, and confirms the counts of a fresh dry run. Archives are a job of the daemon, which writes a new file and never replaces one. |
+| 2026-12-25 | GUI-7: passwords of new repositories and keys, and the recovery kit, cross the socket of the daemon, which only its user, root and those whom polkit lets manage it can use. `Hidden` erases them and shows nothing of them in debug output. The daemon keeps the password of a repository that it makes in `passwords/NAME` beside its settings, with mode 0600. |
+| 2026-12-25 | GUI-8: settings cross the socket as `Settings` and `Channel` of xb-proto, which the daemon also reads its files with, and need the right to manage, because the address of a channel can be a secret. Bandwidth stays a limit of each repository. |
+| 2026-12-25 | GUI-9: the guide does not choose databases that it finds, and accepts a word of the user that the recovery kit is safe. Saving the file alone would prove less, since it is on the same computer. |
+| 2026-12-25 | RET-1: a snapshot that an interrupted prune has packed again counts once, and both versions stay or go together. A test that kills commands found that the second version pushed out another snapshot. |
+| 2026-12-25 | GUI-10: the tray is a program of its own, with `ksni`, since a tray that lives in the app would be gone with its window or keep all of GPUI in memory. |
+| 2026-12-25 | GUI-11: a search reads the lists that the daemon has in memory, and an answer comes within two seconds even if it is not complete yet. The page then asks again. |
+| 2026-12-25 | GUI-12: a long list is one stop for the Tab key with its own row, because rows that are not drawn cannot have the keyboard. |
+| 2026-12-25 | QA-4: a test runs the commands of the runbooks from the page itself, so that they cannot become wrong unnoticed. |
+| 2026-12-25 | QA-5: two packages, because servers need no Vulkan. The command line and the service are static musl programs, so one build runs everywhere. `dpkg-deb` and `rpmbuild` make the packages, without another tool to trust. |
+| 2026-12-25 | BAK-3: a backup waits up to a second when the repository has a snapshot of the same second, because times in the format are whole seconds. `latest`, parents and `forget` could take the older of two before. There is one order of snapshots now (`snapshots::sort`), and in it a snapshot comes after a parent of the same second. |
+| 2026-12-25 | DMN-6: messages go to the journal only when `JOURNAL_STREAM` names the standard error of the service. A daemon that was started by hand below a systemd service wrote nothing to the terminal before. |
+| 2026-12-25 | RET-2: a prune no longer fails when a waiting backup renames the temporary file of its lock record while the prune looks for old ones. Only the job failed. That step runs after the deletions and takes nothing that is in use. |
+| 2026-12-25 | RES-4: symlinks that are absolute or lead out of the target come back as they were. xc refused them, which left out much of `/etc`. Nothing is written through a link. (At first xb-core made them itself. Since LIB-12 of xc has `links_out`, the `Restorer` does.) |
+| 2026-12-25 | SEC-9: a package depends on the commit and the tools alone. The size that a `.deb` states is counted from the lengths of its files, because what they take on the disk differs between file systems. |
+| 2026-12-25 | XS-1: the scan is that of xs, behind the trait `Scanner`, which tests replace. |
+| 2026-12-25 | M5: the owner skips the central server for companies for now (FLT-1 to FLT-6, FLT-8). Verifiable releases (SEC-9) and keys from a key service (SEC-8) go on. |
+| 2026-12-25 | XS-3: the protocol of `serve` goes through one QUIC stream, with a protocol name of its own. The lookup and the relays are those that iroh comes with, and `--direct` does without them. A server that listens needs `--allow` and `--restrict-to-path`, because no ssh account limits what it can touch. |
+| 2026-12-25 | XS-4: `replicate` keeps xxbackup's own protocol and does not call `xs --immutable`, which would go past the rules of `serve` and saves nothing, as finished parts are not sent again either way. |
+| 2026-12-25 | SEC-8: key services are asked by the password command and not by an age plugin. Their programs know every way to sign in, and it adds no code that sees keys. Each computer gets a password of its own, so its right can be taken away while people keep theirs. |
+| 2026-12-26 | STO-9: a tape gets a whole standalone repository in one tar, and not the plain files, so what leaves the house stays encrypted and can be checked. The catalog is a local file, because the format of the repository has no place for it. |
+| 2026-12-26 | XS-5: the address asks for UDP (`ssh+udp://`), so plans, the service and the app need no new setting. The server has to allow it with `--udp-ports`. Only the data of large objects goes that way, so no request depends on it, and a failure costs time but no copy. |
+| 2026-12-26 | SEC-9: the list of cargo-vet is xxbackup's own and is checked at night and with changes to it, not in every pull request of the suite, because other projects change shared versions. What was in use on this day is exempt and named as reviewed by nobody. The packages need fixed versions of cargo-auditable and cargo-cyclonedx, or the bytes would differ. |

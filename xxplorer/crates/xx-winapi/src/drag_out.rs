@@ -10,6 +10,7 @@ use windows::Win32::UI::Shell::{
     SHParseDisplayName,
 };
 use windows::core::PCWSTR;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 
 struct Item(*mut ITEMIDLIST);
 
@@ -46,15 +47,46 @@ pub(crate) fn data(paths: &[impl AsRef<Path>]) -> windows::core::Result<IDataObj
     })
 }
 
+/// How a drag to other programs ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// A program took the files.
+    Taken,
+    /// The user let go where nothing takes files, or pressed Escape.
+    Nowhere,
+    /// They let go over this program, by its file's name. It has more rights than we do, and
+    /// Windows keeps drops from such a one without telling it or us (WIN-D05).
+    MoreRights(String),
+}
+
 /// Let the user drop `paths` anywhere, until the button they hold is let go. Whoever takes them
-/// copies, moves or links them itself: nothing is deleted here, whatever it says it did. Returns
-/// whether they were taken. The thread must have OLE, and its messages are handled meanwhile.
-pub fn drag(paths: &[impl AsRef<Path>]) -> windows::core::Result<bool> {
+/// copies, moves or links them itself: nothing is deleted here, whatever it says it did. The thread must have OLE, and its messages are handled meanwhile.
+pub fn drag(paths: &[impl AsRef<Path>]) -> windows::core::Result<End> {
     let data = data(paths)?;
     let effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
     // SAFETY: `data` lives until this returns; without a source the Shell brings its own.
     let done = unsafe { SHDoDragDrop(None, &data, None::<&IDropSource>, effects)? };
-    Ok(done.0 != 0)
+    if done.0 != 0 {
+        return Ok(End::Taken);
+    }
+    // Before anything else: the pointer goes on moving.
+    let under = crate::rights::program_under_pointer();
+    // SAFETY: it takes a key's number. The high bit says that it is down now.
+    let escape = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } < 0;
+    Ok(match under {
+        Some(program) if !escape && crate::rights::has_more_than_us(program) => {
+            let names = crate::processes::names().unwrap_or_default();
+            let name = names.get(&program).map_or("That program", String::as_str);
+            let end = name.len()
+                - if name.to_lowercase().ends_with(".exe") {
+                    4
+                } else {
+                    0
+                };
+            End::MoreRights(name[..end].to_owned())
+        }
+        _ => End::Nowhere,
+    })
 }
 
 #[cfg(test)]

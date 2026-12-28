@@ -1,14 +1,20 @@
 name: xxbackup long tests
 
 # A minute of fuzzing for each target when xxbackup changes. Every night an hour of that (QA-2), many
-# random crashes (QA-3), and real servers and file systems in containers.
+# random crashes (QA-3), real servers and file systems in containers, and whether somebody has looked at
+# each library in the programs (SEC-9).
 
 on:
   pull_request:
-    paths: ['apps/xxbackup/crates/xb-core/**', 'apps/xxbackup/crates/xb-format/**', 'apps/xxbackup/crates/xb-store/**', 'apps/xxbackup/fuzz/**', '.github/workflows/xxbackup-nightly.yml', 'rust-toolchain.toml']
+    paths: ['apps/xxbackup/crates/xb-core/**', 'apps/xxbackup/crates/xb-format/**', 'apps/xxbackup/crates/xb-store/**', 'apps/xxbackup/fuzz/**', 'apps/xxbackup/supply-chain/**', 'apps/xxbackup/scripts/vet.sh', '.github/workflows/xxbackup-nightly.yml', 'rust-toolchain.toml']
   schedule:
     - cron: '41 3 * * *'
   workflow_dispatch:
+    inputs:
+      systems:
+        description: Only the real servers and file systems in containers
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +31,7 @@ env:
 
 jobs:
   fuzz:
+    if: ${{ !inputs.systems }}
     runs-on: ubuntu-24.04
     # Eleven targets on four processors: three times an hour, and the build.
     timeout-minutes: 240
@@ -33,7 +40,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev llvm-18
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -54,14 +61,15 @@ jobs:
           path: apps/xxbackup/fuzz/corpus
           key: xxbackup-fuzz-corpus-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
-        if: failure()
+        # A run that reaches its time limit is cancelled, not failed.
+        if: failure() || cancelled()
         with:
           name: failing-inputs
           path: apps/xxbackup/fuzz/artifacts
           if-no-files-found: ignore
 
   crashes:
-    if: github.event_name != 'pull_request'
+    if: ${{ github.event_name != 'pull_request' && !inputs.systems }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -90,13 +98,58 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [test-ssh.sh, test-s3.sh, test-fs-snapshot.sh, test-systemd.sh]
+        script: [test-ssh.sh, test-s3.sh, test-cloud.sh, test-mount.sh, test-fs-snapshot.sh, test-systemd.sh, test-vault.sh, test-iroh.sh, test-udp.sh, test-tape.sh]
     steps:
       - uses: actions/checkout@v5
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev jq
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libzstd-dev jq rclone
           rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # An imitated tape drive. Older kernels have its driver in another package.
+      - if: matrix.script == 'test-tape.sh'
+        run: |
+          sudo apt-get install -y --no-install-recommends tgt open-iscsi mt-st
+          modinfo st >/dev/null || sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
       - run: sh apps/xxbackup/scripts/${{ matrix.script }}
+
+  # Not in the checks of every pull request: other projects of the suite change versions too, and
+  # should not have to look after this list.
+  libraries:
+    if: ${{ !inputs.systems }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          rustup toolchain install
+          cargo install --locked cargo-vet@0.10.5
+      # With the reviews of others as they are in supply-chain/imports.lock.
+      - run: apps/xxbackup/scripts/vet.sh check --locked
+
+  report:
+    needs: [fuzz, crashes, systems, libraries]
+    # A job that runs out of time counts as cancelled, not as failed.
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: "fuzz: ${{ needs.fuzz.result }}, crashes: ${{ needs.crashes.result }}, real servers and file systems: ${{ needs.systems.result }}, libraries: ${{ needs.libraries.result }}"
+        run: |
+          title="xxbackup: the nightly tests failed"
+          body="$RUN ended with $RESULTS (cancelled: it ran out of time). Inputs that failed are attached to it, and apps/xxbackup/fuzz/README.md says how to run one again. If it is the libraries, see apps/xxbackup/supply-chain/README.md."
+          issue=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

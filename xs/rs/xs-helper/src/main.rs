@@ -36,6 +36,8 @@
 //! Key exchange: TLS runs on aws-lc-rs, with the post-quantum hybrid X25519MLKEM768 offered first, so two
 //! current helpers agree on it (and fall back to X25519 with an older one). `listen --require-pq` and
 //! XS_HELPER_REQUIRE_PQ=1 for `connect` limit TLS to X25519MLKEM768. Identities and signatures use Ed25519.
+mod relayed;
+
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -44,12 +46,13 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{anyhow, bail, Context, Result};
-use iroh::endpoint::{AfterHandshakeOutcome, ConnectOptions, Connection, EndpointHooks, RecvStream, SendStream};
+use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use rustls::NamedGroup;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe;
 use tokio::process::Command;
+use xs_helper::session::{self, dial, Allow, Listener, Refused};
 use xs_helper::{endpoint_builder, hybrid_only_provider, post_quantum};
 
 const ALPN_AES: &[u8] = b"xs-helper/5/aes";
@@ -64,12 +67,6 @@ fn helper_alpns(has_aes: bool) -> Vec<Vec<u8>> {
     alpns.push(ALPN_CHACHA.to_vec());
     alpns.push(ALPN_LEGACY.to_vec());
     alpns
-}
-
-async fn dial(endpoint: &Endpoint, addr: EndpointAddr, alpns: &[Vec<u8>]) -> Result<Connection> {
-    let (first, rest) = alpns.split_first().expect("a helper always offers at least one ALPN");
-    let connecting = endpoint.connect_with_opts(addr, first, ConnectOptions::new().with_additional_alpns(rest.to_vec())).await?;
-    Ok(connecting.await?)
 }
 
 /// Copy buffers: large, so a gigabit stream is a few thousand reads a second, not a hundred thousand.
@@ -115,25 +112,7 @@ fn key_path() -> Result<PathBuf> {
 
 /// This machine's key: made once and kept, so its ID stays the same from run to run.
 fn secret_key() -> Result<SecretKey> {
-    let path = key_path()?;
-    if let Ok(bytes) = std::fs::read(&path) {
-        let bytes: [u8; 32] = bytes.try_into().map_err(|_| anyhow!("{} is not a 32-byte key", path.display()))?;
-        return Ok(SecretKey::from_bytes(&bytes));
-    }
-    let key = SecretKey::generate();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("creating {}", path.display()))?;
-    file.write_all(&key.to_bytes())?;
-    Ok(key)
+    session::secret_key(&key_path()?)
 }
 
 /// Whether a connection must agree on a post-quantum key exchange: `listen --require-pq`, or
@@ -604,13 +583,7 @@ async fn serve(
     Ok(())
 }
 
-async fn listen(
-    allowed: HashSet<EndpointId>,
-    any: bool,
-    program: PathBuf,
-    port: Option<u16>,
-    tcp_port: Option<u16>,
-) -> Result<()> {
+async fn listen(allow: Allow, program: PathBuf, port: Option<u16>, tcp_port: Option<u16>) -> Result<()> {
     let endpoint = make_endpoint(helper_alpns(xs_wire::hardware::has_aes()), port).await?;
     let sessions: Sessions = Default::default();
     let tcp: TcpSessions = Default::default();
@@ -645,22 +618,18 @@ async fn listen(
     }
     endpoint.online().await;
     eprintln!("xs-helper listening as {}", endpoint.id());
-    while let Some(incoming) = endpoint.accept().await {
-        let allowed = allowed.clone();
+    let listener = Listener::new(endpoint, allow);
+    while let Some(arrival) = listener.next().await {
         let program = program.clone();
         let sessions = sessions.clone();
         let tcp = tcp.clone();
         tokio::spawn(async move {
-            let conn = match incoming.await {
+            let conn = match arrival.admit().await {
                 Ok(conn) => conn,
-                Err(error) => return eprintln!("incoming connection failed: {error:#}"),
+                Err(Refused::NotAllowed(peer)) => return eprintln!("refused {peer}: not in --allow"),
+                Err(error) => return eprintln!("{error}"),
             };
             let peer = conn.remote_id();
-            if !any && !allowed.contains(&peer) {
-                eprintln!("refused {peer}: not in --allow");
-                conn.close(1u32.into(), b"not allowed");
-                return;
-            }
             let opened = async {
                 let (send, mut recv) = conn.accept_bi().await?;
                 let kind = recv.read_u8().await?;
@@ -852,6 +821,10 @@ async fn connect(peer: EndpointId, command: Vec<String>) -> Result<i32> {
     }
     let data_conns: Vec<Connection> =
         if extra.is_empty() { vec![conn.clone()] } else { extra.iter().map(|(_, c)| c.clone()).collect() };
+    // Over TCP the data already goes directly.
+    if tcp_addr.is_none() && !std::env::var("XS_HELPER_QUIET").is_ok_and(|value| !value.is_empty() && value != "0") {
+        tokio::spawn(relayed::report(data_conns.clone(), |text| eprintln!("xs-helper: {text}")));
+    }
     let (mut send, recv) = conn.open_bi().await?;
     write_command(&mut send, &token, streams, connections, via, &key, &command).await?;
     let mut send_fds = send_fds;
@@ -959,7 +932,7 @@ async fn main() -> Result<()> {
             if allowed.is_empty() && !any {
                 usage();
             }
-            listen(allowed, any, program, port, tcp_port).await?;
+            listen(if any { Allow::Anyone } else { Allow::Only(allowed) }, program, port, tcp_port).await?;
         }
         Some("serve") => {
             let (mut config, mut port, mut announce) = (None, None, true);

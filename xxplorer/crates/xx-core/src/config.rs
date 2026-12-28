@@ -268,7 +268,7 @@ impl Accent {
 
     pub fn label(self) -> &'static str {
         match self {
-            Accent::Plasma if cfg!(target_os = "macos") => "System",
+            Accent::Plasma if cfg!(any(target_os = "macos", windows)) => "System",
             Accent::Plasma => "Plasma",
             Accent::Theme => "Theme",
             Accent::Custom(_) => "Custom",
@@ -430,7 +430,7 @@ impl Click {
 
     pub fn label(self) -> &'static str {
         match self {
-            Click::Plasma if cfg!(target_os = "macos") => "System",
+            Click::Plasma if cfg!(any(target_os = "macos", windows)) => "System",
             Click::Plasma => "Plasma",
             Click::Single => "Single click",
             Click::Double => "Double click",
@@ -4277,7 +4277,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn no_choice_is_named_after_a_linux_desktop() {
         let labels = [Accent::Plasma.label(), Click::Plasma.label()];

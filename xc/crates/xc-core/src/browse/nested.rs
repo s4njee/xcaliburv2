@@ -177,6 +177,31 @@ impl ArchiveIndex {
     /// temporary space are those the outermost archive was opened with
     /// ([`OpenOptions::nesting`]). Exceeding them fails with
     /// `LimitExceeded`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use xc_core::browse::{ArchiveIndex, OpenOptions, TempArea};
+    /// use xc_core::stream::tar::TarWriter;
+    ///
+    /// # fn main() -> xc_core::Result<()> {
+    /// let mut inner = TarWriter::new(Vec::new());
+    /// inner.append_bytes("deep.txt", b"text")?;
+    /// let folder = tempfile::tempdir()?;
+    /// let path = folder.path().join("outer.tar");
+    /// let mut outer = TarWriter::new(std::fs::File::create(&path)?);
+    /// outer.append_bytes("inner.tar", &inner.finish()?)?;
+    /// outer.finish()?;
+    ///
+    /// let area = TempArea::new(folder.path().join("temp"));
+    /// let outer = ArchiveIndex::open(&path)?;
+    /// let member = outer.entries().next().unwrap();
+    /// let inner = outer.open_member(member.id, &area, &OpenOptions::new())?;
+    /// assert_eq!((outer.depth(), inner.depth()), (0, 1));
+    /// assert_eq!(inner.entries().next().unwrap().name, "deep.txt");
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn open_member(
         &self,
         id: EntryId,

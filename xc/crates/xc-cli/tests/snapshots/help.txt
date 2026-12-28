@@ -45,6 +45,7 @@ Options:
       --no-config              Ignore the configuration file. XC_* variables still apply
       --error-format <FORMAT>  Write the error that ends a command as text or as a line of JSON [possible values: text, json]
       --progress <MODE>        Control progress on stderr (default: auto) [possible values: auto, always, plain, never, json]
+      --help-llm               Print how to use xc, written for a language model
   -h, --help                   Print help (see more with '--help')
   -V, --version                Print version
 
@@ -123,6 +124,9 @@ Options:
           - plain:  Print periodic, screen-reader-friendly sentences without redraws
           - never:  Do not show progress
           - json:   Write the suite's NDJSON events to stderr instead (docs/events.md)
+
+      --help-llm
+          Print how to use xc, written for a language model
 
   -h, --help
           Print help (see a summary with '-h')

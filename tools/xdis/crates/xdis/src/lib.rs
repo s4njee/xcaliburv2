@@ -1,5 +1,9 @@
 //! xdis: distributed, fault-tolerant batch runs. See `plan.md` at the repository root.
 
+// A reader that stops early, as in `| head`, causes no panic.
+#[macro_use(print, println)]
+extern crate x_term;
+
 mod av1;
 pub mod cli;
 pub mod comics;

@@ -17,6 +17,8 @@ xs -a -e 'xs-helper connect' SRC/ ID_OF_RECEIVER:DST/     # the same with the C+
 ```
 
 `XS_HELPER_VERBOSE=1` on the connecting side prints the path whenever it changes (relay, then direct).
+Without it, the helper says once when a copy is still on a relay after five seconds, unless
+`XS_HELPER_QUIET=1` (which xs sets for `-q`); see [When iroh is slow](../../docs/transports.md#when-iroh-is-slow).
 
 ## Security
 

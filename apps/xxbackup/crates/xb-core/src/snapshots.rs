@@ -8,7 +8,7 @@ use crate::repository::{Caches, Repository};
 use crate::sqlite;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use xb_format::snapshot::{Snapshot, SnapshotId, Store};
@@ -232,7 +232,8 @@ pub fn parent<'a>(snapshots: &'a [Summary], next: &Summary, by: GroupBy) -> Opti
     snapshots
         .iter()
         .filter(|snapshot| by.key(snapshot) == key && snapshot.instant() <= next.instant())
-        .max_by_key(|snapshot| (snapshot.instant(), &snapshot.id))
+        // The last of those from the same second.
+        .max_by_key(|snapshot| snapshot.instant())
 }
 
 /// Find the snapshot that `name` means: `latest`, or the start of an ID or
@@ -292,19 +293,66 @@ pub fn list(repo: &Repository, caches: Option<&Caches>) -> Result<Vec<Summary>> 
     Ok(snapshots)
 }
 
-/// Oldest first. A snapshot that replaces another has its time, and comes
-/// after it, so that `latest` is the repaired one.
-fn sort(snapshots: &mut [Summary]) {
+/// Which snapshots have another version with the same content, as `prune` makes
+/// when it packs parts again: the ID of the old one, and that of the new one.
+/// The next prune retires the old one.
+pub(crate) fn replaced(snapshots: &[Summary]) -> HashMap<String, String> {
+    let mut starts: HashMap<&str, Vec<&Summary>> = HashMap::new();
+    for snapshot in snapshots {
+        let end = snapshot.id.len().checked_sub(8);
+        if let Some(start) = end.and_then(|end| snapshot.id.get(..end)) {
+            starts.entry(start).or_default().push(snapshot);
+        }
+    }
+    let content = |it: &Summary| (it.entries, it.files, it.bytes);
+    let mut replaced = HashMap::new();
+    for old in snapshots {
+        let Ok(id) = old.id.parse::<SnapshotId>() else {
+            continue;
+        };
+        let new = starts.get(id.successor_prefix().as_str());
+        let new = new.into_iter().flatten().find(|new| {
+            new.id != old.id
+                && (&new.time, &new.host, &new.paths) == (&old.time, &old.host, &old.paths)
+                && content(new) == content(old)
+        });
+        if let Some(new) = new {
+            replaced.insert(old.id.clone(), new.id.clone());
+        }
+    }
+    replaced
+}
+
+/// Oldest first, the one order of snapshots for `latest`, for parents and for the rules of `forget`.
+///
+/// Backups take care that no two have the same second. Where two have it all the same, such as from
+/// before they did, a snapshot comes after its parent. One that replaces another has its time and
+/// comes after it, so that `latest` is the repaired one.
+pub fn sort(snapshots: &mut [Summary]) {
     let marks: HashSet<String> = snapshots
         .iter()
         .filter_map(|snapshot| Some(snapshot.id.parse::<SnapshotId>().ok()?.successor_prefix()))
         .collect();
-    snapshots.sort_by_cached_key(|snapshot| {
+    // Only the parents of the same second matter.
+    let parents: HashMap<&str, &str> = snapshots
+        .iter()
+        .filter_map(|snapshot| Some((&*snapshot.id, snapshot.parent.as_deref()?)))
+        .collect();
+    let second = |id: &str| id.split_once('-').map(|(time, _)| time.to_owned());
+    let mut keys: HashMap<String, _> = HashMap::with_capacity(snapshots.len());
+    for snapshot in snapshots.iter() {
         let id = &snapshot.id;
         let mark = id.len().checked_sub(8).and_then(|end| id.get(..end));
         let replaces = mark.is_some_and(|mark| marks.contains(mark));
-        (snapshot.instant(), replaces, id.clone())
-    });
+        // What a repository says about parents may be made up, so the way back has an end.
+        let ancestors = std::iter::successors(Some(&**id), |id| {
+            let parent = *parents.get(id)?;
+            (second(parent) == second(id)).then_some(parent)
+        });
+        let depth = ancestors.take(1000).count();
+        keys.insert(id.clone(), (snapshot.instant(), depth, replaces));
+    }
+    snapshots.sort_by_cached_key(|snapshot| (keys.get(&snapshot.id).copied(), snapshot.id.clone()));
 }
 
 fn catalog(repo: &Repository, path: &Path) -> Result<Vec<Summary>> {

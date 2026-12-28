@@ -747,6 +747,21 @@ fn dump_streams_a_file_or_an_archive() {
     }
 }
 
+/// Times are whole seconds, and these backups are faster.
+#[test]
+fn latest_is_the_last_of_quick_backups() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    for number in 0..5 {
+        let text = number.to_string();
+        fs::write(place.path("src/docs/a.txt"), &text).unwrap();
+        place.run(&["backup", "src/docs", "-q", "--description", &text], 0);
+        let listed = place.json(&["snapshots", "--json"]);
+        let last = listed.as_array().unwrap().last().unwrap();
+        assert_eq!(last["description"], *text, "{listed}");
+    }
+}
+
 #[test]
 fn the_output_of_a_command_is_backed_up() {
     let place = Place::new();
@@ -1731,4 +1746,535 @@ fn a_rewrite_signs_only_what_was_signed() {
     place.run(&["check", "--signatures", "trusted", "-q"], 0);
     place.run(&["restore", "latest", "-t", "out", "-q"], 0);
     assert!(!place.below("out", "src/large").exists());
+}
+
+/// What stock `age` would do with a key: the objects that it opens.
+fn opened_by(repo: &Path, line: &str) -> Vec<String> {
+    let identity = xb_format::RepositoryIdentity::from_key(&line.to_owned().into()).unwrap();
+    files(repo)
+        .into_iter()
+        .filter(|(path, _)| path.extension().is_some_and(|it| it == "age"))
+        .filter(|(_, bytes)| identity.opens(Box::new(std::io::Cursor::new(bytes.clone()))))
+        .map(|(path, _)| path.to_str().unwrap().to_owned())
+        .collect()
+}
+
+fn kit_key(place: &Place, name: &str) -> String {
+    place.run(&["key", "export", name, "-q"], 0);
+    let page = fs::read_to_string(place.path(name)).unwrap();
+    let key = page.split_once("<pre id=\"key\">").unwrap().1;
+    key.split_once('<').unwrap().0.to_owned()
+}
+
+/// SEC-7: old backups stay, and the old key does not open anything new.
+#[test]
+fn a_new_key_takes_over() {
+    let place = Place::new();
+    let repo = place.path("repo");
+    place.run(&["init", "-q"], 0);
+    fs::write(place.path("src/huge"), noise(20 << 20)).unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    place.run(&["backup", "src/docs", "src/hard", "--standalone", "-q"], 0);
+    let sign = stdout(place.run(&["key", "signing", "sign"], 0));
+    fs::write(place.path("trusted"), sign).unwrap();
+    place.run(&["backup", "src/docs", "-q", "--sign", "sign"], 0);
+    let old = kit_key(&place, "old.html");
+    let before = opened_by(&repo, &old);
+    assert!(before.len() > 10);
+
+    // Others would lose their way in.
+    fs::write(place.path("second"), "battery staple\n").unwrap();
+    place.run(&["key", "add", "--new-password-file", "second"], 0);
+    let rotate = ["key", "rotate", "--new-password-file", "third"];
+    fs::write(place.path("third"), "another one\n").unwrap();
+    let error = place.run(&rotate, 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("has 2 keys"), "{error}");
+    assert_eq!(files(&repo.join("keys")).len(), 2);
+
+    place.run(&[&rotate[..], &["--remove-others"]].concat(), 0);
+    place.run(&["snapshots"], 1);
+    place.run(&["--password-file", "second", "snapshots"], 1);
+    fs::write(place.path("password"), "another one\n").unwrap();
+    place.run(&["check", "--read-data", "-q"], 0);
+    let new = kit_key(&place, "new.html");
+    let page = fs::read_to_string(place.path("new.html")).unwrap();
+    assert!(new != old && page.contains(&old));
+
+    // A changed file is new, and the others stay where they are.
+    fs::write(place.path("src/docs/a.txt"), "changed").unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    assert_eq!(opened_by(&repo, &old), before);
+    place.run(&["check", "--read-data", "-q"], 0);
+    let whole = files(&place.path("src"));
+    let restored = |target: &str| {
+        place.run(&["restore", "latest", "-t", target, "-q"], 0);
+        files(&place.below(target, "src"))
+    };
+    assert_eq!(restored("mixed"), whole);
+
+    // An old kit is not enough any more, and a new one is.
+    fs::write(place.path("old"), format!("{old}\n")).unwrap();
+    fs::write(place.path("new"), format!("{new}\n")).unwrap();
+    let error = place.run(&["--identity", "old", "snapshots"], 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("this key was replaced"), "{error}");
+    place.run(&["--identity", "new", "check", "--read-data", "-q"], 0);
+
+    // Prune can pack old and new parts together.
+    place.run(
+        &["forget", "--keep-last", "1", "--group-by", "host", "-q"],
+        0,
+    );
+    place.run(&["prune", "--max-unused", "0%", "-q"], 0);
+    place.run(&["check", "--read-data", "-q"], 0);
+    assert_eq!(restored("packed"), whole);
+
+    let keys = place.json(&["key", "list", "--json"]);
+    let earlier = keys.as_array().unwrap().iter();
+    let earlier: Vec<_> = earlier.filter(|key| key["internal"] == true).collect();
+    assert_eq!(earlier.len(), 2, "{keys}");
+    let id = earlier[0]["id"].as_str().unwrap();
+    let error = place.run(&["key", "remove", id], 1);
+    assert!(String::from_utf8_lossy(&error.stderr).contains("older snapshots"));
+}
+
+#[test]
+fn what_is_stored_already_moves_to_the_new_key() {
+    let place = Place::new();
+    let repo = place.path("repo");
+    place.run(&["init", "-q"], 0);
+    fs::write(place.path("src/huge"), noise(20 << 20)).unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    fs::write(place.path("src/docs/a.txt"), "changed").unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    place.run(&["backup", "src", "--standalone", "-q"], 0);
+    let sign = stdout(place.run(&["key", "signing", "sign"], 0));
+    fs::write(place.path("trusted"), sign).unwrap();
+    place.run(&["backup", "src/docs", "-q", "--sign", "sign"], 0);
+    let old = kit_key(&place, "old.html");
+    let ids = || -> Vec<String> {
+        let listed = place.json(&["snapshots", "--json"]);
+        let listed = listed.as_array().unwrap().iter();
+        listed
+            .map(|it| it["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = ids();
+    let content = |target: &str| -> Vec<_> {
+        ids()
+            .iter()
+            .enumerate()
+            .map(|(number, id)| {
+                let target = format!("{target}{number}");
+                place.run(&["restore", id, "-t", &target, "-q"], 0);
+                files(&place.path(&target))
+            })
+            .collect()
+    };
+    let contents = content("before");
+
+    // The signed one needs its key.
+    place.run(&["key", "rotate", "-q"], 0);
+    let shown = place.text(&["key", "rewrite", "-n", "--sign", "sign"]);
+    assert!(shown.contains("Would encrypt again 4 snapshots"), "{shown}");
+    place.run(&["key", "rewrite", "-q"], 3);
+    let shown = place.text(&["key", "rewrite", "--sign", "sign"]);
+    assert!(shown.contains("Encrypted again 1 snapshot:"), "{shown}");
+    let shown = place.text(&["key", "rewrite"]);
+    assert!(shown.contains("encrypts all snapshots"), "{shown}");
+
+    let after = ids();
+    assert_eq!(after.len(), 4);
+    assert!(after.iter().all(|id| !before.contains(id)));
+    place.run(&["check", "--read-data", "-q"], 0);
+    assert_eq!(content("after"), contents);
+    let standalone = place.json(&["snapshots", "--json", &after[2]]);
+    assert_eq!(standalone[0]["standalone"], true, "{standalone}");
+
+    // The replaced snapshots are still there, but an old kit does not pass for a new one.
+    fs::write(place.path("old"), format!("{old}\n")).unwrap();
+    let error = place.run(&["--identity", "old", "snapshots"], 1);
+    let error = String::from_utf8(error.stderr).unwrap();
+    assert!(error.contains("this key was replaced"), "{error}");
+
+    // Nothing is stored twice, and nothing is left for the old key.
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    let left = opened_by(&repo, &old);
+    assert!(left.is_empty(), "{left:?}");
+    place.run(&["check", "--read-data", "-q"], 0);
+    let out = place.text(&["backup", "src", "-n", "--json"]);
+    let estimate = out
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["event"] == "estimated")
+        .unwrap();
+    assert_eq!(estimate["data"]["new_bytes"], 0, "{estimate}");
+    place.run(&["forget", &after[0], &after[1], &after[2], "-q"], 0);
+    place.run(&["prune", "--grace", "0s", "-q"], 0);
+    place.run(&["check", "--signatures", "trusted", "-q"], 0);
+}
+
+/// What was done before a power cut is not done again, and no way in is lost.
+#[test]
+fn a_new_key_survives_interruptions() {
+    let place = Place::new();
+    let repo = place.path("repo");
+    place.run(&["init", "-q"], 0);
+    place.run(&["backup", "src", "-q"], 0);
+    fs::write(place.path("src/docs/a.txt"), "changed").unwrap();
+    place.run(&["backup", "src", "-q"], 0);
+    let copy = |from: &Path, to: &Path| {
+        for (path, bytes) in files(from) {
+            if !from.join(&path).is_file() {
+                continue;
+            }
+            let to = to.join(path);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, bytes).unwrap();
+        }
+    };
+    let old_keys = place.path("old keys");
+    copy(&repo.join("keys"), &old_keys);
+
+    // The old way in is still there, for a client that comes by.
+    place.run(&["key", "rotate", "-q"], 0);
+    copy(&old_keys, &repo.join("keys"));
+    place.run(&["backup", "src", "-q"], 0);
+    place.run(&["check", "--read-data", "-q"], 0);
+    let listed = place.json(&["snapshots", "--json"]);
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+
+    let before = place.path("before");
+    copy(&repo, &before);
+    place.run(&["key", "rewrite", "-q"], 0);
+    // As if only the first snapshot had been done.
+    let new: BTreeSet<_> = fs::read_dir(repo.join("snapshots"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| !before.join("snapshots").join(name).exists())
+        .collect();
+    assert_eq!(new.len(), 3);
+    for name in new.iter().skip(1) {
+        fs::remove_dir_all(repo.join("snapshots").join(name)).unwrap();
+    }
+    for (path, _) in files(&repo) {
+        if path.starts_with("pending-deletes") && repo.join(&path).is_file() {
+            fs::remove_file(repo.join(path)).unwrap();
+        }
+    }
+    let parts = || {
+        files(&repo.join("parts"))
+            .keys()
+            .filter(|it| it.extension().is_some())
+            .count()
+    };
+    let count = parts();
+    fs::remove_dir_all(place.path("cache")).unwrap();
+    let shown = place.text(&["key", "rewrite"]);
+    assert!(shown.contains("Encrypted again 2 snapshots:"), "{shown}");
+    assert!(parts() <= count + 2, "{} parts, {count} before", parts());
+    let listed = place.json(&["snapshots", "--json"]);
+    assert_eq!(listed.as_array().unwrap().len(), 3, "{listed}");
+    place.run(&["check", "--read-data", "-q"], 0);
+    place.run(&["restore", "latest", "-t", "out", "-q"], 0);
+    assert_eq!(files(&place.below("out", "src")), files(&place.path("src")));
+}
+
+/// An age key leads to the repository, and is not mistaken for its key.
+#[test]
+fn a_new_key_for_people() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let (secret, public) = xc_core::envelope::generate_identity(true);
+    fs::write(place.path("anna"), secret.expose_secret()).unwrap();
+    place.run(&["key", "rotate", "--recipient", &public.text, "-q"], 0);
+    place.run(&["snapshots"], 1);
+    let part = |args: &[&str]| place.run(&[&["--identity", "anna"], args].concat(), 0);
+    part(&["backup", "src", "-q"]);
+    let opened = opened_by(&place.path("repo"), secret.expose_secret().trim());
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(opened[0].starts_with("keys/"));
+    part(&[
+        "key",
+        "rotate",
+        "--rewrite",
+        "--recipient",
+        &public.text,
+        "-q",
+    ]);
+    part(&["check", "--read-data", "-q"]);
+    let keys = stdout(part(&["key", "list", "--json"]));
+    let keys: serde_json::Value = serde_json::from_str(&keys).unwrap();
+    // Two generations before this one, two for themselves, and hers.
+    assert_eq!(keys.as_array().unwrap().len(), 5, "{keys}");
+}
+
+#[test]
+fn a_drill_restores_compares_and_cleans_up() {
+    for init in [&["--encryption", "off"][..], &[]] {
+        let place = Place::new();
+        let part = two_backups(&place, init);
+        fs::create_dir(place.path("scratch")).unwrap();
+        let empty = || {
+            fs::read_dir(place.path("scratch"))
+                .unwrap()
+                .next()
+                .is_none()
+        };
+        let full = ["drill", "--full", "--scratch", "scratch"];
+        let shown = place.text(&full);
+        assert!(shown.starts_with("Restored the whole snapshot "), "{shown}");
+        assert!(empty());
+
+        // The command sees what a restore would bring, and decides.
+        let source = place.path("src");
+        let command = format!(
+            "test . -ef \"$XXB_DRILL_DIR\" && cmp '.{0}/docs/a.txt' '{0}/docs/a.txt' && \
+             echo \"$XXB_SNAPSHOT_ID\" > '{0}/../seen'",
+            source.display()
+        );
+        place.run(&[&full[..], &["--command", &command]].concat(), 0);
+        let seen = fs::read_to_string(place.path("seen")).unwrap();
+        let listed = place.json(&["snapshots", "--json", "latest"]);
+        assert_eq!(listed[0]["id"], seen.trim());
+        let out = place.run(&[&full[..], &["--command", "exit 7"]].concat(), 1);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("command of the drill failed"),
+            "{out:?}"
+        );
+        place.run(
+            &[&full[..], &["--command", "sleep 60", "--timeout", "1s"]].concat(),
+            1,
+        );
+        assert!(empty());
+
+        // A sample stays in its limits.
+        let out = place.text(&["drill", "--size", "1k", "--files", "2", "--json"]);
+        let drilled = out
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["event"] == "drilled")
+            .unwrap();
+        let report = &drilled["data"];
+        assert_eq!(report["files"], 2, "{report}");
+        assert!(report["bytes"].as_u64().unwrap() < 1024, "{report}");
+        assert!(report["total_files"].as_u64().unwrap() > 2, "{report}");
+
+        // In the middle of the large file.
+        flip(&part);
+        let out = place.run(&full, 1);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("did not come back"),
+            "{out:?}"
+        );
+        assert!(empty());
+        fs::remove_file(&part).unwrap();
+        place.run(&full, 1);
+        assert!(empty());
+    }
+}
+
+#[test]
+fn a_database_that_is_written_to_comes_back_whole() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    let file = place.path("app.db");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+         CREATE TABLE t(a INTEGER PRIMARY KEY, b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO t SELECT i, randomblob(1000) FROM n;",
+    )
+    .unwrap();
+    // These two rows belong together, and the last ones are only in the log.
+    db.execute_batch("CREATE TABLE pair(a, b); INSERT INTO pair VALUES (0, 0);")
+        .unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let stop = stop.clone();
+        move || {
+            let mut i = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                i += 1;
+                db.execute_batch(&format!(
+                    "BEGIN; UPDATE pair SET a = {i}; UPDATE t SET b = randomblob(1000) \
+                     WHERE a = {i} % 3000; UPDATE pair SET b = {i}; COMMIT;"
+                ))
+                .unwrap();
+            }
+            i
+        }
+    });
+    let app = format!("sqlite,file={}", file.display());
+    place.run(&["backup", "src", "--app", &app, "-q"], 0);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(writer.join().unwrap() > 0);
+
+    let listed = place.json(&["snapshots", "--json"]);
+    let paths = listed[0]["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths.contains(&"/xxbackup-apps/sqlite".into()));
+    place.run(&["restore", "latest", "-t", "out", "--verify", "-q"], 0);
+    let copy = place
+        .path("out/xxbackup-apps/sqlite")
+        .join(file.strip_prefix("/").unwrap());
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o7777, 0o600);
+    let copy = rusqlite::Connection::open(copy).unwrap();
+    let ask = |sql: &str| -> String {
+        copy.query_row(sql, [], |row| row.get::<_, rusqlite::types::Value>(0))
+            .map(|value| format!("{value:?}"))
+            .unwrap()
+    };
+    assert_eq!(ask("PRAGMA integrity_check"), "Text(\"ok\")");
+    assert_eq!(ask("SELECT count(*) FROM t"), "Integer(3000)");
+    assert_eq!(ask("SELECT a = b FROM pair"), "Integer(1)");
+    // The files are there, too.
+    assert!(
+        place
+            .path("out")
+            .join(place.path("src").strip_prefix("/").unwrap())
+            .exists()
+    );
+
+    // Without a database there is no snapshot, and none is made in its place.
+    let args = ["backup", "src", "--app", "sqlite,file=/no/such.db", "-q"];
+    place.run(&args, 1);
+    fs::write(place.path("text.db"), "not a database at all").unwrap();
+    let app = format!("sqlite,file={}", place.path("text.db").display());
+    place.run(&["backup", "--app", &app, "-q"], 1);
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    place.run(&["check", "--read-data", "-q"], 0);
+}
+
+/// The stand-in writes down what it is asked to do.
+#[test]
+fn a_container_goes_on_whatever_happens() {
+    let place = Place::new();
+    place.run(&["init", "-q"], 0);
+    fs::create_dir_all(place.path("bin")).unwrap();
+    fs::create_dir_all(place.path("vol/data/deep")).unwrap();
+    fs::create_dir_all(place.path("vol/logs")).unwrap();
+    fs::write(place.path("vol/data/deep/file"), "content").unwrap();
+    fs::hard_link(
+        place.path("vol/data/deep/file"),
+        place.path("vol/data/link"),
+    )
+    .unwrap();
+    fs::write(place.path("vol/logs/log"), "a line").unwrap();
+    let engine = place.path("bin/docker");
+    let script = r#"#!/bin/sh
+here=$(dirname "$0")/..
+echo "$1" >> "$here/calls"
+case "$*" in
+*Mounts*) echo '[{"Type":"volume","Destination":"/srv/data"},{"Type":"bind","Destination":"/host"},{"Type":"volume","Destination":"/logs"}]' ;;
+*Running*) echo "true false" ;;
+pause*) [ ! -e "$here/no-pause" ] ;;
+unpause*) ;;
+cp*) [ ! -e "$here/broken" ] || { echo "no space" >&2; exit 3; }
+    [ ! -e "$here/slow" ] || { : > "$here/copying"; sleep 300; }
+    COPYFILE_DISABLE=1 tar -C "$here/vol" -cf - "$(basename "${2#*:}")" ;;
+esac
+"#;
+    fs::write(&engine, script).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        place.path("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let backup = || {
+        let mut command = place.cli();
+        command.env("PATH", &path).args([
+            "backup",
+            "src",
+            "--app",
+            "container,container=web",
+            "-q",
+        ]);
+        command
+    };
+    let calls = || {
+        let calls = fs::read_to_string(place.path("calls")).unwrap();
+        fs::remove_file(place.path("calls")).unwrap();
+        calls
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let out = backup().output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        calls(),
+        ["inspect", "inspect", "pause", "cp", "cp", "unpause"]
+    );
+    place.run(&["restore", "latest", "-t", "out", "--verify", "-q"], 0);
+    let top = place.path("out/xxbackup-apps/web");
+    let first = fs::metadata(top.join("srv/data/deep/file")).unwrap();
+    assert_eq!(
+        fs::read(top.join("srv/data/deep/file")).unwrap(),
+        b"content"
+    );
+    let link = fs::metadata(top.join("srv/data/link")).unwrap();
+    assert_eq!(first.ino(), link.ino());
+    assert_eq!(fs::read(top.join("logs/log")).unwrap(), b"a line");
+    place.run(&["check", "--read-data", "-q"], 0);
+
+    fs::write(place.path("broken"), "").unwrap();
+    let out = backup().output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(error.contains("no space"), "{error}");
+    assert_eq!(calls().last().unwrap(), "unpause");
+    fs::remove_file(place.path("broken")).unwrap();
+
+    fs::write(place.path("no-pause"), "").unwrap();
+    assert_eq!(backup().status().unwrap().code(), Some(1));
+    assert!(!calls().contains(&"cp".to_owned()));
+    fs::remove_file(place.path("no-pause")).unwrap();
+
+    fs::write(place.path("slow"), "").unwrap();
+    let mut child = backup().spawn().unwrap();
+    let started = std::time::Instant::now();
+    while !place.path("copying").exists() {
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let id = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &id])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(started.elapsed().as_secs() < 60);
+    assert_eq!(calls().last().unwrap(), "unpause");
+
+    // A dry run stops nothing.
+    let mut dry = backup();
+    assert!(dry.arg("-n").status().unwrap().success());
+    assert!(!place.path("calls").exists());
+    assert_eq!(
+        place
+            .json(&["snapshots", "--json"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

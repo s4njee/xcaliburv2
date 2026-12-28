@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Random(u64);
 
@@ -41,11 +41,13 @@ fn text(root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// Their times, by which they stay the same when prune packs them again. If it
+/// is killed then, there are two versions until the next prune.
 fn snapshots(root: &Path) -> BTreeSet<String> {
     let all: serde_json::Value =
         serde_json::from_str(&text(root, &["snapshots", "--json"])).unwrap();
-    let ids = all.as_array().unwrap().iter();
-    ids.map(|one| one["id"].as_str().unwrap().to_owned())
+    let all = all.as_array().unwrap().iter();
+    all.map(|one| one["time"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -76,6 +78,9 @@ fn a_killed_program_leaves_a_whole_repository() {
             other => other as usize - 2,
         };
         if what == 0 {
+            // Two backups in one second would have the same time.
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            thread::sleep(Duration::from_secs(1) - Duration::from_nanos(now.subsec_nanos().into()));
             for _ in 0..3 {
                 let name = src.join(format!("f{}", random.below(9)));
                 let len = random.below(400_000) as usize;
@@ -116,16 +121,15 @@ fn a_killed_program_leaves_a_whole_repository() {
             0 => {
                 assert!(before.is_subset(&after), "run {run}");
                 assert!(new.len() <= 1 && (new.len() == 1 || done.is_none()));
-                for id in new {
-                    trees.insert(id.clone(), tree(&src));
+                for time in new {
+                    trees.insert(time.clone(), tree(&src));
                 }
             }
             1 => assert!(new.is_empty() && after.len() >= before.len().min(2)),
-            // Packed again, snapshots have other IDs.
-            _ => assert_eq!(after.len(), before.len(), "run {run}"),
+            _ => assert_eq!(after, before, "run {run}"),
         }
         let latest = after.iter().next_back();
-        if let Some(expected) = latest.and_then(|id| trees.get(id)) {
+        if let Some(expected) = latest.and_then(|time| trees.get(time)) {
             let out = root.join("out");
             let _ = fs::remove_dir_all(&out);
             text(&root, &["restore", "latest", "--target", "out", "-q"]);

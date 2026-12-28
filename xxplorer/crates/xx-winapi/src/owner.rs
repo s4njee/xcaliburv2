@@ -60,20 +60,34 @@ pub fn of(path: &Path) -> io::Result<Sid> {
     if sid.is_null() {
         return Err(io::Error::other("Windows names no owner"));
     }
-    // SAFETY: a valid SID inside `record`, which is read for exactly its length. Its length is a
-    // multiple of four, and so is where it begins.
-    let words = unsafe {
-        let length = GetLengthSid(sid) as usize / 4;
-        std::slice::from_raw_parts(sid.cast::<u32>(), length).to_vec()
-    };
-    Ok(Sid(words))
+    // SAFETY: a valid SID inside `record`.
+    Ok(unsafe { Sid::copy(sid) })
 }
 
 impl Sid {
+    /// # Safety
+    /// `sid` is a valid one that Windows wrote, at a multiple of four.
+    pub(crate) unsafe fn copy(sid: PSID) -> Self {
+        // SAFETY: the caller's promise. It is read for exactly its length, a multiple of four.
+        Self(unsafe {
+            let length = GetLengthSid(sid) as usize / 4;
+            std::slice::from_raw_parts(sid.cast::<u32>(), length).to_vec()
+        })
+    }
+
+    pub(crate) fn as_raw(&self) -> PSID {
+        self.0.as_ptr().cast_mut().cast()
+    }
+
+    /// The part of Windows that owns Windows' own files.
+    pub fn is_windows_itself(&self) -> bool {
+        self.text() == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+    }
+
     /// `COMPUTER\ann`, as Explorer writes it, or the identifier itself for an account that is
     /// gone. May ask another computer of the user's organisation, so it can take a while.
     pub fn name(&self) -> String {
-        let sid: PSID = self.0.as_ptr().cast_mut().cast();
+        let sid = self.as_raw();
         let (mut name, mut domain) = ([0u16; 257], [0u16; 257]);
         let (mut name_length, mut domain_length) = (name.len() as u32, domain.len() as u32);
         let mut kind = 0;
@@ -101,12 +115,13 @@ impl Sid {
         }
     }
 
-    fn text(&self) -> String {
+    /// `S-1-5-…`, the same in every language.
+    pub fn text(&self) -> String {
         let mut text = ptr::null_mut();
         // SAFETY: a valid SID. Windows allocates a string that ends in NUL, copied before it is
         // freed.
         unsafe {
-            if ConvertSidToStringSidW(self.0.as_ptr().cast_mut().cast(), &mut text) == 0 {
+            if ConvertSidToStringSidW(self.as_raw(), &mut text) == 0 {
                 return String::new();
             }
             let length = (0..).take_while(|at| *text.add(*at) != 0).count();

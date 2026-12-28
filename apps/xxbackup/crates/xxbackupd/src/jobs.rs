@@ -4,11 +4,13 @@
 //! Other computers and commands are kept away by the locks in the repository.
 
 use crate::config::{Config, Result, access, failure};
-use crate::log::{Level as Severity, log};
+use crate::log::{Level as Severity, log, log_job};
+use crate::manage::immutable;
+use crate::metrics::Metrics;
 use crate::notify::{Notice, Notifier};
-use crate::plan::Ready;
 use crate::store::Store;
 use crate::systemd::Awake;
+use crate::traces::{self, Phases};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -23,7 +25,9 @@ use xb_core::job::{
     Status,
 };
 use xb_core::{snapshots, stats};
-use xb_proto::{FailureKind, Job, Level, Line, Progress, Push, Repository, Size, State};
+use xb_format::snapshot::Encryption;
+use xb_plan::Ready;
+use xb_proto::{Drilled, FailureKind, Job, Level, Line, Progress, Push, Repository, Size, State};
 
 /// How many ended jobs are kept.
 const ENDED: usize = 100;
@@ -52,13 +56,19 @@ enum Use {
 impl Use {
     fn of(request: &Request) -> Self {
         match request {
-            Request::Restore { .. } | Request::Check { .. } => Self::Read,
+            Request::Restore { .. }
+            | Request::Dump { .. }
+            | Request::Check { .. }
+            | Request::Drill { .. } => Self::Read,
             Request::Prune { dry_run: true, .. }
             | Request::RepairIndex { dry_run: true, .. }
             | Request::RepairSnapshots { dry_run: true, .. }
             | Request::Rewrite { dry_run: true, .. }
+            | Request::Rekey { dry_run: true, .. }
             | Request::Replicate { .. } => Self::Read,
-            Request::RepairSnapshots { .. } | Request::Rewrite { .. } => Self::Alone,
+            Request::RepairSnapshots { .. } | Request::Rewrite { .. } | Request::Rekey { .. } => {
+                Self::Alone
+            }
             Request::Prune { .. } | Request::Retain { prune: Some(_), .. } => Self::Alone,
             _ => Self::Write,
         }
@@ -204,10 +214,19 @@ struct Shared {
     ended: Condvar,
     store: Arc<Store>,
     notifier: Notifier,
+    metrics: Arc<Metrics>,
+    /// Where traces go.
+    traces: Mutex<Option<String>>,
 }
 
 impl Jobs {
-    pub fn new(store: Arc<Store>, notifier: Notifier, most: usize) -> Result<Self> {
+    pub fn new(
+        store: Arc<Store>,
+        notifier: Notifier,
+        most: usize,
+        metrics: Arc<Metrics>,
+        traces: Option<String>,
+    ) -> Result<Self> {
         let mut ended = store
             .history(None, None, ENDED)
             .map_err(|error| failure(FailureKind::Other, error))?;
@@ -234,7 +253,18 @@ impl Jobs {
             ended: Condvar::new(),
             store,
             notifier,
+            metrics,
+            traces: Mutex::new(traces),
         })))
+    }
+
+    /// Settings that were changed. More jobs can start at once, and none that
+    /// runs has to end.
+    pub fn set(&self, most: usize, traces: Option<String>) {
+        *self.0.traces.lock().unwrap() = traces;
+        let mut inner = self.lock();
+        inner.most = most;
+        self.advance(&mut inner);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -253,12 +283,12 @@ impl Jobs {
         (inner.running(), queued.count())
     }
 
-    /// Whether a scheduled backup of this plan has not ended.
-    pub fn is_busy(&self, plan: &str) -> bool {
+    /// Whether a scheduled job of this kind for this plan has not ended.
+    pub fn is_busy(&self, plan: &str, kind: &str) -> bool {
         self.lock().jobs.values().any(|it| {
             !matches!(it.stage, Stage::Ended)
                 && it.job.scheduled
-                && it.job.kind == "backup"
+                && it.job.kind == kind
                 && it.job.plan.as_deref() == Some(plan)
         })
     }
@@ -272,6 +302,20 @@ impl Jobs {
 
     pub fn start(&self, config: &Config, request: Value) -> Result<Job> {
         self.add(Work::new(config, request)?, None, false)
+    }
+
+    /// Try to restore from one destination of a plan.
+    pub fn drill(
+        &self,
+        config: &Config,
+        plan: &Ready,
+        repository: &str,
+        scheduled: bool,
+    ) -> Result<Job> {
+        let request = serde_json::to_value(plan.drill(repository));
+        let request = request.map_err(|error| failure(FailureKind::Other, error))?;
+        let work = Work::new(config, request)?;
+        self.add(work, Some(plan.plan.name.clone()), scheduled)
     }
 
     /// Back up one destination of a plan, and then keep what its retention says.
@@ -316,13 +360,15 @@ impl Jobs {
             error: None,
             warnings: 0,
             failed: 0,
+            drill: None,
         };
         let plan = job
             .plan
             .as_ref()
             .map(|plan| format!(" for the plan {plan}"));
-        log(
+        log_job(
             Severity::Info,
+            &job,
             format!(
                 "job {}: {} with {}{}",
                 job.id,
@@ -418,9 +464,13 @@ impl Jobs {
     /// Remember how a job ended.
     fn record(&self, job: &Job, full: bool, stopped: bool) {
         self.0.store.ended(job);
+        self.0.metrics.ended(job);
         self.tell(job);
         if job.kind == "backup" {
             self.0.store.backed_up(job, full, stopped);
+        }
+        if job.kind == "drill" && stopped && job.state == State::Cancelled {
+            self.0.store.not_drilled(job);
         }
     }
 
@@ -434,7 +484,7 @@ impl Jobs {
         entry.job.finished = Some(Timestamp::now().to_string());
         entry.job.error = why.map(str::to_owned);
         let job = entry.job.clone();
-        log(Severity::Info, format!("job {id}: Cancelled"));
+        log_job(Severity::Info, &job, format!("job {id}: Cancelled"));
         self.record(&job, false, why.is_some());
         inner.push(&Push::Job(Box::new(job)));
     }
@@ -506,13 +556,13 @@ impl Jobs {
         inner.push(&Push::Job(Box::new(job.clone())));
     }
 
-    fn say(&self, job: u64, level: Level, message: String) {
+    fn say(&self, job: &Job, level: Level, message: String) {
         let severity = match level {
             Level::Warning => Severity::Warning,
             Level::Info | Level::Detail => Severity::Info,
         };
-        log(severity, format!("job {job}: {message}"));
-        self.push_log(job, level, message);
+        log_job(severity, job, format!("job {}: {message}", job.id));
+        self.push_log(job.id, level, message);
     }
 
     fn push_log(&self, job: u64, level: Level, message: String) {
@@ -535,6 +585,7 @@ impl Jobs {
         let mut told = Instant::now();
         // Whether there is news that waits for its time.
         let mut news = false;
+        let mut phases = Phases::new();
         loop {
             let event = if news {
                 handle.events().recv_timeout(PACE)
@@ -550,10 +601,13 @@ impl Jobs {
                 continue;
             };
             let phase = matches!(event, Event::Phase(_));
+            if let Event::Phase(phase) = &event {
+                phases.push((phase_name(phase), Timestamp::now()));
+            }
             match event {
                 Event::Warning(warning) => {
                     job.warnings += 1;
-                    self.say(job.id, Level::Warning, warning.message);
+                    self.say(&job, Level::Warning, warning.message);
                 }
                 Event::Question(question) => {
                     if matches!(question.kind, QuestionKind::Password { .. }) {
@@ -588,13 +642,17 @@ impl Jobs {
             (None, None) => format!("{:?}", job.state),
         };
         self.say(
-            job.id,
+            &job,
             match job.state {
                 State::Failed | State::Partial => Level::Warning,
                 _ => Level::Info,
             },
             message,
         );
+        let traces = self.0.traces.lock().unwrap().clone();
+        if let Some(url) = &traces {
+            traces::send(&self.0.notifier, url, &job, &phases);
+        }
         let mut inner = self.lock();
         // Before anybody hears of it, so that they find it in the history.
         let stopping = inner.stopping;
@@ -650,7 +708,7 @@ impl Jobs {
             let age = time.duration_until(Timestamp::now());
             !age.is_negative() && age.unsigned_abs() < MEASURE
         });
-        if matches!(kind, "restore" | "check") || (recent && kind == "backup") {
+        if matches!(kind, "restore" | "dump" | "check" | "drill") || (recent && kind == "backup") {
             return;
         }
         match size(what) {
@@ -679,6 +737,9 @@ fn size(what: &Measure) -> xb_core::job::Result<Size> {
         restore_bytes: stats.total.restore_bytes,
         content_bytes: stats.total.content_bytes,
         stored_bytes: stats.total.stored_bytes,
+        parts: stats.total.parts,
+        encrypted: Some(repo.config().encryption != Encryption::Off),
+        immutable: immutable(repo.config().object_lock),
         growth: growth
             .into_iter()
             .map(|it| (it.time.clone(), it.stored_bytes))
@@ -711,6 +772,17 @@ fn count(job: &mut Job, event: Event) {
             progress.uploaded += bytes;
         }
         Event::Dedup { bytes_saved, .. } => progress.saved = bytes_saved,
+        Event::Drilled(report) => {
+            let estimate = report.estimate().map(|time| time.as_millis() as u64);
+            job.drill = Some(Drilled {
+                full: report.full,
+                files: report.files,
+                bytes: report.bytes,
+                millis: report.millis,
+                estimate_millis: estimate,
+            });
+            job.snapshot = Some(report.snapshot);
+        }
         Event::SnapshotCommitted { snapshot } => job.snapshot = Some(snapshot),
         _ => {}
     }
@@ -738,7 +810,7 @@ fn end(job: &mut Job, result: JobResult) {
     job.progress.written = result.summary.output;
     job.failed = result.failed_entries;
     job.warnings = result.warnings.len() as u64;
-    job.snapshot = result.snapshot;
+    job.snapshot = result.snapshot.or_else(|| job.snapshot.take());
     job.error = result.error.map(|error| error.message);
 }
 
@@ -746,19 +818,21 @@ fn kind(request: &Request) -> &'static str {
     match request {
         Request::Backup { .. } => "backup",
         Request::Restore { .. } => "restore",
+        Request::Dump { .. } => "dump",
         Request::Check { .. } => "check",
+        Request::Drill { .. } => "drill",
         Request::Prune { .. } => "prune",
         Request::Retain { .. } => "retain",
         Request::ImportTar { .. } => "import_tar",
         Request::RepairIndex { .. } | Request::RepairSnapshots { .. } => "repair",
-        Request::Rewrite { .. } => "rewrite",
+        Request::Rewrite { .. } | Request::Rekey { .. } => "rewrite",
         Request::Replicate { .. } => "replicate",
         _ => "other",
     }
 }
 
 /// Put the address of the repository in the place of its name.
-fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)> {
+pub(crate) fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)> {
     let invalid = |message: String| failure(FailureKind::Invalid, message);
     let Some(Value::String(name)) = request.get("repo").cloned() else {
         return Err(invalid("the request names no repository".into()));
@@ -779,8 +853,9 @@ fn resolve(config: &Config, mut request: Value) -> Result<(Repository, Request)>
             paths.extend(sources);
             input = options.input.as_ref();
         }
-        Request::Restore { target, .. } => paths.push(target),
+        Request::Restore { target, .. } | Request::Dump { target, .. } => paths.push(target),
         Request::ImportTar { tar, .. } => paths.push(tar),
+        Request::Drill { options, .. } => paths.extend(&options.scratch),
         _ => {}
     }
     if let Some(path) = paths.iter().find(|path| !path.0.is_absolute()) {
@@ -832,6 +907,7 @@ mod tests {
             error: None,
             warnings: 0,
             failed: 0,
+            drill: None,
         }
     }
 

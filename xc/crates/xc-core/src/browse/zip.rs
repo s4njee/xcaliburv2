@@ -653,7 +653,7 @@ pub(crate) fn decoder<'a>(
         _ => return Ok(None),
     };
     // Decoders disagree on how they report bad data.
-    Ok(Some(Box::new(Decoded(decoder))))
+    Ok(Some(Box::new(Decoded::new(decoder))))
 }
 
 /// Checks a member's size and CRC as it is read, so that a damaged or

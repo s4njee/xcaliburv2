@@ -270,6 +270,17 @@ reaches 1.0. They are implemented once, in `common/`, and adopted by each tool (
 Tools with an established compatible front (`xs`, `xct`) keep their classic tool's exit codes in
 compatible mode and document the mapping.
 
+Other departures (LLM-G9, 2026-12-26). They are documented, and scripts read them, so they stay:
+
+- `xc` has its own stable codes 3 to 10, and exits with 130 when interrupted (`xc/docs/errors.md`).
+- `xq`, `xt`, `xon`, `xsh` and `xcalibur` pass on the code of the command that they ran. `xsh` uses 255 for its own
+  failures, as ssh does, and `xt` 124 for a time limit, as `timeout` does.
+- `xdis` uses 3 for "no usable worker", and `xxbackup` 3 for "some files could not be read", as restic does.
+- `xv` has codes 2 to 10 for the ways in which a session can fail. `xtop` uses 1 for a wrong option.
+- `xsum` uses 1 for "differs" as `diff` does, and the table's codes for errors.
+
+`docs/llm/results.md` lists the codes of every tool, and `scripts/llm-docs.py` checks it against the man pages.
+
 ### 5.4 Configuration
 
 - One directory: `$XDG_CONFIG_HOME/xcalibur/` (`~/.config/xcalibur/`). State goes to
@@ -352,7 +363,7 @@ once and versions cannot drift between projects.*
     Exact pins were relaxed except where a crate needs an exact
     version (GPUI, iroh, noq, rustls, aws-lc-rs, raptorq, socket2, ring).
   - mkit is pinned to its `main` (`7843ec5`), which merged the PRs xxplorer had stacked locally.
-  - xxplorer's patched `gpui-pre-linux` is committed at `xxplorer/vendor/gpui-pre-linux-0.3.5` and
+  - xxplorer's patched `gpui-pre-linux` and `gpui-pre-windows` are committed in `xxplorer/vendor/` and
     patched in from the root `Cargo.toml`, as xs-rs's `netwatch` is, so CI builds what runs here.
   - Not in a plain `cargo build` (`default-members`): `xs-helper` (iroh), the spikes, `xsv5-noop`,
     and `xv`/`xv-server`, which cannot build in the same graph as GPUI yet (MONO-12).
@@ -1178,6 +1189,8 @@ dependencies do.
 | 2026-12-23 | `blackbird-tokens` supplies the suite's palettes, tint and bundled fonts to Blackbird and the xv viewer without pulling GPUI into xv. See [xxv G0](apps/xxv/plan.md#g0--groundwork). |
 | 2026-12-24 | `x-block` is the suite's one reader of drives: what lies on what, and how busy each is. `HostSampler` and xtop use it, and `xdisk` will. |
 | 2026-12-24 | Pages for language models (backlog-LLM.md, D1 to D5): hand-written once, in `docs/llm/`, one short file per tool; `llms.txt` and the combined file are made from them; each tool will print its own page with `--help-llm`. |
+| 2026-12-26 | `xsum` separates "differs" (1) from "could not check" (3, 65 to 77). `xt` refuses to wait more than 24 hours without `-y` also for a duration, and its stopwatch needs a terminal. `xdis run` still exits 0 when only files that failed earlier are left (LLM-G1, G2, G12). |
+| 2026-12-27 | zbus 5.19 is built from a patched copy in `xxplorer/vendor/` (`xxplorer/scripts/patch-gpui.sh`): it carries the fix for RUSTSEC-2026-0724 over from zbus 6.9, as zbus 5 has no release with it and ashpd, accesskit, ksni and oo7 need zbus 5. The advisory isn't ignored in `deny.toml`; cargo-deny doesn't look at copies. The copy goes once nothing needs zbus 5. |
 
 ### Open questions
 

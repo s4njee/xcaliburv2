@@ -4,6 +4,7 @@
 //! are `xx-preview`'s (and `xx-thumb`'s for fonts); this module loads them off the UI thread and
 //! draws them.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -216,7 +217,8 @@ pub(super) fn load(item: &Item) -> (Option<Special>, Vec<(&'static str, String)>
     let mut details = Vec::new();
     let read_text = || -> Result<String, String> {
         match xx_preview::read_limited(&item.path) {
-            Ok(Some(d)) => Ok(String::from_utf8_lossy(&d).into_owned()),
+            Ok(Some(d)) => (xx_preview::text(&d).map(Cow::into_owned))
+                .ok_or_else(|| "It isn't text".to_owned()),
             Ok(None) => Err("Too large to show as a tree or table".into()),
             Err(e) => Err(e.to_string()),
         }

@@ -22,6 +22,47 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Extract an explicit selection using the following destination and conflict policies.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{Engine, Extract, ExtractSelected, Matching, MemberSelector, Request};
+/// use xc_core::job::SpecialPermissions;
+/// use xc_core::questions::OnConflict;
+/// use xc_core::stream::tar::TarWriter;
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// let archive = folder.path().join("a.tar");
+/// let mut tar = TarWriter::new(std::fs::File::create(&archive)?);
+/// for name in ["docs/a.txt", "docs/b.log", "src/main.rs"] {
+///     tar.append_bytes(name, b"text")?;
+/// }
+/// tar.finish()?;
+///
+/// let out = folder.path().join("out");
+/// let result = Engine::new().run(Request::ExtractSelected(ExtractSelected {
+///     extract: Extract {
+///         archive,
+///         destination: out.clone(),
+///         conflicts: OnConflict::Fail,
+///         strip_components: 0,
+///         members: vec![],
+///         keep_going: false,
+///         limits: Default::default(),
+///     },
+///     selection: vec![MemberSelector::Tree("docs".into())],
+///     re_root: false,
+///     flatten: false,
+///     special_permissions: SpecialPermissions::Clear,
+///     matching: Matching { exclude: vec!["*.log".into()], ..Matching::default() },
+/// }));
+/// assert!(result.succeeded());
+/// assert!(out.join("docs/a.txt").exists());
+/// assert!(!out.join("docs/b.log").exists() && !out.join("src").exists());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractSelected {
     /// Existing extraction options. Its member paths select subtrees.
@@ -79,6 +120,35 @@ pub struct Matching {
 }
 
 /// How to match members. IDs come from an index of the same archive.
+///
+/// # Example
+///
+/// ```
+/// # fn main() -> xc_core::Result<()> {
+/// # let folder = tempfile::tempdir()?;
+/// # let path = folder.path().join("a.tar");
+/// # let mut tar = xc_core::stream::tar::TarWriter::new(std::fs::File::create(&path)?);
+/// # for name in ["docs/a.txt", "docs/b.log", "src/main.rs"] {
+/// #     tar.append_bytes(name, b"text")?;
+/// # }
+/// # tar.finish()?;
+/// use xc_core::ErrorKind;
+/// use xc_core::browse::ArchiveIndex;
+/// use xc_core::job::{Matching, MemberSelector};
+///
+/// // The archive has docs/a.txt, docs/b.log and src/main.rs.
+/// let index = ArchiveIndex::open(&path)?;
+/// let count = |selector| {
+///     index.select(&[selector], &Matching::default()).map(|found| found.len())
+/// };
+/// assert_eq!(count(MemberSelector::Path("docs/a.txt".into()))?, 1);
+/// assert_eq!(count(MemberSelector::Tree("docs".into()))?, 2);
+/// assert_eq!(count(MemberSelector::Glob("**/*.rs".into()))?, 1);
+/// // A name with a typo is an error rather than nothing.
+/// assert!(count(MemberSelector::Path("doc/a.txt".into())).is_err());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberSelector {

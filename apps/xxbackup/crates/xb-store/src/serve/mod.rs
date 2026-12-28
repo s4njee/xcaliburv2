@@ -14,8 +14,10 @@
 //! | a request, see [`Op`] | number, then what the request needs |
 //! | `DONE` | number, then the result |
 //! | `FAILED` | number, kind of error, message |
+//! | `BROKEN` | the UDP stream of the client broke off, and what was on it may be lost |
 
 mod client;
+mod fast;
 mod server;
 
 pub use client::{Connection, ServeStore};
@@ -30,11 +32,14 @@ const PROTOCOL: &str = "xxbackup";
 const VERSION: u64 = 1;
 /// The server deletes nothing.
 const APPEND_ONLY: u64 = 1;
+/// The server takes data over UDP, see [`fast`].
+const UDP: u64 = 2;
 
 const HELLO: u8 = 1;
 const REFUSED: u8 = 2;
 const DONE: u8 = 3;
 const FAILED: u8 = 4;
+const BROKEN: u8 = 5;
 
 /// Data in one frame. A window of these is on its way at a time.
 const CHUNK: usize = 1 << 20;
@@ -68,13 +73,15 @@ enum Op {
     Delete,
     /// Seconds and nanoseconds. Gives how many files went.
     Clean,
+    /// Version. Gives a port and a key, where `Write` can go too.
+    Udp,
 }
 
 impl Op {
     fn from_kind(kind: u8) -> Option<Self> {
         use Op::*;
         [
-            Put, Write, Publish, Abort, Read, Stat, List, ListStats, Names, Delete, Clean,
+            Put, Write, Publish, Abort, Read, Stat, List, ListStats, Names, Delete, Clean, Udp,
         ]
         .into_iter()
         .find(|op| *op as u8 == kind)

@@ -27,6 +27,44 @@ pub struct SourceMapping {
 }
 
 /// Create an archive with explicit member names and traversal options.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::browse::ArchiveIndex;
+/// use xc_core::job::{CreateEncoding, CreateMapped, Engine, OverwritePolicy, Request, SourceMapping};
+///
+/// # fn main() -> xc_core::Result<()> {
+/// let folder = tempfile::tempdir()?;
+/// std::fs::create_dir(folder.path().join("project"))?;
+/// std::fs::write(folder.path().join("project/a.txt"), "text")?;
+/// std::fs::write(folder.path().join("project/a.o"), "object")?;
+/// let archive = folder.path().join("release.tar.gz");
+///
+/// let mut encoding = CreateEncoding::default();
+/// encoding.level = Some(9);
+/// encoding.reproducible = Some(0); // The same bytes each time.
+/// let result = Engine::new().run(Request::CreateMapped(CreateMapped {
+///     archive: archive.clone(),
+///     // The folder gets another name in the archive.
+///     sources: vec![SourceMapping {
+///         source: folder.path().join("project"),
+///         member: "release-1.0".into(),
+///     }],
+///     excludes: vec!["**/*.o".into()],
+///     follow_symlinks: false,
+///     one_file_system: false,
+///     encoding,
+///     overwrite: OverwritePolicy::Refuse,
+/// }));
+/// result.into_outcome()?;
+/// let index = ArchiveIndex::open(&archive)?;
+/// let names: Vec<_> = index.entries().map(|entry| entry.name).collect();
+/// assert_eq!(names.last().unwrap(), "release-1.0/a.txt");
+/// assert!(!names.iter().any(|name| name.ends_with(".o")));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateMapped {
     /// Output archive, or `-` for a caller-owned stream.

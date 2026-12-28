@@ -23,6 +23,29 @@ pub const RATIO_FLOOR: u64 = 1 << 30;
 pub const DECODER_MEMORY: u64 = 256 << 20;
 
 /// What an extraction may write. `None` turns a limit off.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::job::{LimitTotals, Limits, limit_name};
+///
+/// let mut limits = Limits { members: Some(1000), ..Limits::default() };
+/// println!("{}", limits.describe());
+/// let bomb = LimitTotals {
+///     archive_bytes: Some(1 << 20),
+///     members: 1_000_000,
+///     bytes: 4 << 30,
+///     largest: 4096,
+///     deepest: 2,
+/// };
+/// let limit = limits.stops_at(bomb).unwrap();
+/// assert_eq!(limit, limit_name::MEMBERS);
+/// // The user allows that one. There may be more.
+/// limits.lift(limit);
+/// let next = limits.stops_at(bomb).unwrap();
+/// assert_ne!(limit, next);
+/// assert!(limits.any());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
@@ -178,6 +201,14 @@ impl Limits {
 }
 
 /// The bytes free to an unprivileged user on the file system holding `path`.
+///
+/// # Example
+///
+/// ```
+/// let free = xc_core::job::free_bytes(std::path::Path::new("/"));
+/// assert!(free.is_some());
+/// assert_eq!(xc_core::job::free_bytes("/no/such/folder".as_ref()), None);
+/// ```
 pub fn free_bytes(path: &Path) -> Option<u64> {
     let stat = rustix::fs::statvfs(path).ok()?;
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))

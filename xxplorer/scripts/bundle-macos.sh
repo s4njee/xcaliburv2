@@ -130,6 +130,10 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$staging/XXplorer.iconset" -o "$contents/Resources/XXplorer.icns"
 cp "$root/xxplorer/assets/macos/xxplorer.sdef" "$contents/Resources/"
+# What is built in asks for its notice to come with it. The same file for either kind of build.
+"$root/xxplorer/scripts/third-party-notices.py" "$contents/Resources/THIRD-PARTY-NOTICES.txt" \
+    --target aarch64-apple-darwin --target x86_64-apple-darwin
+cp "$root/LICENSE-APACHE" "$root/LICENSE-MIT" "$contents/Resources/"
 plutil -lint "$contents/Info.plist"
 
 # Sign with this Mac's development identity if it has one (MAC-P1). macOS remembers what the user

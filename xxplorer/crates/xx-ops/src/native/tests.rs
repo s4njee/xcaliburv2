@@ -1486,11 +1486,18 @@ fn an_interrupted_move_to_the_system_trash_is_found_again() {
             put.unwrap_or_else(|e| panic!("{format} {contents:?}: {e:#}"));
             fs::write(&file, contents).unwrap();
             let history = UndoHistory::new(&f.jobs);
-            let snapshot = crate::TrashSnapshot::file(&file).unwrap();
             let mut undo = history.begin_conversion(trash.clone()).unwrap();
-            with(CRASH_AFTER_TRASH, || {
-                undo.trash_originals(&[snapshot]).unwrap_err()
-            });
+            // The date of a new file on exFAT can move once more (`Trash::put_now`), and a
+            // snapshot rightly holds to the first.
+            for _ in 0..3 {
+                let snapshot = crate::TrashSnapshot::file(&file).unwrap();
+                let error = with(CRASH_AFTER_TRASH, || {
+                    undo.trash_originals(&[snapshot]).unwrap_err()
+                });
+                if !file.exists() || !format!("{error:#}").contains("changed") {
+                    break;
+                }
+            }
             drop(undo);
             assert!(!file.exists());
             assert_eq!(trash.entries().unwrap().len(), 2);

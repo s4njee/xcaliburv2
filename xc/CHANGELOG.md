@@ -11,6 +11,8 @@ These change what existing commands do.
   allows, usually 0644; they were always 0600. An output made from one file (`compress`,
   `decompress`, `convert`, `recompress`) gets no permission that file lacks, except that its owner
   can always read and write it. A replaced file keeps its permissions.
+- **Encrypted archives from a pipe.** `xc extract -` opens an age archive with a key that xc keeps. On macOS, and
+  on Linux with Landlock, the sandbox had shut the key out before xc read it.
 - **Hardware keys.** `xc key new`, `protect` and `import` take `--plugin FILE` to encrypt a private key to
   a YubiKey, a TPM or another device with an age plugin. Archives can also go to `age1NAME1…` recipients
   themselves, with `--classic-ok`, and `--identity` reads a plugin's identity file. See
@@ -32,6 +34,14 @@ These change what existing commands do.
 - **`xc grep`** searches on all processors, at about the speed at which the archive is decompressed.
 - `xct` refuses `-C ''` and `--clamp-mtime` without `--mtime`, as GNU tar does, and more of its messages
   name the option and the value that are wrong.
+- `xct` stores `../dir` as `dir/`, as GNU tar does. It refused such names. An exclusion pattern sees the name
+  as it was given.
+- `xct` goes on after a damaged header with the next good one, and ends with status 2. It stopped there.
+- `xct` treats a file that is deleted during a backup as a change (status 1), not as a failure. The snapshot
+  of `--listed-incremental` now goes on from a backup during which files changed or vanished.
+- `xct -xwG` asks before it deletes what an incremental backup no longer has, and `-v` lists it. It
+  deleted without asking.
+- `xct -cW` no longer calls hard links under an absolute path "Not linked".
 - `xct` writes and restores incremental archives with `--transform` and `--one-top-level`, and moves
   directories with `--strip-components`. It refuses names with which a restore would delete files.
 - `xc append` brings the manifest and the checksum of the archive up to date. They were left as they
@@ -90,6 +100,8 @@ These change what existing commands do.
   order and under any names, with the same protections and conflict policies as extraction. It can also
   restore owners, exact permissions, setuid bits, labels, pipes and devices, and counts what the system
   didn't allow. A file that doesn't get its owner doesn't get its setuid or setgid bit.
+  `RestorePolicy::links_out` restores symlinks that are absolute or lead out of the folder, which are
+  otherwise refused; nothing is written through one.
 - **Engine: the streaming layer is supported.** `stream` and `restore` are part of the stable API, with a
   guide in `docs/integration.md` and a backup program in small in `examples/mini_backup.rs`. A build with
   `--no-default-features` has all of it, without libarchive, and its tests run in CI.

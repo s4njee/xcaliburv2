@@ -105,20 +105,24 @@ pub struct ChecksumChoice {
     pub no_checksum: bool,
     /// `-c`'s is neither `auto` nor the XXH3-128 that xs compares with (and `%C` prints).
     pub other: bool,
+    /// Either is `blake3`, which rsync has not: xs then uses it for both.
+    pub blake3: bool,
 }
 
 pub fn checksum_choice(value: &OsStr) -> Result<ChecksumChoice, String> {
     let text = value.to_string_lossy();
     let (transfer, checksum) = text.split_once(',').unwrap_or((&text, &text));
     for name in [transfer, checksum] {
-        if !matches!(name, "auto" | "xxh128" | "xxh3" | "xxh64" | "xxhash" | "md5" | "md4" | "sha1" | "none") {
+        if !matches!(name, "auto" | "xxh128" | "xxh3" | "xxh64" | "xxhash" | "md5" | "md4" | "sha1" | "none" | "blake3") {
             return Err(format!("{UNKNOWN_CHECKSUM}{name}"));
         }
     }
+    let blake3 = [transfer, checksum].contains(&"blake3");
     Ok(ChecksumChoice {
         no_transfer: transfer == "none",
         no_checksum: checksum == "none",
-        other: !matches!(checksum, "auto" | "xxh128" | "none"),
+        other: !blake3 && !matches!(checksum, "auto" | "xxh128" | "none"),
+        blake3,
     })
 }
 
@@ -523,6 +527,7 @@ mod tests {
         assert!(max_alloc(OsStr::new("0")).is_ok() && max_alloc(OsStr::new("1G")).is_ok() && max_alloc(OsStr::new("5")).is_err());
         assert_eq!(checksum_choice(OsStr::new("foo")), Err("unknown checksum name: foo".into()));
         assert!(checksum_choice(OsStr::new("none,md5")).unwrap().no_transfer);
+        assert_eq!(checksum_choice(OsStr::new("blake3")), Ok(ChecksumChoice { blake3: true, ..ChecksumChoice::default() }));
         assert_eq!(compresses(OsStr::new("lz4")), Ok(true));
         assert!(compresses(OsStr::new("foo")).is_err());
         assert_eq!(iconv(OsStr::new("utf8,latin1")), Some((b"utf8".to_vec(), b"latin1".to_vec())));

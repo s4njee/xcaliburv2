@@ -164,7 +164,7 @@ pub struct PendingAttributeJob {
 
 pub fn pending_attribute_jobs(job_dir: &Path) -> Vec<PendingAttributeJob> {
     let pending =
-        Dir::open_absolute(job_dir).and_then(|jobs| attributes::pending_attribute_jobs(&jobs));
+        Dir::open_shown(job_dir).and_then(|jobs| attributes::pending_attribute_jobs(&jobs));
     // One that another window works on, or that is damaged, isn't offered.
     (pending
         .map(|jobs| jobs.pending)
@@ -207,7 +207,7 @@ impl AttributeJob {
             std::process::id()
         );
         let job = attributes::AttributeJob::create(
-            &Dir::open_absolute(job_dir)?,
+            &Dir::open_shown(job_dir)?,
             &file,
             &parent,
             name,
@@ -294,7 +294,7 @@ fn parent_of(path: &Path) -> io::Result<(Dir, &OsStr)> {
             "A drive has no attributes of its own",
         ));
     };
-    Ok((Dir::open_absolute(parent)?, name))
+    Ok((Dir::open_shown(parent)?, name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

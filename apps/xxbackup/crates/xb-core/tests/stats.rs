@@ -113,7 +113,7 @@ fn an_estimate_is_what_the_backup_then_does() {
         let guessed = xb_core::backup::backup(
             &repo,
             &estimate,
-            &xb_core::scan::InterimScanner,
+            &xb_core::scan::DiskScanner,
             None,
             &mut known,
             &mut xb_core::job::Silent,

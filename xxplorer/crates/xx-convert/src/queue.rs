@@ -84,6 +84,7 @@ impl ConversionQueue {
         );
         xx_ops::when_free(|| Ok(owner.try_lock()?))
             .context("The conversion queue is in use by another process")?;
+        xx_core::session::prepare(database)?;
         let conn = Connection::open(database)?;
         conn.busy_timeout(Duration::from_secs(2))?;
         conn.execute_batch(

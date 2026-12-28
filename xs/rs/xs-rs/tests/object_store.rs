@@ -15,10 +15,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BUCKET: &str = "test-bucket";
 
@@ -41,6 +41,9 @@ struct Store {
     counts: Mutex<HashMap<String, usize>>,
     /// Answer this many of the next PUTs with 503 SlowDown.
     fail_puts: AtomicUsize,
+    /// Refuse everything, as a store that is down.
+    fail_all: AtomicBool,
+    requests: AtomicUsize,
     unsigned: AtomicUsize,
 }
 
@@ -170,6 +173,10 @@ fn handle(store: &Store, r: &Request) -> (u16, Vec<(String, String)>, Vec<u8>) {
     let auth = r.headers.get("authorization").cloned().unwrap_or_default();
     if !auth.starts_with("AWS4-HMAC-SHA256 Credential=") || !r.headers.contains_key("x-amz-content-sha256") {
         store.unsigned.fetch_add(1, Ordering::Relaxed);
+        return error(403, "AccessDenied");
+    }
+    store.requests.fetch_add(1, Ordering::Relaxed);
+    if store.fail_all.load(Ordering::Relaxed) {
         return error(403, "AccessDenied");
     }
     if r.key == "\u{0}no-bucket" {
@@ -336,7 +343,7 @@ struct Run {
     stderr: String,
 }
 
-fn run(endpoint: Option<&str>, args: &[&str]) -> Run {
+fn command(endpoint: Option<&str>, args: &[&str]) -> Command {
     let mut command = Command::new(xs_rs());
     command.args(args);
     if let Some(endpoint) = endpoint {
@@ -348,7 +355,11 @@ fn run(endpoint: Option<&str>, args: &[&str]) -> Run {
             .env_remove("AWS_SESSION_TOKEN")
             .env_remove("AWS_PROFILE");
     }
-    let output = command.output().unwrap();
+    command
+}
+
+fn run(endpoint: Option<&str>, args: &[&str]) -> Run {
+    let output = command(endpoint, args).output().unwrap();
     Run {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -810,6 +821,96 @@ fn from_bucket_to_bucket_and_host() {
     assert!(store.keys().contains(&"part/again/sub/mid.bin".to_string()));
     assert!(!store.keys().iter().any(|key| key.contains("again/again")));
     let _ = fs::remove_dir_all(&root);
+}
+
+/// The rest of FEAT-F12: `--watch` with a bucket as the destination.
+#[test]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "needs changes reported by the system")]
+fn a_watch_keeps_a_bucket_up_to_date() {
+    let (store, endpoint) = stand_in();
+    let root = scratch("watch");
+    let src = root.join("src");
+    make_tree(&src);
+    fs::create_dir(src.join("quiet")).unwrap();
+    fs::write(src.join("quiet/file"), "as it was").unwrap();
+    fs::write(src.join("leaves"), "soon gone").unwrap();
+    let url = format!("s3://{BUCKET}/kept/");
+    // macOS may still report what was made just before the watch.
+    std::thread::sleep(Duration::from_secs(1));
+    let log = root.join("log");
+    let file = fs::File::create(&log).unwrap();
+    let mut watch = Watch(
+        command(Some(&endpoint), &["-av", "--delete", "--watch", "--watch-delay=0.2", &slash(&src), &url])
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .spawn()
+            .unwrap(),
+    );
+    let said = || fs::read_to_string(&log).unwrap();
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}:\n{}", said());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let holds = |key: &str, data: &[u8]| store.objects.lock().unwrap().get(key).is_some_and(|object| object.data == data);
+    wait_for("the first run", &|| said().contains("for changes"));
+    assert!(holds("kept/quiet/file", b"as it was"));
+
+    // Changed behind the watch's back, where the source stays as it is: no run may look there.
+    store.objects.lock().unwrap().remove("kept/quiet/file");
+    fs::write(src.join("sub/new.txt"), "new").unwrap();
+    fs::create_dir_all(src.join("fresh/deep")).unwrap();
+    fs::write(src.join("fresh/deep/file"), "deep").unwrap();
+    fs::remove_file(src.join("leaves")).unwrap();
+    wait_for("the changes", &|| {
+        holds("kept/sub/new.txt", b"new")
+            && holds("kept/fresh/deep/file", b"deep")
+            && !store.keys().contains(&"kept/leaves".into())
+    });
+    fs::rename(src.join("fresh"), src.join("moved")).unwrap();
+    wait_for("the move", &|| {
+        holds("kept/moved/deep/file", b"deep") && !store.keys().iter().any(|key| key.starts_with("kept/fresh/"))
+    });
+    assert!(!store.keys().contains(&"kept/quiet/file".into()), "a run listed a folder that did not change:\n{}", said());
+    assert!(said().contains("listing "), "{}", said());
+
+    // A store that fails for a while: the run is tried again, in full.
+    store.fail_all.store(true, Ordering::Relaxed);
+    fs::write(src.join("sub/later.txt"), "later").unwrap();
+    wait_for("the failure", &|| said().contains("the run failed"));
+    store.fail_all.store(false, Ordering::Relaxed);
+    wait_for("the next run", &|| holds("kept/sub/later.txt", b"later") && holds("kept/quiet/file", b"as it was"));
+    // Between runs.
+    let mut quiet = store.requests.load(Ordering::Relaxed);
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = store.requests.load(Ordering::Relaxed);
+        if now == quiet {
+            break;
+        }
+        quiet = now;
+    }
+    Command::new("kill").arg("-TERM").arg(watch.0.id().to_string()).status().unwrap();
+    assert_eq!(watch.0.wait().unwrap().code(), Some(0), "{}", said());
+
+    let full = run(Some(&endpoint), &["-ai", "--delete", &slash(&src), &url]);
+    assert_eq!((full.code, full.stdout.as_str()), (Some(0), ""), "the watch left something to do: {}", full.stderr);
+    let from = run(Some(&endpoint), &["-a", "--watch", &url, &slash(&root.join("back"))]);
+    assert_eq!(from.code, Some(1));
+    assert!(from.stderr.contains("a bucket does not say what changes"), "{}", from.stderr);
+    let _ = fs::remove_dir_all(&root);
+}
+
+struct Watch(Child);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! so it goes into chunks as it comes and never to a temporary file as a whole.
 
 use super::*;
+use crate::process::Ending;
 use std::io::Read;
 
 /// Bytes that the reading thread takes at once, and how many such blocks wait.
@@ -17,7 +18,35 @@ pub struct Stream {
     pub end: Box<Ending>,
 }
 
-type Ending = dyn FnOnce(&dyn Fn() -> job::Result<()>) -> job::Result<()>;
+/// An input and what to call after its last byte.
+pub(crate) type Feeding = (Box<dyn Read + Send>, Box<Ending>);
+/// Starts an input, with a check for cancellation.
+type Open = dyn FnOnce(&dyn Fn() -> job::Result<()>) -> job::Result<Feeding>;
+
+/// Something that an application gives. Nothing of it runs before its turn.
+pub(crate) struct Piece {
+    /// The place in the snapshot: relative, and only names.
+    tree: PathBuf,
+    /// A tar with one directory in it, which goes to that place.
+    tar: bool,
+    open: Box<Open>,
+}
+
+impl Piece {
+    pub fn file(tree: PathBuf, open: Box<Open>) -> Self {
+        let tar = false;
+        Self { tree, tar, open }
+    }
+
+    pub fn tar(tree: PathBuf, open: Box<Open>) -> Self {
+        let tar = true;
+        Self { tree, tar, open }
+    }
+
+    pub fn tree(&self) -> &Path {
+        &self.tree
+    }
+}
 
 pub(super) type Shared<'a> = RefCell<&'a mut dyn Reporter>;
 
@@ -126,22 +155,59 @@ pub(super) fn made_up(tree: &Path, kind: ScanKind, mode: u32) -> Node {
 }
 
 impl<S: Store> Run<'_, S> {
+    pub(super) fn pieces(
+        &mut self,
+        pieces: Vec<Piece>,
+        reporter: &mut dyn Reporter,
+    ) -> job::Result<()> {
+        for piece in pieces {
+            let (input, end) = (piece.open)(&|| reporter.cancelled())?;
+            if piece.tar {
+                self.above(&piece.tree)?;
+                let done = self.import_under(&piece.tree, input, reporter);
+                // A command that failed says why there is no more.
+                if done
+                    .as_ref()
+                    .is_err_and(|error| *error.kind() != ErrorKind::Truncated)
+                {
+                    return done;
+                }
+                end(&|| reporter.cancelled())?;
+                done?;
+            } else {
+                let name = piece.tree;
+                self.stream(Stream { name, input, end }, reporter)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The directories that lead to a place, unless they are there.
+    fn above(&mut self, tree: &Path) -> job::Result<()> {
+        let mut above: Vec<_> = tree.ancestors().skip(1).collect();
+        above.pop();
+        for tree in above.into_iter().rev() {
+            if !self.made.insert(tree.to_owned()) {
+                continue;
+            }
+            let node = made_up(tree, ScanKind::Directory, 0o700);
+            self.special(&node, Kind::Directory, Metadata::default())?;
+            self.counters.entries += 1;
+        }
+        Ok(())
+    }
+
     pub(super) fn stream(
         &mut self,
         stream: Stream,
         reporter: &mut dyn Reporter,
     ) -> job::Result<()> {
-        let mut above: Vec<_> = stream.name.ancestors().skip(1).collect();
-        above.pop();
-        for tree in above.into_iter().rev() {
-            let node = made_up(tree, ScanKind::Directory, 0o700);
-            self.special(&node, Kind::Directory, Metadata::default())?;
-            self.counters.entries += 1;
-        }
+        self.above(&stream.name)?;
+        let id = self.counters.entries;
         // The input can be a database, so it is for its owner only.
         let node = made_up(&stream.name, ScanKind::File, 0o600);
         reporter.report(Event::EntryStarted {
-            id: 0,
+            id,
             path: node.scan.path.clone().into(),
             size: None,
         })?;
@@ -162,7 +228,7 @@ impl<S: Store> Run<'_, S> {
         let mut reporter = reporter.borrow_mut();
         self.progress(&mut **reporter)?;
         reporter.report(Event::EntryFinished {
-            id: 0,
+            id,
             outcome: EntryOutcome::Done,
             entries_done: self.counters.entries,
         })

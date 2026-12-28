@@ -42,6 +42,8 @@ pub(crate) fn suits(opts: &Options) -> bool {
         || opts.write_devices
         // The paths that come are in the source's charset no more.
         || opts.iconv.is_some()
+        // It has to be read anyway, to be checked.
+        || opts.immutable
         || opts.bwlimit != 0
         || opts.rates.is_some())
 }

@@ -10,10 +10,14 @@ build *args:
 test *args:
     cargo test {{packages}} {{args}}
 
-# The tests that find most mistakes, in a few seconds once built.
-test-fast:
-    cargo test -q {{packages}} --lib
-    cargo test -q -p xc-cli --test cli --test help --test scripts --test json_output
+# Every test, several programs at once, with the slow ones named at the end. Needs cargo-nextest.
+test-all *args:
+    cargo nextest run --config-file nextest.toml {{packages}} {{args}}
+    cargo test -q -p xc-core --doc
+
+# The same without the slow tests, in under half a minute once built. The list is in nextest.toml.
+test-fast *args:
+    cargo nextest run --config-file nextest.toml --profile fast {{packages}} {{args}}
 
 # Write the man pages, completions and help texts again after a change to the options.
 docs:

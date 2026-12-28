@@ -480,7 +480,7 @@ impl Shell {
                 ),
                 (Some(_), None) => "Mounted".into(),
                 (None, _) if xx_sys::drives::unreadable(&v).is_some() => {
-                    "Can't be read on a Mac".into()
+                    super::devices::CANT_BE_READ.into()
                 }
                 (None, _) if v.locked => "Locked: click to unlock".into(),
                 (None, _) => "Not mounted: click to mount".into(),

@@ -144,12 +144,9 @@ pub(super) fn version(e: &Entry) -> Version {
     (e.path.clone(), mtime, e.online_only)
 }
 
-/// Decode a text excerpt: valid UTF-8 (lossy at the cut), no NULs.
+/// Decode a text excerpt (lossy at the cut), no NULs.
 pub(super) fn text_excerpt(data: &[u8], file_len: u64) -> Option<TextPreview> {
-    if data.contains(&0) {
-        return None;
-    }
-    let text = String::from_utf8_lossy(data);
+    let text = xx_preview::text(data)?;
     let mut lines: Vec<SharedString> = text
         .lines()
         .take(MAX_LINES)

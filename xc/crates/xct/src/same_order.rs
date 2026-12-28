@@ -328,32 +328,11 @@ impl<'a> Ordered<'a> {
         count: usize,
         minimum: usize,
     ) -> io::Result<bool> {
-        let implicit_wildcards = self
+        let matching = self
             .cursor
             .as_ref()
-            .map_or(operand.matching, |cursor| cursor.state.matching)
-            .wildcards
-            .is_none();
-        if count < minimum && implicit_wildcards {
-            let mut bytes = operand.name.as_os_str().as_bytes().iter().copied();
-            while let Some(byte) = bytes.next() {
-                match byte {
-                    b'\\' => {
-                        bytes.next();
-                    }
-                    b'[' | b'*' | b'?' => {
-                        writeln!(err, "xct: Pattern matching characters used in file names")?;
-                        writeln!(
-                            err,
-                            "xct: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning"
-                        )?;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
+            .map_or(self.options.matching, |cursor| cursor.state.matching);
         self.options
-            .report_missing_operand(err, operand, count, minimum)
+            .report_missing_operand(err, operand, matching, count, minimum)
     }
 }

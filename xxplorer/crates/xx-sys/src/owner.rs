@@ -20,6 +20,60 @@ pub fn name(path: &Path) -> Arc<str> {
     name.clone()
 }
 
+/// What this account may do with `path`, in words. None where Windows won't say.
+#[cfg(windows)]
+pub fn rights(path: &Path) -> Option<String> {
+    // A server decides by groups that this computer doesn't know.
+    if xx_winapi::volumes::is_remote(path) {
+        return None;
+    }
+    let rights = xx_winapi::refusal::rights(path).ok()?;
+    Some(said(rights.read, rights.change, rights.delete))
+}
+
+/// On Linux and the Mac, Properties shows the permissions themselves.
+#[cfg(not(windows))]
+pub fn rights(_: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(any(windows, test))]
+fn said(read: bool, change: bool, delete: bool) -> String {
+    let words = |wanted| {
+        let all = [(read, "read"), (change, "change"), (delete, "delete")];
+        let words: Vec<_> = (all.iter())
+            .filter(|(may, _)| *may == wanted)
+            .map(|(_, word)| *word)
+            .collect();
+        words
+    };
+    let may = match words(true)[..] {
+        [] => return "You can't read, change or delete it".to_owned(),
+        [a] => a.to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        _ => return "You can read, change and delete it".to_owned(),
+    };
+    format!("You can {may} it, but not {}", words(false).join(" or "))
+}
+
+#[cfg(test)]
+#[test]
+fn rights_are_said_in_words() {
+    assert_eq!(said(true, true, true), "You can read, change and delete it");
+    assert_eq!(
+        said(true, false, false),
+        "You can read it, but not change or delete"
+    );
+    assert_eq!(
+        said(true, true, false),
+        "You can read and change it, but not delete"
+    );
+    assert_eq!(
+        said(false, false, false),
+        "You can't read, change or delete it"
+    );
+}
+
 /// For the tests of the column: the name of the item's folder.
 #[cfg(not(windows))]
 pub fn name(path: &Path) -> Arc<str> {

@@ -26,13 +26,16 @@ Currently connected categories include:
   `file-shrank` and `file-changed` are separate categories. [Source read failures](source-read-failures.md)
 - NUL detection in file lists and common directory additions and renames
   while creating incremental backups.
+- `file-removed` for sources deleted while the archive is written.
+- `record-size` for tapes and volumes with other records than expected.
 - Read and extraction warnings for missing or lone end markers, unknown
   local PAX keywords, existing files, newer files, contiguous members,
   and unusual restored timestamps.
-- `xattr-write` for [SELinux](selinux.md) relabel failures during extraction.
+- `xattr-write` for extended attributes that can't be restored, and for
+  [SELinux](selinux.md) relabel failures during extraction.
 
-All GNU 1.35 selectors parse, including selectors for diagnostics not
-yet produced or classified by `xct`. Examples still open are
-`decompress-program`, `record-size`, and `xattr-write` for general
-extended attributes. The option does not make an unsupported archive
+All GNU 1.35 selectors parse. Three never have anything to say in `xct`:
+`decompress-program`, since the usual codecs are built in and no second
+program is tried; `symlink-cast`, for systems without symbolic links; and
+`bad-dumpdir`, since a malformed dump directory is an error here. The option does not make an unsupported archive
 type or a malformed member recoverable.

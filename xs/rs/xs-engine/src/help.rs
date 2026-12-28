@@ -41,6 +41,13 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "One archive",
+        &[
+            ("xs pack work nas:work.tar.zst", "pack a folder straight onto another computer"),
+            ("xs unpack nas:work.tar.zst restored/", "and unpack it here"),
+        ],
+    ),
+    (
         "Short names",
         &[("xs place add photos nas:/tank/photos", "give a place a name"), ("xs -a pictures/ photos:", "copy there")],
     ),
@@ -284,6 +291,8 @@ mod tests {
                     && arg != "import"
                     && arg != "diff"
                     && arg != "place"
+                    && arg != "pack"
+                    && arg != "unpack"
                     && arg != "get"
                     && arg != "--confirm"
                     && !arg.to_string_lossy().starts_with("--explain")

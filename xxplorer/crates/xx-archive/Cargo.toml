@@ -1,6 +1,6 @@
 [package]
 name = "xx-archive"
-description = "Archive reading for xxplorer through libarchive (the system's, or 3.8 built in on macOS), plus 7z/unrar fallbacks (headless)"
+description = "Archive reading for xxplorer through libarchive (the system's, or 3.8 built in on macOS and Windows), plus 7z/unrar fallbacks (headless)"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.100"
@@ -14,6 +14,13 @@ libc.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 zstd-sys = { version = "2.0", default-features = false }
 lzma-sys = { workspace = true, features = ["static"] }
+
+# Windows has none of libarchive's libraries, so all come from source.
+[target.'cfg(windows)'.dependencies]
+libbz2-rs-sys = { version = "0.2", default-features = false, features = ["export-symbols", "rust-allocator", "stdio"] }
+libz-sys = { version = "1.1", default-features = false, features = ["libc", "static"] }
+lzma-sys = { workspace = true, features = ["static"] }
+zstd-sys = { version = "2.0", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

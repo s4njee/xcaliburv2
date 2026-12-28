@@ -1,0 +1,4 @@
+*
+!scripts/fetch.sh
+!scripts/install-tool.sh
+!rust-toolchain.toml

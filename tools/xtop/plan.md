@@ -149,7 +149,7 @@ Use `ratatui`, a compatible `crossterm`, and `sysinfo` as the initial core depen
 
 The sampler owns previous counters and histories. It publishes immutable timestamped snapshots through a shared latest-snapshot slot, keeping locking brief. The UI consumes the newest snapshot and discards obsolete intermediate UI updates without losing sampler-owned history. Do not allow a slow terminal to create an unbounded sample backlog.
 
-Input handling polls Crossterm with a short bounded wait so keyboard input stays responsive. Apply typed actions according to input mode: normal navigation, search editing, settings, detail, or confirmation. On shutdown, signal and join the worker. Log to a file or another safe sink rather than writing diagnostics into the alternate-screen UI.
+A thread of its own reads events from Crossterm and wakes the UI thread, which never reads the terminal itself: once a terminal is gone, Crossterm does not return. Apply typed actions according to input mode: normal navigation, search editing, settings, detail, or confirmation. On shutdown, signal and join the worker. Log to a file or another safe sink rather than writing diagnostics into the alternate-screen UI.
 
 ## Live metrics and macOS semantics
 

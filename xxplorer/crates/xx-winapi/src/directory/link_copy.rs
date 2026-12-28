@@ -85,6 +85,18 @@ impl Text {
     }
 }
 
+/// The root of the volume that `link` is mounted for: `\\?\Volume{…}\`. None for other links.
+pub(super) fn volume_of(link: &MetadataHandle) -> io::Result<Option<PathBuf>> {
+    let mut target = LinkData::read(link, true)?.text;
+    if !target.is_volume() {
+        return Ok(None);
+    }
+    // `\??\`, as the system writes it, is `\\?\` in a path.
+    target.target[1] = u16::from(b'\\');
+    let root = PathBuf::from(OsString::from_wide(&target.target));
+    Ok(crate::file_identity::guid_from_path(&root).map(|_| root))
+}
+
 impl LinkData {
     fn read(link: &MetadataHandle, directory: bool) -> io::Result<Self> {
         let mut raw = vec![0u8; MAX_DATA];

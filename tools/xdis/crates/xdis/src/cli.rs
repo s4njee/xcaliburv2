@@ -47,6 +47,10 @@ pub struct Cli {
     /// Debug detail in the run log (logs/RUN.log beside the ledger)
     #[arg(short, long, global = true)]
     verbose: bool,
+    /// Print how to use xdis, written for a language model
+    // `main` answers this one before the command line is read.
+    #[arg(long, exclusive = true)]
+    help_llm: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -56,9 +60,18 @@ enum Command {
     /// Start a run, or resume the unfinished run with the same input, output and options
     Run(RunArgs),
     /// List recorded runs, newest first
-    Runs,
+    Runs {
+        /// Print them as one JSON document
+        #[arg(long)]
+        json: bool,
+    },
     /// Show a run's progress from the ledger, also while it runs [default: the newest active run]
-    Status { run: Option<String> },
+    Status {
+        run: Option<String>,
+        /// Print it as one JSON document, or null when there is no run
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the running coordinator's full-screen view, at this terminal's size, from the frame it
     /// writes once a second: on another screen, or from another machine with `ssh -t host xdis view`
     View {
@@ -74,6 +87,9 @@ enum Command {
         /// Tab-separated, one file a line: job, xxh3, size, mtime_ns, failed_at, run, path, error
         #[arg(long)]
         tsv: bool,
+        /// Print them as one JSON document
+        #[arg(long, conflicts_with = "tsv")]
+        json: bool,
     },
     /// Reach every worker: fingerprints, differences, and a push and pull over ssh
     Doctor {
@@ -301,6 +317,10 @@ struct ComicsAvifArgs {
 }
 
 pub fn main() -> ExitCode {
+    if x_term::llm::asked() {
+        let page = include_str!("../../../../../docs/llm/xdis.md");
+        return ExitCode::from(x_term::llm::print(page) as u8);
+    }
     crate::legacy_env();
     let cli = Cli::parse();
     let code = match run(cli) {
@@ -404,9 +424,9 @@ fn run(cli: Cli) -> anyhow::Result<u8> {
             let job = crate::job::Job::Exec(std::sync::Arc::new(exec));
             comics_avif(&config, &db, args.run, cli.verbose, job)
         }
-        Command::Runs => runs(&db),
-        Command::Failures { job, tsv } => failures(&db, job.as_deref(), tsv),
-        Command::Status { run } => status(&db, run.as_deref()),
+        Command::Runs { json } => print(&runs(&db, json)?),
+        Command::Failures { job, tsv, json } => print(&failures(&db, job.as_deref(), tsv, json)?),
+        Command::Status { run, json } => print(&status(&db, run.as_deref(), json)?),
         Command::Doctor { workers } => doctor(&config, &db, &workers),
         Command::Clean { run, yes, abandon } => clean(&config, &db, &run, yes, abandon),
         Command::Probe(args) => {
@@ -653,19 +673,42 @@ fn comics_avif(
     Ok(exit::OK)
 }
 
-fn failures(db: &Path, job: Option<&str>, tsv: bool) -> anyhow::Result<u8> {
-    if !db.exists() {
-        println!("No failures recorded ({} does not exist yet).", db.display());
-        return Ok(exit::OK);
+/// Prints a whole answer. `xdis runs | head -1` is not an error.
+fn print(text: &[u8]) -> anyhow::Result<u8> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e).context("write the answer"),
+        _ => Ok(exit::OK),
     }
-    let ledger = Ledger::open_read_only(db)?;
-    let failures = ledger.failures(job)?;
-    match write_failures(&mut std::io::stdout().lock(), &failures, tsv) {
-        // `xdis failures | head` is not an error.
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(exit::OK),
-        Err(e) => Err(e.into()),
-        Ok(()) => Ok(exit::OK),
+}
+
+fn json_line(value: serde_json::Value) -> Vec<u8> {
+    format!("{value}\n").into_bytes()
+}
+
+fn failures(db: &Path, job: Option<&str>, tsv: bool, json: bool) -> anyhow::Result<Vec<u8>> {
+    let failures = if db.exists() {
+        Ledger::open_read_only(db)?.failures(job)?
+    } else if json {
+        Vec::new()
+    } else {
+        return Ok(format!("No failures recorded ({} does not exist yet).\n", db.display()).into_bytes());
+    };
+    if json {
+        let failures: Vec<_> = failures
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "job": f.job, "run": f.run_id, "path": f.path.to_string_lossy(), "error": f.error,
+                    "bytes": f.size, "xxh3": f.xxh3, "failed_at_ms": f.failed_at,
+                })
+            })
+            .collect();
+        return Ok(json_line(serde_json::json!({ "failures": failures })));
     }
+    let mut out = Vec::new();
+    write_failures(&mut out, &failures, tsv)?;
+    Ok(out)
 }
 
 fn write_failures(
@@ -722,20 +765,36 @@ fn write_failures(
     Ok(())
 }
 
-fn runs(db: &Path) -> anyhow::Result<u8> {
-    if !db.exists() {
-        println!("No runs recorded ({} does not exist yet).", db.display());
-        return Ok(exit::OK);
+fn runs(db: &Path, json: bool) -> anyhow::Result<Vec<u8>> {
+    let summaries = if db.exists() {
+        Ledger::open_read_only(db)?.list_runs()?
+    } else if json {
+        Vec::new()
+    } else {
+        return Ok(format!("No runs recorded ({} does not exist yet).\n", db.display()).into_bytes());
+    };
+    if json {
+        let runs: Vec<_> = summaries.iter().map(run_json).collect();
+        return Ok(json_line(serde_json::json!({ "runs": runs })));
     }
-    let ledger = Ledger::open_read_only(db)?;
-    let summaries = ledger.list_runs()?;
     if summaries.is_empty() {
-        println!("No runs recorded in {}.", db.display());
-        return Ok(exit::OK);
+        return Ok(format!("No runs recorded in {}.\n", db.display()).into_bytes());
     }
-    let mut out = std::io::stdout().lock();
+    let mut out = Vec::new();
     write_runs_table(&mut out, &summaries)?;
-    Ok(exit::OK)
+    Ok(out)
+}
+
+fn run_json(s: &RunSummary) -> serde_json::Value {
+    let run = &s.run;
+    let units: serde_json::Map<String, serde_json::Value> =
+        s.units.iter().map(|(state, n)| (state.to_string(), (*n).into())).collect();
+    serde_json::json!({
+        "id": run.id, "state": run.state.to_string(), "job": run.job, "input": run.input.to_string_lossy(),
+        "output": run.output.as_ref().map(|o| o.to_string_lossy()), "running": guard::is_locked(&run_root(run)),
+        "units_total": s.total_units(), "units": units, "created_at_ms": run.created_at_ms,
+        "updated_at_ms": run.updated_at_ms, "completed_at_ms": run.completed_at_ms,
+    })
 }
 
 /// The run `id`, or the newest active run, or the newest run.
@@ -845,17 +904,44 @@ fn view(db: &Path, file: Option<PathBuf>) -> anyhow::Result<u8> {
     Ok(exit::OK)
 }
 
-fn status(db: &Path, id: Option<&str>) -> anyhow::Result<u8> {
+fn status(db: &Path, id: Option<&str>, json: bool) -> anyhow::Result<Vec<u8>> {
     if !db.exists() {
-        println!("No runs recorded ({} does not exist yet).", db.display());
-        return Ok(exit::OK);
+        return Ok(if json {
+            json_line(serde_json::Value::Null)
+        } else {
+            format!("No runs recorded ({} does not exist yet).\n", db.display()).into_bytes()
+        });
     }
     let ledger = Ledger::open_read_only(db)?;
     let summaries = ledger.list_runs()?;
+    if json && id.is_none() && summaries.is_empty() {
+        return Ok(json_line(serde_json::Value::Null));
+    }
     let s = pick_run(&summaries, id)?;
-    let mut out = std::io::stdout().lock();
+    if json {
+        return Ok(json_line(status_json(&ledger, s)?));
+    }
+    let mut out = Vec::new();
     write_status(&mut out, &ledger, s)?;
-    Ok(exit::OK)
+    Ok(out)
+}
+
+/// [`run_json`] with what each file came to in total, and every failure of this run.
+fn status_json(ledger: &Ledger, s: &RunSummary) -> anyhow::Result<serde_json::Value> {
+    let mut value = run_json(s);
+    let units = ledger.units(&s.run.id)?;
+    let committed = |bytes: fn(&xdis_ledger::UnitRecord) -> Option<u64>| -> u64 {
+        units.iter().filter(|u| u.state == UnitState::Committed).filter_map(bytes).sum()
+    };
+    value["bytes_before"] = committed(|u| u.bytes_before).into();
+    value["bytes_after"] = committed(|u| u.bytes_after).into();
+    value["tasks_done_by_worker"] = serde_json::json!(ledger.done_by_worker(&s.run.id)?);
+    value["failures"] = units
+        .iter()
+        .filter(|u| u.state == UnitState::Failed)
+        .map(|u| serde_json::json!({ "path": u.path.to_string_lossy(), "error": u.error }))
+        .collect();
+    Ok(value)
 }
 
 fn write_status(out: &mut impl Write, ledger: &Ledger, s: &RunSummary) -> anyhow::Result<()> {

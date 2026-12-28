@@ -44,7 +44,11 @@ impl Env {
         self.path().join("xdis.toml")
     }
     fn xdis(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_xdis"))
+        self.command(args).output().unwrap()
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xdis"));
+        command
             .args(args)
             .current_dir(self.path())
             .env("XDIS_CONFIG", self.config())
@@ -53,9 +57,8 @@ impl Env {
             .env("XDIS_TOOL_AVIFENC", self.tool())
             .env("XDIS_TOOL_AVIFDEC", self.tool())
             .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_STATE_HOME")
-            .output()
-            .unwrap()
+            .env_remove("XDG_STATE_HOME");
+        command
     }
 }
 
@@ -190,6 +193,48 @@ fn runs_with_no_ledger_says_so() {
         !env.path().join("state/xdis.db").exists(),
         "listing never creates the ledger"
     );
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    assert!(out.status.success(), "{}", stderr(out));
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("not JSON: {}", stdout(out)))
+}
+
+#[test]
+fn runs_status_and_failures_are_there_as_json() {
+    let env = Env::new();
+    assert_eq!(json(&env.xdis(&["runs", "--json"]))["runs"], serde_json::json!([]));
+    assert!(json(&env.xdis(&["status", "--json"])).is_null());
+    assert_eq!(json(&env.xdis(&["failures", "--json"]))["failures"], serde_json::json!([]));
+
+    env.xdis(&["run", "comics-avif", "library", "--in-place"]);
+    let runs = json(&env.xdis(&["runs", "--json"]));
+    let run = &runs["runs"][0];
+    assert_eq!((run["state"].as_str(), run["job"].as_str()), (Some("active"), Some("comics-avif")));
+    assert_eq!((run["running"].as_bool(), run["units"]["failed"].as_u64()), (Some(false), Some(1)));
+    assert!(run["output"].is_null(), "in place: {run}");
+    let status = json(&env.xdis(&["status", "--json"]));
+    assert_eq!(status["id"], run["id"]);
+    for list in [&status["failures"], &json(&env.xdis(&["failures", "--json"]))["failures"]] {
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        assert!(list[0]["path"].as_str().unwrap().ends_with("broken.cbz"), "{list}");
+        assert!(!list[0]["error"].as_str().unwrap().is_empty(), "{list}");
+    }
+    assert_eq!(env.xdis(&["failures", "--json", "--tsv"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_failure() {
+    let env = Env::new();
+    for recorded in [false, true] {
+        for command in ["runs", "status", "failures"] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = env.command(&[command]).stdout(writer).output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{command}, {recorded}: {out:?}");
+        }
+        env.xdis(&["run", "comics-avif", "library", "--in-place"]);
+    }
 }
 
 /// `--progress=json`: the suite's events on stderr and nothing else (docs/events.md).

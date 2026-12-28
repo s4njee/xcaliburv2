@@ -438,8 +438,13 @@ const FREE_DEADLINE: Duration = Duration::from_secs(5);
 struct Unresponsive(HashSet<String>);
 impl Global for Unresponsive {}
 
-/// Whether `path` is on a network volume in the mount table (fstab NFS or CIFS, GVfs).
+/// Whether `path` is on a network volume in the mount table (fstab NFS or CIFS, GVfs), or on a
+/// share that Windows opens by its name.
 pub(crate) fn on_network_volume(path: &Path, cx: &App) -> bool {
+    #[cfg(windows)]
+    if xx_sys::mounts::is_remote(path) {
+        return true;
+    }
     crate::volumes::containing(&crate::volumes::list(cx), path)
         .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network)
 }
@@ -455,7 +460,7 @@ fn share_mount(path: &Path, cx: &App) -> Option<PathBuf> {
 }
 
 /// The server holding `path`, by name, for "nas isn't responding".
-fn server_name(path: &Path, cx: &App) -> String {
+pub(super) fn server_name(path: &Path, cx: &App) -> String {
     // The GVfs mount's own name says which server, even before the volume list has it.
     let gvfs = xx_sys::mounts::gvfs_share_root(path)
         .and_then(|(root, _)| xx_sys::mounts::gvfs_address(&root.file_name()?.to_string_lossy()));
@@ -793,6 +798,11 @@ pub(super) fn share_for(path: &Path, cx: &App) -> Option<(String, PathBuf)> {
             .find(|(_, mount)| path.starts_with(mount.path()))
             .map(|(uri, mount)| (uri.clone(), mount.path().to_path_buf()))
     }) {
+        return Some(found);
+    }
+    // Windows knows which share a path is on, with or without a drive letter (WIN-N03).
+    #[cfg(windows)]
+    if let Some(found) = xx_sys::network::share_at(path) {
         return Some(found);
     }
     let volumes = crate::volumes::list(cx);
@@ -1169,6 +1179,12 @@ impl Shell {
             .strip_prefix(&mount)
             .map(Path::to_path_buf)
             .unwrap_or_default();
+        // The same folder, not the one behind its drive letter.
+        #[cfg(windows)]
+        let inside = {
+            let _ = (mount, inside);
+            self.location.clone()
+        };
         self.reconnect_to = Some(inside);
         self.connect_server(
             server,

@@ -495,12 +495,8 @@ impl Decoder {
     }
 }
 
-fn non_absolute<'a>(
-    name: &'a [u8],
-    hardlink: bool,
-    seen: &mut HashSet<Vec<u8>>,
-    err: &mut dyn Write,
-) -> io::Result<&'a [u8]> {
+/// How much of `name` could lead out of a folder: everything up to the last `..`, and slashes.
+pub(super) fn unsafe_prefix(name: &[u8]) -> usize {
     let mut offset = 0;
     let mut skip = 0;
     for component in name.split(|&byte| byte == b'/') {
@@ -509,11 +505,19 @@ fn non_absolute<'a>(
         }
         offset += component.len() + 1;
     }
-    let skip = skip
-        + name[skip..]
-            .iter()
-            .take_while(|&&byte| byte == b'/')
-            .count();
+    skip + name[skip..]
+        .iter()
+        .take_while(|&&byte| byte == b'/')
+        .count()
+}
+
+fn non_absolute<'a>(
+    name: &'a [u8],
+    hardlink: bool,
+    seen: &mut HashSet<Vec<u8>>,
+    err: &mut dyn Write,
+) -> io::Result<&'a [u8]> {
+    let skip = unsafe_prefix(name);
     if skip != 0 && seen.insert(name[..skip].to_vec()) {
         let suffix = if hardlink {
             b"hard link targets".as_slice()

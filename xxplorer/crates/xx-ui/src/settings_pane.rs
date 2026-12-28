@@ -553,6 +553,15 @@ fn startup_id(startup: &Startup) -> &'static str {
 }
 
 /// The word for the view new folders open in (S16): "last" for the last-used view.
+/// Windows opens a program by running it, so there "open" asks.
+fn run_executables_token(prefs: &GeneralPrefs) -> &'static str {
+    use xx_core::config::RunExecutables;
+    match prefs.run_executables {
+        RunExecutables::Open if cfg!(windows) => RunExecutables::Ask.token(),
+        setting => setting.token(),
+    }
+}
+
 fn new_mode_token(prefs: &GeneralPrefs) -> &'static str {
     prefs.default_mode.map_or("last", xx_core::ViewMode::token)
 }
@@ -941,12 +950,16 @@ impl GeneralControls {
             ),
             run_executables: select(
                 "Programs",
-                &[
-                    ("ask", "Ask: run or open"),
-                    ("run", "Run them"),
-                    ("open", "Open them in their app"),
-                ],
-                prefs.run_executables.token(),
+                if cfg!(windows) {
+                    &[("ask", "Ask before running"), ("run", "Run them")]
+                } else {
+                    &[
+                        ("ask", "Ask: run or open"),
+                        ("run", "Run them"),
+                        ("open", "Open them in their app"),
+                    ]
+                },
+                run_executables_token(prefs),
                 cx,
             ),
             extensions: select(
@@ -1350,7 +1363,7 @@ impl GeneralControls {
             (&self.status_bar, prefs.status_bar.token()),
             (&self.middle_click, prefs.middle_click.token()),
             (&self.split_close, prefs.split_close.token()),
-            (&self.run_executables, prefs.run_executables.token()),
+            (&self.run_executables, run_executables_token(prefs)),
             (&self.extensions, prefs.extensions.token()),
             (&self.folder_size, prefs.folder_size.token()),
             (&self.size_units, prefs.size_units.token()),
@@ -1796,7 +1809,10 @@ impl DiskUsageControls {
             exclude: cx.new(|cx| {
                 let mut field = mkit::text_field::TextField::new(cx)
                     .with_label("Skip")
-                    .with_placeholder("node_modules, /proc");
+                    .with_placeholder(words::on_windows(
+                        r"node_modules, C:\Windows",
+                        "node_modules, /proc",
+                    ));
                 field.set_value(prefs.exclude.join(", "), cx);
                 field
             }),
@@ -1960,6 +1976,11 @@ struct Form {
 }
 
 impl Form {
+    /// A row that only some systems have.
+    fn row_if(self, there: bool, row: Row) -> Self {
+        if there { self.row(row) } else { self }
+    }
+
     fn row(mut self, row: Row) -> Self {
         let haystack = [
             self.section.label(),
@@ -2181,6 +2202,11 @@ const KEYWORDS: &[(&str, &str)] = &[
         pick("Default file manager", ""),
         "open folders other apps show in folder mimeapps",
     ),
+    #[cfg(windows)]
+    (
+        "Folders from other apps",
+        "default file manager explorer open show",
+    ),
     (pick("Dolphin", ""), "import kde dolphinrc migrate settings"),
 ];
 
@@ -2199,7 +2225,11 @@ fn search_words(query: &str) -> Rc<[String]> {
 /// `path` for reading, with the home folder as `~`.
 fn tilde(path: &std::path::Path) -> String {
     match path.strip_prefix(xx_core::paths::home()) {
-        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        // Put together again, for Windows' own separators.
+        Ok(rest) => {
+            let rest: std::path::PathBuf = rest.components().collect();
+            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+        }
         Err(_) => path.display().to_string(),
     }
 }
@@ -2375,6 +2405,8 @@ pub struct SettingsPane {
     trash_limits: Vec<String>,
     #[cfg(target_os = "linux")]
     default_app: Entity<crate::default_app::DefaultApp>,
+    #[cfg(windows)]
+    folder_opener: Entity<crate::folder_opener::FolderOpener>,
     _subs: Vec<Subscription>,
 }
 
@@ -2496,7 +2528,10 @@ impl SettingsPane {
         let follows = crate::settings::get(cx).config.scale == Scale::Plasma;
         let follow_plasma = cx.new(|_| {
             Switch::controlled(
-                words::on_linux("Follow Plasma's font size", "Use the usual size"),
+                words::on_linux(
+                    "Follow Plasma's font size",
+                    words::on_windows("Follow Windows' text size", "Use the usual size"),
+                ),
                 follows,
             )
         });
@@ -2895,6 +2930,8 @@ impl SettingsPane {
             trash_limits: crate::trash_limits::lines(),
             #[cfg(target_os = "linux")]
             default_app: cx.new(crate::default_app::DefaultApp::new),
+            #[cfg(windows)]
+            folder_opener: cx.new(crate::folder_opener::FolderOpener::new),
             _subs: subs,
         }
     }
@@ -3403,6 +3440,9 @@ impl SettingsPane {
             crate::settings::get(cx).config.scale,
             crate::plasma::font_points(cx),
         ) {
+            (Scale::Plasma, Some(_)) if cfg!(windows) => {
+                "From the text size in Windows' Settings.".to_owned()
+            }
             (Scale::Plasma, Some(points)) => format!(
                 "From {} {points} pt font.",
                 words::on_linux("Plasma's", "the system's")
@@ -3659,7 +3699,9 @@ impl SettingsPane {
                 )
                 .description("For one item; several get the batch dialog."),
             )
-            .row(
+            // Windows' own index isn't asked, so there is nothing to choose.
+            .row_if(
+                !cfg!(windows),
                 Row::new(
                     "Search with",
                     div()
@@ -3713,9 +3755,11 @@ impl SettingsPane {
                         .debug_selector(|| "settings-run-executables".into())
                         .child(self.general.run_executables.clone()),
                 )
-                .description(
+                .description(words::on_windows(
+                    "Programs, installers, scripts and shortcuts. On removable drives and \
+                     shares, always ask.",
                     "Scripts and binaries marked executable. On drives and shares, always ask.",
-                ),
+                )),
             )
             .row(
                 Row::new("Devices", self.render_plugged(cx))
@@ -3981,7 +4025,9 @@ impl SettingsPane {
             )
             .description("Shift+Delete deletes permanently either way."),
         )
-        .row(
+        // Plasma's, and the Mac's Quick Actions.
+        .row_if(
+            !cfg!(windows),
             Row::new(
                 "Service menus",
                 div()
@@ -4155,7 +4201,9 @@ impl SettingsPane {
                 )
                 .description("The rows beside the files. Drag its left edge to resize it."),
             )
-            .row(
+            // Nothing plays on Windows yet.
+            .row_if(
+                !cfg!(windows),
                 Row::new(
                     "Media",
                     div()
@@ -4321,10 +4369,7 @@ impl SettingsPane {
             }
         };
         let root = xx_thumb::cache::cache_root();
-        let shown = match root.strip_prefix(xx_core::paths::home()) {
-            Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            Err(_) => root.display().to_string(),
-        };
+        let shown = tilde(&root);
         Row::new("Cache", div().text_color(p.text).child(control)).description(format!(
             "{} {shown}, and made again as needed.",
             words::on_linux("Shared with Dolphin and GNOME, in", "In")
@@ -5554,6 +5599,13 @@ impl SettingsPane {
                 let control = div();
                 form.row(Row::new(pick("Default file manager", ""), control))
             })
+            .when(cfg!(windows), |form| {
+                #[cfg(windows)]
+                let control = self.folder_opener.clone();
+                #[cfg(not(windows))]
+                let control = div();
+                form.row(Row::new("Folders from other apps", control))
+            })
             .when(cfg!(target_os = "linux"), |form| {
                 #[cfg(target_os = "linux")]
                 let control = self.render_dolphin(p, cx);
@@ -5903,7 +5955,10 @@ fn external_tools_note(prefs: &ArchivePrefs) -> &'static str {
     } else if xx_ops::archive::seven_zip_installed() {
         "For encrypted 7z and Deflate64 zips."
     } else {
-        "7-Zip isn't installed (the 7zip package)."
+        crate::words::on_linux(
+            "7-Zip isn't installed (the 7zip package).",
+            "7-Zip isn't installed.",
+        )
     }
 }
 

@@ -25,7 +25,7 @@ use xx_winapi::directory::rename::RenameStamp;
 use xx_winapi::file_identity::Stamp;
 
 use super::blame::Blame;
-use super::copy::{CopyError, MetadataDifference};
+use super::copy::{CopyError, MetadataDifference, SHARED_FROM};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
 use super::redo::{self, Again};
@@ -331,7 +331,7 @@ impl Job {
             "Links are made one at a time on Windows"
         );
         let to =
-            Dir::open_absolute(target).with_context(|| format!("Opening {}", target.display()))?;
+            Dir::open_shown(target).with_context(|| format!("Opening {}", target.display()))?;
         let folder = encode(target.as_os_str())?;
         let target = to.pin()?;
         let case = to.name_case()?;
@@ -339,6 +339,8 @@ impl Job {
             unit: to.0.volume_space()?.allocation_unit.max(1),
             longest: to.0.longest_file()?,
             links: to.0.holds_links()?,
+            shares: (!target.identity.in_place && to.0.shares_blocks()?)
+                .then_some(target.identity.volume_guid),
         };
         let above = folders_above(&target)?;
         let mut items: Vec<Item> = Vec::with_capacity(sources.len());
@@ -399,7 +401,7 @@ impl Job {
             names.push(output);
         }
         fs::create_dir_all(job_dir)?;
-        let jobs = Dir::open_absolute(job_dir)?;
+        let jobs = Dir::open_shown(job_dir)?;
         let (id, journal) = loop {
             let id = format!("{:016x}", RandomState::new().build_hasher().finish());
             match jobs.0.open_journal(OsStr::new(&journal_name(&id)), true) {
@@ -441,7 +443,7 @@ impl Job {
             .filter(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .context("Not a job")?
             .to_owned();
-        let mut journal = Dir::open_absolute(parent)?.0.open_journal(name, false)?;
+        let mut journal = Dir::open_shown(parent)?.0.open_journal(name, false)?;
         let mut bytes = Vec::new();
         journal.read_to_end(&mut bytes)?;
         // A power cut can leave zeros where the last write was.
@@ -648,7 +650,8 @@ impl Job {
             .chain([self.plan.target.identity.volume_serial])
             .collect();
         let _reservation = Reservation::acquire(volumes, || report(JobProgress::Queued))?;
-        let target = self.plan.target.open()?;
+        let target = (self.plan.target.open())
+            .map_err(|error| Blame::default().name(error.into(), &[&self.plan.folder()]))?;
         self.check_space(&target)?;
         let size = |job: &Self, index: usize| {
             let item = &job.plan.items[index];
@@ -1096,17 +1099,21 @@ impl Job {
             report(JobProgress::SourcePurgeStarted { index })?;
         }
         if let Some(live) = look(&stage, inside)? {
-            ensure!(
-                Proof::capture(live).is_ok_and(|live| item.original.same_after_move(live)),
-                "The original's temporary folder has something else in it"
-            );
+            // Someone may have added or changed something since it was compared, or since a crash.
+            let copied = &self.states[index].copied;
+            still_as_copied(copied, Path::new(""), live.stamp).with_context(|| {
+                format!(
+                    "Moved, but {} has something else in it now",
+                    self.stage_path(index, Side::Source).display()
+                )
+            })?;
             stage
                 .0
-                .delete_confirmed(
+                .delete_known(
                     inside,
                     live.stamp,
                     ReadOnlyPolicy::DeleteConfirmed,
-                    |_, _| Ok(()),
+                    |path, stamp| still_as_copied(copied, path, stamp),
                 )
                 .map_err(|failure| failure.source)
                 .with_context(|| {
@@ -1655,6 +1662,8 @@ struct Limits {
     unit: u64,
     longest: Option<u64>,
     links: bool,
+    /// The volume, if a copy of a file on it shares its blocks there and takes no space.
+    shares: Option<[u8; 16]>,
 }
 
 /// Count what a copy will hold, and refuse what can't be copied before anything is written.
@@ -1692,7 +1701,11 @@ fn scan(
             Path::new(name).display()
         );
     }
-    let clusters = proof.len_of_file().div_ceil(limits.unit).max(1);
+    let shared = proof.len_of_file() >= SHARED_FROM && limits.shares == Some(proof.volume);
+    let clusters = match shared {
+        true => 1,
+        false => proof.len_of_file().div_ceil(limits.unit).max(1),
+    };
     tally.space = tally
         .space
         .saturating_add(clusters.saturating_mul(limits.unit));
@@ -1823,6 +1836,35 @@ fn verify(
         }
     }
     Ok(())
+}
+
+/// This entry of an original was copied, and is still what it was then.
+fn still_as_copied(copied: &BTreeMap<PathBuf, Proof>, path: &Path, stamp: Stamp) -> io::Result<()> {
+    let refuse = |what| {
+        let name = match path.file_name() {
+            Some(_) => path.display().to_string(),
+            None => "The original".into(),
+        };
+        Err(io::Error::other(format!("{name} {what}")))
+    };
+    let Some(known) = copied.get(path) else {
+        return refuse("was added after the copy. It is kept");
+    };
+    let live = Proof::capture(RenameStamp {
+        stamp,
+        reparse_tag: known.reparse_tag,
+    })?;
+    // Its change date moves as well when another hard link to the same file goes, and a folder's
+    // dates when anything in it does.
+    let same = known.same_after_move(live)
+        && (known.directory && known.reparse_tag.is_none()
+            || (known.len, known.modified, known.attributes)
+                == (live.len, live.modified, live.attributes));
+    if same {
+        Ok(())
+    } else {
+        refuse("changed after the copy. It is kept")
+    }
 }
 
 /// Remove one of our own entries from a stage.

@@ -66,6 +66,20 @@ thread_local! {
 
 /// Run `f` with limits of its own: those of `resources` that are set, and for the others what
 /// [`set`] says. They hold for what `f` starts on this thread. Scopes nest.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::resources::{self, Frames, Resources};
+///
+/// let gentle = Resources { threads: Some(1), ..Resources::default() };
+/// resources::scope(gentle, || {
+///     // A job that runs here takes one thread. A scope inside changes only what it sets.
+///     let whole = Resources { frames: Frames::Whole, ..Resources::default() };
+///     resources::scope(whole, || assert_eq!(resources::get().threads, Some(1)));
+/// });
+/// assert_eq!(resources::get().threads, None);
+/// ```
 pub fn scope<T>(resources: Resources, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Resources>);
     impl Drop for Restore {
@@ -95,6 +109,18 @@ pub fn get() -> Resources {
 }
 
 /// What the machine allows, as [`detect`] found it.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::resources;
+///
+/// let machine = resources::detect();
+/// println!("{} processors", machine.processors);
+/// if let Some(memory) = machine.memory() {
+///     println!("{} ({})", resources::binary_size(memory), machine.memory_source());
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
     /// Processors this process may run on.
@@ -137,10 +163,12 @@ pub fn detect() -> &'static Machine {
     })
 }
 
+#[doc(hidden)]
 /// The budget when no `memory_limit` is set: 2 GiB, or half of what the
 /// process may use when that is smaller.
 pub const DEFAULT_BUDGET: u64 = 2 << 30;
 
+#[doc(hidden)]
 /// The default budget on `machine`.
 pub fn default_budget(machine: &Machine) -> u64 {
     machine
@@ -256,6 +284,7 @@ const MANIFEST_WORKERS: usize = 4;
 // Two working buffers, worker stacks, and room for the tree jobs.
 const MANIFEST_RESERVE: u64 = 8 << 20;
 
+#[doc(hidden)]
 /// Workers available when member hashing runs without a concurrent compressor.
 pub fn manifest_hash_threads() -> usize {
     manifest_threads(get(), detect())
@@ -272,6 +301,7 @@ fn manifest_threads(limits: Resources, machine: &Machine) -> usize {
     thread_budget(limits, machine).min(MANIFEST_WORKERS)
 }
 
+#[doc(hidden)]
 /// Divide the worker and memory budgets between seekable zstd and member hashes.
 pub fn zstd_manifest_plan(level: u32) -> (Plan, usize) {
     manifest_plan(level, get(), detect())
@@ -302,6 +332,7 @@ fn manifest_plan(level: u32, limits: Resources, machine: &Machine) -> (Plan, usi
     }
 }
 
+#[doc(hidden)]
 /// The plan for `level` under `limits` on `machine`.
 pub fn plan(level: u32, limits: Resources, machine: &Machine) -> Plan {
     let processors = thread_budget(limits, machine);
@@ -367,6 +398,16 @@ pub fn binary_size(bytes: u64) -> String {
 
 /// Parse "512M", "1.5G", "2GiB", "1048576" or "64k" into bytes. Units
 /// are powers of 1024.
+///
+/// # Example
+///
+/// ```
+/// use xc_core::resources::{binary_size, parse_size};
+///
+/// assert_eq!(parse_size("1.5G"), Some(3 << 29));
+/// assert_eq!(binary_size(3 << 29), "1.5 GiB");
+/// assert_eq!(parse_size("many"), None);
+/// ```
 pub fn parse_size(text: &str) -> Option<u64> {
     let text = text.trim();
     let split = text

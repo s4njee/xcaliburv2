@@ -105,7 +105,9 @@ enum Intent {
     },
     /// An alias whose original can't be found (MAC-F10).
     BrokenAlias(PathBuf),
-    /// LUKS passphrase for a udisks2 block (masked; passed straight to udisks2).
+    /// LUKS passphrase for a udisks2 block (masked; passed straight to udisks2). Windows asks for
+    /// BitLocker's itself.
+    #[cfg_attr(windows, allow(dead_code))]
     Unlock {
         block: String,
         label: String,
@@ -462,7 +464,7 @@ impl Shell {
                         .variant(Variant::Outline)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.old_trash = 0;
-                            this.run_trash(TrashCommand::AdoptOld, false, cx);
+                            this.run_trash(TrashCommand::AdoptOld, false, None, cx);
                         })),
                 )
                 .into_any_element(),
@@ -908,7 +910,7 @@ impl Shell {
 
     pub(super) fn restore_trash(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.is_trash() && !paths.is_empty() {
-            self.run_trash(TrashCommand::Restore(paths), false, cx);
+            self.run_trash(TrashCommand::Restore(paths), false, None, cx);
         }
     }
 
@@ -1166,7 +1168,7 @@ impl Shell {
                     "{}Permanently delete {} selected {}?{}{}",
                     if *no_trash {
                         crate::words::on_windows(
-                            "This disk has no Recycle Bin. ",
+                            "The Recycle Bin can’t take this. ",
                             "This disk has no Trash. ",
                         )
                     } else {
@@ -1311,7 +1313,7 @@ impl Shell {
                                 .w(px(440.))
                                 .max_w_full()
                                 .whitespace_normal()
-                                .child(text.clone())
+                                .child(crate::widgets::read_aloud("question", text.clone()))
                         }))
                         .children(editor_fields.iter().enumerate().map(|(i, field)| {
                             div()
@@ -1396,14 +1398,18 @@ impl Shell {
         let setting = crate::settings::general(cx).run_executables;
         let volumes = crate::volumes::list(cx);
         let untrusted = crate::volumes::containing(&volumes, &path)
-            .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network || v.removable);
+            .is_some_and(|v| v.kind == xx_sys::mounts::VolumeKind::Network || v.removable)
+            // A share needs no drive letter there.
+            || cfg!(windows) && xx_core::fs::on_network_mount(&path);
         let mime = cx.try_global::<super::Desktop>().map(|d| d.mime.clone());
         let check = cx.background_spawn({
             let path = path.clone();
             async move {
                 let program = xx_desktop::executables::program(&path);
                 // The type, to open a program in its app: only for programs (reads the file).
-                let kind = program.and(mime).map(|db| db.guess(&path, false));
+                // Windows' app for a program runs it.
+                let kind =
+                    (program.filter(|_| !cfg!(windows)).and(mime)).map(|db| db.guess(&path, false));
                 (program, kind)
             }
         });
@@ -1431,6 +1437,12 @@ impl Shell {
         .detach();
     }
 
+    #[cfg(windows)]
+    fn run_program(&mut self, path: PathBuf, _terminal: bool, cx: &mut Context<Self>) {
+        self.open_with("", vec![path], cx);
+    }
+
+    #[cfg(unix)]
     fn run_program(&mut self, path: PathBuf, terminal: bool, cx: &mut Context<Self>) {
         cx.background_spawn(async move {
             let token = xx_sys::activation::request_token("program");
@@ -1520,7 +1532,7 @@ impl Shell {
                             .w(px(440.))
                             .max_w_full()
                             .whitespace_normal()
-                            .child(text.clone()),
+                            .child(crate::widgets::read_aloud("question", text.clone())),
                     )
                     .children(remember.clone())
                     .child(
@@ -1545,12 +1557,10 @@ impl Shell {
                                     .variant(Variant::Outline)
                                     .on_activate(move |window, cx| pick(Choice::Open, window, cx))
                             }))
-                            .child(button(
-                                "Run in terminal",
-                                2,
-                                Choice::Terminal,
-                                Variant::Outline,
-                            ))
+                            // A script brings its own console there.
+                            .children((!cfg!(windows)).then(|| {
+                                button("Run in terminal", 2, Choice::Terminal, Variant::Outline)
+                            }))
                             .child(button("Run", 3, Choice::Run, Variant::Default)),
                     )
             });
@@ -1838,6 +1848,7 @@ impl Shell {
         self.prompt(Intent::SaveSearch { folder, query }, window, cx);
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn prompt_unlock(
         &mut self,
         block: String,
@@ -2191,11 +2202,19 @@ impl Shell {
                     },
                     cx,
                 );
-                self.run_trash(TrashCommand::Put(paths.clone()), !locked.is_empty(), cx)
+                {
+                    let ask = Some(window.window_handle());
+                    self.run_trash(
+                        TrashCommand::Put(paths.clone()),
+                        !locked.is_empty(),
+                        ask,
+                        cx,
+                    )
+                }
             }
             Intent::Delete { plans, locked, .. } => {
                 dont_ask_again(values, |p| p.confirm_delete = false, cx);
-                self.run_trash(TrashCommand::Erase(plans.clone()), *locked > 0, cx)
+                self.run_trash(TrashCommand::Erase(plans.clone()), *locked > 0, None, cx)
             }
             Intent::DeleteTrash {
                 entries,
@@ -2207,7 +2226,7 @@ impl Shell {
                 } else {
                     dont_ask_again(values, |p| p.confirm_delete = false, cx);
                 }
-                self.run_trash(TrashCommand::Delete(entries.clone()), *locked > 0, cx)
+                self.run_trash(TrashCommand::Delete(entries.clone()), *locked > 0, None, cx)
             }
         }
     }
@@ -2362,8 +2381,17 @@ impl Shell {
         .detach();
     }
 
-    /// `unlock`: the user was asked about the locked items and agreed.
-    fn run_trash(&mut self, command: TrashCommand, unlock: bool, cx: &mut Context<Self>) {
+    /// `unlock`: the user was asked about the locked items and agreed. `ask` is the window to
+    /// ask in whether what the Trash didn't take is to be deleted for good. Some of that comes out
+    /// only now: a disk without a Trash on Linux, an item too large for the Recycle Bin.
+    fn run_trash(
+        &mut self,
+        command: TrashCommand,
+        unlock: bool,
+        ask: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        let location = self.location.clone();
         let sound = match command {
             TrashCommand::Put(_) => Some(Sound::Trashed),
             TrashCommand::Delete(_) | TrashCommand::Erase(_) => Some(Sound::Emptied),
@@ -2399,8 +2427,28 @@ impl Shell {
             (result, last, left)
         });
         cx.spawn(async move |shell, cx| {
-            let ((completed, errors), last, left) = task.await;
+            let ((completed, mut errors), last, left) = task.await;
+            let refused = not_taken(&errors);
             let _ = shell.update(cx, |shell, cx| {
+                // Not about a folder that is no longer shown, or over another question.
+                let ask = ask.filter(|_| {
+                    !refused.is_empty() && shell.location == location && shell.file_prompt.is_none()
+                });
+                if let Some(window) = ask {
+                    errors.retain(|error| !error.is::<xx_ops::NoTrash>());
+                    // This view is in use until the update ends.
+                    cx.spawn(async move |shell, cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            shell.update(cx, |shell, cx| {
+                                shell.prepare_delete(Some(refused), false, true, window, cx)
+                            })
+                        });
+                    })
+                    .detach();
+                    if completed == 0 && errors.is_empty() {
+                        return;
+                    }
+                }
                 let done = match (&trashed, completed) {
                     (Some(words), n) if n > 0 => words(n),
                     (_, n) => format!("{n} {} finished", if n == 1 { "item" } else { "items" }),
@@ -2418,6 +2466,14 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// The items that are still there because there is no Trash for them.
+fn not_taken(errors: &[anyhow::Error]) -> Vec<PathBuf> {
+    (errors.iter())
+        .filter_map(|error| error.downcast_ref::<xx_ops::NoTrash>())
+        .map(|refused| refused.0.clone())
+        .collect()
 }
 
 /// What a removal was refused, to try again as administrator: every error must be a refusal.
@@ -2578,6 +2634,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_what_the_trash_did_not_take_is_asked_about() {
+        let large = PathBuf::from("/films/large.mkv");
+        let errors = [
+            anyhow::anyhow!("Access denied"),
+            anyhow::anyhow!("Too large").context(xx_ops::NoTrash(large.clone())),
+        ];
+        assert_eq!(not_taken(&errors), [large]);
+        assert!(not_taken(&errors[..1]).is_empty());
+    }
 
     #[test]
     fn locked_items_are_named_in_the_question() {

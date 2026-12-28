@@ -128,6 +128,10 @@ pub struct Model {
     socket: Option<PathBuf>,
     scope: Scope,
     refreshing: bool,
+    /// Something changed since the service was asked, so its answers can be old.
+    stale: bool,
+    /// The service has said what plans and repositories there are.
+    pub known: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -153,6 +157,8 @@ impl Model {
             socket: None,
             scope: Scope::Any,
             refreshing: false,
+            stale: false,
+            known: false,
             _tasks: Vec::new(),
         }
     }
@@ -328,10 +334,15 @@ impl Model {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing || !self.is_online() {
+        if self.refreshing {
+            self.stale = true;
+            return;
+        }
+        if !self.is_online() {
             return;
         }
         self.refreshing = true;
+        self.stale = false;
         let plans = self.ask::<Plans>(Call::Plans);
         let repositories = self.ask::<Vec<Repository>>(Call::Repositories);
         let history = self.ask::<Vec<Job>>(Call::History {
@@ -344,6 +355,7 @@ impl Model {
             let answers = (plans.await, repositories.await, history.await, sizes.await);
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
+                this.known |= answers.0.is_ok() && answers.1.is_ok();
                 if let Ok(plans) = answers.0 {
                     this.plans = plans;
                 }
@@ -355,6 +367,9 @@ impl Model {
                 }
                 if let Ok(sizes) = answers.3 {
                     this.sizes = sizes;
+                }
+                if this.stale {
+                    this.refresh(cx);
                 }
                 cx.notify();
             });
@@ -525,6 +540,14 @@ fn attend(socket: &Path, events: &Sender<Event>) -> Result<(), (bool, String)> {
     }
 }
 
+/// The program that came with this one, or else the one that is installed.
+pub(crate) fn program(name: &str) -> PathBuf {
+    let beside = std::env::current_exe().ok();
+    let beside = beside.map(|program| program.with_file_name(name));
+    let beside = beside.filter(|program| program.exists());
+    beside.unwrap_or_else(|| name.into())
+}
+
 fn start_service(system: bool) -> Result<(), String> {
     if cfg!(target_os = "linux") {
         let mut command = Command::new("systemctl");
@@ -542,11 +565,7 @@ fn start_service(system: bool) -> Result<(), String> {
         }
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let beside = std::env::current_exe()
-        .ok()
-        .map(|program| program.with_file_name("xxbackupd"))
-        .filter(|program| program.exists());
-    let program = beside.unwrap_or_else(|| "xxbackupd".into());
+    let program = program("xxbackupd");
     let mut child = Command::new(&program)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -581,6 +600,7 @@ pub(crate) mod tests {
             error: None,
             warnings: 0,
             failed: 0,
+            drill: None,
         }
     }
 
@@ -621,6 +641,47 @@ pub(crate) mod tests {
                 });
             }
         });
+    }
+
+    #[gpui::test]
+    fn a_change_during_a_refresh_is_seen(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        service(&socket, move |call| match call {
+            Call::Repositories if first.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                asked.send(()).unwrap();
+                wait.lock().unwrap().recv().unwrap();
+                serde_json::json!([])
+            }
+            Call::Repositories => serde_json::json!([{"name": "new", "url": "/new"}]),
+            Call::Plans => serde_json::json!({"plans": []}),
+            Call::Sizes => serde_json::json!({}),
+            _ => serde_json::json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let model = cx.new(|_| Model::empty());
+        model.update(cx, |model, cx| {
+            model.apply(event);
+            model.refresh(cx);
+        });
+        was_asked.recv_timeout(Duration::from_secs(60)).unwrap();
+        // The repository is made after the service has looked.
+        model.update(cx, |model, cx| model.refresh(cx));
+        go_on.send(()).unwrap();
+        let start = Instant::now();
+        while model.read_with(cx, |model, _| model.repositories.is_empty()) {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

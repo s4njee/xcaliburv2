@@ -197,7 +197,7 @@ fn a_dry_run_counts_and_writes_nothing() {
     let report = xb_core::backup::backup(
         &repo,
         &spec,
-        &xb_core::scan::InterimScanner,
+        &xb_core::scan::DiskScanner,
         None,
         &mut MemoryIndex::default(),
         &mut xb_core::job::Silent,

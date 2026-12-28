@@ -71,13 +71,15 @@ pub fn program(path: &Path) -> Option<Program> {
 }
 
 /// What to do on opening a file: `program` is [`program`]'s answer, `untrusted` whether it
-/// lives on a removable or network mount.
+/// lives on a removable or network mount. Windows opens a program by running it, so there "open"
+/// asks.
 pub fn decide(setting: RunExecutables, program: Option<Program>, untrusted: bool) -> Decision {
     match (program, setting) {
         (None, _) => Decision::Open,
         (Some(_), _) if untrusted => Decision::Ask,
         (Some(_), RunExecutables::Ask) => Decision::Ask,
         (Some(_), RunExecutables::Run) => Decision::Run,
+        (Some(_), RunExecutables::Open) if cfg!(windows) => Decision::Ask,
         (Some(_), RunExecutables::Open) => Decision::Open,
     }
 }
@@ -185,7 +187,12 @@ mod tests {
         use RunExecutables::*;
         let p = Some(Program::Script);
         assert_eq!(decide(Run, p, false), Decision::Run);
-        assert_eq!(decide(Open, p, false), Decision::Open);
+        let open = if cfg!(windows) {
+            Decision::Ask
+        } else {
+            Decision::Open
+        };
+        assert_eq!(decide(Open, p, false), open);
         assert_eq!(decide(Ask, p, false), Decision::Ask);
         for setting in [Run, Open, Ask] {
             assert_eq!(decide(setting, p, true), Decision::Ask);

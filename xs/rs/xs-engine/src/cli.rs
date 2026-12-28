@@ -32,6 +32,8 @@ pub struct Cli {
     /// `--filter='- .rsync-filter'`, as rsync's.
     filter_files: u8,
     pub server: bool,
+    /// `--no-fsync`, which takes back what `--immutable` brings along.
+    no_fsync: bool,
     /// `xs mirror SRC/ DST/` (UX-U5): `-aHAX --delete --max-delete=50%`, refusing a
     /// destination unrelated to the source, and never handed to rsync.
     pub mirror: bool,
@@ -143,6 +145,10 @@ pub struct Cli {
     /// `--notify[=CMD]`: say that the run has ended; empty for the desktop's own notification.
     pub notify: Option<OsString>,
     pub allow_sleep: bool,
+    /// `--tui`: the whole terminal shows the copy.
+    pub tui: bool,
+    /// `--metrics`: where the counts are served.
+    pub metrics: Option<std::net::SocketAddr>,
     /// `--remote-sudo`: the other end runs as root.
     pub remote_sudo: bool,
     /// `-M--fake-super`.
@@ -336,7 +342,7 @@ impl Cli {
             }
             "open-noatime" => self.options.open_noatime = on,
             "sparse" | "S" => self.options.sparse = on,
-            "fsync" => self.options.fsync = on,
+            "fsync" => (self.options.fsync, self.no_fsync) = (on, !on),
             "preallocate" => self.options.preallocate = on,
             "journal" => self.options.journal = on,
             "dest-index" => self.options.dest_index = on,
@@ -420,6 +426,37 @@ pub fn error_code(message: &str) -> i32 {
 /// Options `main.cpp` names explicitly as unsupported. They are refused rather
 /// than ignored, before a destination is touched.
 const UNSUPPORTED: &[&str] = &["daemon", "write-batch", "read-batch", "only-write-batch", "copy-as"];
+
+/// `--immutable`: what is there is whole and stays, so nothing may ever have its final name
+/// before it is whole, on the disk included.
+fn immutable_options(cli: &mut Cli) -> Result<(), String> {
+    let options = &mut cli.options;
+    if !options.immutable || cli.server {
+        return Ok(());
+    }
+    let refused = [
+        (cli.moving.is_some(), "xs mv"),
+        (options.inplace || options.append != 0, "--inplace or --append"),
+        (options.direct_new, "--no-atomic"),
+        (options.write_devices || options.copy_devices, "--write-devices or --copy-devices"),
+        (options.dedup, "--dedup"),
+        (options.alt_dest != 0, "--link-dest, --copy-dest or --compare-dest"),
+        (options.existing, "--existing"),
+        (options.checksum, "--checksum: it looks at no file that is there"),
+    ];
+    if let Some((_, what)) = refused.iter().find(|(refused, _)| *refused) {
+        return Err(format!("--immutable does not work with {what}"));
+    }
+    options.ignore_existing = true;
+    options.fsync = !cli.no_fsync;
+    if options.partial && options.partial_dir.is_none() {
+        // Not under the file's own name, where the next run would take it for whole.
+        options.partial_dir = Some(crate::protocol::KEEP_LARGE_DIR.to_vec());
+    }
+    // rsync would check nothing.
+    cli.fallback = Some(false);
+    Ok(())
+}
 
 /// `--trash`'s rules, and what the passes of `xs mv` do.
 fn trash_options(cli: &mut Cli) -> Result<(), String> {
@@ -598,6 +635,36 @@ fn refused(name: &str, by: &str) -> String {
     match planned(name) {
         Some(plan) => format!("--{name} is not supported by {by} yet ({plan})"),
         None => format!("--{name} is not supported by {by}"),
+    }
+}
+
+/// `--tui` is a display: what goes with it, and what does not.
+fn full_screen_options(cli: &mut Cli) -> Result<(), String> {
+    if !cli.tui || cli.server {
+        return Ok(());
+    }
+    let clash = [
+        (cli.progress_mode == crate::progress::Mode::Json, "--progress=json"),
+        (cli.progress == Some(false), "--no-progress"),
+        (cli.quiet, "-q"),
+        (cli.options.list_only, "--list-only"),
+        (cli.watch, "--watch"),
+    ];
+    if let Some((_, option)) = clash.iter().find(|(given, _)| *given) {
+        return Err(format!("--tui cannot be combined with {option}"));
+    }
+    cli.progress = Some(true);
+    Ok(())
+}
+
+impl Cli {
+    /// With `--tui`, what the copy is called there: its paths as they were given.
+    pub fn full_screen_title(&self) -> Option<Vec<u8>> {
+        let (destination, sources) = self.paths.split_last().filter(|_| self.tui)?;
+        let mut title = sources.iter().map(|path| path.as_bytes()).collect::<Vec<_>>().join(&b' ');
+        title.extend_from_slice(b" -> ");
+        title.extend_from_slice(destination.as_bytes());
+        Some(title)
     }
 }
 
@@ -976,6 +1043,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             // `xs --browse` alone is served before parsing (lib.rs `main`).
             return Err("--browse takes no other options or paths".into());
         }
+        if s == crate::HELP_LLM && !as_rsync() {
+            // `xs --help-llm` alone is served before parsing, too.
+            return Err("--help-llm takes no other options or paths".into());
+        }
         if s == "--help" {
             cli.help = true;
             continue;
@@ -1001,9 +1072,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             // For an rsync daemon, which xs leaves to rsync with the arguments as given. Over
             // a remote shell rsync ignores them, and so does xs.
-            if !as_rsync() && inline.is_none() && matches!(name, "allow-sleep" | "remote-sudo" | "nice" | "no-nice") {
+            if !as_rsync()
+                && inline.is_none()
+                && matches!(name, "allow-sleep" | "remote-sudo" | "nice" | "no-nice" | "tui" | "no-tui")
+            {
                 match name {
                     "allow-sleep" => cli.allow_sleep = true,
+                    "tui" | "no-tui" => cli.tui = name == "tui",
                     "remote-sudo" => cli.remote_sudo = true,
                     _ => cli.options.nice = name == "nice",
                 }
@@ -1027,6 +1102,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             if !as_rsync() && name == "notify" {
                 cli.notify = Some(inline.unwrap_or_default());
+                continue;
+            }
+            if !as_rsync() && name == "metrics" {
+                let value = match inline {
+                    Some(value) => value,
+                    None => iter.next().ok_or("--metrics needs a port")?,
+                };
+                cli.metrics = Some(crate::metrics::parse(&value.to_string_lossy())?);
                 continue;
             }
             if !as_rsync() && matches!(name, "then" | "then-if-changed") {
@@ -1082,6 +1165,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             }
             if !as_rsync() && inline.is_none() && matches!(name, "dedup" | "no-dedup") {
                 cli.options.dedup = name == "dedup";
+                continue;
+            }
+            if !as_rsync() && inline.is_none() && matches!(name, "immutable" | "no-immutable") {
+                cli.options.immutable = name == "immutable";
                 continue;
             }
             if inline.is_none() && matches!(name, "fuzzy" | "no-fuzzy") {
@@ -1908,7 +1995,12 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
     if cli.options.checksum && cli.checksum_choice.no_checksum {
         return Err(format!("{}none", rsync_options::BAD_CHECKSUM_CHOICE));
     }
-    // xs compares with XXH3-128 whatever the choice, which only `%C` shows.
+    if cli.checksum_choice.blake3 {
+        cli.options.blake3 = true;
+        // rsync has none, and a weaker check would go unnoticed.
+        cli.fallback = Some(false);
+    }
+    // For other names xs compares with XXH3-128, which only `%C` shows.
     let shows_checksum = |format: Option<&[u8]>| format.is_some_and(|format| has_escape(format, b'C'));
     if cli.checksum_choice.other
         && (shows_checksum(Some(&cli.options.out_format)) || shows_checksum(cli.log_file_format.as_deref()))
@@ -1966,6 +2058,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, String> {
             cli.options.dir_requested = true;
         }
     }
+    full_screen_options(&mut cli)?;
+    immutable_options(&mut cli)?;
     trash_options(&mut cli)?;
     backup_options(&mut cli.options, cli.backup_suffix.take())?;
     layout_options(&mut cli.options)?;

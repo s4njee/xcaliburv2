@@ -8,16 +8,30 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F10,
+    VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible,
-    SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
+    SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE, SendMessageTimeoutW,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
+    WM_SETTINGCHANGE,
 };
 use windows_sys::core::BOOL;
+use xx_core::session::SessionStore;
 use xx_sys::windows_app::{Instance, Service};
-use xx_winapi::taskbar;
+use xx_winapi::{taskbar, virtual_files};
+
+#[path = "support/screen_reader.rs"]
+mod screen_reader;
 
 struct App(Child);
 
@@ -178,6 +192,28 @@ fn button(flags: u32) {
     );
 }
 
+const LEFT: [u32; 2] = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP];
+const RIGHT: [u32; 2] = [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP];
+
+/// From a point in the window on the left to the free part of the one on the right.
+fn drag(from: (i32, i32), [down, up]: [u32; 2], what: &str) {
+    let point = |x, y| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    let to = (902, 454);
+    point(from.0, from.1);
+    button(down);
+    for step in 0..=32 {
+        let part = |from: i32, to: i32| from + (to - from) * step / 32;
+        point(part(from.0, to.0), part(from.1, to.1));
+    }
+    picture(what);
+    point(to.0, to.1);
+    button(up);
+}
+
 /// Dragged out of one window, dropped on another: through Windows, as to any program.
 #[test]
 #[ignore = "opens windows and moves the pointer"]
@@ -223,19 +259,7 @@ fn a_file_is_dragged_to_another_window() {
     }
     thread::sleep(Duration::from_secs(3));
     picture("before the drag");
-    let point = |x, y| {
-        // SAFETY: it only moves the pointer.
-        unsafe { SetCursorPos(x, y) };
-        thread::sleep(Duration::from_millis(60));
-    };
-    point(260, 133);
-    button(MOUSEEVENTF_LEFTDOWN);
-    for step in 0..=32 {
-        point(260 + step * 20, 133 + step * 10);
-    }
-    picture("during the drag");
-    point(902, 454);
-    button(MOUSEEVENTF_LEFTUP);
+    drag((260, 133), LEFT, "during the drag");
     let name = "d\u{e9}j\u{e0} vu.txt";
     let start = Instant::now();
     while fs::read(to.join(name)).is_err() && start.elapsed() < Duration::from_secs(15) {
@@ -245,6 +269,1331 @@ fn a_file_is_dragged_to_another_window() {
     picture("after the drag");
     assert_eq!(fs::read(to.join(name)).unwrap(), b"text");
     assert_eq!(fs::read(from.join(name)).unwrap(), b"text");
+}
+
+/// WIN-D02: a program that has its files only in memory, such as Outlook, drags them here.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn files_that_are_not_on_disk_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("mail");
+    fs::create_dir(&folder).unwrap();
+    let mut app = with_the_keyboard(&folder);
+    let (is_ready, ready) = std::sync::mpsc::channel();
+    let long = vec![7; 300_000];
+    let taken = thread::scope(|scope| {
+        let drag = scope.spawn(|| {
+            let files: [(&str, Option<&[u8]>); 3] = [
+                ("Invoice \u{2600}.pdf", Some(b"paid")),
+                ("Photos", None),
+                ("Photos\\big.bin", Some(&long)),
+            ];
+            let ready = || is_ready.send(()).unwrap();
+            // Over a corner of the app's window.
+            virtual_files::testing::drag_out_of(&files, &[], (900, 600), ready)
+        });
+        ready.recv().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let point = |x, y| {
+            // SAFETY: it only moves the pointer.
+            unsafe { SetCursorPos(x, y) };
+            thread::sleep(Duration::from_millis(60));
+        };
+        point(940, 640);
+        button(MOUSEEVENTF_LEFTDOWN);
+        for step in 0..=27 {
+            point(940 - step * 16, 640 - step * 6);
+        }
+        picture("during the drop of mail");
+        point(506, 476);
+        button(MOUSEEVENTF_LEFTUP);
+        drag.join().unwrap()
+    });
+    let start = Instant::now();
+    let big = folder.join("Photos/big.bin");
+    while !fs::read(&big).is_ok_and(|read| read == long)
+        && start.elapsed() < Duration::from_secs(15)
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("after the drop of mail");
+    assert!(taken.unwrap(), "nobody took them");
+    assert_eq!(fs::read(big).unwrap(), long);
+    assert_eq!(
+        fs::read(folder.join("Invoice \u{2600}.pdf")).unwrap(),
+        b"paid"
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+fn key_goes(key: u16, flags: u32) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one input of the size given.
+    let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1);
+}
+
+fn press(key: u16) {
+    for flags in [0, KEYEVENTF_KEYUP] {
+        key_goes(key, flags);
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn pixel(x: i32, y: i32) -> [u8; 3] {
+    // SAFETY: the screen's own context, given back.
+    let colour = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let colour = GetPixel(screen, x, y);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        colour
+    };
+    let [red, green, blue, _] = colour.to_le_bytes();
+    [red, green, blue]
+}
+
+/// How bright a point of the screen is, as the sum of its colours.
+fn brightness(x: i32, y: i32) -> u32 {
+    pixel(x, y).iter().map(|&part| u32::from(part)).sum()
+}
+
+/// One file of each kind Quick Look knows, each with a first letter of its own.
+fn files_to_look_at(folder: &Path) {
+    let windows = std::env::var_os("SystemRoot").unwrap();
+    let windows = Path::new(&windows);
+    drop(xx_core::session::SessionStore::open(&folder.join("alpha.sqlite")).unwrap());
+    let texts = [
+        (
+            "build.json",
+            r#"{"name": "xxplorer", "private": true, "scripts": {"test": "cargo test"}, "size": 12.5}"#,
+        ),
+        (
+            "cities.csv",
+            "city,country,population\nTokyo,Japan,37000000\nS\u{e3}o Paulo,Brazil,22000000\n",
+        ),
+        (
+            "docker.service",
+            "[Unit]\nDescription=A container engine\n[Service]\nExecStart=/usr/bin/dockerd\nRestart=always\n",
+        ),
+        (
+            "egg.obj",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n",
+        ),
+        ("items.yaml", "services:\n  web:\n    ports: [80, 443]\n"),
+        (
+            "notes.md",
+            "# Release notes\n\nxxplorer **0.5** adds *Quick Look*.\n\n- Thumbnails\n- Previews\n",
+        ),
+        (
+            "rust.rs",
+            "/// Says hello.\nfn main() {\n    println!(\"hello\"); // here\n}\n",
+        ),
+        // Windows' own line ends and UTF-16, as Notepad and regedit write them.
+        ("text.txt", "One line\r\nand another\r\n"),
+    ];
+    for (name, text) in texts {
+        fs::write(folder.join(name), text).unwrap();
+    }
+    let wide: Vec<u8> = "\u{feff}[Settings]\r\nWide=Gr\u{fc}\u{df}e\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(folder.join("utf16.ini"), wide).unwrap();
+    fs::copy(windows.join("Fonts/arial.ttf"), folder.join("font.ttf")).unwrap();
+    fs::write(folder.join("garbage.bin"), (0..=255).collect::<Vec<u8>>()).unwrap();
+    fs::copy(
+        windows.join("Web/Wallpaper/Windows/img0.jpg"),
+        folder.join("picture.jpg"),
+    )
+    .unwrap();
+    // A picture that ends early: the helper gives up on it, not the app.
+    let picture = fs::read(folder.join("picture.jpg")).unwrap();
+    fs::write(folder.join("zbroken.jpg"), &picture[..600]).unwrap();
+    let packed = Command::new("tar")
+        .args(["-a", "-c", "-f", "hello.zip", "notes.md", "rust.rs"])
+        .current_dir(folder)
+        .status();
+    assert!(packed.unwrap().success());
+}
+
+/// The app at `folder`, in the screen's corner and with the keyboard.
+fn with_the_keyboard(folder: &Path) -> App {
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    with_the_keyboard_and_pipe(folder, key)
+}
+
+fn with_the_keyboard_and_pipe(folder: &Path, key: u64) -> App {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    with_the_keyboard_from(
+        command.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string()),
+        folder,
+    )
+}
+
+fn with_the_keyboard_from(command: &mut Command, folder: &Path) -> App {
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let app = App(command.stdout(Stdio::null()).arg(folder).spawn().unwrap());
+    let process = app.0.id();
+    let window = until("The window", 40, || {
+        (windows_of(process).into_iter())
+            .find(|(_, title)| title.starts_with(name))
+            .map(|(window, _)| window)
+    });
+    // SAFETY: plain calls with this app's window.
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
+    }
+    thread::sleep(Duration::from_secs(3));
+    // Windows lets nobody take the keyboard but the person, so click below the files.
+    // SAFETY: it only moves the pointer.
+    unsafe { SetCursorPos(500, 600) };
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("The keyboard", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
+    app
+}
+
+/// WIN-V03, as `m5-preview-tour.sh` and `rich-previews.sh` do it on Linux: Quick Look opens and
+/// closes on every kind of file, and the inspector shows them. What they look like is in the
+/// pictures.
+#[test]
+#[ignore = "opens windows and types"]
+fn every_kind_of_file_is_previewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("previews");
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&folder);
+    let mut app = with_the_keyboard(&folder);
+    // The sidebar's lower corner: Quick Look darkens what is behind it.
+    let behind = || brightness(20, 690);
+    let clear = behind();
+    let mut names: Vec<String> = (fs::read_dir(&folder).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let mut wrong = Vec::new();
+    for name in &names {
+        press(name.as_bytes()[0].to_ascii_uppercase().into());
+        // Until then a space is part of the name being typed.
+        thread::sleep(Duration::from_millis(1300));
+        press(VK_SPACE);
+        picture(&format!("look {name}"));
+        thread::sleep(Duration::from_millis(500));
+        // An archive opens in the archive browser, a dialog that darkens less.
+        let least = if name.ends_with(".zip") { 10 } else { 8 };
+        if behind() * 10 >= clear * least {
+            wrong.push(format!("{name}: Quick Look didn't open"));
+        }
+        press(VK_ESCAPE);
+        thread::sleep(Duration::from_millis(500));
+        if behind() != clear {
+            wrong.push(format!("{name}: Quick Look didn't close"));
+        }
+        assert!(app.0.try_wait().unwrap().is_none(), "{name} ended the app");
+    }
+    press(VK_F11);
+    for name in &names {
+        press(name.as_bytes()[0].to_ascii_uppercase().into());
+        thread::sleep(Duration::from_millis(1300));
+        picture(&format!("inspector {name}"));
+    }
+    assert!(app.0.try_wait().unwrap().is_none());
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+fn press_with(held: &[u16], key: u16) {
+    held.iter().for_each(|&key| key_goes(key, 0));
+    press(key);
+    held.iter()
+        .rev()
+        .for_each(|&key| key_goes(key, KEYEVENTF_KEYUP));
+}
+
+fn press_with_ctrl(key: u16) {
+    press_with(&[VK_CONTROL], key);
+}
+
+/// Types small letters, spaces, `-`, `.` and `:`.
+fn write(text: &str) {
+    for letter in text.bytes() {
+        match letter {
+            b'-' => press(VK_OEM_MINUS),
+            b'.' => press(VK_OEM_PERIOD),
+            b':' => press_with(&[VK_SHIFT], VK_OEM_1),
+            _ => press(letter.to_ascii_uppercase().into()),
+        }
+    }
+}
+
+/// Writes into the box that just opened, and presses Enter.
+fn answer(text: &str) {
+    thread::sleep(Duration::from_millis(700));
+    write(text);
+    thread::sleep(Duration::from_millis(300));
+    press(VK_RETURN);
+}
+
+/// F3 is Search here, as in Explorer, so the palette splits the window, or ends that.
+fn split() {
+    press_with_ctrl(b'K'.into());
+    answer("split view");
+    thread::sleep(Duration::from_millis(700));
+}
+
+/// What the pipe says of a pane: its folder, how many items it has and the one chosen.
+fn shown(folder: &Path, count: usize, chosen: Option<&str>) -> String {
+    let mut line = format!("{}\t{count}", folder.display());
+    if let Some(name) = chosen {
+        line += &format!("\t{}", folder.join(name).display());
+    }
+    line
+}
+
+/// A running xxplorer, followed through a pipe of its own.
+struct Windows {
+    key: u64,
+    pipe: Instance,
+}
+
+impl Windows {
+    fn new() -> Self {
+        let key = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let pipe = Instance::for_test(Service::Browser, key).unwrap();
+        Self { key, pipe }
+    }
+
+    fn command(&self, arguments: &[&Path]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        command
+            .env("XXPLORER_WINDOWS_TEST_PIPE", self.key.to_string())
+            .stdout(Stdio::null())
+            .args(arguments);
+        command
+    }
+
+    /// Hand something to the one that runs.
+    fn open(&self, arguments: &[&Path]) {
+        assert!(self.command(arguments).status().unwrap().success());
+    }
+
+    /// Wait until the panes show exactly this.
+    fn expect(&self, what: &str, lines: &[String]) {
+        let start = Instant::now();
+        loop {
+            let shown = self.pipe.locations().unwrap_or_default();
+            if shown == lines {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                // The panes and dialogs settle before the next key.
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {shown:?}, not {lines:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// `m4-ops.sh` on Windows (WIN-CI03): copying to the other pane, a new folder, renaming, the
+/// Recycle Bin and Undo with the keyboard, and Undo of what was done before a restart (WIN-T04).
+#[test]
+#[ignore = "opens windows and types"]
+fn files_are_changed_and_undone_with_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (left, right) = (root.join("left"), root.join("right"));
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    fs::write(left.join("a-copy.txt"), "copied").unwrap();
+    fs::write(left.join("z-name.txt"), "renamed").unwrap();
+    let windows = Windows::new();
+    let key = windows.key;
+    let line = shown;
+    let expect = |what: &str, lines: &[String]| windows.expect(what, lines);
+    let open = |arguments: &[&Path]| windows.open(arguments);
+    let select = |name: &str| open(&[Path::new("--select"), &left.join(name)]);
+
+    let mut app = with_the_keyboard_and_pipe(&left, key);
+    expect("the folder", &[line(&left, 2, None)]);
+    split();
+    press_with_ctrl(VK_F3);
+    thread::sleep(Duration::from_millis(300));
+    open(&[&right]);
+    expect("two panes", &[line(&right, 0, None), line(&left, 2, None)]);
+    press_with_ctrl(VK_F3);
+    press(VK_HOME);
+    press(VK_F5);
+    expect(
+        "a copy in the other pane",
+        &[line(&left, 2, Some("a-copy.txt")), line(&right, 1, None)],
+    );
+    assert_eq!(fs::read(right.join("a-copy.txt")).unwrap(), b"copied");
+    picture("changes copied");
+
+    split();
+    expect("one pane", &[line(&left, 2, Some("a-copy.txt"))]);
+    press_with(&[VK_CONTROL, VK_SHIFT], b'N'.into());
+    answer("added-folder");
+    expect("a new folder", &[line(&left, 3, Some("added-folder"))]);
+    assert!(left.join("added-folder").is_dir());
+
+    select("z-name.txt");
+    expect("one to rename", &[line(&left, 3, Some("z-name.txt"))]);
+    press(VK_F2);
+    thread::sleep(Duration::from_millis(500));
+    press_with_ctrl(b'A'.into());
+    answer("renamed.txt");
+    until("the new name", 15, || {
+        left.join("renamed.txt").exists().then_some(())
+    });
+    assert!(!left.join("z-name.txt").exists());
+
+    select("renamed.txt");
+    let chosen = [line(&left, 3, Some("renamed.txt"))];
+    expect("one to delete", &chosen);
+    press(VK_DELETE);
+    expect("in the Recycle Bin", &[line(&left, 2, None)]);
+    assert!(!left.join("renamed.txt").exists());
+    press_with_ctrl(b'Z'.into());
+    until("back from the Recycle Bin", 15, || {
+        left.join("renamed.txt").exists().then_some(())
+    });
+    assert_eq!(fs::read(left.join("renamed.txt")).unwrap(), b"renamed");
+    expect("Undo", &[line(&left, 3, None)]);
+
+    press_with(&[VK_CONTROL, VK_SHIFT], b'N'.into());
+    answer("before-restart");
+    expect("another folder", &[line(&left, 4, Some("before-restart"))]);
+    press_with_ctrl(b'Q'.into());
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    drop(app);
+    let state = xx_core::paths::state_home().join("xxplorer");
+    let saved = SessionStore::open(&state.join(SessionStore::FILE)).unwrap();
+    let saved = saved.load().unwrap();
+    assert_eq!(saved.last().unwrap().tabs[0].left, left, "{saved:?}");
+    let mut app = with_the_keyboard_and_pipe(&left, key);
+    expect("after the restart", &[line(&left, 4, None)]);
+    press_with_ctrl(b'Z'.into());
+    expect("Undo after the restart", &[line(&left, 3, None)]);
+    assert!(!left.join("before-restart").exists());
+    picture("changes undone");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `polish-b8-trash.sh` on Windows (WIN-T02): the Recycle Bin says where each item was and when it
+/// was deleted, sorts by both, puts one back and is emptied. It empties this account's bin, so
+/// only a test machine asks for it.
+#[test]
+#[ignore = "empties the Recycle Bin, opens windows and types"]
+fn the_recycle_bin_shows_restores_and_empties() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    // The tests before leave folders in it, which are listed first.
+    let bin = xx_ops::Trash::system(&xx_core::paths::data_home());
+    let left = || bin.entries();
+    for entry in left().unwrap() {
+        bin.delete(&entry).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [archive, documents] = ["Archive", "Documents"].map(|name| root.join(name));
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join(name), name).unwrap();
+    }
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        windows.open(&[Path::new("--select"), &folder.join(name)]);
+        windows.expect(name, &[shown(folder, 1, Some(name))]);
+        press(VK_DELETE);
+        windows.expect("deleted", &[shown(folder, 0, None)]);
+        // Windows keeps the time in seconds here.
+        thread::sleep(Duration::from_secs(2));
+    }
+    // The name of a chosen item is what Windows calls it in there, so it is told by its text.
+    let chosen = || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let path = lines.first()?.split('\t').nth(2)?.to_owned();
+        fs::read_to_string(path).ok()
+    };
+    let first = |what: &str, text: &str| {
+        thread::sleep(Duration::from_millis(500));
+        press(VK_HOME);
+        until(what, 10, || (chosen()? == text).then_some(()));
+    };
+    // In the sidebar.
+    click(74, 329);
+    thread::sleep(Duration::from_secs(3));
+    picture("bin");
+    first("the newest first", "newest.txt");
+    picture("bin newest chosen");
+    // The header of Original location.
+    click(480, 130);
+    first("sorted by where they were", "apple.txt");
+    picture("bin by location");
+
+    // Restore, and Empty Recycle Bin, in the bar.
+    click(810, 93);
+    until("restored", 15, || {
+        archive.join("apple.txt").exists().then_some(())
+    });
+    assert_eq!(fs::read(archive.join("apple.txt")).unwrap(), b"apple.txt");
+    thread::sleep(Duration::from_secs(1));
+    let before = left().unwrap().len();
+    assert!(before > 0);
+    click(910, 93);
+    thread::sleep(Duration::from_secs(1));
+    picture("bin empty asks");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(left().unwrap().len(), before, "emptied by Enter alone");
+    // Past "Don't ask again" and Cancel.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
+    press(VK_RETURN);
+    until("emptied", 30, || left().unwrap().is_empty().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("bin emptied");
+    assert!(archive.join("apple.txt").exists());
+    assert!(!documents.join("newest.txt").exists());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-T03: what the Recycle Bin can't take is deleted only after a question. Needs a small NTFS
+/// disk made for the test, `XX_T03_OVERSIZE`, so that a file can be larger than its bin.
+#[test]
+#[ignore = "needs a small disk of its own, opens windows and types"]
+fn an_item_too_large_for_the_recycle_bin_is_asked_about() {
+    let disk = std::env::var_os("XX_T03_OVERSIZE").expect("a small NTFS disk");
+    assert!(!disk.to_string_lossy().starts_with(['C', 'c']));
+    let dir = tempfile::tempdir_in(disk).unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("films");
+    fs::create_dir(&folder).unwrap();
+    let (large, small) = (folder.join("large.bin"), folder.join("small.txt"));
+    fs::File::create(&large)
+        .and_then(|file| file.set_len(64 << 20))
+        .unwrap();
+    fs::write(&small, "small").unwrap();
+    let windows = Windows::new();
+    let _app = with_the_keyboard_and_pipe(&folder, windows.key);
+    windows.expect("the folder", &[shown(&folder, 2, None)]);
+
+    windows.open(&[Path::new("--select"), &large]);
+    windows.expect("the large one", &[shown(&folder, 2, Some("large.bin"))]);
+    press(VK_DELETE);
+    thread::sleep(Duration::from_secs(4));
+    picture("too large for the bin");
+    assert!(large.exists(), "deleted without a question");
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+    assert!(large.exists(), "deleted by Escape");
+
+    // The small one goes to the bin, and only the large one is asked about.
+    press_with_ctrl(b'A'.into());
+    press(VK_DELETE);
+    windows.expect(
+        "the small one is gone",
+        &[shown(&folder, 1, Some("large.bin"))],
+    );
+    thread::sleep(Duration::from_secs(2));
+    picture("one of two too large");
+    assert!(large.exists() && !small.exists());
+    // Enter alone answers nothing: the question is about losing something. Past Cancel to Delete.
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    assert!(large.exists(), "deleted by Enter alone");
+    press(VK_TAB);
+    press(VK_TAB);
+    press(VK_RETURN);
+    until("deleted after the answer", 15, || {
+        (!large.exists()).then_some(())
+    });
+    press_with_ctrl(b'Z'.into());
+    until("the small one is back", 15, || small.exists().then_some(()));
+}
+
+/// WIN-L02: a drive that the window shows goes when another program ejects it, which is this test.
+/// Needs a disk image made for it, `XXPLORER_TEST_EJECT_SHOWN`, which is gone afterwards.
+#[test]
+#[ignore = "needs a disk image to eject, opens windows"]
+fn a_drive_that_is_shown_can_be_ejected_elsewhere() {
+    let disk = std::env::var_os("XXPLORER_TEST_EJECT_SHOWN").expect("a disk image of its own");
+    let disk = Path::new(&disk);
+    let folder = disk.join("notes");
+    fs::create_dir(&folder).unwrap();
+    let folder = xx_core::paths::canonicalize(&folder).unwrap();
+    fs::write(folder.join("note.txt"), "text").unwrap();
+    let windows = Windows::new();
+    // Its settings are beside the folder it starts with, which must not be on the disk.
+    let own = tempfile::tempdir().unwrap();
+    let start = own.path().join("start");
+    fs::create_dir(&start).unwrap();
+    let mut app = with_the_keyboard_and_pipe(&start, windows.key);
+    windows.open(&[Path::new("--select"), &folder.join("note.txt")]);
+    windows.expect("the note", &[shown(&folder, 1, Some("note.txt"))]);
+    thread::sleep(Duration::from_secs(3));
+    picture("drive before eject");
+
+    let volume = (xx_sys::mounts::current_volumes().into_iter())
+        .find(|volume| volume.mount_point.as_deref() == Some(disk))
+        .unwrap();
+    xx_sys::drives::eject(&volume.block.unwrap(), Some(disk)).unwrap();
+    assert!(!disk.exists());
+    thread::sleep(Duration::from_secs(4));
+    picture("drive after eject");
+    println!("then it shows {:?}", windows.pipe.locations());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `m3-workspace.sh` on Windows (WIN-CI03): tabs, the split view and windows, which are all there
+/// again after a restart.
+#[test]
+#[ignore = "opens windows and types"]
+fn tabs_panes_and_windows_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [a, b, c] = ["aa", "bb", "cc"].map(|name| root.join(name));
+    let inner = a.join("folder");
+    for folder in [&a, &b, &c, &inner] {
+        fs::create_dir(folder).unwrap();
+    }
+    for file in [a.join("file.txt"), b.join("one.txt"), c.join("two.txt")] {
+        fs::write(file, "").unwrap();
+    }
+    fs::write(inner.join("three.txt"), "moved").unwrap();
+    let windows = Windows::new();
+    let ctrl_tab = || press_with_ctrl(VK_TAB);
+
+    let mut app = with_the_keyboard_and_pipe(&a, windows.key);
+    windows.expect("the folder", &[shown(&a, 2, None)]);
+    windows.open(&[
+        Path::new("--new-tab"),
+        Path::new("--select"),
+        &b.join("one.txt"),
+    ]);
+    windows.expect("a new tab", &[shown(&b, 1, Some("one.txt"))]);
+    press_with_ctrl(b'W'.into());
+    windows.expect("the tab is closed", &[shown(&a, 2, None)]);
+    press_with(&[VK_CONTROL, VK_SHIFT], b'T'.into());
+    until("the closed tab again", 15, || {
+        let lines = windows.pipe.locations().ok()?;
+        lines[0]
+            .starts_with(&format!("{}\t", b.display()))
+            .then_some(())
+    });
+    thread::sleep(Duration::from_millis(400));
+    ctrl_tab();
+    windows.expect("the first tab", &[shown(&a, 2, None)]);
+    press_with_ctrl(b'T'.into());
+    thread::sleep(Duration::from_millis(500));
+    windows.open(&[&inner]);
+    windows.expect("a third tab", &[shown(&inner, 1, None)]);
+
+    split();
+    press_with_ctrl(VK_F3);
+    thread::sleep(Duration::from_millis(300));
+    windows.open(&[&b]);
+    windows.expect("two panes", &[shown(&b, 1, None), shown(&inner, 1, None)]);
+    press_with_ctrl(VK_F3);
+    windows.expect(
+        "the other pane",
+        &[shown(&inner, 1, None), shown(&b, 1, None)],
+    );
+    press(VK_HOME);
+    press(VK_F6);
+    let panes = [shown(&inner, 0, None), shown(&b, 2, None)];
+    windows.expect("moved to the other pane", &panes);
+    assert_eq!(fs::read(b.join("three.txt")).unwrap(), b"moved");
+    assert!(!inner.join("three.txt").exists());
+
+    press_with_ctrl(b'N'.into());
+    let [left, right] = panes;
+    let again = left.clone();
+    windows.expect("another window", &[left.clone(), right.clone(), again]);
+    windows.open(&[&c]);
+    let all = [left, right, shown(&c, 1, None)];
+    windows.expect("its folder", &all);
+    picture("workspace");
+    press_with_ctrl(b'Q'.into());
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    drop(app);
+
+    let mut app = App(windows.command(&[]).spawn().unwrap());
+    windows.expect("both windows again", &all);
+    picture("workspace again");
+    assert!(app.0.try_wait().unwrap().is_none());
+    drop(app);
+    let state = xx_core::paths::state_home().join("xxplorer");
+    let saved = SessionStore::open(&state.join(SessionStore::FILE)).unwrap();
+    let saved = saved.load().unwrap();
+    let tabs: Vec<_> = saved[0].tabs.iter().map(|tab| &tab.left).collect();
+    assert!(tabs.contains(&&a) && tabs.contains(&&b), "{saved:?}");
+}
+
+/// A window of Explorer's own, closed at the end.
+struct Explorer(HWND);
+
+impl Explorer {
+    fn open(folder: &Path) -> Self {
+        unsafe extern "system" fn add(window: HWND, found: LPARAM) -> BOOL {
+            // SAFETY: `found` is the list below, which outlives EnumWindows.
+            unsafe { (*(found as *mut Vec<HWND>)).push(window) };
+            1
+        }
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        // It hands the folder to the one that runs, and always ends with 1.
+        Command::new("explorer").arg(folder).status().unwrap();
+        let window = until("Explorer's window", 60, || {
+            let mut all: Vec<HWND> = Vec::new();
+            // SAFETY: `add` gets the list while it is alive, and the buffers are as long as said.
+            unsafe {
+                EnumWindows(Some(add), &raw mut all as LPARAM);
+                all.into_iter().find(|&window| {
+                    let (mut class, mut title) = ([0; 100], [0; 200]);
+                    let class_length = GetClassNameW(window, class.as_mut_ptr(), 100) as usize;
+                    let length = GetWindowTextW(window, title.as_mut_ptr(), 200) as usize;
+                    String::from_utf16_lossy(&class[..class_length]) == "CabinetWClass"
+                        && String::from_utf16_lossy(&title[..length]).starts_with(name)
+                })
+            }
+        });
+        thread::sleep(Duration::from_secs(3));
+        Self(window)
+    }
+}
+
+impl Drop for Explorer {
+    fn drop(&mut self) {
+        // SAFETY: it asks the window to close.
+        unsafe { PostMessageW(self.0, WM_CLOSE, 0, 0) };
+    }
+}
+
+/// Bring a window to the front and click below its files.
+fn front(window: HWND) {
+    // SAFETY: plain calls with a window that is open.
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
+        thread::sleep(Duration::from_millis(700));
+        SetCursorPos(500, 600);
+    }
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("In front", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
+    thread::sleep(Duration::from_millis(500));
+}
+
+/// WIN-D01 and WIN-D03 with Explorer itself: files are copied, cut and pasted both ways.
+#[test]
+#[ignore = "opens windows and types"]
+fn files_go_to_explorer_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [ours, theirs, copied, cut] = ["ours", "theirs", "copied", "cut"].map(|n| root.join(n));
+    for folder in [&ours, &theirs, &copied, &cut] {
+        fs::create_dir(folder).unwrap();
+    }
+    let (kept, moved) = ("d\u{e9}j\u{e0} vu.txt", "\u{65e5}\u{672c}.txt");
+    fs::write(ours.join(kept), "kept").unwrap();
+    fs::write(ours.join(moved), "moved").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&ours, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let explorer = Explorer::open(&theirs);
+    let there = |what: &str, folder: &Path, names: &[&str]| {
+        let mut names = names.to_vec();
+        names.sort_unstable();
+        let start = Instant::now();
+        loop {
+            let mut found: Vec<_> = (fs::read_dir(folder).unwrap())
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            found.sort_unstable();
+            if found == names {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {found:?}, not {names:?}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    front(own);
+    windows.open(&[Path::new("--select"), &ours.join(kept)]);
+    windows.expect("one to copy", &[shown(&ours, 2, Some(kept))]);
+    press_with_ctrl(b'C'.into());
+    thread::sleep(Duration::from_millis(500));
+    front(explorer.0);
+    picture("explorer");
+    press_with_ctrl(b'V'.into());
+    there("copied to Explorer", &theirs, &[kept]);
+    assert_eq!(fs::read(theirs.join(kept)).unwrap(), b"kept");
+    there("still here", &ours, &[kept, moved]);
+
+    front(own);
+    windows.open(&[Path::new("--select"), &ours.join(moved)]);
+    windows.expect("one to cut", &[shown(&ours, 2, Some(moved))]);
+    press_with_ctrl(b'X'.into());
+    thread::sleep(Duration::from_millis(500));
+    front(explorer.0);
+    press_with_ctrl(b'V'.into());
+    there("moved to Explorer", &theirs, &[kept, moved]);
+    there("no longer here", &ours, &[kept]);
+    assert_eq!(fs::read(theirs.join(moved)).unwrap(), b"moved");
+
+    // Back, all of them at once.
+    thread::sleep(Duration::from_secs(1));
+    for (key, to) in [(b'C', &copied), (b'X', &cut)] {
+        front(explorer.0);
+        press_with_ctrl(b'A'.into());
+        thread::sleep(Duration::from_millis(300));
+        press_with_ctrl(key.into());
+        thread::sleep(Duration::from_millis(700));
+        front(own);
+        windows.open(&[to]);
+        windows.expect("where they go", &[shown(to, 0, None)]);
+        press_with_ctrl(b'V'.into());
+        there("pasted from Explorer", to, &[kept, moved]);
+        assert_eq!(fs::read(to.join(moved)).unwrap(), b"moved");
+        let left: &[&str] = if key == b'C' { &[kept, moved] } else { &[] };
+        there("left in Explorer", &theirs, left);
+    }
+    picture("back from explorer");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-D03 and WIN-D04 with Explorer itself.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn files_are_dragged_to_explorer_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let windows = Windows::new();
+    let start = root.join("start");
+    fs::create_dir(&start).unwrap();
+    let app = with_the_keyboard_and_pipe(&start, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let names = |folder: &Path| -> Vec<String> {
+        (fs::read_dir(folder).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    for to_explorer in [true, false] {
+        for (held, name) in [
+            (None, "plain"),
+            (Some(VK_CONTROL), "ctrl"),
+            (Some(VK_SHIFT), "shift"),
+        ] {
+            let what = format!("{name} {}", if to_explorer { "there" } else { "back" });
+            let [ours, theirs] = ["ours", "theirs"].map(|n| root.join(format!("{n} {what}")));
+            fs::create_dir(&ours).unwrap();
+            fs::create_dir(&theirs).unwrap();
+            let (from, to) = if to_explorer {
+                (&ours, &theirs)
+            } else {
+                (&theirs, &ours)
+            };
+            fs::write(from.join("a file.txt"), "text").unwrap();
+            windows.open(&[&ours]);
+            let explorer = Explorer::open(&theirs);
+            let (source, target, point) = if to_explorer {
+                (own, explorer.0, (260, 133))
+            } else {
+                (explorer.0, own, (350, 180))
+            };
+            // SAFETY: plain calls with windows that are open.
+            unsafe {
+                SetWindowPos(target, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+                SetWindowPos(source, HWND_TOPMOST, 0, 0, 680, 600, 0);
+            }
+            thread::sleep(Duration::from_secs(2));
+            if !to_explorer {
+                // Its title bar, to have it in front; the window of the last round may still be
+                // closing. Then the row: Explorer drags one by any part of it once it is selected.
+                let click = |(x, y)| {
+                    // SAFETY: it only moves the pointer.
+                    unsafe { SetCursorPos(x, y) };
+                    button(MOUSEEVENTF_LEFTDOWN);
+                    button(MOUSEEVENTF_LEFTUP);
+                    thread::sleep(Duration::from_secs(1));
+                    // SAFETY: no arguments.
+                    unsafe { GetForegroundWindow() }
+                };
+                let in_front = (0..5).any(|_| click((400, 25)) == source);
+                assert!(in_front, "{what}");
+                assert_eq!(click(point), source, "{what}");
+            }
+            let hold = |flags| {
+                if let Some(key) = held {
+                    key_goes(key, flags);
+                }
+            };
+            hold(0);
+            drag(point, LEFT, &format!("drag {what}"));
+            // Let go after the drop, as a person does: Explorer looks at the key as it is then.
+            thread::sleep(Duration::from_millis(500));
+            hold(KEYEVENTF_KEYUP);
+            let start = Instant::now();
+            while names(to).is_empty() && start.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            thread::sleep(Duration::from_millis(500));
+            picture(&format!("after {what}"));
+            println!("{what}: from {:?} to {:?}", names(from), names(to));
+            assert_eq!(names(to), ["a file.txt"], "{what}");
+            // Explorer moves on the same drive. Here it is copied unless a key says otherwise,
+            // since it may still belong to the other program (S22).
+            let stays = name == "ctrl" || name == "plain" && !to_explorer;
+            assert_eq!(names(from).len(), usize::from(stays), "{what}");
+            if to_explorer || name != "ctrl" {
+                continue;
+            }
+            // With the right button a menu asks, which is left again.
+            drag(point, RIGHT, "drag right back");
+            thread::sleep(Duration::from_secs(1));
+            picture("after right back");
+            press(VK_ESCAPE);
+            thread::sleep(Duration::from_millis(500));
+            assert_eq!(names(to), ["a file.txt"]);
+        }
+    }
+    drop(app);
+}
+
+/// B9's spring-loading with a drag from Explorer itself (WIN-D03): a folder it is held over opens,
+/// and the one in that too. A drop stays there; Escape goes back to where the pane was.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn a_drag_from_explorer_opens_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (ours, theirs) = (root.join("ours"), root.join("theirs"));
+    let outer = ours.join("outer");
+    let inner = outer.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("a file.txt"), "text").unwrap();
+    let windows = Windows::new();
+    let app = with_the_keyboard_and_pipe(&ours, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let explorer = Explorer::open(&theirs);
+    // SAFETY: plain calls with windows that are open.
+    unsafe {
+        SetWindowPos(own, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+        SetWindowPos(explorer.0, HWND_TOPMOST, 0, 0, 680, 600, 0);
+    }
+    thread::sleep(Duration::from_secs(2));
+    let go = |(x, y): (i32, i32)| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    let (file, row, below) = ((350, 180), (850, 193), (850, 420));
+    let slowly = |from: (i32, i32), to: (i32, i32)| {
+        for step in 0..=16 {
+            let part = |from: i32, to: i32| from + (to - from) * step / 16;
+            go((part(from.0, to.0), part(from.1, to.1)));
+        }
+    };
+    for drops in [false, true] {
+        // Explorer's title bar and then the row, to have both chosen.
+        for place in [(400, 25), file] {
+            go(place);
+            button(MOUSEEVENTF_LEFTDOWN);
+            button(MOUSEEVENTF_LEFTUP);
+            thread::sleep(Duration::from_secs(1));
+        }
+        windows.expect("before the drag", &[shown(&ours, 1, None)]);
+        button(MOUSEEVENTF_LEFTDOWN);
+        slowly(file, row);
+        windows.expect("the folder opens", &[shown(&outer, 1, None)]);
+        picture("drag held over a folder");
+        slowly(row, below);
+        slowly(below, row);
+        windows.expect("the folder in it opens", &[shown(&inner, 0, None)]);
+        slowly(row, below);
+        if drops {
+            button(MOUSEEVENTF_LEFTUP);
+            until("dropped", 15, || {
+                inner.join("a file.txt").exists().then_some(())
+            });
+            thread::sleep(Duration::from_secs(1));
+            picture("drag dropped in a folder that opened");
+            let line = windows.pipe.locations().unwrap().remove(0);
+            assert!(line.starts_with(&shown(&inner, 1, None)), "{line}");
+            assert!(theirs.join("a file.txt").exists());
+        } else {
+            press(VK_ESCAPE);
+            button(MOUSEEVENTF_LEFTUP);
+            windows.expect("back after Escape", &[shown(&ours, 1, None)]);
+            assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
+        }
+    }
+    drop(app);
+}
+
+/// `m7-search.sh` on Windows (WIN-CI03).
+#[test]
+#[ignore = "opens windows and types"]
+fn files_are_found_with_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let work = root.join("work");
+    let deep = work.join("sub").join("deeper");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(work.join("report.txt"), "one").unwrap();
+    fs::write(work.join("sub").join("report two.txt"), "an invoice").unwrap();
+    fs::write(deep.join("old report.txt"), "three").unwrap();
+    fs::write(deep.join("photo.png"), "").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let expect = |what: &str, place: &str, count: usize| {
+        let wanted = format!("{place}\t{count}");
+        let start = Instant::now();
+        loop {
+            let lines = windows.pipe.locations().unwrap_or_default();
+            // What is chosen is no matter here.
+            let line: Vec<_> = lines
+                .first()
+                .map_or("", |line| line)
+                .splitn(3, '\t')
+                .collect();
+            if line.len() > 1 && line[..2].join("\t") == wanted {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {lines:?}, not {wanted:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let here = work.display().to_string();
+    expect("the folder", &here, 2);
+    press_with_ctrl(b'F'.into());
+    thread::sleep(Duration::from_millis(500));
+    write("report");
+    expect("typing filters the folder", &here, 1);
+    press(VK_RETURN);
+    expect("every level", &format!("search:{here}?report"), 3);
+    picture("search");
+    for (query, count) in [("kind:image", 1), ("content:invoice", 1)] {
+        press_with_ctrl(b'F'.into());
+        thread::sleep(Duration::from_millis(300));
+        press_with_ctrl(b'A'.into());
+        write(query);
+        press(VK_RETURN);
+        expect(query, &format!("search:{here}?{query}"), count);
+    }
+    press_with_ctrl(b'F'.into());
+    thread::sleep(Duration::from_millis(300));
+    press(VK_ESCAPE);
+    expect("the folder again", &here, 2);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-A05: Extract Here with the keyboard, and Undo.
+/// WIN-X07: scripts the window's own font doesn't have come from Windows' other fonts, and names
+/// that run from right to left do. A person looks at the picture.
+#[test]
+#[ignore = "opens windows and types"]
+fn names_in_every_script_are_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Names");
+    fs::create_dir(&folder).unwrap();
+    for name in [
+        "1 latin Žluťoučký kůň.txt",
+        "2 greek Ελληνικά.txt",
+        "3 cyrillic Привет.txt",
+        "4 chinese 简体中文 繁體.txt",
+        "5 japanese ひらがな カタカナ.txt",
+        "6 korean 한국어.txt",
+        "7 arabic العربية.txt",
+        "8 hebrew עברית.txt",
+        "9 hindi हिन्दी.txt",
+        "a thai ภาษาไทย.txt",
+        "b emoji 🎉🐈‍⬛👩🏽‍🚀🇫🇮.txt",
+        "c accent apart e\u{301}o\u{308}.txt",
+        "d no symbol \u{e000}.txt",
+        "مرحبا بالعالم.txt",
+    ] {
+        fs::write(folder.join(name), "text").unwrap();
+    }
+    let _app = with_the_keyboard(&folder);
+    picture("names");
+}
+
+#[test]
+#[ignore = "opens windows and types"]
+fn an_archive_is_extracted_and_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("archives"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&made);
+    fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
+    let mut app = with_the_keyboard(&folder);
+    press(b'H'.into());
+    thread::sleep(Duration::from_millis(1300));
+    press_with_ctrl(b'K'.into());
+    thread::sleep(Duration::from_millis(500));
+    for letter in "EXTRACT HERE".bytes() {
+        press(letter.into());
+    }
+    thread::sleep(Duration::from_millis(500));
+    picture("extract palette");
+    press(VK_RETURN);
+    let out = folder.join("hello");
+    let there = || out.join("rust.rs").exists().then_some(());
+    let start = Instant::now();
+    while there().is_none() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("extracted");
+    let notes = fs::read(out.join("notes.md")).unwrap();
+    assert_eq!(notes, fs::read(made.join("notes.md")).unwrap());
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+    press_with_ctrl(b'Z'.into());
+    let start = Instant::now();
+    while out.exists() && start.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    picture("extraction undone");
+    assert!(!out.exists(), "Undo takes the folder back");
+    assert!(folder.join("hello.zip").exists());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-A05: the password that Extract Here asks for, and Extract To with a name of its own.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn archives_are_extracted_with_a_password_and_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("locked"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&made);
+    fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
+    // Made with `zip -P horse`.
+    let secret = include_bytes!("fixtures/secret.zip");
+    fs::write(folder.join("secret.zip"), secret).unwrap();
+    let names = || {
+        let mut names: Vec<_> = (fs::read_dir(&folder).unwrap().flatten())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let command = |archive: u8, words: &str| {
+        press(archive.into());
+        thread::sleep(Duration::from_millis(1300));
+        press_with_ctrl(b'K'.into());
+        thread::sleep(Duration::from_millis(500));
+        write(words);
+        thread::sleep(Duration::from_millis(500));
+        press(VK_RETURN);
+        thread::sleep(Duration::from_secs(2));
+    };
+    let both = ["hello.zip", "secret.zip"];
+    let mut app = with_the_keyboard(&folder);
+
+    command(b'S', "EXTRACT HERE");
+    picture("extract password");
+    assert_eq!(names(), both, "nothing without the password");
+    write("NOPE");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(2));
+    picture("extract wrong password");
+    assert_eq!(names(), both, "nothing with a wrong password");
+    write("HORSE");
+    press(VK_RETURN);
+    let file = folder.join(r"secret\a.txt");
+    until("The locked files", 20, || file.exists().then_some(()));
+    assert_eq!(fs::read(&file).unwrap(), b"kept to yourself");
+    thread::sleep(Duration::from_secs(1));
+    picture("extracted with password");
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+
+    command(b'H', "EXTRACT TO");
+    picture("extract to");
+    // Browse, the box for a folder of its own, its name.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
+    press_with_ctrl(b'A'.into());
+    write("CON");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    picture("extract to a device");
+    assert_eq!(names(), ["hello.zip", "secret", "secret.zip"]);
+    press_with_ctrl(b'A'.into());
+    write("OTHER");
+    press(VK_RETURN);
+    let notes = folder.join(r"other\notes.md");
+    until("The other folder", 20, || notes.exists().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("extracted to");
+    assert_eq!(
+        fs::read(notes).unwrap(),
+        fs::read(made.join("notes.md")).unwrap()
+    );
+    assert!(app.0.try_wait().unwrap().is_none());
+    // The password isn't kept anywhere.
+    holds_no(b"horse", &xx_core::paths::state_home().join("xxplorer"));
+}
+
+fn click(x: i32, y: i32) {
+    // SAFETY: moves the pointer.
+    unsafe { SetCursorPos(x, y) };
+    thread::sleep(Duration::from_millis(100));
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    thread::sleep(Duration::from_millis(500));
+}
+
+fn holds_no(secret: &[u8], folder: &Path) {
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            holds_no(secret, &path);
+        } else if let Ok(bytes) = fs::read(&path) {
+            let there = bytes.windows(secret.len()).any(|part| part == secret);
+            assert!(!there, "{path:?}");
+        }
+    }
+}
+
+/// WIN-CI03: each section of Settings, for a person to look at, and a switch that is saved.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn settings_are_shown_and_changed() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let mut app = with_the_keyboard(&root);
+    press_with_ctrl(b'K'.into());
+    answer("settings");
+    thread::sleep(Duration::from_secs(1));
+    for section in 0..13 {
+        click(215, 186 + 27 * section);
+        picture(&format!("settings {section:02} a"));
+        // SAFETY: moves the pointer, and turns the wheel to the end.
+        unsafe {
+            SetCursorPos(600, 400);
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -6000, 0);
+        }
+        thread::sleep(Duration::from_millis(500));
+        picture(&format!("settings {section:02} b"));
+    }
+
+    // Files & folders: "Show hidden items".
+    click(215, 186 + 27 * 2);
+    for on in [true, false] {
+        click(485, 166);
+        until("The setting", 10, || {
+            let text = fs::read_to_string(&config).ok()?;
+            let line = text.lines().find(|line| line.starts_with("show_hidden"))?;
+            line.ends_with(&on.to_string()).then_some(())
+        });
+        picture(&format!("settings hidden items {on}"));
+    }
+    fs::remove_file(config).unwrap();
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
+/// It writes into this account's own xxplorer folder, so only a test machine asks for it.
+#[test]
+#[ignore = "changes the account's xxplorer folder"]
+fn files_of_a_newer_version_are_refused() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let folder = xx_core::paths::state_home().join("xxplorer");
+    let file = folder.join(xx_core::data_format::FILE);
+    let session = folder.join(xx_core::session::SessionStore::FILE);
+    let before = fs::read(&file).expect("the tests before started the app");
+    let saved = fs::read(&session).unwrap();
+    assert!(String::from_utf8_lossy(&before).starts_with("format = "));
+    let newer = "format = 99\nwritten_by = \"9.9.9\"\n";
+    fs::write(&file, newer).unwrap();
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let mut app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let process = app.0.id();
+    let start = Instant::now();
+    let titles = loop {
+        let titles: Vec<_> = windows_of(process).into_iter().map(|w| w.1).collect();
+        if !titles.is_empty() || start.elapsed() > Duration::from_secs(40) {
+            break titles;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    picture("newer files");
+    let waiting = app.0.try_wait().unwrap().is_none();
+    let left = fs::read_to_string(&file).unwrap();
+    drop(app);
+    fs::write(&file, before).unwrap();
+    assert_eq!(titles, ["xxplorer can't start"]);
+    assert!(waiting, "it ended before the message was read");
+    assert_eq!(left, newer);
+    assert_eq!(fs::read(&session).unwrap(), saved);
 }
 
 #[test]
@@ -287,4 +1636,319 @@ fn the_programs_have_their_icon_and_details() {
 fn places<'a>(bytes: &'a [u8], start: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let first = start[0];
     (0..bytes.len()).filter(move |&at| bytes[at] == first && bytes[at..].starts_with(start))
+}
+
+/// One value of this account's registry, put back at the end.
+struct Setting {
+    key: &'static str,
+    value: &'static str,
+    before: Option<String>,
+}
+
+impl Setting {
+    fn new(key: &'static str, value: &'static str) -> Self {
+        let before = reg(&["query", key, "/v", value]).and_then(|said| {
+            let mut words = said
+                .lines()
+                .find(|line| line.contains(value))?
+                .split_whitespace();
+            words.nth(2).map(str::to_owned)
+        });
+        Self { key, value, before }
+    }
+
+    fn set(&self, kind: &str, data: &str) {
+        let to = [
+            "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
+        ];
+        assert!(reg(&to).is_some(), "{} {}", self.key, self.value);
+        tell_windows();
+    }
+}
+
+impl Drop for Setting {
+    fn drop(&mut self) {
+        let kind = "REG_DWORD";
+        let done = match &self.before {
+            Some(data) => reg(&[
+                "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
+            ]),
+            None => reg(&["delete", self.key, "/v", self.value, "/f"]),
+        };
+        println!("{} is back: {}", self.value, done.is_some());
+        tell_windows();
+    }
+}
+
+fn reg(arguments: &[&str]) -> Option<String> {
+    let ran = Command::new("reg").args(arguments).output().unwrap();
+    (ran.status.success()).then(|| String::from_utf8_lossy(&ran.stdout).into_owned())
+}
+
+/// As Windows' Settings does after a change of the colours.
+fn tell_windows() {
+    let what: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    // SAFETY: the text outlives the call, which waits a second at most for each window.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            what.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// The colours that Windows' Settings picks, as `0xAABBGGRR`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Colours {
+    start: u32,
+    accent: u32,
+}
+
+/// Windows' Settings changes the accent colour with this too. It has a number and no name.
+fn uxtheme(number: usize) -> unsafe extern "system" fn() -> isize {
+    let name: Vec<u16> = "uxtheme.dll\0".encode_utf16().collect();
+    // SAFETY: a library of Windows itself, which stays loaded.
+    unsafe {
+        let library = LoadLibraryW(name.as_ptr());
+        GetProcAddress(library, number as *const u8).expect("uxtheme has it")
+    }
+}
+
+fn accent() -> u32 {
+    let mut now = Colours::default();
+    // SAFETY: 120 is GetUserColorPreference(colours, reload), which fills in the colours.
+    unsafe {
+        let get: unsafe extern "system" fn(*mut Colours, i32) -> i32 =
+            std::mem::transmute(uxtheme(120));
+        assert!(get(&mut now, 0) >= 0);
+    }
+    now.accent
+}
+
+fn set_accent(colour: u32) {
+    let wanted = Colours {
+        start: colour,
+        accent: colour,
+    };
+    // SAFETY: 122 is SetUserColorPreference(colours, force), which reads the colours.
+    unsafe {
+        let set: unsafe extern "system" fn(*const Colours, i32) -> i32 =
+            std::mem::transmute(uxtheme(122));
+        assert!(set(&wanted, 1) >= 0);
+    }
+}
+
+fn contrast_theme(on: bool) {
+    let mut wanted = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: 0,
+        lpszDefaultScheme: std::ptr::null_mut(),
+    };
+    // SAFETY: Windows fills in the structure, then reads it; its text stays Windows' own.
+    unsafe {
+        let size = wanted.cbSize;
+        let at = (&raw mut wanted).cast();
+        assert_ne!(SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, at, 0), 0);
+        wanted.dwFlags = match on {
+            true => wanted.dwFlags | HCF_HIGHCONTRASTON,
+            false => wanted.dwFlags & !HCF_HIGHCONTRASTON,
+        };
+        let at = (&raw mut wanted).cast();
+        assert_ne!(
+            SystemParametersInfoW(SPI_SETHIGHCONTRAST, size, at, SPIF_SENDCHANGE),
+            0
+        );
+    }
+}
+
+/// WIN-X02 and WIN-X03: light and dark, the accent colour, the text size and a contrast theme
+/// change in Windows while the window is open.
+#[test]
+#[ignore = "opens a window and changes this account's colours"]
+fn the_window_follows_windows_settings() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("colours");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("one.txt"), "1").unwrap();
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        "[appearance]\ntheme = \"system\"\naccent = \"plasma\"\n",
+    )
+    .unwrap();
+
+    let light = Setting::new(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    );
+    let text = Setting::new(r"HKCU\Software\Microsoft\Accessibility", "TextScaleFactor");
+    light.set("REG_DWORD", "1");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    let app = with_the_keyboard_from(command.env("XXPLORER_WINDOWS_TEST_PIPE", "77"), &folder);
+    press(VK_HOME);
+    // The sidebar's lower corner.
+    let ground = || brightness(20, 690);
+    let turns = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > Duration::from_secs(20) {
+                picture("failed");
+                panic!("{what}: {}", ground());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("{what}: {} ms", start.elapsed().as_millis());
+        picture(what);
+    };
+    turns("colours light", &|| ground() > 600);
+
+    // The bar beside the chosen row has the accent colour.
+    let bar = |[red, green, blue]: [u8; 3]| green > 100 && red < 90 && blue < 90;
+    let before = accent();
+    set_accent(0xff00_a000);
+    turns("colours green", &|| {
+        (100..200).any(|y| bar(pixel(202, y)) || bar(pixel(203, y)))
+    });
+    set_accent(before);
+
+    light.set("REG_DWORD", "0");
+    turns("colours dark", &|| ground() < 100);
+    light.set("REG_DWORD", "1");
+    turns("colours light again", &|| ground() > 600);
+
+    // Windows says nothing of the text size here: it is read when the window comes back. The
+    // sidebar grows with the text.
+    let edge = || (150..400).find(|&x| brightness(x, 690) != ground());
+    let narrow = edge();
+    text.set("REG_DWORD", "150");
+    let window = windows_of(app.0.id())[0].0;
+    let mut other = App(Command::new("notepad").spawn().unwrap());
+    until("Another window", 20, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } != window).then_some(())
+    });
+    let _ = other.0.kill();
+    front(window);
+    turns("colours large text", &|| edge() > narrow);
+
+    contrast_theme(true);
+    turns("colours contrast", &|| ground() == 0);
+    contrast_theme(false);
+    turns("colours contrast over", &|| ground() != 0);
+    fs::remove_file(config).unwrap();
+}
+
+/// WIN-X06: what Narrator learns of the window, its dialogs and menus.
+#[test]
+#[ignore = "opens windows and types"]
+fn a_screen_reader_reads_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir(root.join("Inner")).unwrap();
+    for name in ["apple.txt", "pear.txt"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let look = |what: &str| {
+        thread::sleep(Duration::from_millis(1500));
+        let nodes = reader.read(window);
+        screen_reader::print(what, &nodes);
+        for node in &nodes {
+            let named = [
+                "button",
+                "edit",
+                "list item",
+                "menu item",
+                "check box",
+                "combo box",
+            ];
+            assert!(
+                !named.contains(&node.kind.as_str()) || !node.name.is_empty(),
+                "{what}: a nameless {node:?}"
+            );
+        }
+        nodes
+    };
+    let at = || reader.focused().map(|node| node.name).unwrap_or_default();
+    let chosen = |nodes: &[screen_reader::Node]| -> Vec<String> {
+        (nodes.iter().filter(|node| node.selected))
+            .map(|node| node.name.clone())
+            .collect()
+    };
+    let has = |nodes: &[screen_reader::Node], kind: &str, name: &str| {
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.kind == kind && node.name == name),
+            "no {kind} {name:?}"
+        );
+    };
+
+    let folder = look("a folder");
+    for name in [
+        "Home",
+        "Desktop",
+        "Recycle Bin",
+        "Back",
+        "Forward",
+        "New tab",
+        "Hide sidebar",
+        "More options",
+    ] {
+        has(&folder, "button", name);
+    }
+    for name in ["Inner", "apple.txt", "pear.txt"] {
+        has(&folder, "option", name);
+    }
+    for name in ["Places", "Recent", "Search for", "Devices"] {
+        has(&folder, "heading", name);
+    }
+    assert_eq!(chosen(&folder), [""; 0]);
+
+    press(VK_HOME);
+    press(VK_DOWN);
+    assert_eq!(chosen(&look("the second item")), ["apple.txt"]);
+    assert_eq!(at(), "apple.txt");
+
+    press_with(&[VK_SHIFT], VK_F10);
+    has(&look("its menu"), "menu item", "Move to Recycle Bin");
+    press(VK_ESCAPE);
+
+    press(VK_F2);
+    let name = look("renaming");
+    assert!(
+        name.iter()
+            .any(|node| node.focused && node.value == "apple.txt")
+    );
+    press(VK_ESCAPE);
+
+    press_with(&[VK_SHIFT], VK_DELETE);
+    let dialog = look("deleting");
+    has(&dialog, "text", "Permanently delete 1 selected item?");
+    has(&dialog, "button", "Delete");
+    press(VK_ESCAPE);
+
+    press_with_ctrl(b'K'.into());
+    write("settings");
+    let palette = look("the palette");
+    let found = chosen(&palette);
+    assert_eq!(found.len(), 2, "the file, and the command: {found:?}");
+    answer("");
+    let settings = look("settings");
+    assert!(chosen(&settings).contains(&"Appearance".to_owned()));
 }

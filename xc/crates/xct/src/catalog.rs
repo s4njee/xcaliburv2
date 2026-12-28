@@ -163,6 +163,12 @@ mod tests {
                     aliases: Box::leak(aliases.into_boxed_slice()),
                 }
             })
+            // Not GNU tar's: `xct_main` answers it before the command line is read.
+            .chain([x_docs::Opt::flag(
+                None,
+                "help-llm",
+                "Print how to use xct, written for a language model",
+            )])
             .collect();
         let cmd = x_docs::command(
             "xct",

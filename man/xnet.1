@@ -4,27 +4,96 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH NAME
-xnet \- Measure network traffic on local interfaces
+xnet \- Monitor network traffic and diagnose links
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxnet\fR [\fB\-\-json\fR] [\fB\-\-names\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBxnet\fR [\fB\-\-json\fR] [\fB\-\-names\fR] [\fB\-\-color\fR] [\fB\-\-interfaces\fR] [\fB\-\-interval\fR] [\fB\-\-once\fR] [\fB\-\-samples\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
-With no subcommand, sample the local Linux network interfaces one second apart and report
-received and sent bytes per second. The table shows unknown when a counter has no baseline
-or has reset. With \fB\-\-json\fR, unknown rates are null and idle rates are zero.
+With no subcommand, \fBxnet\fR reads TCP counters and process ownership and shows a live
+table of each process's download and upload rates, TCP connection count and peer addresses.
+On Linux it reads \fBsock_diag\fR counters joined to /proc/PID/fd ownership; on macOS it
+reads \fBnetstat -anv -p tcp\fR rx/tx counters with the owning PID, \fBps -o lstart\fR for
+start-time identity and \fBlsof\fR for full IPv6 endpoints (listening and TIME_WAIT sockets
+are excluded). The header shows the link total for
+all interfaces; the final row shows the remainder, which includes other users'
+processes, UDP and QUIC (browsers and xsh). Connections that open and close between
+polls are missed by process rows but remain in the interface total. Processes are
+identified by PID and start time so PID reuse does not merge traffic. A shared
+socket is listed for every holder and its bytes are charged once. A missing
+baseline or reset counter is shown as unknown (and as JSON \fBnull\fR); a measured
+idle rate is zero. Without a terminal, or with \fB--once\fR or \fB--samples\fR,
+one or more samples are printed instead of redrawing. \fB--names\fR performs
+reverse DNS PTR lookups of peer addresses; without it no DNS query is sent.
 .PP
-The process view, link tests and path diagnostics are planned. The reserved commands exit
-with status 69. The interface snapshot sends no probes and performs no name lookups.
+\fBxnet test HOST\fR measures throughput in both directions with one stream and
+with several streams. It resolves HOST through hosts.toml, ssh or xsh as xtop
+does (a host without \fBssh\fR is this machine; \fBlocalhost\fR is local), starts a
+run-scoped \fBxnet __peer\fR on the other end on an ephemeral port with a random
+run token, accepts only connections presenting that token, and stops the peer on
+completion, disconnect or stdin EOF. Four phases (download and upload with one
+stream, then download and upload with several) share the duration, ten seconds by
+default. Each phase reports bytes counted at the receiver, throughput, process CPU
+at both ends, and response time (median and 95th percentile) measured with small
+PING/PONG probes on a separate TCP connection while the link is full. Before
+traffic it prints a preflight data estimate: bounded by \fB--limit\fR when given
+(\fB100M\fR is bits per second, \fB10MB/s\fR and \fB1MiB/s\fR are bytes per
+second), otherwise bounded by the local adapter speed if known. It checks the
+scheduling class of both ends and warns when either runs below normal priority.
+.PP
+After the phases, \fBtest\fR reports adapter speed, duplex, MTU and state, path
+MTU, Wi-Fi signal, interface drops and errors, TCP retransmissions, CPU saturation
+and adapter features that are off, at both ends, with measured values. Checks that
+could not be read are listed as unavailable rather than counted as zero.
+\fB--json\fR writes the report on stdout and progress on stderr.
+\fB--hosts SELECTOR\fR resolves a hosts.toml selection, lists every unordered pair,
+estimates the full runtime and asks for confirmation before testing the pairs one
+at a time; \fB--yes\fR skips the prompt. A pair of two other machines runs the
+client on the first and the peer on the second.
+.PP
+\fBxnet path HOST\fR sends ICMP echo probes with increasing hop limit through
+unprivileged ICMP datagram sockets where the kernel permits them
+(net.ipv4.ping_group_range on Linux); time-exceeded notices arrive on the socket
+error queue. Loss at an intermediate hop that does not persist downstream is
+explained as likely ICMP rate limiting, not path loss. It exits 0 when the
+destination answers, 1 when it does not, and 69 where ping sockets are not
+permitted.
+.PP
+The Linux diagnostics use procfs, sysfs and ethtool; on macOS the traffic view and interface
+rates use the built-in netstat, ps and lsof tools and the unavailable Linux diagnostics are
+listed as missing. Link tests run between platforms; path probing remains Linux-only. Per-process UDP and QUIC attribution awaits the kernel-access
+decision (XNET-6), so those bytes stay in the remainder row.
+.PP
+The dark terminal palette follows xxplorer's Blackbird dark theme: app background,
+striped rows, chrome header and status bars, amber accent, cyan upload rates and
+green download rates. \fB--color\fR and the suite's colour environment control it.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
 .TP
 \fB\-\-json\fR
-Write interface rates as JSON
+Write machine\-readable JSON
 .TP
 \fB\-\-names\fR
-Resolve peer names in the process view (planned)
+Resolve peer names with reverse DNS (sends PTR queries; process view)
+.TP
+\fB\-\-color\fR \fI<WHEN>\fR [default: auto]
+When to use colour: auto, always or never
+.TP
+\fB\-\-interfaces\fR
+Show per\-interface byte rates instead of the process view
+.TP
+\fB\-\-interval\fR \fI<SECONDS>\fR [default: 1]
+Sampling interval in seconds for the traffic view
+.TP
+\fB\-\-once\fR
+Print one sample and exit
+.TP
+\fB\-\-samples\fR \fI<N>\fR
+Print this many samples and exit
+.TP
+\fB\-\-help\-llm\fR
+Print this tool\*(Aqs page for language models
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
@@ -36,29 +105,73 @@ Print version
 .SH SUBCOMMANDS
 .TP
 xnet\-test(1)
-Measure throughput in both directions (planned)
+Measure throughput in both directions
 .TP
 xnet\-path(1)
-Measure latency and packet loss along a path (planned)
+Measure latency and packet loss along a path
 .TP
 xnet\-help(1)
 Print this message or the help of the given subcommand(s)
 .SH EXAMPLES
 .TP
 .B xnet
-Show receive and send rates for each interface.
+Show the live per-process traffic table.
 .TP
-.B xnet \-\-json
-Write the same rates as a JSON array.
+.B xnet --once --names
+Print one sample with reverse-resolved peer names.
+.TP
+.B xnet --json
+Write one traffic report as JSON.
+.TP
+.B xnet --interfaces
+Show per-interface receive and send rates (with \fB--json\fR, the old array form).
+.TP
+.B xnet test apollo
+Run the ten-second link test against apollo.
+.TP
+.B xnet test apollo --duration 20 --streams 4 --limit 500M
+Test with a 500 Mbit/s cap and four streams.
+.TP
+.B xnet test --hosts @lan
+List and confirm every pair in the lan group, then test them sequentially.
+.TP
+.B xnet path example.com --max-hops 20
+Probe the path to example.com.
+.SH ENVIRONMENT
+.TP
+.B XCAL_HOSTS
+Alternative hosts.toml path.
+.TP
+.B XCAL_SSH
+ssh client program, as used by x-hosts.
+.TP
+.B XNET_PROC
+Alternative procfs root for the interface and traffic samplers.
+.TP
+.B XNET_RESOLV_CONF
+Alternative resolv.conf for \fB--names\fR lookups.
+.TP
+.B NO_COLOR, CLICOLOR, CLICOLOR_FORCE, COLORTERM, XCAL_COLORS, XCAL_THEME
+Colour selection shared by xcalibur tools.
 .SH EXIT STATUS
 .TP
 .B 0
-Success.
+Success, or a hosts confirmation was declined.
+.TP
+.B 1
+Completed with some pairs failed, or path did not reach the destination.
 .TP
 .B 2
 Usage error.
 .TP
+.B 68
+Host could not be resolved.
+.TP
 .B 69
-Command unavailable or interface sampling unsupported on this platform.
+Unavailable: traffic view unsupported on this platform, unprivileged ICMP sockets
+not permitted, or a peer could not be reached.
+.TP
+.B 78
+hosts.toml was missing or invalid.
 .PP
 Other failures use the suite's standard I/O exit codes.

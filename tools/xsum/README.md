@@ -30,7 +30,9 @@ detached signature supplied to a check can live in the checked root.
 By default it hashes files of matching size and reports different sizes as
 changed immediately. `--quick` accepts matching size and nanosecond mtime as
 evidence of a match. For content verification, use the default comparison.
-Checks and comparisons return 1 on any difference.
+Checks and comparisons return 1 on any difference. When xsum could not find out, such as for a
+tree that does not exist, the code is 65 or higher ([xsum(1)](../../man/xsum.1)). `diff --json`
+prints the differences as one JSON document.
 
 For remote roots, install the same xsum protocol version on the peer. The
 peer reads and hashes its own files and exchanges paths, sizes, mtimes, and

@@ -8,7 +8,7 @@ xsum\-diff \- Compare local or host:directory trees
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxsum diff\fR [\fB\-\-quick\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fILEFT\fR> <\fIRIGHT\fR> 
+\fBxsum diff\fR [\fB\-\-quick\fR] [\fB\-\-json\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fILEFT\fR> <\fIRIGHT\fR> 
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -19,6 +19,9 @@ Compare local or host:directory trees
 .TP
 \fB\-\-quick\fR
 Trust matching file size and modification time
+.TP
+\fB\-\-json\fR
+Print the differences as one JSON document
 .TP
 \fB\-\-algo\fR \fI<ALGO>\fR
 File digest algorithm (default BLAKE3 or the manifest\*(Aqs algorithm)

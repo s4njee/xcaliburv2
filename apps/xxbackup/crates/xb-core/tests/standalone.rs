@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Cursor, ErrorKind, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -194,9 +194,17 @@ fn tar_alone_restores_a_standalone_snapshot() {
         .args(["--quiet", "--check"])
         .arg(list)
         .current_dir(place.path("tar"))
-        .output()
-        .unwrap();
-    assert!(checked.status.success(), "{checked:?}");
+        .output();
+    match checked {
+        // Not every computer has it. CI does.
+        Err(error) if error.kind() == ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
+            eprintln!("b3sum is not installed, so the list of files was not checked with it");
+        }
+        checked => {
+            let checked = checked.unwrap();
+            assert!(checked.status.success(), "{checked:?}");
+        }
+    }
     // And of course xxbackup reads it too.
     restored(&repo, &snapshot, &place.path("own"));
     same(&source, &place.path("own"));

@@ -31,6 +31,8 @@ pub enum Plan {
     InstallLinks { dir: PathBuf, force: bool },
     /// `xcalibur`, `--help` or `--list`.
     Help,
+    /// `--help-llm`: how to use it, written for a language model.
+    HelpLlm,
     /// `--version`.
     Version,
     /// A mistake, with what to say.
@@ -61,6 +63,7 @@ pub fn plan(argv0: &OsStr, args: &[OsString], inherited: Option<&str>) -> Plan {
     let first = args.first().map(|a| a.to_string_lossy().into_owned());
     match first.as_deref() {
         None | Some("-h" | "--help" | "--list") => return Plan::Help,
+        Some("--help-llm") => return Plan::HelpLlm,
         Some("-V" | "--version") => return Plan::Version,
         Some("--install-links") => {
             let mut dir = None;
@@ -156,7 +159,7 @@ Usage: TOOL [ARGS...]               run as a link named after the tool (xc, xs..
        xcalibur TOOL [ARGS...]      run a tool without a link
        xcalibur --install-links DIR [--force]
                                     make DIR/TOOL links to this binary for every tool
-       xcalibur --version | --help
+       xcalibur --version | --help | --help-llm
 
 Tools: {}
 ",

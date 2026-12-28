@@ -1,6 +1,6 @@
 //! Quitting while jobs run asks first (MAC-H5): ⌘Q, the menu's Quit, and on a Mac a log out or
 //! restart, which AppKit sends through `xx_sys::quit`. Unfinished copies, moves and other
-//! journaled jobs carry on the next time xxplorer opens.
+//! journaled jobs can be resumed the next time xxplorer opens.
 
 use gpui::{App, PromptLevel};
 
@@ -43,7 +43,7 @@ fn question(jobs: usize, downloads: usize, programs: usize) -> (String, &'static
         } else {
             format!("{jobs} jobs are still running. Quit anyway?")
         },
-        "They stop now. Copies, moves and other unfinished jobs carry on the next time xxplorer opens.",
+        "They stop now. Resume copies, moves and other unfinished jobs the next time xxplorer opens.",
     )
 }
 

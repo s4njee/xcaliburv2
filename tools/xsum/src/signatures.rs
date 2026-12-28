@@ -156,9 +156,21 @@ pub fn verify(manifest: &Manifest, public_path: &Path, signature_path: &Path) ->
         key.try_verify_with_context(&message, b"", &signature)
             .is_ok()
     };
-    ensure!(valid, "manifest signature verification failed");
+    ensure!(valid, NotSigned);
     Ok(())
 }
+
+/// The answer "no" to whether a key signed a manifest, and not a failure to find out.
+#[derive(Debug)]
+pub struct NotSigned;
+
+impl std::fmt::Display for NotSigned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("manifest signature verification failed")
+    }
+}
+
+impl std::error::Error for NotSigned {}
 
 fn message(manifest: &Manifest) -> Result<Vec<u8>> {
     ensure!(

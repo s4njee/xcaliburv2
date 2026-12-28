@@ -94,6 +94,10 @@ test = false
 doc = false
 bench = false
 
+# The copy that the main workspace uses (RUSTSEC-2026-0724).
+[patch.crates-io]
+zbus = { path = "../../xxplorer/vendor/zbus-5.19.0" }
+
 # Fuzzing is only useful with the checks on, and only fast enough optimized.
 [profile.release]
 debug = "line-tables-only"

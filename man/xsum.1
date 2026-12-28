@@ -8,7 +8,7 @@ xsum \- Hash, verify, sign and compare file trees
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBxsum\fR [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-c\fR|\fB\-\-check\fR] [\fB\-\-root\fR] [\fB\-\-listed\-only\fR] [\fB\-\-signature\fR] [\fB\-\-public\-key\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE\fR] [\fIsubcommands\fR]
+\fBxsum\fR [\fB\-r\fR|\fB\-\-recursive\fR] [\fB\-c\fR|\fB\-\-check\fR] [\fB\-\-root\fR] [\fB\-\-listed\-only\fR] [\fB\-\-signature\fR] [\fB\-\-public\-key\fR] [\fB\-\-algo\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-progress\fR] [\fB\-\-color\fR] [\fB\-\-help\-llm\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIFILE\fR] [\fIsubcommands\fR]
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH DESCRIPTION
@@ -82,6 +82,9 @@ json
 \fB\-\-color\fR \fI<COLOR>\fR [default: auto]
 When to use color in the live display
 .TP
+\fB\-\-help\-llm\fR
+Print this tool\*(Aqs page for language models
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
@@ -138,5 +141,8 @@ the manifest before verifying the tree.
 \fBXCAL_XSUM_REMOTE_BIN\fR names the xsum executable to run over SSH.
 \fBRAYON_NUM_THREADS\fR can override the default number of hashing threads.
 .SH EXIT STATUS
-0 indicates success, 1 a comparison difference or runtime error, and 2
-invalid command-line usage.
+0 indicates success, 1 a difference or a signature that does not match, and 2 invalid
+command-line usage. A higher code means that xsum could not find out, and the message says why:
+3 an output file exists already, 20 interrupted, 65 a damaged manifest, key or signature,
+66 a file or tree does not exist, 69 another machine did not answer, 74 a read or write failed,
+75 try again, 77 permission denied.

@@ -1,11 +1,17 @@
 //! The dozen libarchive calls xxplorer uses, declared by hand against the system
-//! `libarchive.so` (3.x; pacman depends on it, so it is always present on Arch), or on macOS the
-//! 3.8 that `build.rs` compiles in. This is the
+//! `libarchive.so` (3.x; pacman depends on it, so it is always present on Arch), or on macOS and
+//! Windows the 3.8 that `build.rs` compiles in. This is the
 //! only unsafe code in the crate; [`crate::reader`] wraps it.
 
 #![allow(non_camel_case_types)]
 
-use libc::{c_char, c_int, c_void, size_t, ssize_t, time_t};
+use libc::{c_char, c_int, c_void, size_t, time_t};
+
+/// `mode_t`, as libarchive has it.
+#[cfg(windows)]
+pub type Mode = u16;
+#[cfg(unix)]
+pub type Mode = libc::mode_t;
 
 #[repr(C)]
 pub struct archive {
@@ -21,10 +27,10 @@ pub const ARCHIVE_EOF: c_int = 1;
 pub const ARCHIVE_OK: c_int = 0;
 pub const ARCHIVE_WARN: c_int = -20;
 
-pub const AE_IFMT: u32 = 0o170000;
-pub const AE_IFREG: u32 = 0o100000;
-pub const AE_IFLNK: u32 = 0o120000;
-pub const AE_IFDIR: u32 = 0o040000;
+pub const AE_IFMT: Mode = 0o170000;
+pub const AE_IFREG: Mode = 0o100000;
+pub const AE_IFLNK: Mode = 0o120000;
+pub const AE_IFDIR: Mode = 0o040000;
 
 pub const ARCHIVE_FORMAT_BASE_MASK: c_int = 0xff0000;
 pub const ARCHIVE_FORMAT_CPIO: c_int = 0x10000;
@@ -40,8 +46,9 @@ pub const ARCHIVE_FORMAT_RAR: c_int = 0xD0000;
 pub const ARCHIVE_FORMAT_7ZIP: c_int = 0xE0000;
 pub const ARCHIVE_FORMAT_RAR_V5: c_int = 0x100000;
 
-// On macOS build.rs links libarchive: the bundled 3.8, or the system's when it isn't fetched.
-#[cfg_attr(not(target_os = "macos"), link(name = "archive"))]
+// On macOS and Windows build.rs links libarchive: the bundled 3.8, or on a Mac the system's when
+// it isn't fetched.
+#[cfg_attr(not(any(target_os = "macos", windows)), link(name = "archive"))]
 unsafe extern "C" {
     pub fn archive_version_string() -> *const c_char;
 
@@ -63,13 +70,20 @@ unsafe extern "C" {
     pub fn archive_read_add_passphrase(a: *mut archive, passphrase: *const c_char) -> c_int;
     pub fn archive_read_set_options(a: *mut archive, options: *const c_char) -> c_int;
     pub fn archive_read_open_fd(a: *mut archive, fd: c_int, block_size: size_t) -> c_int;
+    #[cfg(unix)]
     pub fn archive_read_open_filenames(
         a: *mut archive,
         filenames: *mut *const c_char,
         block_size: size_t,
     ) -> c_int;
+    #[cfg(windows)]
+    pub fn archive_read_open_filenames_w(
+        a: *mut archive,
+        filenames: *mut *const u16,
+        block_size: size_t,
+    ) -> c_int;
     pub fn archive_read_next_header(a: *mut archive, entry: *mut *mut archive_entry) -> c_int;
-    pub fn archive_read_data(a: *mut archive, buf: *mut c_void, size: size_t) -> ssize_t;
+    pub fn archive_read_data(a: *mut archive, buf: *mut c_void, size: size_t) -> isize;
     pub fn archive_read_data_skip(a: *mut archive) -> c_int;
     pub fn archive_read_free(a: *mut archive) -> c_int;
     pub fn archive_read_has_encrypted_entries(a: *mut archive) -> c_int;
@@ -84,8 +98,8 @@ unsafe extern "C" {
 
     pub fn archive_entry_pathname(e: *mut archive_entry) -> *const c_char;
     pub fn archive_entry_pathname_utf8(e: *mut archive_entry) -> *const c_char;
-    pub fn archive_entry_filetype(e: *mut archive_entry) -> u32;
-    pub fn archive_entry_perm(e: *mut archive_entry) -> u32;
+    pub fn archive_entry_filetype(e: *mut archive_entry) -> Mode;
+    pub fn archive_entry_perm(e: *mut archive_entry) -> Mode;
     pub fn archive_entry_size(e: *mut archive_entry) -> i64;
     pub fn archive_entry_size_is_set(e: *mut archive_entry) -> c_int;
     pub fn archive_entry_mtime(e: *mut archive_entry) -> time_t;
