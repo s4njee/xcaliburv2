@@ -1913,7 +1913,10 @@ fn a_screen_reader_reads_the_window() {
         has(&folder, "button", name);
     }
     for name in ["Inner", "apple.txt", "pear.txt"] {
-        has(&folder, "list item", name);
+        has(&folder, "option", name);
+    }
+    for name in ["Places", "Recent", "Search for", "Devices"] {
+        has(&folder, "heading", name);
     }
     assert_eq!(chosen(&folder), [""; 0]);
 

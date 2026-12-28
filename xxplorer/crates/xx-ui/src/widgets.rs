@@ -40,7 +40,11 @@ pub fn section_label(
     gap_above: bool,
     p: Palette,
 ) -> impl IntoElement {
+    let text = text.into();
     div()
+        .id(ElementId::Name(text.clone()))
+        .role(Role::Heading)
+        .aria_label(text.clone())
         .text_size(px(12.))
         .text_color(p.text_muted)
         .when(p.panels, |d| {
@@ -56,7 +60,7 @@ pub fn section_label(
         .px(px(8.))
         .pt(px(if gap_above { 16. } else { 8. }))
         .pb(px(4.))
-        .child(text.into())
+        .child(text)
 }
 
 /// The column a sidebar sits in, `width` wide and as high as its window or dialog: a bar beside
