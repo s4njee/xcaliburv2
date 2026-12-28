@@ -71,6 +71,7 @@ impl IconStyle {
             IconStyle::Sonoma => "Sonoma",
             IconStyle::Graphite => "Graphite",
             IconStyle::System if cfg!(target_os = "macos") => "macOS",
+            IconStyle::System if cfg!(windows) => "Windows",
             IconStyle::System => "System theme",
         }
     }

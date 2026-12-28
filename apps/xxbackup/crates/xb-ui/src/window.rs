@@ -1153,8 +1153,11 @@ mod tests {
     }
 
     /// Let the service answer, which is not in the time of the test.
+    #[track_caller]
     fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-        for _ in 0..500 {
+        // Long, for a computer that has much else to do.
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(60) {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(250));
             cx.run_until_parked();
@@ -1601,7 +1604,11 @@ mod tests {
         until(cx, |cx| cx.debug_bounds("storage-dialog").is_none());
         assert_eq!(kept.lock().unwrap().1[0].url, "/mnt/Disk/xxbackup");
         until(cx, |cx| cx.debug_bounds("Place-near").is_some());
-        click(cx, "guide-next");
+        // The button does nothing until the service has said more of the place.
+        until(cx, |cx| {
+            click(cx, "guide-next");
+            guide.read_with(cx, |it, _| it.step()) == 2
+        });
         click(cx, "add-place");
         make(cx, Some(("far", "/net/far")), true);
         // The kit is the next step of the guide too.

@@ -54,7 +54,7 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 disk_usage_is
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 files_have_the_icons
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4

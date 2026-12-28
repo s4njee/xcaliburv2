@@ -8,7 +8,11 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetPixel, ReleaseDC, SRCCOPY,
+    SelectObject,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -1331,6 +1335,104 @@ fn files_are_found_with_the_keyboard() {
 }
 
 /// WIN-A05: Extract Here with the keyboard, and Undo.
+/// How many of the files' area's pixels have a colour of their own, looking at every second one.
+fn colourful() -> usize {
+    let (left, top, width, height) = (230, 110, 740, 560);
+    // SAFETY: the contexts and the bitmap are made and freed here, and the buffer holds the rows
+    // that `layout` describes.
+    let pixels = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let old = SelectObject(memory, bitmap);
+        BitBlt(memory, 0, 0, width, height, screen, left, top, SRCCOPY);
+        SelectObject(memory, old);
+        let mut layout: BITMAPINFO = std::mem::zeroed();
+        layout.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        layout.bmiHeader.biWidth = width;
+        layout.bmiHeader.biHeight = -height;
+        layout.bmiHeader.biPlanes = 1;
+        layout.bmiHeader.biBitCount = 32;
+        layout.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0_u8; (width * height * 4) as usize];
+        let rows = GetDIBits(
+            memory,
+            bitmap,
+            0,
+            height as u32,
+            pixels.as_mut_ptr().cast(),
+            &mut layout,
+            DIB_RGB_COLORS,
+        );
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        assert_eq!(rows, height);
+        pixels
+    };
+    (pixels.as_chunks::<4>().0.iter().step_by(2))
+        .filter(|[blue, green, red, _]| {
+            let (most, least) = (red.max(green).max(blue), red.min(green).min(blue));
+            most - least > 90
+        })
+        .count()
+}
+
+/// WIN-S05: the "Windows" icon style has the Shell's icons, those of programs and shortcuts too.
+#[test]
+#[ignore = "opens windows and types"]
+fn files_have_the_icons_of_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Icons");
+    fs::create_dir_all(folder.join("folder")).unwrap();
+    let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    fs::copy(windows.join("regedit.exe"), folder.join("program.exe")).unwrap();
+    for name in [
+        "text.txt",
+        "page.html",
+        "settings.ini",
+        "unknown.qqq",
+        "none",
+    ] {
+        fs::write(folder.join(name), "text").unwrap();
+    }
+    let made = Command::new("powershell")
+        .env_remove("PSModulePath")
+        .args(["-NoProfile", "-Command"])
+        .arg(
+            "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:XX_LINK); \
+             $link.TargetPath = \"$env:SystemRoot\\regedit.exe\"; $link.Save()",
+        )
+        .env("XX_LINK", folder.join("shortcut.lnk"))
+        .status();
+    assert!(made.unwrap().success());
+    let [plain, theirs] = ["line", "system"].map(|style| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        let key = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        command
+            .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+            .env("XXPLORER_ICONS", style);
+        let _app = with_the_keyboard_from(&mut command, &folder);
+        press_with_ctrl(b'1'.into());
+        thread::sleep(Duration::from_secs(2));
+        let list = colourful();
+        picture(&format!("icons {style} list"));
+        press_with_ctrl(b'2'.into());
+        thread::sleep(Duration::from_secs(2));
+        let large = colourful();
+        picture(&format!("icons {style} large"));
+        [list, large]
+    });
+    println!("pixels with a colour: {plain:?} as lines, {theirs:?} from Windows");
+    assert!(theirs[0] > plain[0] + 100, "in the list");
+    assert!(theirs[1] > plain[1] + 1000, "as icons");
+}
+
 /// WIN-X07: scripts the window's own font doesn't have come from Windows' other fonts, and names
 /// that run from right to left do. A person looks at the picture.
 #[test]
