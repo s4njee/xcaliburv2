@@ -111,6 +111,40 @@ jobs:
           }
           cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
+          exit $failed
+      - name: ReFS
+        # As on a Dev Drive: the tests with their temporary folder there. ReFS has no compression as
+        # NTFS has, and Windows keeps no cloud folders on it.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
+          @("create vdisk file=`"$image`" maximum=12000 type=expandable", 'attach vdisk',
+            'create partition primary', 'format fs=refs label=XXREFS quick',
+            'assign letter=J') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory J:\tmp | Out-Null
+          New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          $env:TMP = 'J:\tmp'
+          $env:TEMP = 'J:\tmp'
+          # Without the modules of this PowerShell, which the older one that some tests start can't use.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+          $env:XXPLORER_TEST_REFS = 'J:\'
+          cargo test --locked $env:PACKAGES.Split() --lib --bins --tests --no-fail-fast -- --skip ntfs_compressed --skip cloud
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          $failed += $LASTEXITCODE
+          Remove-SmbShare -Name xxrefs -Force
           exit $failed
       - name: Pulled
         # Drives that go away in the middle of a job, on disk images made here.
@@ -126,6 +160,12 @@ jobs:
             "$($_[1]):\=$image"
           }) -join ';'
           cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
+      - name: Power cut
+        # What is on the disk if the power goes, on disk images that the test makes.
+        if: success() || failure()
+        env:
+          XXPLORER_TEST_POWER: 'K:\'
+        run: cargo test --locked -p xx-ops --test windows_power_cut -- --ignored --nocapture --test-threads=1
       - name: Mounted
         # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
         if: success() || failure()
@@ -212,6 +252,63 @@ jobs:
       - name: Network
         if: success() || failure()
         run: cargo test --locked -p xx-winapi --lib -- --ignored wake
+      - name: Accounts
+        # Another person's account on the same machine, made here for this.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $key = [guid]::NewGuid().ToString() + 'aA1!'
+          echo "::add-mask::$key"
+          New-LocalUser xxother -Password (ConvertTo-SecureString $key -AsPlainText -Force) | Out-Host
+          Add-LocalGroupMember Users xxother
+          $env:XXPLORER_TEST_OTHER = 'xxother'
+          $env:XXPLORER_TEST_OTHER_KEY = $key
+          cargo test --locked -p xx-winapi --lib -- --ignored another_account --nocapture --test-threads=1
+          $failed = $LASTEXITCODE
+          Remove-LocalUser xxother
+          exit $failed
+      - name: Refusals
+        # What "Why?" explains, each made here: a write-protected disk, one that BitLocker has
+        # locked, a file that another account has encrypted, and a server that isn't there.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $protected = Join-Path $env:RUNNER_TEMP 'protected.vhdx'
+          @("create vdisk file=`"$protected`" maximum=100", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXPROTECT quick',
+            'assign letter=G') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          Set-Content G:\kept.txt 'text'
+          @("select vdisk file=`"$protected`"", 'attributes disk set readonly') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $image = Join-Path $env:RUNNER_TEMP 'refused.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXREFUSED quick',
+            'assign letter=H') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $key = ConvertTo-SecureString ([guid]::NewGuid().ToString()) -AsPlainText -Force
+          Enable-BitLocker H: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+          foreach ($i in 1..60) {
+            if ((Get-BitLockerVolume H:).VolumeStatus -eq 'FullyEncrypted') { break }
+            Start-Sleep 1
+          }
+          Lock-BitLocker H: -ForceDismount -ErrorAction Stop | Out-Host
+          $key = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser xxsecret -Password $key | Out-Host
+          Add-LocalGroupMember Users xxsecret
+          $folder = 'C:\Users\Public\xxsecret'
+          New-Item -ItemType Directory $folder | Out-Null
+          icacls $folder /grant '*S-1-1-0:(OI)(CI)F' | Out-Host
+          $who = [pscredential]::new("$env:COMPUTERNAME\xxsecret", $key)
+          Start-Process cmd.exe -ArgumentList '/c', "echo text>$folder\secret.txt & cipher /e /a $folder\secret.txt >$folder\said.txt 2>&1" `
+            -Credential $who -LoadUserProfile -WorkingDirectory C:\Windows -Wait
+          Get-Content "$folder\said.txt" | Out-Host
+          $env:XXPLORER_TEST_REFUSED = @('protected=G:\kept.txt', 'locked=H:\',
+            "encrypted=$folder\secret.txt", 'offline=\\xx-nobody.invalid\share\file.txt') -join '|'
+          cargo test --locked -p xx-core --lib -- --ignored --nocapture each_cause
+          $failed = $LASTEXITCODE
+          Remove-LocalUser xxsecret
+          exit $failed
       - name: Notices
         run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
       - name: Share
@@ -226,6 +323,8 @@ jobs:
           $env:XX_T03_SMB = '\\localhost\xxtest'
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
           $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
@@ -274,6 +373,9 @@ jobs:
           $share = "\\$address\xxprivate"
           $server = "wsl -d $d -u root -- systemctl"
           net use $share /user:xxshare $password | Out-Host
+          $env:XXPLORER_TEST_FAT = $share
+          cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
           $failed += $LASTEXITCODE

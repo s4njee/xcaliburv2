@@ -1,0 +1,4 @@
+[[library]]
+name = "Work"
+folders = ['/samples/Résumés "2026"', "/samples/雪"]
+save_to = "/samples/雪"

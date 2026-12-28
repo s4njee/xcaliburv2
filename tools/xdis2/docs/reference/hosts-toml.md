@@ -41,7 +41,7 @@ chunks finish as they are. **Reconnect**: the coordinator connects again, and ru
 | `max_temp` | no limit | 30 to 120, in °C. It gets less of its processor while it is hotter | At once |
 | `max_watts` | no limit | The same for the power that it draws | At once |
 | `scratch` | `~/.cache` | The folder for work files. Use a fast disk. On the coordinator the default is [`coordinator_scratch`](xdis2-toml.md#fleet) | When its work in the old folder is done; the coordinator's own when it starts again |
-| `min_scratch_free_mib` | `4096` | Whole sources that no job needs are deleted while less than this is free | At once |
+| `min_scratch_free_mib` | `4096` | Whole sources that no job needs are deleted while less than this is free, or would be after the copies on their way | At once |
 | `library` | none | The folder of your sources, when the machine can read them itself under this same path. Nothing is copied to it then | Next chunk |
 | `staging` | `"pieces"`, or `"whole"` with `library` | Whether it gets a piece of the source for each chunk, or the whole file | Next chunk |
 | `bandwidth` | no limit | `"50M"`: the most that copies to it take a second, and those from it. At least `"64K"` | At once |

@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
+use gpui::accesskit::Live;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Role, SharedString,
     Subscription, Window, actions, div, prelude::*,
 };
 use mkit::text_field::{InputChanged, TextField};
@@ -217,6 +218,9 @@ impl Render for CommandPalette {
                 };
                 div()
                     .id(("palette-row", row))
+                    .role(Role::ListBoxOption)
+                    .aria_label(item.label.clone())
+                    .aria_selected(selected)
                     .h(px(32.))
                     .flex()
                     .items_center()
@@ -275,6 +279,9 @@ impl Render for CommandPalette {
             })
             .collect();
         let empty = rows.is_empty();
+        // The keyboard stays in the field, so a screen reader is told of the choice.
+        let chosen = (self.shown.get(self.selected))
+            .map_or("Nothing matches".into(), |&i| self.items[i].label.clone());
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &PaletteNext, _, cx| this.step(1, cx)))
@@ -292,6 +299,19 @@ impl Render for CommandPalette {
             .child(self.input.clone())
             .child(
                 div()
+                    .id("palette-chosen")
+                    .role(Role::Status)
+                    .aria_label(chosen)
+                    .a11y_synthetic_children(|builder| {
+                        builder.parent_node().set_live(Live::Polite);
+                    })
+                    .absolute(),
+            )
+            .child(
+                div()
+                    .id("palette-rows")
+                    .role(Role::ListBox)
+                    .aria_label("Results")
                     .flex()
                     .flex_col()
                     .gap(px(2.))

@@ -399,7 +399,7 @@ impl Shell {
             Mark::Renamed(old) => (format!("was “{}”", old.to_string_lossy()), p.accent),
             Mark::MovedFrom(dir) => (format!("from “{}”", name(dir)), p.accent),
             Mark::New => ("new".to_owned(), p.accent),
-            Mark::Trash => ("to Trash".to_owned(), p.danger),
+            Mark::Trash => (crate::words::bin("to Trash"), p.danger),
         };
         Some(
             div()

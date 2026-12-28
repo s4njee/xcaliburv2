@@ -394,7 +394,10 @@ mod tests {
         let heard = rx.recv_timeout(LONG).unwrap();
         assert!(matches!(heard, Heard::Changed(names) if names.contains(&"last".into())));
         drop(watch);
-        assert!(rx.recv_timeout(LONG).is_err());
+        // ReFS tells of the new name and of its contents one after the other.
+        while let Ok(heard) = rx.recv_timeout(LONG) {
+            assert!(matches!(heard, Heard::Changed(names) if names.contains(&"last".into())));
+        }
         folder.close()
     }
 

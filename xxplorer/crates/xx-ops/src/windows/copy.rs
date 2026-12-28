@@ -7,7 +7,9 @@ use xx_winapi::file_identity::Stamp;
 
 use super::{Dir, invalid_name};
 
-pub use xx_winapi::directory::copy::{CopyError, CopyPublication, MetadataDifference, StagedCopy};
+pub use xx_winapi::directory::copy::{
+    CopyError, CopyPublication, MetadataDifference, SHARED_FROM, StagedCopy,
+};
 
 impl Dir {
     /// Stage completed data and metadata under one fresh name. No publication has occurred.

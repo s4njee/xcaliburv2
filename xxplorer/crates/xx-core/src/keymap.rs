@@ -54,7 +54,7 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Dolphin if cfg!(target_os = "macos") => "xxplorer on Linux",
+            Preset::Dolphin if cfg!(any(target_os = "macos", windows)) => "xxplorer on Linux",
             Preset::Dolphin => "Dolphin",
             Preset::Finder => "Finder",
             Preset::Explorer => "Windows Explorer",

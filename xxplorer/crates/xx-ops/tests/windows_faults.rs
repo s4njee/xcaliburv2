@@ -65,7 +65,9 @@ fn enospc_analogue_leaves_partial_data_private_then_a_fresh_stage_can_publish()
     assert_fault(&error, ERROR_DISK_FULL, FileFailure::OutOfSpace);
     let partial = target_path.join(".xxpart-full/item");
     assert_eq!(fs::metadata(&partial)?.len(), written);
-    assert!(written > 0 && written < data.len() as u64);
+    // On ReFS a copy shares its blocks, which is done in one go.
+    let whole = std::env::var_os("XXPLORER_TEST_REFS").is_some();
+    assert!(written > 0 && (whole || written < data.len() as u64));
     assert_ne!(
         fs::symlink_metadata(target_path.join(".xxpart-full"))?.file_attributes() & 2,
         0

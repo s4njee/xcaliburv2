@@ -9,21 +9,29 @@ use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
-    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME, VK_OEM_1,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F10,
+    VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SetCursorPos, SetForegroundWindow,
-    SetWindowPos, WM_CLOSE,
+    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
+    SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE, SendMessageTimeoutW,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
+    WM_SETTINGCHANGE,
 };
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
 use xx_sys::windows_app::{Instance, Service};
 use xx_winapi::{taskbar, virtual_files};
+
+#[path = "support/screen_reader.rs"]
+mod screen_reader;
 
 struct App(Child);
 
@@ -343,8 +351,7 @@ fn press(key: u16) {
     }
 }
 
-/// How bright a point of the screen is, as the sum of its colours.
-fn brightness(x: i32, y: i32) -> u32 {
+fn pixel(x: i32, y: i32) -> [u8; 3] {
     // SAFETY: the screen's own context, given back.
     let colour = unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -352,7 +359,13 @@ fn brightness(x: i32, y: i32) -> u32 {
         ReleaseDC(std::ptr::null_mut(), screen);
         colour
     };
-    (colour & 255) + (colour >> 8 & 255) + (colour >> 16 & 255)
+    let [red, green, blue, _] = colour.to_le_bytes();
+    [red, green, blue]
+}
+
+/// How bright a point of the screen is, as the sum of its colours.
+fn brightness(x: i32, y: i32) -> u32 {
+    pixel(x, y).iter().map(|&part| u32::from(part)).sum()
 }
 
 /// One file of each kind Quick Look knows, each with a first letter of its own.
@@ -424,13 +437,16 @@ fn with_the_keyboard(folder: &Path) -> App {
 }
 
 fn with_the_keyboard_and_pipe(folder: &Path, key: u64) -> App {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    with_the_keyboard_from(
+        command.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string()),
+        folder,
+    )
+}
+
+fn with_the_keyboard_from(command: &mut Command, folder: &Path) -> App {
     let name = folder.file_name().unwrap().to_str().unwrap();
-    let app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
-        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
-        .stdout(Stdio::null())
-        .arg(folder)
-        .spawn()
-        .unwrap());
+    let app = App(command.stdout(Stdio::null()).arg(folder).spawn().unwrap());
     let process = app.0.id();
     let window = until("The window", 40, || {
         (windows_of(process).into_iter())
@@ -685,6 +701,89 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     expect("Undo after the restart", &[line(&left, 3, None)]);
     assert!(!left.join("before-restart").exists());
     picture("changes undone");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `polish-b8-trash.sh` on Windows (WIN-T02): the Recycle Bin says where each item was and when it
+/// was deleted, sorts by both, puts one back and is emptied. It empties this account's bin, so
+/// only a test machine asks for it.
+#[test]
+#[ignore = "empties the Recycle Bin, opens windows and types"]
+fn the_recycle_bin_shows_restores_and_empties() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    // The tests before leave folders in it, which are listed first.
+    let bin = xx_ops::Trash::system(&xx_core::paths::data_home());
+    let left = || bin.entries();
+    for entry in left().unwrap() {
+        bin.delete(&entry).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [archive, documents] = ["Archive", "Documents"].map(|name| root.join(name));
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join(name), name).unwrap();
+    }
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        windows.open(&[Path::new("--select"), &folder.join(name)]);
+        windows.expect(name, &[shown(folder, 1, Some(name))]);
+        press(VK_DELETE);
+        windows.expect("deleted", &[shown(folder, 0, None)]);
+        // Windows keeps the time in seconds here.
+        thread::sleep(Duration::from_secs(2));
+    }
+    // The name of a chosen item is what Windows calls it in there, so it is told by its text.
+    let chosen = || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let path = lines.first()?.split('\t').nth(2)?.to_owned();
+        fs::read_to_string(path).ok()
+    };
+    let first = |what: &str, text: &str| {
+        thread::sleep(Duration::from_millis(500));
+        press(VK_HOME);
+        until(what, 10, || (chosen()? == text).then_some(()));
+    };
+    // In the sidebar.
+    click(74, 329);
+    thread::sleep(Duration::from_secs(3));
+    picture("bin");
+    first("the newest first", "newest.txt");
+    picture("bin newest chosen");
+    // The header of Original location.
+    click(480, 130);
+    first("sorted by where they were", "apple.txt");
+    picture("bin by location");
+
+    // Restore, and Empty Recycle Bin, in the bar.
+    click(810, 93);
+    until("restored", 15, || {
+        archive.join("apple.txt").exists().then_some(())
+    });
+    assert_eq!(fs::read(archive.join("apple.txt")).unwrap(), b"apple.txt");
+    thread::sleep(Duration::from_secs(1));
+    let before = left().unwrap().len();
+    assert!(before > 0);
+    click(910, 93);
+    thread::sleep(Duration::from_secs(1));
+    picture("bin empty asks");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(left().unwrap().len(), before, "emptied by Enter alone");
+    // Past "Don't ask again" and Cancel.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
+    press(VK_RETURN);
+    until("emptied", 30, || left().unwrap().is_empty().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("bin emptied");
+    assert!(archive.join("apple.txt").exists());
+    assert!(!documents.join("newest.txt").exists());
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
@@ -1067,6 +1166,8 @@ fn files_are_dragged_to_explorer_and_back() {
             };
             hold(0);
             drag(point, LEFT, &format!("drag {what}"));
+            // Let go after the drop, as a person does: Explorer looks at the key as it is then.
+            thread::sleep(Duration::from_millis(500));
             hold(KEYEVENTF_KEYUP);
             let start = Instant::now();
             while names(to).is_empty() && start.elapsed() < Duration::from_secs(8) {
@@ -1090,6 +1191,78 @@ fn files_are_dragged_to_explorer_and_back() {
             press(VK_ESCAPE);
             thread::sleep(Duration::from_millis(500));
             assert_eq!(names(to), ["a file.txt"]);
+        }
+    }
+    drop(app);
+}
+
+/// B9's spring-loading with a drag from Explorer itself (WIN-D03): a folder it is held over opens,
+/// and the one in that too. A drop stays there; Escape goes back to where the pane was.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn a_drag_from_explorer_opens_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (ours, theirs) = (root.join("ours"), root.join("theirs"));
+    let outer = ours.join("outer");
+    let inner = outer.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("a file.txt"), "text").unwrap();
+    let windows = Windows::new();
+    let app = with_the_keyboard_and_pipe(&ours, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let explorer = Explorer::open(&theirs);
+    // SAFETY: plain calls with windows that are open.
+    unsafe {
+        SetWindowPos(own, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+        SetWindowPos(explorer.0, HWND_TOPMOST, 0, 0, 680, 600, 0);
+    }
+    thread::sleep(Duration::from_secs(2));
+    let go = |(x, y): (i32, i32)| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    let (file, row, below) = ((350, 180), (850, 193), (850, 420));
+    let slowly = |from: (i32, i32), to: (i32, i32)| {
+        for step in 0..=16 {
+            let part = |from: i32, to: i32| from + (to - from) * step / 16;
+            go((part(from.0, to.0), part(from.1, to.1)));
+        }
+    };
+    for drops in [false, true] {
+        // Explorer's title bar and then the row, to have both chosen.
+        for place in [(400, 25), file] {
+            go(place);
+            button(MOUSEEVENTF_LEFTDOWN);
+            button(MOUSEEVENTF_LEFTUP);
+            thread::sleep(Duration::from_secs(1));
+        }
+        windows.expect("before the drag", &[shown(&ours, 1, None)]);
+        button(MOUSEEVENTF_LEFTDOWN);
+        slowly(file, row);
+        windows.expect("the folder opens", &[shown(&outer, 1, None)]);
+        picture("drag held over a folder");
+        slowly(row, below);
+        slowly(below, row);
+        windows.expect("the folder in it opens", &[shown(&inner, 0, None)]);
+        slowly(row, below);
+        if drops {
+            button(MOUSEEVENTF_LEFTUP);
+            until("dropped", 15, || {
+                inner.join("a file.txt").exists().then_some(())
+            });
+            thread::sleep(Duration::from_secs(1));
+            picture("drag dropped in a folder that opened");
+            let line = windows.pipe.locations().unwrap().remove(0);
+            assert!(line.starts_with(&shown(&inner, 1, None)), "{line}");
+            assert!(theirs.join("a file.txt").exists());
+        } else {
+            press(VK_ESCAPE);
+            button(MOUSEEVENTF_LEFTUP);
+            windows.expect("back after Escape", &[shown(&ours, 1, None)]);
+            assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
         }
     }
     drop(app);
@@ -1233,6 +1406,150 @@ fn an_archive_is_extracted_and_undone() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// WIN-A05: the password that Extract Here asks for, and Extract To with a name of its own.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn archives_are_extracted_with_a_password_and_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("locked"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    files_to_look_at(&made);
+    fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
+    // Made with `zip -P horse`.
+    let secret = include_bytes!("fixtures/secret.zip");
+    fs::write(folder.join("secret.zip"), secret).unwrap();
+    let names = || {
+        let mut names: Vec<_> = (fs::read_dir(&folder).unwrap().flatten())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let command = |archive: u8, words: &str| {
+        press(archive.into());
+        thread::sleep(Duration::from_millis(1300));
+        press_with_ctrl(b'K'.into());
+        thread::sleep(Duration::from_millis(500));
+        write(words);
+        thread::sleep(Duration::from_millis(500));
+        press(VK_RETURN);
+        thread::sleep(Duration::from_secs(2));
+    };
+    let both = ["hello.zip", "secret.zip"];
+    let mut app = with_the_keyboard(&folder);
+
+    command(b'S', "EXTRACT HERE");
+    picture("extract password");
+    assert_eq!(names(), both, "nothing without the password");
+    write("NOPE");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(2));
+    picture("extract wrong password");
+    assert_eq!(names(), both, "nothing with a wrong password");
+    write("HORSE");
+    press(VK_RETURN);
+    let file = folder.join(r"secret\a.txt");
+    until("The locked files", 20, || file.exists().then_some(()));
+    assert_eq!(fs::read(&file).unwrap(), b"kept to yourself");
+    thread::sleep(Duration::from_secs(1));
+    picture("extracted with password");
+    press(VK_ESCAPE);
+    thread::sleep(Duration::from_secs(1));
+
+    command(b'H', "EXTRACT TO");
+    picture("extract to");
+    // Browse, the box for a folder of its own, its name.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
+    press_with_ctrl(b'A'.into());
+    write("CON");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    picture("extract to a device");
+    assert_eq!(names(), ["hello.zip", "secret", "secret.zip"]);
+    press_with_ctrl(b'A'.into());
+    write("OTHER");
+    press(VK_RETURN);
+    let notes = folder.join(r"other\notes.md");
+    until("The other folder", 20, || notes.exists().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("extracted to");
+    assert_eq!(
+        fs::read(notes).unwrap(),
+        fs::read(made.join("notes.md")).unwrap()
+    );
+    assert!(app.0.try_wait().unwrap().is_none());
+    // The password isn't kept anywhere.
+    holds_no(b"horse", &xx_core::paths::state_home().join("xxplorer"));
+}
+
+fn click(x: i32, y: i32) {
+    // SAFETY: moves the pointer.
+    unsafe { SetCursorPos(x, y) };
+    thread::sleep(Duration::from_millis(100));
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    thread::sleep(Duration::from_millis(500));
+}
+
+fn holds_no(secret: &[u8], folder: &Path) {
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            holds_no(secret, &path);
+        } else if let Ok(bytes) = fs::read(&path) {
+            let there = bytes.windows(secret.len()).any(|part| part == secret);
+            assert!(!there, "{path:?}");
+        }
+    }
+}
+
+/// WIN-CI03: each section of Settings, for a person to look at, and a switch that is saved.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn settings_are_shown_and_changed() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let mut app = with_the_keyboard(&root);
+    press_with_ctrl(b'K'.into());
+    answer("settings");
+    thread::sleep(Duration::from_secs(1));
+    for section in 0..13 {
+        click(215, 186 + 27 * section);
+        picture(&format!("settings {section:02} a"));
+        // SAFETY: moves the pointer, and turns the wheel to the end.
+        unsafe {
+            SetCursorPos(600, 400);
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -6000, 0);
+        }
+        thread::sleep(Duration::from_millis(500));
+        picture(&format!("settings {section:02} b"));
+    }
+
+    // Files & folders: "Show hidden items".
+    click(215, 186 + 27 * 2);
+    for on in [true, false] {
+        click(485, 166);
+        until("The setting", 10, || {
+            let text = fs::read_to_string(&config).ok()?;
+            let line = text.lines().find(|line| line.starts_with("show_hidden"))?;
+            line.ends_with(&on.to_string()).then_some(())
+        });
+        picture(&format!("settings hidden items {on}"));
+    }
+    fs::remove_file(config).unwrap();
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
 /// It writes into this account's own xxplorer folder, so only a test machine asks for it.
 #[test]
@@ -1319,4 +1636,319 @@ fn the_programs_have_their_icon_and_details() {
 fn places<'a>(bytes: &'a [u8], start: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
     let first = start[0];
     (0..bytes.len()).filter(move |&at| bytes[at] == first && bytes[at..].starts_with(start))
+}
+
+/// One value of this account's registry, put back at the end.
+struct Setting {
+    key: &'static str,
+    value: &'static str,
+    before: Option<String>,
+}
+
+impl Setting {
+    fn new(key: &'static str, value: &'static str) -> Self {
+        let before = reg(&["query", key, "/v", value]).and_then(|said| {
+            let mut words = said
+                .lines()
+                .find(|line| line.contains(value))?
+                .split_whitespace();
+            words.nth(2).map(str::to_owned)
+        });
+        Self { key, value, before }
+    }
+
+    fn set(&self, kind: &str, data: &str) {
+        let to = [
+            "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
+        ];
+        assert!(reg(&to).is_some(), "{} {}", self.key, self.value);
+        tell_windows();
+    }
+}
+
+impl Drop for Setting {
+    fn drop(&mut self) {
+        let kind = "REG_DWORD";
+        let done = match &self.before {
+            Some(data) => reg(&[
+                "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
+            ]),
+            None => reg(&["delete", self.key, "/v", self.value, "/f"]),
+        };
+        println!("{} is back: {}", self.value, done.is_some());
+        tell_windows();
+    }
+}
+
+fn reg(arguments: &[&str]) -> Option<String> {
+    let ran = Command::new("reg").args(arguments).output().unwrap();
+    (ran.status.success()).then(|| String::from_utf8_lossy(&ran.stdout).into_owned())
+}
+
+/// As Windows' Settings does after a change of the colours.
+fn tell_windows() {
+    let what: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+    // SAFETY: the text outlives the call, which waits a second at most for each window.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            what.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// The colours that Windows' Settings picks, as `0xAABBGGRR`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Colours {
+    start: u32,
+    accent: u32,
+}
+
+/// Windows' Settings changes the accent colour with this too. It has a number and no name.
+fn uxtheme(number: usize) -> unsafe extern "system" fn() -> isize {
+    let name: Vec<u16> = "uxtheme.dll\0".encode_utf16().collect();
+    // SAFETY: a library of Windows itself, which stays loaded.
+    unsafe {
+        let library = LoadLibraryW(name.as_ptr());
+        GetProcAddress(library, number as *const u8).expect("uxtheme has it")
+    }
+}
+
+fn accent() -> u32 {
+    let mut now = Colours::default();
+    // SAFETY: 120 is GetUserColorPreference(colours, reload), which fills in the colours.
+    unsafe {
+        let get: unsafe extern "system" fn(*mut Colours, i32) -> i32 =
+            std::mem::transmute(uxtheme(120));
+        assert!(get(&mut now, 0) >= 0);
+    }
+    now.accent
+}
+
+fn set_accent(colour: u32) {
+    let wanted = Colours {
+        start: colour,
+        accent: colour,
+    };
+    // SAFETY: 122 is SetUserColorPreference(colours, force), which reads the colours.
+    unsafe {
+        let set: unsafe extern "system" fn(*const Colours, i32) -> i32 =
+            std::mem::transmute(uxtheme(122));
+        assert!(set(&wanted, 1) >= 0);
+    }
+}
+
+fn contrast_theme(on: bool) {
+    let mut wanted = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        dwFlags: 0,
+        lpszDefaultScheme: std::ptr::null_mut(),
+    };
+    // SAFETY: Windows fills in the structure, then reads it; its text stays Windows' own.
+    unsafe {
+        let size = wanted.cbSize;
+        let at = (&raw mut wanted).cast();
+        assert_ne!(SystemParametersInfoW(SPI_GETHIGHCONTRAST, size, at, 0), 0);
+        wanted.dwFlags = match on {
+            true => wanted.dwFlags | HCF_HIGHCONTRASTON,
+            false => wanted.dwFlags & !HCF_HIGHCONTRASTON,
+        };
+        let at = (&raw mut wanted).cast();
+        assert_ne!(
+            SystemParametersInfoW(SPI_SETHIGHCONTRAST, size, at, SPIF_SENDCHANGE),
+            0
+        );
+    }
+}
+
+/// WIN-X02 and WIN-X03: light and dark, the accent colour, the text size and a contrast theme
+/// change in Windows while the window is open.
+#[test]
+#[ignore = "opens a window and changes this account's colours"]
+fn the_window_follows_windows_settings() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("colours");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("one.txt"), "1").unwrap();
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    assert!(!config.exists(), "{config:?} is somebody's");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        "[appearance]\ntheme = \"system\"\naccent = \"plasma\"\n",
+    )
+    .unwrap();
+
+    let light = Setting::new(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    );
+    let text = Setting::new(r"HKCU\Software\Microsoft\Accessibility", "TextScaleFactor");
+    light.set("REG_DWORD", "1");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    let app = with_the_keyboard_from(command.env("XXPLORER_WINDOWS_TEST_PIPE", "77"), &folder);
+    press(VK_HOME);
+    // The sidebar's lower corner.
+    let ground = || brightness(20, 690);
+    let turns = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > Duration::from_secs(20) {
+                picture("failed");
+                panic!("{what}: {}", ground());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("{what}: {} ms", start.elapsed().as_millis());
+        picture(what);
+    };
+    turns("colours light", &|| ground() > 600);
+
+    // The bar beside the chosen row has the accent colour.
+    let bar = |[red, green, blue]: [u8; 3]| green > 100 && red < 90 && blue < 90;
+    let before = accent();
+    set_accent(0xff00_a000);
+    turns("colours green", &|| {
+        (100..200).any(|y| bar(pixel(202, y)) || bar(pixel(203, y)))
+    });
+    set_accent(before);
+
+    light.set("REG_DWORD", "0");
+    turns("colours dark", &|| ground() < 100);
+    light.set("REG_DWORD", "1");
+    turns("colours light again", &|| ground() > 600);
+
+    // Windows says nothing of the text size here: it is read when the window comes back. The
+    // sidebar grows with the text.
+    let edge = || (150..400).find(|&x| brightness(x, 690) != ground());
+    let narrow = edge();
+    text.set("REG_DWORD", "150");
+    let window = windows_of(app.0.id())[0].0;
+    let mut other = App(Command::new("notepad").spawn().unwrap());
+    until("Another window", 20, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } != window).then_some(())
+    });
+    let _ = other.0.kill();
+    front(window);
+    turns("colours large text", &|| edge() > narrow);
+
+    contrast_theme(true);
+    turns("colours contrast", &|| ground() == 0);
+    contrast_theme(false);
+    turns("colours contrast over", &|| ground() != 0);
+    fs::remove_file(config).unwrap();
+}
+
+/// WIN-X06: what Narrator learns of the window, its dialogs and menus.
+#[test]
+#[ignore = "opens windows and types"]
+fn a_screen_reader_reads_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir(root.join("Inner")).unwrap();
+    for name in ["apple.txt", "pear.txt"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let look = |what: &str| {
+        thread::sleep(Duration::from_millis(1500));
+        let nodes = reader.read(window);
+        screen_reader::print(what, &nodes);
+        for node in &nodes {
+            let named = [
+                "button",
+                "edit",
+                "list item",
+                "menu item",
+                "check box",
+                "combo box",
+            ];
+            assert!(
+                !named.contains(&node.kind.as_str()) || !node.name.is_empty(),
+                "{what}: a nameless {node:?}"
+            );
+        }
+        nodes
+    };
+    let at = || reader.focused().map(|node| node.name).unwrap_or_default();
+    let chosen = |nodes: &[screen_reader::Node]| -> Vec<String> {
+        (nodes.iter().filter(|node| node.selected))
+            .map(|node| node.name.clone())
+            .collect()
+    };
+    let has = |nodes: &[screen_reader::Node], kind: &str, name: &str| {
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.kind == kind && node.name == name),
+            "no {kind} {name:?}"
+        );
+    };
+
+    let folder = look("a folder");
+    for name in [
+        "Home",
+        "Desktop",
+        "Recycle Bin",
+        "Back",
+        "Forward",
+        "New tab",
+        "Hide sidebar",
+        "More options",
+    ] {
+        has(&folder, "button", name);
+    }
+    for name in ["Inner", "apple.txt", "pear.txt"] {
+        has(&folder, "option", name);
+    }
+    for name in ["Places", "Recent", "Search for", "Devices"] {
+        has(&folder, "heading", name);
+    }
+    assert_eq!(chosen(&folder), [""; 0]);
+
+    press(VK_HOME);
+    press(VK_DOWN);
+    assert_eq!(chosen(&look("the second item")), ["apple.txt"]);
+    assert_eq!(at(), "apple.txt");
+
+    press_with(&[VK_SHIFT], VK_F10);
+    has(&look("its menu"), "menu item", "Move to Recycle Bin");
+    press(VK_ESCAPE);
+
+    press(VK_F2);
+    let name = look("renaming");
+    assert!(
+        name.iter()
+            .any(|node| node.focused && node.value == "apple.txt")
+    );
+    press(VK_ESCAPE);
+
+    press_with(&[VK_SHIFT], VK_DELETE);
+    let dialog = look("deleting");
+    has(&dialog, "text", "Permanently delete 1 selected item?");
+    has(&dialog, "button", "Delete");
+    press(VK_ESCAPE);
+
+    press_with_ctrl(b'K'.into());
+    write("settings");
+    let palette = look("the palette");
+    let found = chosen(&palette);
+    assert_eq!(found.len(), 2, "the file, and the command: {found:?}");
+    answer("");
+    let settings = look("settings");
+    assert!(chosen(&settings).contains(&"Appearance".to_owned()));
 }

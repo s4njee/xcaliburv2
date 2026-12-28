@@ -1,6 +1,6 @@
 //! Read and observe the desktop's app mode, accent and accessibility preferences.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc::Sender};
 use windows::{
     Foundation::TypedEventHandler,
     UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings},
@@ -9,6 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW,
     COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
+use windows_sys::Win32::UI::Shell::{SHELLSTATEA, SHGetSetSettings, SSF_DOUBLECLICKINWEBVIEW};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContrastColors {
@@ -26,15 +27,18 @@ pub struct Appearance {
     pub accent: Option<[u8; 3]>,
     pub contrast: Option<ContrastColors>,
     pub text_scale: f64,
+    /// Windows' "Animation effects".
+    pub animations: bool,
 }
 
-/// Construct on the COM-initialized UI thread. The callback may run off that thread.
+/// The callback may run on another thread.
 pub struct UiPreferences {
     settings: Option<UISettings>,
     accessibility: Option<AccessibilitySettings>,
     color_token: Option<i64>,
     text_token: Option<i64>,
     contrast_token: Option<i64>,
+    animation_token: Option<i64>,
 }
 
 impl UiPreferences {
@@ -61,6 +65,15 @@ impl UiPreferences {
                 }))
                 .ok()
         });
+        let animation_token = settings.as_ref().and_then(|settings| {
+            let changed = changed.clone();
+            settings
+                .AnimationsEnabledChanged(&TypedEventHandler::new(move |_, _| {
+                    changed();
+                    Ok(())
+                }))
+                .ok()
+        });
         let contrast_token = accessibility.as_ref().and_then(|settings| {
             settings
                 .HighContrastChanged(&TypedEventHandler::new(move |_, _| {
@@ -75,6 +88,7 @@ impl UiPreferences {
             color_token,
             text_token,
             contrast_token,
+            animation_token,
         }
     }
 
@@ -103,6 +117,9 @@ impl UiPreferences {
                 .as_ref()
                 .and_then(|settings| settings.TextScaleFactor().ok())
                 .unwrap_or(1.),
+            animations: (self.settings.as_ref())
+                .and_then(|settings| settings.AnimationsEnabled().ok())
+                .unwrap_or(true),
         }
     }
 }
@@ -116,11 +133,49 @@ impl Drop for UiPreferences {
             if let Some(token) = self.text_token {
                 let _ = settings.RemoveTextScaleFactorChanged(token);
             }
+            if let Some(token) = self.animation_token {
+                let _ = settings.RemoveAnimationsEnabledChanged(token);
+            }
         }
         if let (Some(settings), Some(token)) = (&self.accessibility, self.contrast_token) {
             let _ = settings.RemoveHighContrastChanged(token);
         }
     }
+}
+
+/// Say how Windows is set now, and again after each change, on a thread of its own: Windows'
+/// answers may let other events in, which the thread of the windows can't have. Not every change
+/// is announced, so it looks again too when it gets something from the sender.
+pub fn follow(tell: impl Fn(Appearance) + Send + 'static) -> std::io::Result<Sender<()>> {
+    let (changed, changes) = std::sync::mpsc::channel();
+    let ask = changed.clone();
+    std::thread::Builder::new()
+        .name("windows-settings".into())
+        .spawn(move || {
+            let preferences = UiPreferences::watch(move || {
+                let _ = changed.send(());
+            });
+            loop {
+                tell(preferences.appearance());
+                if changes.recv().is_err() {
+                    return;
+                }
+                // One change of a theme is heard several times.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                while changes.try_recv().is_ok() {}
+            }
+        })
+        .map(|_| ask)
+}
+
+/// Whether Explorer opens items with one click.
+pub fn single_click() -> bool {
+    /// `fDoubleClickInWebView`, the sixth flag of `SHELLSTATE`.
+    const DOUBLE_CLICK: i32 = 1 << 5;
+    let mut state = SHELLSTATEA::default();
+    // SAFETY: Windows fills in the flag that is asked for, and changes nothing (the last 0).
+    unsafe { SHGetSetSettings(&mut state, SSF_DOUBLECLICKINWEBVIEW, 0) };
+    state._bitfield1 & DOUBLE_CLICK == 0
 }
 
 fn system_color(index: SYS_COLOR_INDEX) -> [u8; 3] {

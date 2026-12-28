@@ -689,8 +689,80 @@ pub(crate) fn guid_from_path(path: &Path) -> Option<VolumeGuid> {
     })))
 }
 
+/// What a network share says of the item that has this 128-bit ID on its own drive.
+///
+/// NTFS uses 64 bits. ReFS numbers folders in the upper half, and in the lower half the files of
+/// each, with 0 for the folder itself. A share says both in 64 bits: how many digits the folder's
+/// number has, the file's number, and the folder's. That isn't documented; a test compares it with
+/// what Windows says. IDs too large for it are still told from all others on their drive.
+pub fn share_id(id: [u8; 16]) -> [u8; 8] {
+    let id = u128::from_le_bytes(id);
+    let (file, folder) = (id as u64, (id >> 64) as u64);
+    let digits = |number: u64| 16 - number.leading_zeros() / 4;
+    let short = if folder == 0 {
+        file
+    } else if digits(folder) + digits(file) <= 15 {
+        (u64::from(digits(folder)) << 60) | (file << (4 * digits(folder))) | folder
+    } else {
+        folder.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ file
+    };
+    short.to_le_bytes()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// On NTFS, and with the temporary folder on ReFS there too.
+    #[test]
+    fn a_share_says_the_same_id_as_the_drive() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(temp.path())?;
+        std::fs::create_dir_all(root.join("one/two"))?;
+        for i in 0..40 {
+            std::fs::write(root.join(format!("one/{i}")), b"1")?;
+            std::fs::write(root.join(format!("one/two/{i}")), b"2")?;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for path in [
+            "one",
+            "one/two",
+            "one/0",
+            "one/39",
+            "one/two/0",
+            "one/two/39",
+        ] {
+            let entry = MetadataHandle::open(
+                &path.split('/').fold(root.clone(), |to, name| to.join(name)),
+            )?;
+            let FileId::Full { id, .. } = entry.file_id()? else {
+                panic!("no full ID");
+            };
+            let (_, said) = entry.legacy_id()?;
+            assert_eq!(u64::from_le_bytes(share_id(id)), said, "{path}: {id:x?}");
+            assert!(seen.insert(said));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn large_ids_stay_apart() {
+        let id = |folder: u64, file: u64| {
+            share_id((u128::from(folder) << 64 | u128::from(file)).to_le_bytes())
+        };
+        assert_eq!(id(0x703, 2), 0x3000_0000_0000_2703u64.to_le_bytes());
+        assert_eq!(id(0x703, 0), 0x3000_0000_0000_0703u64.to_le_bytes());
+        assert_eq!(
+            id(0, 0x4_0000_0000_9b33),
+            0x4_0000_0000_9b33u64.to_le_bytes()
+        );
+        assert_ne!(id(u64::MAX, 1), id(u64::MAX, 2));
+        assert_ne!(
+            id(0x1234_5678_9abc, 0x12_3456),
+            id(0x1234_5678_9abd, 0x12_3456)
+        );
+    }
+
     #[test]
     fn a_share_is_known_by_its_address_in_any_case() {
         let key = |path: &str| super::share_key(std::path::Path::new(path));
@@ -701,8 +773,6 @@ mod tests {
         assert_ne!(share, key(r"\\?\UNC\other\Photos\"));
         assert_eq!(key(r"\\?\C:\Photos"), None);
     }
-
-    use super::*;
 
     #[test]
     fn requires_a_local_guid_known_filesystem_and_native_stamps_for_strength() {

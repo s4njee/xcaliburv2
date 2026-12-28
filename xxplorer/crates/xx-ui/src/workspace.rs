@@ -609,7 +609,10 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(format!("This window has {tabs} tabs open. Close them all?"))
+                    .child(crate::widgets::read_aloud(
+                        "question",
+                        format!("This window has {tabs} tabs open. Close them all?"),
+                    ))
                     .child(again.clone())
                     .child(
                         div()
@@ -772,6 +775,10 @@ impl Workspace {
         cx.observe_window_bounds(window, |this, window, cx| this.publish(window, cx))
             .detach();
         cx.observe_window_activation(window, |_, window, cx| {
+            #[cfg(windows)]
+            if window.is_window_active() {
+                crate::plasma::look_again(cx);
+            }
             if window.is_window_active() {
                 crate::remember_window(window.window_handle(), cx);
             }

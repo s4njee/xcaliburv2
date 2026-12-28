@@ -16,6 +16,17 @@ fn volume(root: &str) -> Option<Volume> {
         .find(|volume| volume.mount_point.as_deref() == Some(OsStr::new(root).as_ref()))
 }
 
+/// What `find` gives. Windows lists a drive a moment after it got its letter.
+fn soon(mut find: impl FnMut() -> Option<Volume>) -> Volume {
+    for _ in 0..100 {
+        if let Some(volume) = find() {
+            return volume;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("not listed: {:?}", current_volumes());
+}
+
 /// Folders that are watched, and what is heard of them.
 struct Watched {
     heard: Receiver<(String, Heard)>,
@@ -84,7 +95,7 @@ fn a_device_goes_while_its_folder_is_watched() {
 fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     let drives = std::env::var("XXPLORER_TEST_EJECT").expect("XXPLORER_TEST_EJECT names them");
     let (first, second) = drives.split_once(';').unwrap();
-    let (one, two) = (volume(first).unwrap(), volume(second).unwrap());
+    let (one, two) = (soon(|| volume(first)), soon(|| volume(second)));
     assert!(
         one.can_eject && one.image && two.can_eject,
         "{one:?} {two:?}"
@@ -186,7 +197,7 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
 fn a_drive_that_cannot_be_read_is_listed_and_ejected() {
     let root = std::env::var("XXPLORER_TEST_RAW").expect("XXPLORER_TEST_RAW names it");
     let find = || (current_volumes().into_iter()).find(|volume| volume.id == root);
-    let volume = find().unwrap();
+    let volume = soon(find);
     assert!(volume.can_eject && !volume.locked, "{volume:?}");
     assert_eq!(volume.mount_point, None);
     let why = xx_sys::drives::unreadable(&volume).unwrap();
@@ -203,7 +214,7 @@ fn a_locked_drive_is_listed_explained_and_opens_once_it_is_unlocked() {
     use xx_core::access::{Need, Reason, WindowsReason, diagnose};
     let root = std::env::var("XXPLORER_TEST_LOCKED").expect("XXPLORER_TEST_LOCKED names it");
     let find = || (current_volumes().into_iter()).find(|volume| volume.id == root);
-    let volume = find().unwrap();
+    let volume = soon(find);
     assert!(volume.locked && volume.can_eject, "{volume:?}");
     assert_eq!(volume.mount_point, None);
     assert_eq!(xx_sys::drives::unreadable(&volume), None);
@@ -245,7 +256,7 @@ fn a_locked_drive_is_listed_explained_and_opens_once_it_is_unlocked() {
     // The app waits like this, over and over.
     assert!(wait_for_change(Duration::from_secs(60)));
     assert!(child.wait().unwrap().success());
-    let volume = find().unwrap();
+    let volume = soon(find);
     assert!(!volume.locked, "{volume:?}");
     assert_eq!(volume.mount_point.as_deref(), Some(Path::new(&root)));
     assert_eq!(volume.name(), "XXLOCKED");

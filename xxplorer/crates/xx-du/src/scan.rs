@@ -151,6 +151,21 @@ struct InFlight {
     abandoned: bool,
 }
 
+/// Whether `pattern`, a whole path, is `path` as people write it.
+fn skips(pattern: &glob::Pattern, path: &Path) -> bool {
+    #[cfg(windows)]
+    return pattern.matches_with(&xx_core::windows_path::display_folder(path), NAMES);
+    #[cfg(unix)]
+    pattern.matches_path_with(path, NAMES)
+}
+
+/// How the names to skip are compared: as the system does.
+const NAMES: glob::MatchOptions = glob::MatchOptions {
+    case_sensitive: !cfg!(windows),
+    require_literal_separator: false,
+    require_literal_leading_dot: false,
+};
+
 struct Shared<F: Fs> {
     fs: Arc<F>,
     jobs: Mutex<Vec<Job>>,
@@ -262,7 +277,11 @@ pub fn scan<F: Fs>(
     let exclude = opts
         .exclude
         .iter()
-        .filter_map(|p| glob::Pattern::new(p).ok().map(|g| (g, p.contains('/'))))
+        .filter_map(|p| {
+            glob::Pattern::new(p)
+                .ok()
+                .map(|g| (g, p.contains(std::path::is_separator)))
+        })
         .collect();
     let shared = Arc::new(Shared {
         fs,
@@ -729,9 +748,9 @@ fn read_folder<F: Fs>(shared: &Shared<F>, job: &Job) -> Vec<Step> {
         let full = || job.path.join(&*native_name::decode(&name));
         let excluded = shared.exclude.iter().any(|(g, whole)| {
             if *whole {
-                g.matches_path(&full())
+                skips(g, &full())
             } else {
-                g.matches(&lossy)
+                g.matches_with(&lossy, NAMES)
             }
         });
         let mut descend = false;

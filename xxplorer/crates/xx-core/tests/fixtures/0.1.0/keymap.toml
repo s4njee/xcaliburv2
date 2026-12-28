@@ -1,0 +1,5 @@
+preset = "finder"
+
+[bindings]
+Rename = ["f2", "ctrl-shift-r"]
+Trash = []

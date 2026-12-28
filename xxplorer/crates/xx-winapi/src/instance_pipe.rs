@@ -1,5 +1,9 @@
-//! WIN-S01 local IPC transport. The listener is scoped to the process's logon SID and
-//! Windows session. The app-level protocol and the UI stay outside this module.
+//! WIN-S01 local IPC transport. The listener is scoped to the process's logon SID, its account
+//! and its Windows session. The app-level protocol and the UI stay outside this module.
+//!
+//! The logon SID isn't enough: a program started with "Run as different user" has the one of
+//! whoever started it. So each end looks at the account of the other: the listener at the
+//! client's token, the client at the owner of the pipe, which only the account itself can be.
 
 use std::{
     ffi::c_void,
@@ -17,25 +21,28 @@ use windows_sys::Win32::{
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            SDDL_REVISION_1,
+            GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
         },
-        GetTokenInformation, PSID, SECURITY_ATTRIBUTES, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-        TOKEN_QUERY, TOKEN_USER, TokenLogonSid, TokenSessionId, TokenUser,
+        GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, SECURITY_ATTRIBUTES,
+        TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenLogonSid,
+        TokenSessionId, TokenUser,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES,
-        FILE_READ_DATA, FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+        FILE_READ_DATA, FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile,
         SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientSessionId,
-            GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PIPE_READMODE_BYTE,
-            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+            GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, ImpersonateNamedPipeClient,
+            PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+            WaitNamedPipeW,
         },
         Threading::{
-            CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
+            CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+            ResetEvent, WaitForSingleObject,
         },
     },
     UI::WindowsAndMessaging::AllowSetForegroundWindow,
@@ -53,6 +60,7 @@ pub enum Service {
 
 pub struct Endpoint {
     name: Vec<u16>,
+    user: String,
     logon: String,
     session: u32,
 }
@@ -112,6 +120,7 @@ impl Endpoint {
         }
         Ok(Self {
             name,
+            user,
             logon,
             session,
         })
@@ -120,8 +129,12 @@ impl Endpoint {
     /// Reserve the service name. A second listener is never accepted.
     pub fn listen(&self) -> io::Result<Listener> {
         // OWNER RIGHTS removes the account owner's implicit write-DACL access when
-        // that same account is running under a different logon SID.
-        let sddl = wide(&format!("D:P(A;;GA;;;{})(A;;RC;;;OW)", self.logon));
+        // that same account is running under a different logon SID. The owner is named, or an
+        // administrator's would be the Administrators group.
+        let sddl = wide(&format!(
+            "O:{}D:P(A;;GA;;;{})(A;;RC;;;OW)",
+            self.user, self.logon
+        ));
         let mut sd = ptr::null_mut();
         // SAFETY: sddl is NUL-terminated and sd is writable. The returned LocalAlloc data is
         // held through CreateNamedPipeW and then released.
@@ -157,6 +170,7 @@ impl Endpoint {
         };
         Ok(Listener {
             pipe: owned(raw)?,
+            user: self.user.clone(),
             session: self.session,
         })
     }
@@ -200,6 +214,12 @@ impl Endpoint {
                 "A different Windows session owns the pipe",
             ));
         }
+        if pipe_owner(raw)? != self.user {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "A different account owns the pipe",
+            ));
+        }
         if foreground {
             let mut pid = 0;
             // SAFETY: query the live peer on this connection, and grant only its specific PID.
@@ -225,7 +245,11 @@ impl Endpoint {
             let raw = unsafe {
                 CreateFileW(
                     self.name.as_ptr(),
-                    FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    FILE_READ_DATA
+                        | FILE_WRITE_DATA
+                        | FILE_READ_ATTRIBUTES
+                        | READ_CONTROL
+                        | SYNCHRONIZE,
                     0,
                     ptr::null(),
                     OPEN_EXISTING,
@@ -249,6 +273,7 @@ impl Endpoint {
 
 pub struct Listener {
     pipe: OwnedHandle,
+    user: String,
     session: u32,
 }
 
@@ -296,6 +321,13 @@ impl Listener {
                 .checked_add(response_timeout)
                 .ok_or_else(|| invalid("Invalid peer timeout"))?;
             let request = io.read_frame()?;
+            // Windows only knows the client's token once something was read from it.
+            if client_user(raw)? != self.user {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The client is a different account",
+                ));
+            }
             let response = handle(&request)?;
             io.write_frame(&response)?;
             // DisconnectNamedPipe discards unread bytes. Wait for the client's read ACK
@@ -478,6 +510,65 @@ fn token_data(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result
     Ok(buffer)
 }
 
+/// The account at the other end of a pipe that a request was read from.
+fn client_user(pipe: HANDLE) -> io::Result<String> {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            // SAFETY: no arguments.
+            if unsafe { RevertToSelf() } == 0 {
+                // This thread would go on as somebody else.
+                std::process::abort();
+            }
+        }
+    }
+    let mut token = ptr::null_mut();
+    {
+        // SAFETY: the pipe is connected. This thread is the client until `Back` is dropped.
+        if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _back = Back;
+        // SAFETY: a pseudo handle and a writable output; opened as this process, not the client.
+        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let user = token_data(&owned(token)?, TokenUser)?;
+    if size_of_val(user.as_slice()) < size_of::<TOKEN_USER>() {
+        return Err(invalid("Missing Windows token data"));
+    }
+    // SAFETY: the aligned buffer has the layout asked for, and outlives the SID it points to.
+    unsafe { sid_string((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+fn pipe_owner(pipe: HANDLE) -> io::Result<String> {
+    let mut owner = ptr::null_mut();
+    let mut sd = ptr::null_mut();
+    // SAFETY: the pipe was opened with READ_CONTROL and both outputs are writable.
+    let error = unsafe {
+        GetSecurityInfo(
+            pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    let _sd = LocalAllocation(sd);
+    if owner.is_null() {
+        return Err(invalid("The pipe has no owner"));
+    }
+    // SAFETY: the owner points into the descriptor, which is still held.
+    unsafe { sid_string(owner) }
+}
+
 unsafe fn sid_string(sid: PSID) -> io::Result<String> {
     let mut text = ptr::null_mut();
     // SAFETY: caller keeps the valid system-supplied SID live through conversion.
@@ -538,4 +629,118 @@ fn invalid(message: &'static str) -> io::Error {
 
 fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "Windows activation pipe timed out")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Output};
+
+    fn powershell(script: &str) -> Output {
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            // PowerShell 7's, where the test was started from there.
+            .env_remove("PSModulePath")
+            .output()
+            .unwrap()
+    }
+
+    /// Run a script as the account made for the test: its name is in `XXPLORER_TEST_OTHER` and
+    /// its password in `XXPLORER_TEST_OTHER_KEY`. The script is a file that both can read,
+    /// because Windows allows 1,024 characters for such a command.
+    fn as_other(script: &str) -> Output {
+        let file = std::path::Path::new(r"C:\Users\Public")
+            .join(format!("xxplorer-test-{}.ps1", std::process::id()));
+        std::fs::write(&file, script).unwrap();
+        let ran = powershell(&format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $key = ConvertTo-SecureString $env:XXPLORER_TEST_OTHER_KEY -AsPlainText -Force; \
+             $who = [PSCredential]::new($env:XXPLORER_TEST_OTHER, $key); \
+             $ran = Start-Process powershell -Credential $who -WorkingDirectory C:\\ -PassThru \
+             -WindowStyle Hidden \
+             -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{}'; \
+             $null = $ran.Handle; $ran.WaitForExit(); exit $ran.ExitCode",
+            file.display()
+        ));
+        std::fs::remove_file(file).unwrap();
+        ran
+    }
+
+    fn pipe_name(end: &Endpoint) -> String {
+        let name = String::from_utf16(&end.name[..end.name.len() - 1]).unwrap();
+        name.strip_prefix(r"\\.\pipe\").unwrap().to_owned()
+    }
+
+    /// "Run as different user" gives a program the logon SID of whoever starts it, so this one
+    /// passes the pipe's own list.
+    #[test]
+    #[ignore = "needs a second account"]
+    fn another_account_gets_no_answer() {
+        let end = Endpoint::isolated(Service::Browser, u64::from(std::process::id())).unwrap();
+        let mut listener = end.listen().unwrap();
+        // It sends "hi" and waits for an answer: 7 is an answer, 5 is none.
+        let ask = format!(
+            "try {{ $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '{}'); \
+             $pipe.Connect(20000); $pipe.Write([byte[]](2, 0, 0, 0, 104, 105), 0, 6) }} \
+             catch {{ exit 9 }}; \
+             try {{ if ($pipe.ReadByte() -ge 0) {{ exit 7 }} }} catch {{ }}; exit 5",
+            pipe_name(&end)
+        );
+        let mut serve = |run: fn(&str) -> Output| {
+            let (mut asked, mut refused) = (0, 0);
+            let ran = std::thread::scope(|scope| {
+                let ran = scope.spawn(|| run(&ask));
+                while !ran.is_finished() {
+                    let answer = |_: &[u8]| {
+                        asked += 1;
+                        Ok(b"yes".to_vec())
+                    };
+                    let served = listener.serve_next(
+                        Duration::from_millis(50),
+                        Duration::from_secs(5),
+                        answer,
+                    );
+                    if served.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+                        refused += 1;
+                    }
+                }
+                ran.join().unwrap()
+            });
+            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+            (ran.status.code(), said, asked, refused)
+        };
+        assert_eq!(serve(as_other), (Some(5), String::new(), 0, 1));
+        // The same from this account is answered, so the question is right.
+        assert_eq!(serve(powershell), (Some(7), String::new(), 1, 0));
+    }
+
+    /// The other way round: another account took the name first, and lets everybody in.
+    #[test]
+    #[ignore = "needs a second account"]
+    fn another_accounts_pipe_is_not_asked() {
+        let end = Endpoint::isolated(Service::Browser, u64::from(std::process::id()) + 1).unwrap();
+        // 3 is a client that said nothing, 7 one that sent something.
+        let wait = format!(
+            "$all = [IO.Pipes.PipeSecurity]::new(); \
+             $all.SetSecurityDescriptorSddlForm('D:(A;;FA;;;WD)'); \
+             $pipe = [IO.Pipes.NamedPipeServerStream]::new('{}', 'InOut', 1, 'Byte', 'None', 0, 0, $all); \
+             $pipe.WaitForConnection(); \
+             try {{ if ($pipe.ReadByte() -ge 0) {{ exit 7 }} }} catch {{ }}; exit 3",
+            pipe_name(&end)
+        );
+        std::thread::scope(|scope| {
+            let ran = scope.spawn(|| as_other(&wait));
+            let error = loop {
+                match end.request(b"hi", Duration::from_secs(5), false) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && !ran.is_finished() => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    other => break other.unwrap_err(),
+                }
+            };
+            assert_eq!(error.to_string(), "A different account owns the pipe");
+            let ran = ran.join().unwrap();
+            assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+        });
+    }
 }

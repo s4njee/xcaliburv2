@@ -1,0 +1,2 @@
+files = ["/samples/note.txt", '/samples/Résumés "2026"']
+hidden_sections = ["recent"]

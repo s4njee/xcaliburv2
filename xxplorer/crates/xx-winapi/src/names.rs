@@ -80,6 +80,10 @@ pub(crate) fn verbatim(path: &Path) -> Vec<u16> {
         }
         _ => return as_given(),
     }
+    // Without a last backslash `\\?\D:` is the drive as a device, not the folder at its top.
+    if parts.clone().next().is_none() {
+        out.push(r"\");
+    }
     for part in parts {
         out.push(r"\");
         out.push(part.as_os_str());
@@ -112,6 +116,8 @@ mod tests {
         assert_eq!(text(r"C:/a/b"), r"\\?\C:\a\b");
         assert_eq!(text(r"\\server\share\a"), r"\\?\UNC\server\share\a");
         assert_eq!(text(r"\\?\C:\a"), r"\\?\C:\a");
+        assert_eq!(text(r"C:\"), r"\\?\C:\");
+        assert_eq!(text(r"\\server\share\"), r"\\?\UNC\server\share\");
         assert_eq!(text("a"), "a");
         assert_eq!(text("C:a"), "C:a");
     }

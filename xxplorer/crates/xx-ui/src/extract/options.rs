@@ -175,8 +175,12 @@ impl ExtractOptions {
         });
         let open_after =
             cx.new(|_| Checkbox::new("Open the destination when done", remembered.open_after));
-        let trash_after =
-            cx.new(|_| Checkbox::new("Move the archive to the Trash", remembered.trash_after));
+        let trash_after = cx.new(|_| {
+            Checkbox::new(
+                crate::words::bin("Move the archive to the Trash"),
+                remembered.trash_after,
+            )
+        });
         let close_when_done =
             cx.new(|_| Checkbox::new("Close the progress window when done", close_remembered));
         let subs = vec![cx.observe(&subfolder, |_, _, cx| cx.notify())];
@@ -235,8 +239,11 @@ impl ExtractOptions {
         }
         let subfolder = if self.subfolder.read(cx).is_checked() {
             let text = self.name.read(cx).text().trim().to_owned();
-            if text.is_empty() || text == "." || text == ".." || text.contains('/') {
-                return Err("Enter a folder name (without “/”)".into());
+            if text.is_empty() {
+                return Err("Enter a folder name".into());
+            }
+            if let Some(problem) = xx_core::rename::problem(&text) {
+                return Err(problem.into());
             }
             Some(if text == self.initial_name.to_string_lossy() {
                 self.initial_name.clone()

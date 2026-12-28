@@ -1809,7 +1809,10 @@ impl DiskUsageControls {
             exclude: cx.new(|cx| {
                 let mut field = mkit::text_field::TextField::new(cx)
                     .with_label("Skip")
-                    .with_placeholder("node_modules, /proc");
+                    .with_placeholder(words::on_windows(
+                        r"node_modules, C:\Windows",
+                        "node_modules, /proc",
+                    ));
                 field.set_value(prefs.exclude.join(", "), cx);
                 field
             }),
@@ -1973,6 +1976,11 @@ struct Form {
 }
 
 impl Form {
+    /// A row that only some systems have.
+    fn row_if(self, there: bool, row: Row) -> Self {
+        if there { self.row(row) } else { self }
+    }
+
     fn row(mut self, row: Row) -> Self {
         let haystack = [
             self.section.label(),
@@ -2217,7 +2225,11 @@ fn search_words(query: &str) -> Rc<[String]> {
 /// `path` for reading, with the home folder as `~`.
 fn tilde(path: &std::path::Path) -> String {
     match path.strip_prefix(xx_core::paths::home()) {
-        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        // Put together again, for Windows' own separators.
+        Ok(rest) => {
+            let rest: std::path::PathBuf = rest.components().collect();
+            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+        }
         Err(_) => path.display().to_string(),
     }
 }
@@ -2516,7 +2528,10 @@ impl SettingsPane {
         let follows = crate::settings::get(cx).config.scale == Scale::Plasma;
         let follow_plasma = cx.new(|_| {
             Switch::controlled(
-                words::on_linux("Follow Plasma's font size", "Use the usual size"),
+                words::on_linux(
+                    "Follow Plasma's font size",
+                    words::on_windows("Follow Windows' text size", "Use the usual size"),
+                ),
                 follows,
             )
         });
@@ -3425,6 +3440,9 @@ impl SettingsPane {
             crate::settings::get(cx).config.scale,
             crate::plasma::font_points(cx),
         ) {
+            (Scale::Plasma, Some(_)) if cfg!(windows) => {
+                "From the text size in Windows' Settings.".to_owned()
+            }
             (Scale::Plasma, Some(points)) => format!(
                 "From {} {points} pt font.",
                 words::on_linux("Plasma's", "the system's")
@@ -3681,7 +3699,9 @@ impl SettingsPane {
                 )
                 .description("For one item; several get the batch dialog."),
             )
-            .row(
+            // Windows' own index isn't asked, so there is nothing to choose.
+            .row_if(
+                !cfg!(windows),
                 Row::new(
                     "Search with",
                     div()
@@ -4005,7 +4025,9 @@ impl SettingsPane {
             )
             .description("Shift+Delete deletes permanently either way."),
         )
-        .row(
+        // Plasma's, and the Mac's Quick Actions.
+        .row_if(
+            !cfg!(windows),
             Row::new(
                 "Service menus",
                 div()
@@ -4179,7 +4201,9 @@ impl SettingsPane {
                 )
                 .description("The rows beside the files. Drag its left edge to resize it."),
             )
-            .row(
+            // Nothing plays on Windows yet.
+            .row_if(
+                !cfg!(windows),
                 Row::new(
                     "Media",
                     div()
@@ -4345,10 +4369,7 @@ impl SettingsPane {
             }
         };
         let root = xx_thumb::cache::cache_root();
-        let shown = match root.strip_prefix(xx_core::paths::home()) {
-            Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            Err(_) => root.display().to_string(),
-        };
+        let shown = tilde(&root);
         Row::new("Cache", div().text_color(p.text).child(control)).description(format!(
             "{} {shown}, and made again as needed.",
             words::on_linux("Shared with Dolphin and GNOME, in", "In")

@@ -187,7 +187,11 @@ pub fn run_pipe(
     sink.stdin(Stdio::from(pipe))
         .stdout(Stdio::piped())
         .stderr(file);
-    let mut second = match group.spawn_member(sink) {
+    let second = group.spawn_member(sink);
+    // `sink` keeps this process's copy of the pipe's reading end. While that is open, a source
+    // whose sink ended early (a full disk) waits for a reader for ever, and never gets SIGPIPE.
+    sink.stdin(Stdio::null());
+    let mut second = match second {
         Ok(c) => c,
         Err(e) => {
             group.abort();
@@ -293,6 +297,38 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_source_ends_with_a_sink_that_failed_early() {
+        let d = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::new();
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let c2 = cancel.clone();
+        // Ends a source that hangs, so that the test fails instead of hanging too.
+        let t = thread::spawn(move || {
+            if waiting.recv_timeout(Duration::from_secs(20)).is_err() {
+                c2.cancel();
+            }
+        });
+        let err = run_pipe(
+            // Far more than a pipe holds.
+            &mut sh("exec cat /dev/zero"),
+            &mut sh("head -c 10 >/dev/null; echo 'No space left on device' >&2; exit 228"),
+            &d.path().join("t.log"),
+            &cancel,
+            |_| {},
+        )
+        .unwrap_err();
+        let _ = done.send(());
+        t.join().unwrap();
+        match err {
+            TaskError::Failed { class, message } => {
+                assert_eq!(class, FailureClass::Transient);
+                assert!(message.contains("228"), "{message}");
+            }
+            e => panic!("the source outlived its sink: {e:?}"),
+        }
     }
 
     #[test]

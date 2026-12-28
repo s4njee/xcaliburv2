@@ -39,8 +39,19 @@ class Disk:
         self.path = self.folder / "disk"
         image = self.folder / "disk.sparseimage"
         filesystem = "Case-sensitive APFS" if case_sensitive else "APFS"
-        run("hdiutil", "create", "-quiet", "-size", f"{megabytes}m", "-type", "SPARSE",
-            "-fs", filesystem, "-volname", "Checks", str(image))
+        create = ["hdiutil", "create", "-size", f"{megabytes}m", "-type", "SPARSE",
+                  "-fs", filesystem, "-volname", "Checks", str(image)]
+        # The system may be busy with another disk for a moment, and says so only without -quiet.
+        for left in reversed(range(4)):
+            image.unlink(missing_ok=True)
+            made = subprocess.run(create, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  text=True)
+            if made.returncode == 0:
+                break
+            print(f"hdiutil create: {made.stderr.strip()}", file=sys.stderr)
+            if not left:
+                made.check_returncode()
+            time.sleep(3)
         self.path.mkdir()
         # -owners on: the Trash of a disk that ignores owners is another folder.
         run("hdiutil", "attach", "-quiet", "-nobrowse", "-owners", "on",
