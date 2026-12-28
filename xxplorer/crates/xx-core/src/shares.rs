@@ -8,6 +8,9 @@
 //!
 //! Shares the user chose to keep read-only (Connect to Server's Options, N17) are refused the
 //! same way: the app says which they are through [`set_chosen`].
+//!
+//! NFS shares on Windows, which its own client opens, are read only too (WIN-N05): that client
+//! can fail a write it has begun, and has none of the promises our jobs rely on.
 
 use std::path::{Component, Path};
 use std::sync::{Arc, RwLock};
@@ -29,6 +32,10 @@ pub fn set_chosen(chosen: Option<Arc<Chosen>>) {
 /// keeps read-only.
 pub fn why_read_only(path: &Path) -> Option<ReadOnlyShare> {
     if gvfs_nfs(path) {
+        return Some(ReadOnlyShare::Nfs);
+    }
+    #[cfg(windows)]
+    if windows::known_nfs(path) {
         return Some(ReadOnlyShare::Nfs);
     }
     let chosen = CHOSEN.read().ok().and_then(|slot| slot.clone());
@@ -63,6 +70,8 @@ fn gvfs_nfs(path: &Path) -> bool {
 
 /// Refuse a write to `path` when it is on a read-only share.
 pub fn refuse_writes(path: &Path) -> Result<(), ReadOnlyShare> {
+    #[cfg(windows)]
+    windows::look(path);
     match why_read_only(path) {
         Some(why) => Err(why),
         None => Ok(()),
@@ -81,6 +90,10 @@ pub enum ReadOnlyShare {
 impl std::fmt::Display for ReadOnlyShare {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Nfs if cfg!(windows) => {
+                "This NFS share is read-only in xxplorer: writing through Windows' NFS client \
+                 isn't safe enough. Copy files off the share instead."
+            }
             Self::Nfs => {
                 "This NFS share is read-only in xxplorer: writing through GVfs can hang or lose \
                  data. Copy files off the share instead."
@@ -110,6 +123,84 @@ pub fn is_read_only_share(error: &anyhow::Error) -> bool {
                 .and_then(|io| io.get_ref())
                 .is_some_and(|inner| inner.is::<ReadOnlyShare>())
     })
+}
+
+/// Which shares are NFS. Windows opens them under the same names as its own (`\\server\share`), so
+/// only the open share tells.
+#[cfg(windows)]
+pub mod windows {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    use std::path::{Component, Path, PathBuf, Prefix};
+    use std::sync::RwLock;
+
+    /// By `\\server\share`, in lower case.
+    static NFS: RwLock<Option<HashMap<OsString, bool>>> = RwLock::new(None);
+
+    /// The share `path` is on, also through a drive letter. No server is asked.
+    fn share(path: &Path) -> Option<OsString> {
+        let Component::Prefix(prefix) = path.components().next()? else {
+            return None;
+        };
+        let share = match prefix.kind() {
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                let mut name = OsString::from(r"\\");
+                name.push(server);
+                name.push(r"\");
+                name.push(share);
+                name
+            }
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                if !xx_winapi::volumes::is_remote(path) {
+                    return None;
+                }
+                xx_winapi::shares::mapped(char::from(letter)).ok()?
+            }
+            _ => return None,
+        };
+        Some(share.to_ascii_lowercase())
+    }
+
+    /// Find out whether `path` is on an NFS share, once for each share. This may wait for its
+    /// server, so it is for work that is about to use the share anyway.
+    pub fn look(path: &Path) -> bool {
+        let Some(share) = share(path) else {
+            return false;
+        };
+        let known = NFS.read().ok().and_then(|known| {
+            let known = known.as_ref()?;
+            known.get(&share).copied()
+        });
+        if let Some(nfs) = known {
+            return nfs;
+        }
+        let mut root = share.clone();
+        root.push(r"\");
+        // Asked again next time if it doesn't answer.
+        let Ok(filesystem) = xx_winapi::volumes::filesystem(&PathBuf::from(root)) else {
+            return false;
+        };
+        let nfs = filesystem.eq_ignore_ascii_case("NFS");
+        if let Ok(mut known) = NFS.write() {
+            known.get_or_insert_default().insert(share, nfs);
+        }
+        nfs
+    }
+
+    /// Whether `path` is on a share that [`look`] found to be NFS. Waits for nothing.
+    pub fn known_nfs(path: &Path) -> bool {
+        let Ok(known) = NFS.read() else {
+            return false;
+        };
+        // Most people have none, and this is asked for each frame.
+        let Some(known) = known
+            .as_ref()
+            .filter(|known| known.values().any(|nfs| *nfs))
+        else {
+            return false;
+        };
+        share(path).is_some_and(|share| known.get(&share) == Some(&true))
+    }
 }
 
 #[cfg(test)]

@@ -2,71 +2,47 @@ name: trial
 on:
   push:
     branches: [claude/xxplorer-windows-6]
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  nfs:
+  test:
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Install
+      # Fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows
+      - name: libarchive
+        # Built from source into the app (WIN-B05).
+        run: xxplorer/scripts/fetch-libarchive.sh
+      - name: NFS share
+        # This machine exports a folder, and opens it with Windows' own client (WIN-N05).
+        if: success() || failure()
         shell: pwsh
         run: |
           Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
-      - name: Export
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory C:\exported\Inner, C:\writable, 'C:\srv\media files' | Out-Null
-          'hello' > C:\exported\hello.txt
-          'x' > C:\exported\Inner\deep.txt
-          'y' > 'C:\srv\media files\film.txt'
-          foreach ($f in 'C:\exported', 'C:\writable', 'C:\srv') {
-            icacls $f /grant '*S-1-5-7:(OI)(CI)F' '*S-1-1-0:(OI)(CI)F' /T | Out-Null }
-          $n = 'C:\Windows\System32\nfsshare.exe'
-          & $n exported=C:\exported -o ro anon=yes
-          & $n writable=C:\writable -o rw anon=yes
-          & $n 'media=C:\srv\media files' -o ro anon=yes
-          exit 0
-      - name: Use
-        if: success() || failure()
-        shell: cmd
-        run: |
-          echo --- unc
-          dir \\localhost\exported
-          type \\localhost\exported\hello.txt
-          type \\localhost\exported\Inner\deep.txt
-          type \\localhost\exported\HELLO.txt
-          echo no > \\localhost\exported\new.txt
-          echo --- writable
-          echo yes > \\localhost\writable\new.txt
-          dir \\localhost\writable
-          fsutil file queryfileid \\localhost\writable\new.txt
-          echo --- folder in it
-          dir \\localhost\media
-          net use
-          exit 0
-      - name: Names
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          Add-Type -Namespace W -Name N -MemberDefinition @'
-          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-          public static extern bool GetVolumeInformationW(string root, System.Text.StringBuilder name, int n, out uint serial, out uint max, out uint flags, System.Text.StringBuilder fs, int m);
-          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-          public static extern bool GetDiskFreeSpaceExW(string root, out ulong a, out ulong b, out ulong c);
-          [DllImport("mpr.dll", CharSet=CharSet.Unicode)]
-          public static extern uint WNetGetResourceInformationW(ref NR nr, IntPtr buf, ref uint len, out IntPtr system);
-          [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
-          public struct NR { public uint scope, type, display, usage; public string local, remote, comment, provider; }
-          '@
-          foreach ($r in '\\localhost\exported\', '\\localhost\writable\', '\\localhost\C$\', '\\localhost\media\') {
-            $a = [Text.StringBuilder]::new(300); $b = [Text.StringBuilder]::new(300); $s = 0; $m = 0; $f = 0
-            $ok = [W.N]::GetVolumeInformationW($r, $a, 300, [ref]$s, [ref]$m, [ref]$f, $b, 300)
-            "$r $ok fs=$b max=$m flags=$('{0:x}' -f $f)"
-            $x = 0; $y = 0; $z = 0
-            $ok = [W.N]::GetDiskFreeSpaceExW($r, [ref]$x, [ref]$y, [ref]$z); "  space $ok $x $y $z"
-            $nr = [W.N+NR]::new(); $nr.remote = $r.TrimEnd('\')
-            $buf = [Runtime.InteropServices.Marshal]::AllocHGlobal(4096); $len = 4096; $sys = [IntPtr]::Zero
-            $e = [W.N]::WNetGetResourceInformationW([ref]$nr, $buf, [ref]$len, [ref]$sys)
-            $out = if ($e -eq 0) { [Runtime.InteropServices.Marshal]::PtrToStructure($buf, [type][W.N+NR]) }
-            "  resource $e $($out.remote) by $($out.provider)"
-          }
-          exit 0
+          $folder = Join-Path $env:RUNNER_TEMP 'nfs folder'
+          New-Item -ItemType Directory "$folder\Album" | Out-Null
+          'x' > "$folder\Album\one.txt"
+          # Whoever comes without a Unix account is anonymous here.
+          icacls $folder /grant '*S-1-5-7:(OI)(CI)RX' /T | Out-Null
+          & "$env:SystemRoot\System32\nfsshare.exe" "xxnfs=$folder" -o ro anon=yes | Out-Host
+          $env:XXPLORER_TEST_NFS = 'nfs://localhost/xxnfs'
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          $failed = $LASTEXITCODE
+          $env:XXPLORER_TEST_NFS_FOLDER = "$folder;\\localhost\xxnfs"
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
+          $failed += $LASTEXITCODE
+          exit $failed
+

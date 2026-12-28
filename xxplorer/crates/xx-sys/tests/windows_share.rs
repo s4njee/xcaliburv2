@@ -156,3 +156,46 @@ fn a_dropped_share_is_told_and_opens_again() {
     }
     unmount_as_user(letter).unwrap();
 }
+
+/// `XXPLORER_TEST_NFS` is the `nfs://` address of an export with a folder `Album` in it.
+#[test]
+#[ignore = "needs an NFS server and Windows' client"]
+fn an_nfs_export_opens_and_is_only_read() {
+    use xx_core::shares::{ReadOnlyShare, refuse_writes, why_read_only};
+    use xx_sys::network::{Server, list_nfs_exports, mount_nfs, remount, share_at};
+    let address = std::env::var("XXPLORER_TEST_NFS").expect("XXPLORER_TEST_NFS names it");
+    let export = Server::parse(&address).unwrap();
+    let server = Server::parse(&format!("nfs://{}", export.host())).unwrap();
+    let names = list_nfs_exports(&server).unwrap();
+    let wanted = export.share().unwrap();
+    assert!(names.iter().any(|share| share.name == wanted), "{names:?}");
+
+    let root = mount_nfs(&export).unwrap();
+    assert_eq!(why_read_only(&root), Some(ReadOnlyShare::Nfs));
+    let album = Server::parse(&format!("{address}/Album")).unwrap();
+    let album = mount_nfs(&album).unwrap();
+    assert_eq!(album, root.join("Album"));
+    assert!(refuse_writes(&album.join("new.txt")).is_err());
+    let listed = xx_core::fs::list_dir(&album, &Default::default()).unwrap();
+    assert!(!listed.is_empty());
+    let (found, at) = share_at(&album).unwrap();
+    assert_eq!((found.as_str(), at), (address.as_str(), root.clone()));
+    remount(&export).unwrap();
+
+    // With a drive letter it is the same share.
+    let share = root.to_str().unwrap().trim_end_matches('\\').to_owned();
+    let run = |arguments: &[&str]| {
+        let status = std::process::Command::new("net").args(arguments).status();
+        assert!(status.unwrap().success(), "{arguments:?}");
+    };
+    run(&["use", "Y:", &share, "/persistent:no"]);
+    let letter = why_read_only(r"Y:\Album".as_ref());
+    let volume = mapped("Y:\\");
+    run(&["use", "Y:", "/delete", "/y"]);
+    assert_eq!(letter, Some(ReadOnlyShare::Nfs));
+    assert_eq!(volume.unwrap().kind, VolumeKind::Network);
+
+    let missing = Server::parse(&format!("nfs://{}/no-such", export.host())).unwrap();
+    let error = mount_nfs(&missing).unwrap_err().to_string();
+    assert!(error.contains("doesn't export"), "{error}");
+}

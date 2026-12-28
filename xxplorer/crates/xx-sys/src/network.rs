@@ -540,13 +540,10 @@ pub fn list_nfs_exports(server: &Server) -> anyhow::Result<Vec<Share>> {
     Ok(exports)
 }
 
-/// Mount an NFS export (or a folder in one) through GVfs, read-only in xxplorer (N6). The
-/// server is asked for its exports first: GVfs reports every failure as "Mount point does not
-/// exist", and the export list tells a missing server, a silent one and an unexported folder
-/// apart.
-#[cfg(target_os = "linux")]
-pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
-    ensure!(server.protocol == Protocol::Nfs, "Expected an NFS address");
+/// The folder an NFS address names, for people. Fails if the server doesn't answer, or doesn't
+/// export it.
+#[cfg(any(target_os = "linux", windows))]
+fn nfs_folder_exported(server: &Server) -> anyhow::Result<String> {
     let host = server.host();
     let path = server
         .share()
@@ -556,6 +553,18 @@ pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
     if crate::nfs::export_for(&exports, &path).is_none() {
         bail!("“{host}” doesn't export {shown} to this computer");
     }
+    Ok(shown)
+}
+
+/// Mount an NFS export (or a folder in one) through GVfs, read-only in xxplorer (N6). The
+/// server is asked for its exports first: GVfs reports every failure as "Mount point does not
+/// exist", and the export list tells a missing server, a silent one and an unexported folder
+/// apart.
+#[cfg(target_os = "linux")]
+pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
+    ensure!(server.protocol == Protocol::Nfs, "Expected an NFS address");
+    let host = server.host();
+    let shown = nfs_folder_exported(server)?;
     with_gio(|| async {
         let file = gio::File::for_uri(server.uri());
         match mount_location(&file, None).await {
