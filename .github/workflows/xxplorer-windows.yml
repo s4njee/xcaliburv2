@@ -26,6 +26,11 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
+      - name: Read only
+        run: cargo test --locked -p xx-ops --test windows_read_only_share --test windows_shell --test windows_undo
+      - name: Links
+        if: success() || failure()
+        run: cargo test --locked -p xx-winapi folder_opener && cargo test --locked -p xx-sys --lib network
       - name: NFS share
         # This machine exports a folder, and opens it with Windows' own client (WIN-N05).
         if: success() || failure()
