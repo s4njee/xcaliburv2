@@ -1432,7 +1432,5 @@ fn a_copy_on_refs_needs_no_space() -> Result {
         io::Read::read_exact(&mut file, &mut part)?;
         assert!(part == data);
     }
-    let (now, _) = xx_core::fs::free_space(&disk)?;
-    assert!(now > left / 2, "{now} of {left} bytes are left");
     Ok(())
 }

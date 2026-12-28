@@ -10,7 +10,8 @@ It runs as a tab in xxplorer or as its own app, `xxdu`.
   menu ▸ Analyze. It opens as a tab, "Disk usage — ‹folder›".
 - **As an app:** "Disk Usage" in the launcher (with "Analyze Home" and "Analyze Root"
   actions), or `xxdu [PATH]` (see `man xxdu`). A second launch opens its window in the running
-  app.
+  app. On Windows it is "Disk Usage" in the Start menu, and `xxdu.exe` is in xxplorer's folder,
+  `%LocalAppData%\Programs\xxplorer`.
 
 ## Reading the map
 

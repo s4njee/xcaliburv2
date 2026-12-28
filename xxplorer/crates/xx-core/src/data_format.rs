@@ -34,7 +34,8 @@ pub struct Folders {
 /// Bring every file from one version to the next.
 type Step = fn(&Folders) -> io::Result<()>;
 
-/// The first makes version 2 of version 1, and so on.
+/// The first makes version 2 of version 1, and so on. Before there is one, `xxdu` has to learn to
+/// wait for xxplorer to run it: it only [`check`]s.
 const STEPS: &[Step] = &[];
 
 /// Why the app can't start with these files.
@@ -85,6 +86,14 @@ struct Format {
     upgrading: Option<Upgrading>,
 }
 
+impl Format {
+    /// Of the files, some may have this version already.
+    fn newest(&self) -> u32 {
+        let reached = self.upgrading.as_ref().map_or(0, |upgrade| upgrade.to);
+        self.version.max(reached)
+    }
+}
+
 /// An upgrade that has begun: the files may be of either version.
 #[derive(Clone, Debug, PartialEq)]
 struct Upgrading {
@@ -98,6 +107,19 @@ struct Upgrading {
 /// log: the version could not be read or noted, and each file is still checked by its reader.
 pub fn prepare(folders: &Folders, app: &str) -> Result<Option<io::Error>, Refusal> {
     prepare_with(folders, app, STEPS)
+}
+
+/// For the apps that ship with xxplorer and may run beside it: whether a newer one has changed the
+/// files. Nothing is written.
+pub fn check(folders: &Folders) -> Result<(), Refusal> {
+    let current = STEPS.len() as u32 + 1;
+    match read(&folders.local) {
+        Ok(Some(format)) if format.newest() > current => Err(Refusal::Newer {
+            written_by: format.written_by,
+        }),
+        // What can't be read is for xxplorer to report.
+        _ => Ok(()),
+    }
 }
 
 fn prepare_with(
@@ -124,8 +146,7 @@ fn prepare_with(
     }) else {
         return Ok(write(&folders.local, &done).err());
     };
-    let reached = format.upgrading.as_ref().map_or(0, |upgrade| upgrade.to);
-    if format.version.max(reached) > current {
+    if format.newest() > current {
         return Err(Refusal::Newer {
             written_by: format.written_by,
         });
@@ -396,6 +417,26 @@ mod tests {
         prepare_with(&empty, "2.0.0", &[fail]).unwrap();
         assert_eq!(read(&empty.local).unwrap().unwrap().version, 2);
         assert!(!empty.local.join(BACKUPS).exists());
+    }
+
+    #[test]
+    fn a_check_refuses_newer_files_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folders, _) = first(dir.path());
+        let before = all(dir.path());
+        check(&folders).unwrap();
+        assert_eq!(all(dir.path()), before);
+        prepare(&folders, "0.1.0").unwrap();
+        check(&folders).unwrap();
+        for newer in [
+            "format = 2\nwritten_by = \"9.9.9\"\n",
+            "format = 1\nwritten_by = \"9.9.9\"\nupgrading = { to = 2, backup = \"format-1\" }\n",
+        ] {
+            fs::write(folders.local.join(FILE), newer).unwrap();
+            let refused = check(&folders).unwrap_err();
+            assert!(matches!(refused, Refusal::Newer { written_by } if written_by == "9.9.9"));
+            assert_eq!(fs::read_to_string(folders.local.join(FILE)).unwrap(), newer);
+        }
     }
 
     /// T-MIG-01.
