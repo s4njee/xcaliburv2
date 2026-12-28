@@ -1387,7 +1387,8 @@ fn cloud_files_say_how_they_stand() {
         .unwrap()
         .join("Cloud");
     fs::create_dir(&root).unwrap();
-    let cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    let mut cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    cloud.frees_space();
     cloud.folder("Album").unwrap();
     let here = cloud.file("here.txt", b"here").unwrap();
     let online = cloud.file("online.txt", b"online").unwrap();
@@ -1413,7 +1414,7 @@ fn cloud_files_say_how_they_stand() {
         thread::sleep(Duration::from_secs(1));
         picture(&format!("cloud {what}"));
         let kind = if what.starts_with("Always") {
-            "check box"
+            "menu item checkbox"
         } else {
             "menu item"
         };
@@ -1421,13 +1422,24 @@ fn cloud_files_say_how_they_stand() {
             screen_reader::print(what, &reader.read(window));
             panic!("no {what}");
         });
+        println!("{what} is at {x}, {y}");
         click(x, y);
+        thread::sleep(Duration::from_secs(1));
+        picture(&format!("cloud after {what}"));
     };
     // Album, here, new, online.
     press(VK_HOME);
     press(VK_DOWN);
     menu("Free up space");
-    until("its space is free", 15, || online_only(&here).then_some(()));
+    let start = Instant::now();
+    while !online_only(&here) {
+        if start.elapsed() > Duration::from_secs(8) {
+            screen_reader::print("not freed", &reader.read(window));
+            println!("standing: {:?}", xx_winapi::cloud::standing(&here));
+            panic!("its space isn't free");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
     until("two marks", 15, || {
         (marks("Online only") == 2).then_some(())
     });
@@ -1531,6 +1543,9 @@ fn files_have_the_icons_of_windows() {
         thread::sleep(Duration::from_secs(2));
         let large = colourful();
         picture(&format!("icons {style} large"));
+        // The app remembers the view, and other tests expect the list.
+        press_with_ctrl(b'1'.into());
+        thread::sleep(Duration::from_secs(2));
         [list, large]
     });
     println!("pixels with a colour: {plain:?} as lines, {theirs:?} from Windows");
