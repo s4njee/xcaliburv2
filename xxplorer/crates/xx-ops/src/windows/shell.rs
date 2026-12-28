@@ -17,7 +17,7 @@ use super::blame::Blame;
 use super::delete::{PreparedDelete, ReadOnlyPolicy};
 use super::trash::bin::{BinItem, EmptyPlan};
 use super::trash::{Trash, TrashFailure};
-use super::undo::UndoHistory;
+use super::undo::{ConversionUndo, UndoHistory};
 use crate::report::NoTrash;
 use crate::{Job, JobControl, JobProgress, Transfer};
 
@@ -347,6 +347,25 @@ impl EditBatch {
         _keep_date: bool,
         _change: impl FnOnce(&mut File) -> anyhow::Result<()>,
     ) -> anyhow::Result<bool> {
+        match *self {}
+    }
+}
+
+/// A file as it was before a conversion.
+pub struct TrashSnapshot(());
+
+impl TrashSnapshot {
+    pub fn file(_path: &Path) -> anyhow::Result<Self> {
+        bail!("Converting isn't available on Windows yet")
+    }
+}
+
+impl ConversionUndo {
+    pub fn journal(&self) -> Option<&Path> {
+        match *self {}
+    }
+
+    pub fn trash_originals(&mut self, _snapshots: &[TrashSnapshot]) -> anyhow::Result<()> {
         match *self {}
     }
 }

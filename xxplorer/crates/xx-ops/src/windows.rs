@@ -2,7 +2,6 @@
 
 pub mod attributes;
 mod blame;
-pub mod conversion;
 pub mod copy;
 pub mod delete;
 #[cfg(feature = "archives")]

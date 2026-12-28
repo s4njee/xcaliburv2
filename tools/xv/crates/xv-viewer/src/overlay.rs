@@ -193,6 +193,7 @@ impl Overlay {
         &mut self,
         now: Instant,
         now_us: u64,
+        themed: bool,
         numbers: impl FnOnce() -> Numbers,
     ) -> Change {
         if self
@@ -204,7 +205,7 @@ impl Overlay {
         }
         let kind = if self.message.is_some() {
             Kind::Message
-        } else if self.panel {
+        } else if self.panel && !themed {
             Kind::Panel
         } else if self
             .trouble
@@ -293,6 +294,35 @@ impl Overlay {
         canvas
     }
 
+    pub fn samples(&self, now_us: u64) -> [(f32, bool); 80] {
+        const BARS: usize = 80;
+        let mut bars: [(f32, bool); BARS] = [(0., false); BARS];
+        let top = self
+            .frames
+            .iter()
+            .map(|f| f.micros)
+            .max()
+            .unwrap_or(0)
+            .max(50_000) as f32;
+        for frame in &self.frames {
+            let age = now_us.saturating_sub(frame.at);
+            if age >= GRAPH_US {
+                continue;
+            }
+            let column = BARS - 1 - (age as usize * BARS / GRAPH_US as usize);
+            let stalled = frame.stall.is_some();
+            let height = if stalled {
+                1.
+            } else {
+                (frame.micros as f32 / top).max(0.04)
+            };
+            let (previous, was_stalled) = &mut bars[column];
+            *previous = previous.max(height);
+            *was_stalled |= stalled;
+        }
+        bars
+    }
+
     /// One bar for each frame, newest on the right, as tall as the frame took. The wait before a
     /// stalled frame is a full-height bar in its cause's colour.
     fn graph(&self, canvas: &mut Canvas, now_us: u64, x: usize, y: usize, height: usize) {
@@ -367,20 +397,20 @@ mod tests {
         let mut overlay = Overlay::default();
         let now = Instant::now();
         assert!(matches!(
-            overlay.update(now, 0, Numbers::default),
+            overlay.update(now, 0, false, Numbers::default),
             Change::None
         ));
         overlay.losses(3);
-        let dot = shown(overlay.update(Instant::now(), 0, Numbers::default));
+        let dot = shown(overlay.update(Instant::now(), 0, false, Numbers::default));
         assert_eq!(dot.size, (16, 16));
         overlay.losses(3);
         assert!(matches!(
-            overlay.update(Instant::now(), 0, Numbers::default),
+            overlay.update(Instant::now(), 0, false, Numbers::default),
             Change::None
         ));
         let later = Instant::now() + TROUBLE;
         assert!(matches!(
-            overlay.update(later, 0, Numbers::default),
+            overlay.update(later, 0, false, Numbers::default),
             Change::Hide
         ));
     }
@@ -393,7 +423,7 @@ mod tests {
             overlay.frame(n * 16_667, 8_000, None, None);
         }
         overlay.frame(1_200_000, 9_000, None, Some("decode_stall"));
-        let canvas = shown(overlay.update(Instant::now(), 1_200_000, Numbers::default));
+        let canvas = shown(overlay.update(Instant::now(), 1_200_000, false, Numbers::default));
         // The newest column of the graph, near its top.
         let (x, y) = (12 + COLUMNS * 2 - 2, 148);
         let width = canvas.size.0 as usize;
@@ -406,7 +436,7 @@ mod tests {
     fn a_message_wraps_and_a_long_word_cannot_overrun() {
         let mut overlay = Overlay::default();
         overlay.say("type 340 characters in 3 lines? press the shortcut again within 5 seconds");
-        let canvas = shown(overlay.update(Instant::now(), 0, Numbers::default));
+        let canvas = shown(overlay.update(Instant::now(), 0, false, Numbers::default));
         assert_eq!(canvas.size, (37 * 12 + 24, 2 * 22 + 18));
         assert_eq!(canvas.y.len(), canvas.uv.len() * 2);
     }

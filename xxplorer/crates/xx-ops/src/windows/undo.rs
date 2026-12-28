@@ -27,7 +27,10 @@ use super::{Dir, PinnedDir};
 use crate::report::{LastOperation, OperationKind};
 
 const VERSION: u8 = 1;
-pub(super) const EXTENSION: &str = "windows-undo";
+const EXTENSION: &str = "windows-undo";
+
+/// Conversions aren't available on Windows yet, so there is none of these.
+pub enum ConversionUndo {}
 
 /// The operations Undo can take back, kept in one folder with the transfer journals.
 #[derive(Clone, Debug)]
@@ -37,10 +40,10 @@ pub struct UndoHistory {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Batch {
+struct Batch {
     version: u8,
     kind: OperationKind,
-    pub(super) completed_at: SystemTime,
+    completed_at: SystemTime,
     /// A folder made for items that were moved in next. Undoing that move takes it away too.
     for_items: bool,
     items: Vec<Item>,
@@ -77,7 +80,7 @@ pub(super) enum Inverse {
 }
 
 impl Inverse {
-    pub(super) fn created(parent: &Dir, name: &OsStr) -> anyhow::Result<Self> {
+    fn created(parent: &Dir, name: &OsStr) -> anyhow::Result<Self> {
         Ok(Self::Created {
             parent: parent.pin()?,
             name: encode(name)?,
@@ -105,8 +108,7 @@ impl Inverse {
     }
 
     /// Nothing it needs has changed. For Redo, which looks at everything before it starts.
-    /// `before` are the steps that are done first: one of them may free the name.
-    pub(super) fn check(&self, before: &[Self]) -> anyhow::Result<()> {
+    pub(super) fn check(&self) -> anyhow::Result<()> {
         let name = self.name()?;
         let (Self::Created { parent, .. } | Self::Trashed { parent, .. }) = self;
         let live = look(&open(parent)?, &name)?;
@@ -118,18 +120,12 @@ impl Inverse {
             ),
             Self::Trashed {
                 parent,
-                name: encoded,
                 stored,
                 recycled,
                 waiting,
                 ..
             } => {
-                let freed = |step: &Self| {
-                    matches!(step, Self::Created { parent: folder, name, .. }
-                        if folder == parent && name == encoded)
-                };
-                let free = live.is_none() || before.iter().any(freed);
-                redo::require_free(free, &name, &parent.path)?;
+                redo::require_free(live.is_none(), &name, &parent.path)?;
                 if waiting.is_none() {
                     Recycled::saved(decode(stored)?.into(), recycled.stamp())
                         .check()
@@ -208,45 +204,7 @@ impl Inverse {
     }
 }
 
-impl Item {
-    /// A file that a conversion replaces is one item to the user: the one that was there.
-    fn counts(&self, kind: OperationKind) -> bool {
-        kind != OperationKind::Convert || matches!(self.inverse, Inverse::Trashed { .. })
-    }
-}
-
 impl Batch {
-    pub(super) fn new(kind: OperationKind, for_items: bool, items: Vec<Inverse>) -> Self {
-        let mut batch = Self {
-            version: VERSION,
-            kind,
-            completed_at: SystemTime::now(),
-            for_items,
-            items: Vec::new(),
-        };
-        items.into_iter().for_each(|item| batch.push(item));
-        batch
-    }
-
-    pub(super) fn push(&mut self, inverse: Inverse) {
-        self.items.push(Item {
-            inverse,
-            done: false,
-        });
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.items.iter().all(|item| item.done)
-    }
-
-    /// Undo what was added last.
-    pub(super) fn take_back_last(&mut self, trash: &Trash) -> anyhow::Result<()> {
-        let last = self.items.last_mut().context("There is nothing to undo")?;
-        last.inverse.undo(trash, false)?;
-        last.done = true;
-        Ok(())
-    }
-
     fn load(path: &Path) -> anyhow::Result<Self> {
         let batch: Self = serde_json::from_slice(&fs::read(path)?)
             .with_context(|| format!("Reading Undo from {}", path.display()))?;
@@ -254,7 +212,7 @@ impl Batch {
         Ok(batch)
     }
 
-    pub(super) fn save(&self, path: &Path) -> anyhow::Result<()> {
+    fn save(&self, path: &Path) -> anyhow::Result<()> {
         save(self, path)
     }
 
@@ -263,7 +221,7 @@ impl Batch {
     }
 
     fn last_operation(&self) -> Option<LastOperation> {
-        let mut left = (self.items.iter()).filter(|item| !item.done && item.counts(self.kind));
+        let mut left = self.items.iter().filter(|item| !item.done);
         let first = left.next()?;
         Some(LastOperation {
             kind: self.kind,
@@ -290,7 +248,7 @@ impl Batch {
             self.items[index].done = result.is_ok();
             self.save(path)?;
             again.push(result?);
-            undone += usize::from(self.items[index].counts(self.kind));
+            undone += 1;
         }
         Ok(undone)
     }
@@ -338,6 +296,10 @@ impl UndoHistory {
         }
     }
 
+    pub fn begin_conversion(&self, _trash: Trash) -> anyhow::Result<ConversionUndo> {
+        anyhow::bail!("Converting isn't available on Windows yet")
+    }
+
     pub(super) fn directory(&self) -> &Path {
         &self.directory
     }
@@ -352,7 +314,18 @@ impl UndoHistory {
             return Ok(());
         }
         fs::create_dir_all(&self.directory)?;
-        let batch = Batch::new(kind, for_items, items);
+        let batch = Batch {
+            version: VERSION,
+            kind,
+            completed_at: SystemTime::now(),
+            for_items,
+            items: (items.into_iter())
+                .map(|inverse| Item {
+                    inverse,
+                    done: false,
+                })
+                .collect(),
+        };
         batch.save(&self.directory.join(format!("{}.{EXTENSION}", fresh())))
     }
 
@@ -656,9 +629,6 @@ impl UndoHistory {
         for entry in fs::read_dir(&self.directory)? {
             let path = entry?.path();
             let completed_at = if is_batch(&path) {
-                if super::conversion::is_running(&path) {
-                    continue;
-                }
                 Batch::load(&path)?.candidate()
             } else if path.extension() == Some(OsStr::new("jsonl"))
                 && path.file_name().is_some_and(Job::is_journal)
@@ -714,7 +684,16 @@ pub(crate) fn note_archive(
     name: &OsStr,
     kind: OperationKind,
 ) -> anyhow::Result<()> {
-    let batch = Batch::new(kind, false, vec![Inverse::created(parent, name)?]);
+    let batch = Batch {
+        version: VERSION,
+        kind,
+        completed_at: SystemTime::now(),
+        for_items: false,
+        items: vec![Item {
+            inverse: Inverse::created(parent, name)?,
+            done: false,
+        }],
+    };
     batch.save(&journal.with_extension(EXTENSION))
 }
 

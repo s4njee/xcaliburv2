@@ -296,9 +296,6 @@ impl<'a> Pattern<'a> {
         );
         name.push(".");
         name.push(extension);
-        // A colon would write to a hidden stream of a file, and `CON` to the console.
-        #[cfg(windows)]
-        xx_core::windows_path::validate_new_name(&name)?;
         Ok(name)
     }
 }

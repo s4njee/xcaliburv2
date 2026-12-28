@@ -320,7 +320,7 @@ fn reason_text(reason: SessionEnd) -> &'static str {
     }
 }
 
-fn file(server_dir: &Path) -> PathBuf {
+pub fn file(server_dir: &Path) -> PathBuf {
     server_dir.join("sessions.jsonl")
 }
 

@@ -1,5 +1,6 @@
 //! Real selective image metadata round-trips. The fixture deliberately stores
 //! coordinates in both Exif and XMP, and puts a private marker inside its preview.
+#![cfg(unix)]
 
 use std::{
     fs::{self, File, FileTimes},
@@ -118,7 +119,7 @@ fn vips_field(path: &Path, field: &str) -> Option<Vec<u8>> {
     // vips treats brackets as syntax, so inspect every fixture through an alias.
     let link = tempfile::tempdir_in(path.parent().unwrap()).unwrap();
     let input = link.path().join("input");
-    fs::copy(path, &input).unwrap();
+    std::os::unix::fs::symlink(path, &input).unwrap();
     let out = Command::new("vipsheader")
         .arg("-f")
         .arg(field)
@@ -220,17 +221,12 @@ fn image_metadata_controls_written_packets_dates_and_file_tags() {
     let source = fixture(dir.path());
     let original = fs::read(&source).unwrap();
     let stamp = UNIX_EPOCH + Duration::from_secs(946_684_800);
-    (File::options().write(true).open(&source))
+    File::open(&source)
         .unwrap()
         .set_times(FileTimes::new().set_modified(stamp))
         .unwrap();
-    // Files have no tags on Windows yet.
-    let mut tags = vec!["xx-fixture".into()];
-    if cfg!(windows) {
-        tags.clear();
-    } else {
-        xx_core::tags::write(&source, &tags).unwrap();
-    }
+    let tags = vec!["xx-fixture".into()];
+    xx_core::tags::write(&source, &tags).unwrap();
     let profile = vips_field(&source, "icc-profile-data").expect("fixture has ICC");
     for (policy, keep_mtime) in [
         (ImageMetadata::ALL, true),

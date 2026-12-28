@@ -169,17 +169,6 @@ fn verify_children(
     Ok(())
 }
 
-/// Which file it is, whatever name leads to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ItemId((u64, u64));
-
-impl ItemId {
-    pub fn of(path: &Path) -> std::io::Result<Self> {
-        let live = fs::metadata(path)?;
-        Ok(Self((live.dev(), live.ino())))
-    }
-}
-
 /// Captured before a conversion starts so Trash never consumes a file subsequently
 /// replaced or edited under the same name.
 pub struct TrashSnapshot(EntryRef);
@@ -215,8 +204,8 @@ impl TrashSnapshot {
         Ok(Some(Self(EntryRef::new(source, name, expected))))
     }
 
-    pub fn id(&self) -> ItemId {
-        ItemId(self.0.stamp.inode.pair())
+    pub fn device_inode(&self) -> (u64, u64) {
+        self.0.stamp.inode.pair()
     }
 }
 
