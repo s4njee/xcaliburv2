@@ -39,13 +39,17 @@ jobs:
           New-Item -ItemType Directory J:\tmp | Out-Null
           New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
           cargo test --locked -p xx-ops --test windows_copy --test windows_transfer --no-run
+          cargo test --locked -p xx-winapi --lib -- names:: volumes:: refusal::
+          $failed = $LASTEXITCODE
           $env:TMP = 'J:\tmp'
           $env:TEMP = 'J:\tmp'
           $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
           $env:XXPLORER_TEST_REFS = 'J:\'
           $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
-          cargo test --locked -p xx-ops --test windows_copy -- --include-ignored --skip incapable --nocapture
-          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_copy
+          cargo test --locked -p xx-winapi --lib -- names:: volumes:: refusal::
+          $failed += $LASTEXITCODE
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs --nocapture
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_transfer
