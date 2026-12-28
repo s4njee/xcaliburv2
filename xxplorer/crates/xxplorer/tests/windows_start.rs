@@ -700,6 +700,89 @@ fn files_are_changed_and_undone_with_the_keyboard() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// `polish-b8-trash.sh` on Windows (WIN-T02): the Recycle Bin says where each item was and when it
+/// was deleted, sorts by both, puts one back and is emptied. It empties this account's bin, so
+/// only a test machine asks for it.
+#[test]
+#[ignore = "empties the Recycle Bin, opens windows and types"]
+fn the_recycle_bin_shows_restores_and_empties() {
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    // The tests before leave folders in it, which are listed first.
+    let bin = xx_ops::Trash::system(&xx_core::paths::data_home());
+    let left = || bin.entries();
+    for entry in left().unwrap() {
+        bin.delete(&entry).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let [archive, documents] = ["Archive", "Documents"].map(|name| root.join(name));
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join(name), name).unwrap();
+    }
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    for (folder, name) in [(&archive, "apple.txt"), (&documents, "newest.txt")] {
+        windows.open(&[Path::new("--select"), &folder.join(name)]);
+        windows.expect(name, &[shown(folder, 1, Some(name))]);
+        press(VK_DELETE);
+        windows.expect("deleted", &[shown(folder, 0, None)]);
+        // Windows keeps the time in seconds here.
+        thread::sleep(Duration::from_secs(2));
+    }
+    // The name of a chosen item is what Windows calls it in there, so it is told by its text.
+    let chosen = || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let path = lines.first()?.split('\t').nth(2)?.to_owned();
+        fs::read_to_string(path).ok()
+    };
+    let first = |what: &str, text: &str| {
+        thread::sleep(Duration::from_millis(500));
+        press(VK_HOME);
+        until(what, 10, || (chosen()? == text).then_some(()));
+    };
+    // In the sidebar.
+    click(74, 329);
+    thread::sleep(Duration::from_secs(3));
+    picture("bin");
+    first("the newest first", "newest.txt");
+    picture("bin newest chosen");
+    // The header of Original location.
+    click(480, 130);
+    first("sorted by where they were", "apple.txt");
+    picture("bin by location");
+
+    // Restore, and Empty Recycle Bin, in the bar.
+    click(810, 93);
+    until("restored", 15, || {
+        archive.join("apple.txt").exists().then_some(())
+    });
+    assert_eq!(fs::read(archive.join("apple.txt")).unwrap(), b"apple.txt");
+    thread::sleep(Duration::from_secs(1));
+    let before = left().unwrap().len();
+    assert!(before > 0);
+    click(910, 93);
+    thread::sleep(Duration::from_secs(1));
+    picture("bin empty asks");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(left().unwrap().len(), before, "emptied by Enter alone");
+    // Past "Don't ask again" and Cancel.
+    for _ in 0..3 {
+        press(VK_TAB);
+    }
+    press(VK_RETURN);
+    until("emptied", 30, || left().unwrap().is_empty().then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    picture("bin emptied");
+    assert!(archive.join("apple.txt").exists());
+    assert!(!documents.join("newest.txt").exists());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// WIN-T03: what the Recycle Bin can't take is deleted only after a question. Needs a small NTFS
 /// disk made for the test, `XX_T03_OVERSIZE`, so that a file can be larger than its bin.
 #[test]
@@ -1102,6 +1185,78 @@ fn files_are_dragged_to_explorer_and_back() {
             press(VK_ESCAPE);
             thread::sleep(Duration::from_millis(500));
             assert_eq!(names(to), ["a file.txt"]);
+        }
+    }
+    drop(app);
+}
+
+/// B9's spring-loading with a drag from Explorer itself (WIN-D03): a folder it is held over opens,
+/// and the one in that too. A drop stays there; Escape goes back to where the pane was.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn a_drag_from_explorer_opens_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (ours, theirs) = (root.join("ours"), root.join("theirs"));
+    let outer = ours.join("outer");
+    let inner = outer.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("a file.txt"), "text").unwrap();
+    let windows = Windows::new();
+    let app = with_the_keyboard_and_pipe(&ours, windows.key);
+    let own = windows_of(app.0.id())[0].0;
+    let explorer = Explorer::open(&theirs);
+    // SAFETY: plain calls with windows that are open.
+    unsafe {
+        SetWindowPos(own, HWND_TOPMOST, 300, 60, 720, 600, SWP_NOACTIVATE);
+        SetWindowPos(explorer.0, HWND_TOPMOST, 0, 0, 680, 600, 0);
+    }
+    thread::sleep(Duration::from_secs(2));
+    let go = |(x, y): (i32, i32)| {
+        // SAFETY: it only moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(60));
+    };
+    let (file, row, below) = ((350, 180), (850, 193), (850, 420));
+    let slowly = |from: (i32, i32), to: (i32, i32)| {
+        for step in 0..=16 {
+            let part = |from: i32, to: i32| from + (to - from) * step / 16;
+            go((part(from.0, to.0), part(from.1, to.1)));
+        }
+    };
+    for drops in [false, true] {
+        // Explorer's title bar and then the row, to have both chosen.
+        for place in [(400, 25), file] {
+            go(place);
+            button(MOUSEEVENTF_LEFTDOWN);
+            button(MOUSEEVENTF_LEFTUP);
+            thread::sleep(Duration::from_secs(1));
+        }
+        windows.expect("before the drag", &[shown(&ours, 1, None)]);
+        button(MOUSEEVENTF_LEFTDOWN);
+        slowly(file, row);
+        windows.expect("the folder opens", &[shown(&outer, 1, None)]);
+        picture("drag held over a folder");
+        slowly(row, below);
+        slowly(below, row);
+        windows.expect("the folder in it opens", &[shown(&inner, 0, None)]);
+        slowly(row, below);
+        if drops {
+            button(MOUSEEVENTF_LEFTUP);
+            until("dropped", 15, || {
+                inner.join("a file.txt").exists().then_some(())
+            });
+            thread::sleep(Duration::from_secs(1));
+            picture("drag dropped in a folder that opened");
+            let line = windows.pipe.locations().unwrap().remove(0);
+            assert!(line.starts_with(&shown(&inner, 1, None)), "{line}");
+            assert!(theirs.join("a file.txt").exists());
+        } else {
+            press(VK_ESCAPE);
+            button(MOUSEEVENTF_LEFTUP);
+            windows.expect("back after Escape", &[shown(&ours, 1, None)]);
+            assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
         }
     }
     drop(app);
