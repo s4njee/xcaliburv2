@@ -85,11 +85,11 @@ fn the_index_finds_what_a_walk_does() {
         "zebra modified:today",
         "size:>5kb",
         "size:<10 ext:txt",
-        "in:sub* zebra",
+        "in:\"sub [1]\" zebra",
         "content:quagga",
     ] {
         let (walked, wanted) = run(SearchIndex::Walk, text);
-        assert!(walked.is_err());
+        assert!(walked.is_err() && !wanted.is_empty(), "{text}");
         // The index reads new files in a moment.
         loop {
             let asked = Instant::now();

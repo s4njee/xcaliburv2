@@ -126,6 +126,7 @@ impl WindowsSearch {
     pub fn note(self) -> Option<String> {
         match self {
             Self::Ready => None,
+            Self::Building(0) => Some("Windows still builds it".into()),
             Self::Building(waiting) => Some(format!("Windows still indexes {waiting} items")),
             Self::Paused => Some("Windows has paused indexing".into()),
         }
