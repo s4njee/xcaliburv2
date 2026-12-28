@@ -73,6 +73,7 @@ pub(crate) enum FileSystem {
     Refs,
     Fat,
     Exfat,
+    Nfs,
     Other,
 }
 
@@ -278,7 +279,12 @@ impl MetadataHandle {
             directory: standard.directory != 0,
             delete_pending: standard.delete_pending != 0,
             attributes: basic.FileAttributes,
-            created: basic.CreationTime,
+            // NFS keeps none. Windows makes one up from the other dates, so reading a file is
+            // enough to change it.
+            created: match system {
+                Ok(FileSystem::Nfs) => 0,
+                _ => basic.CreationTime,
+            },
             modified: basic.LastWriteTime,
             changed: basic.ChangeTime,
         })
@@ -515,6 +521,8 @@ impl MetadataHandle {
             .any(|fs| eq_ascii(name, fs))
         {
             FileSystem::Fat
+        } else if eq_ascii(name, b"NFS") {
+            FileSystem::Nfs
         } else {
             FileSystem::Other
         };
