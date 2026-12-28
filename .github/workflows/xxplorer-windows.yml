@@ -111,6 +111,8 @@ jobs:
           }
           cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
           exit $failed
       - name: ReFS
         # As on a Dev Drive: the tests with their temporary folder there. ReFS has no compression as
@@ -133,6 +135,8 @@ jobs:
           cargo test --locked $env:PACKAGES.Split() --lib --bins --tests --no-fail-fast -- --skip ntfs_compressed --skip cloud
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
@@ -319,6 +323,8 @@ jobs:
           $env:XX_T03_SMB = '\\localhost\xxtest'
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
           $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
@@ -367,6 +373,9 @@ jobs:
           $share = "\\$address\xxprivate"
           $server = "wsl -d $d -u root -- systemctl"
           net use $share /user:xxshare $password | Out-Host
+          $env:XXPLORER_TEST_FAT = $share
+          cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
           $failed += $LASTEXITCODE
