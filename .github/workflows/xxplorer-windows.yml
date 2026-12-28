@@ -1,29 +1,202 @@
-name: trial
 on:
   push:
     branches: [claude/xxplorer-windows-6]
+name: xxplorer (Windows)
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  PACKAGES: "-p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops
+    -p xx-gallery -p xx-sys -p xx-du -p xx-preview -p xx-search -p xx-meta -p xx-thumb
+    -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
-  term:
+  test:
+    name: Windows
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 80
+    defaults:
+      run:
+        shell: bash
     steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: term
-      - shell: pwsh
-        run: |
-          cargo test --locked -p xx-term --test windows --no-run
-          $image = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
-          @("create vdisk file=`"$image`" maximum=12000 type=expandable", 'attach vdisk',
-            'create partition primary', 'format fs=refs label=XXREFS quick',
-            'assign letter=J') | diskpart | Out-Host
-          New-Item -ItemType Directory J:\tmp | Out-Null
-          $env:TMP = 'J:\tmp'; $env:TEMP = 'J:\tmp'
-          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
-          foreach ($i in 1..20) { cargo test -q --locked -p xx-term --test windows 2>&1 | Select-String 'test result|waited|panicked|^PS ' | Out-Host }
-          echo "--- old test"
-          git fetch -q --depth 1 origin 1271f18e 2>&1 | Out-Null
-          exit 0
+    - run: git config --global core.autocrlf false
+    - uses: actions/checkout@v5
+    - name: Toolchain
+      run: rustup toolchain install && rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: xxplorer-windows
+        save-if: 'false'
+    - name: libarchive
+      run: xxplorer/scripts/fetch-libarchive.sh
+    - name: ReFS
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $image = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
+        @("create vdisk file=`"$image`" maximum=12000 type=expandable", 'attach vdisk',
+          'create partition primary', 'format fs=refs label=XXREFS quick',
+          'assign letter=J') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        New-Item -ItemType Directory J:\tmp | Out-Null
+        New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+        $env:TMP = 'J:\tmp'
+        $env:TEMP = 'J:\tmp'
+        # Without the modules of this PowerShell, which the older one that some tests start can't use.
+        $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+        $env:XXPLORER_TEST_REFS = 'J:\'
+        cargo test --locked $env:PACKAGES.Split() --lib --bins --tests --no-fail-fast -- --skip ntfs_compressed --skip cloud
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_NEW_BIN = 'J:\'
+        cargo test --locked -p xx-ops --test windows_bin -- --ignored without_a_bin
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
+        $failed += $LASTEXITCODE
+        Remove-SmbShare -Name xxrefs -Force
+        exit $failed
+    - name: Share
+      timeout-minutes: 25
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
+        New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+        Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
+        $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
+        $env:XX_T03_SMB = '\\localhost\xxtest'
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
+        cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
+        $failed += $LASTEXITCODE
+        # A Linux server beside this machine: Windows never uses a saved password for its own shares.
+        $password = [guid]::NewGuid().ToString()
+        echo "::add-mask::$password"
+        $env:WSL_UTF8 = 1
+        $d = 'Ubuntu-24.04'
+        foreach ($try in 1..5) {
+          wsl --install $d --no-launch | Out-Host
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep 20
+        }
+        if ($LASTEXITCODE -ne 0) {
+          echo "::warning::No Linux to be had, so remembered passwords were not tested"
+          exit $failed
+        }
+        $script = @'
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -q >/dev/null
+        apt-get install -qy --no-install-recommends samba >/dev/null
+        useradd -M xxshare
+        printf '%s\n%s\n' "$XXPASS" "$XXPASS" | smbpasswd -a -s xxshare
+        mkdir -p /srv/xx; chown xxshare /srv/xx
+        printf '[global]\nserver role = standalone server\n[xxprivate]\npath = /srv/xx\nvalid users = xxshare\nread only = no\n' > /etc/samba/smb.conf
+        testparm -s 2>&1 | tail -8
+        '@
+        $env:XXPASS = $password
+        $env:WSLENV = 'XXPASS'
+        ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+        wsl -d $d -u root -- bash ./setup.sh | Out-Host
+        Remove-Item setup.sh
+        # Linux stops when nothing of it runs.
+        Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+        wsl -d $d -u root -- bash -c 'systemctl restart smbd; sleep 3' | Out-Host
+        $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+        $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
+        cargo test --locked -p xx-sys --test windows_share -- --ignored remembered
+        $failed += $LASTEXITCODE
+        # The same server goes away and comes back, and then tells of no changes.
+        $share = "\\$address\xxprivate"
+        $server = "wsl -d $d -u root -- systemctl"
+        net use $share /user:xxshare $password | Out-Host
+        $env:XXPLORER_TEST_FAT = $share
+        cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
+        cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture dropped
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --nocapture server_stops
+        $failed += $LASTEXITCODE
+        net use $share /delete /y | Out-Host
+        wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
+        net use $share /user:xxshare $password | Out-Host
+        $env:XXPLORER_TEST_MUTE = $share
+        cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture tell
+        $failed += $LASTEXITCODE
+        net use $share /delete /y | Out-Host
+        exit $failed
+    - name: NFS share
+      if: success() || failure()
+      timeout-minutes: 25
+      shell: pwsh
+      run: |
+        Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
+        $folder = Join-Path $env:RUNNER_TEMP 'nfs folder'
+        New-Item -ItemType Directory "$folder\Album" | Out-Null
+        'x' > "$folder\Album\one.txt"
+        # Whoever comes without a Unix account is anonymous here.
+        icacls $folder /grant '*S-1-5-7:(OI)(CI)RX' /T | Out-Null
+        & "$env:SystemRoot\System32\nfsshare.exe" "xxnfs=$folder" -o ro anon=yes | Out-Host
+        $env:XXPLORER_TEST_NFS = 'nfs://localhost/xxnfs'
+        cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+        $failed = $LASTEXITCODE
+        $env:XXPLORER_TEST_NFS_FOLDER = "$folder;\\localhost\xxnfs"
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
+        $failed += $LASTEXITCODE
+        # A Linux server beside this machine. Its export has a path of two parts.
+        $env:WSL_UTF8 = 1
+        $d = 'Ubuntu-24.04'
+        foreach ($try in 1..5) {
+          wsl -d $d -u root -- true
+          if ($LASTEXITCODE -eq 0) { break }
+          wsl --install $d --no-launch | Out-Host
+          Start-Sleep 5
+        }
+        if ($LASTEXITCODE -ne 0) {
+          echo "::warning::No Linux to be had, so its NFS server was not tested"
+          exit $failed
+        }
+        $script = @'
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -q >/dev/null
+        apt-get install -qy --no-install-recommends nfs-kernel-server >/dev/null
+        # From the last step. Windows would ask it for the share first, and it wants a name.
+        systemctl disable -q --now smbd 2>/dev/null || true
+        mkdir -p "/srv/media files/Album"
+        echo x > "/srv/media files/Album/one.txt"
+        echo '"/srv/media files" *(ro,insecure,no_subtree_check)' > /etc/exports
+        systemctl restart nfs-server
+        '@
+        ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+        wsl -d $d -u root -- bash ./setup.sh | Out-Host
+        Remove-Item setup.sh
+        # Linux stops when nothing of it runs.
+        Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+        $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+        $env:XXPLORER_TEST_NFS = "nfs://$address/srv/media%20files"
+        cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_NFS_FOLDER = "\\wsl.localhost\$d\srv\media files;\\$address\srv\media files"
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
+        $failed += $LASTEXITCODE
+        exit $failed
