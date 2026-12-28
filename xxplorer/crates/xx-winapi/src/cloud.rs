@@ -8,12 +8,12 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::{ffi::c_void, path::Path};
 
-use windows_sys::Win32::Foundation::{ERROR_NOT_A_CLOUD_FILE, HANDLE};
+use windows_sys::Win32::Foundation::ERROR_NOT_A_CLOUD_FILE;
 use windows_sys::Win32::Storage::CloudFilters::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_PINNED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_UNPINNED, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
 
 use crate::errors::check;
@@ -81,12 +81,16 @@ pub fn is_kept(path: &Path) -> bool {
 
 /// Set or clear that for the item, and for all that is in it.
 pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
-    let file = open(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
     let state = if kept {
         CF_PIN_STATE_PINNED
     } else {
         CF_PIN_STATE_UNSPECIFIED
     };
+    set_pin(path, state)
+}
+
+fn set_pin(path: &Path, state: CF_PIN_STATE) -> io::Result<()> {
+    let file = open(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
     let flags = if file.metadata()?.is_dir() {
         CF_SET_PIN_FLAG_RECURSE
     } else {
@@ -96,33 +100,21 @@ pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
     check(unsafe { CfSetPinState(file.as_raw_handle(), state, flags, std::ptr::null_mut()) })
 }
 
-/// Give back the space the file's contents take here. Windows refuses if the provider doesn't have
-/// them as they are, or if a program has the file open.
-pub fn free_space(file: &Path) -> io::Result<()> {
-    struct Protected(HANDLE);
-    impl Drop for Protected {
-        fn drop(&mut self) {
-            // SAFETY: CfOpenFileWithOplock gave it to us.
-            unsafe { CfCloseHandle(self.0) };
-        }
+/// Ask the provider to give back the space the file's contents take here, as Explorer's "Free up
+/// space" does. It does so when it sees the mark, and only it knows whether it may: Windows' own
+/// call for this is for providers, and **measured on Windows Server 2025** it never returns in
+/// another program.
+pub fn let_go(file: &Path) -> io::Result<()> {
+    set_pin(file, CF_PIN_STATE_UNPINNED)
+}
+
+/// Take back what [`let_go`] asked for, or a download would be given back at once.
+pub fn want(file: &Path) -> io::Result<()> {
+    let attributes = std::fs::symlink_metadata(file)?.file_attributes();
+    if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
+        set_pin(file, CF_PIN_STATE_UNSPECIFIED)?;
     }
-    let path: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
-    let mut handle = std::ptr::null_mut();
-    // Alone, so that nobody writes to the file meanwhile.
-    let flags = CF_OPEN_FILE_FLAG_EXCLUSIVE | CF_OPEN_FILE_FLAG_WRITE_ACCESS;
-    // SAFETY: the path ends in NUL, and the handle is writable.
-    check(unsafe { CfOpenFileWithOplock(path.as_ptr(), flags, &mut handle) })?;
-    let handle = Protected(handle);
-    // SAFETY: a live handle, the whole file, and no overlapped call.
-    check(unsafe {
-        CfDehydratePlaceholder(
-            handle.0,
-            0,
-            -1,
-            CF_DEHYDRATE_FLAG_NONE,
-            std::ptr::null_mut(),
-        )
-    })
+    Ok(())
 }
 
 /// The name of the provider that has `folder`, as it gave it to Windows. Downloads nothing.

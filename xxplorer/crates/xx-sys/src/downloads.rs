@@ -102,7 +102,11 @@ pub fn remove(
         let removed = if is_kept(path) {
             Err(anyhow::anyhow!("It is set to be kept downloaded"))
         } else {
-            system().remove(path)
+            #[cfg(windows)]
+            let removed = windows::free_space(path, check)?;
+            #[cfg(unix)]
+            let removed = system().remove(path);
+            removed
         };
         if let Err(error) = removed {
             failed.push((path.clone(), format!("{error:#}")));
@@ -357,11 +361,11 @@ fn explain(error: objc2::rc::Retained<objc2_foundation::NSError>) -> anyhow::Err
 #[cfg(windows)]
 mod windows {
     use std::collections::HashMap;
-    use std::io::Read;
+    use std::io::{self, Read};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use xx_core::cloud::is_online_only;
 
@@ -383,52 +387,78 @@ mod windows {
         }
     }
 
-    /// Of the file, or of all files in the folder that aren't kept.
-    fn free_space(path: &Path) -> anyhow::Result<()> {
-        let mut first = None;
-        let mut failed = 0;
+    /// Have the provider free the space of the file, or of all files in the folder that aren't kept,
+    /// and wait until it did. Fails itself only if `check` does.
+    pub(super) fn free_space(
+        path: &Path,
+        check: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<anyhow::Result<()>> {
+        /// Without any file freed.
+        const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+        const TICK: Duration = Duration::from_millis(100);
+        let mut asked = Vec::new();
+        let mut failed = Vec::new();
         let mut todo = vec![path.to_owned()];
         while let Some(at) = todo.pop() {
-            let meta = std::fs::symlink_metadata(&at)?;
-            if is_online_only(&at, &meta) || at != path && xx_winapi::cloud::is_kept(&at) {
-                // Nothing is here, not even a folder's list; or it is to stay.
-            } else if meta.is_dir() {
-                for entry in std::fs::read_dir(&at)? {
-                    todo.push(entry?.path());
-                }
-            } else if meta.is_file()
-                && let Err(error) = xx_winapi::cloud::free_space(&at)
-            {
-                failed += 1;
-                first.get_or_insert((at, error));
+            check()?;
+            match let_go(&at, at == path, &mut todo) {
+                Ok(true) => asked.push(at),
+                Ok(false) => {}
+                Err(error) => failed.push((at, error.to_string())),
             }
         }
-        let Some((at, error)) = first else {
-            return Ok(());
-        };
-        let why = match error.raw_os_error().map(|code| code as u32) {
-            // Windows' own words speak of clouds and placeholders.
-            Some(NOT_IN_SYNC | NOT_A_CLOUD_FILE) => {
-                "It has changes that aren't uploaded yet".to_owned()
+        let mut last = Instant::now();
+        while !asked.is_empty() && last.elapsed() < PATIENCE {
+            check()?;
+            let before = asked.len();
+            // One that is gone by now takes no space either.
+            asked.retain(|at| {
+                std::fs::symlink_metadata(at).is_ok_and(|meta| !is_online_only(at, &meta))
+            });
+            if asked.len() < before {
+                last = Instant::now();
+            } else {
+                std::thread::sleep(TICK);
             }
-            Some(IN_USE | SHARING_VIOLATION) => "A program has it open".to_owned(),
-            _ => error.to_string(),
-        };
-        if at == path {
-            anyhow::bail!(why);
         }
+        failed.extend(asked.into_iter().map(|at| {
+            let why = "Its provider hasn't done it yet. It may once no program has the file open";
+            (at, why.to_owned())
+        }));
+        let Some((at, why)) = failed.first() else {
+            return Ok(Ok(()));
+        };
         let name = at.file_name().unwrap_or_default().to_string_lossy();
-        match failed {
-            1 => anyhow::bail!("“{name}” in it: {why}"),
-            n => anyhow::bail!("{n} files in it, such as “{name}”: {why}"),
-        }
+        Ok(Err(match failed.len() {
+            _ if at == path => anyhow::anyhow!("{why}"),
+            1 => anyhow::anyhow!("“{name}” in it: {why}"),
+            n => anyhow::anyhow!("{n} files in it, such as “{name}”: {why}"),
+        }))
     }
 
-    // ERROR_CLOUD_FILE_NOT_IN_SYNC, _IN_USE, ERROR_NOT_A_CLOUD_FILE and ERROR_SHARING_VIOLATION.
-    const NOT_IN_SYNC: u32 = 377;
-    const IN_USE: u32 = 391;
-    const NOT_A_CLOUD_FILE: u32 = 376;
-    const SHARING_VIOLATION: u32 = 32;
+    /// Mark a file for its provider, or add what is in a folder to `todo`. False: nothing to wait
+    /// for.
+    fn let_go(at: &Path, chosen: bool, todo: &mut Vec<PathBuf>) -> anyhow::Result<bool> {
+        let meta = std::fs::symlink_metadata(at)?;
+        if is_online_only(at, &meta) || !chosen && xx_winapi::cloud::is_kept(at) {
+            // Nothing is here, not even a folder's list; or it is to stay.
+            return Ok(false);
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(at)? {
+                todo.push(entry?.path());
+            }
+            return Ok(false);
+        }
+        if !meta.is_file() {
+            return Ok(false);
+        }
+        // Its provider would free the space as soon as it has them, which nobody expects by then.
+        let uploaded = xx_winapi::cloud::standing(at)?.is_some_and(|standing| standing.in_sync);
+        anyhow::ensure!(uploaded, "It has changes that aren't uploaded yet");
+        xx_winapi::cloud::let_go(at)?;
+        Ok(true)
+    }
 
     impl Drop for System {
         fn drop(&mut self) {
@@ -441,6 +471,8 @@ mod windows {
 
     impl super::Provider for System {
         fn start(&self, path: &Path) -> anyhow::Result<()> {
+            // Without it the file still comes, if only for a while.
+            let _ = xx_winapi::cloud::want(path);
             let mut file = std::fs::File::open(path)?;
             let coming = Arc::new(Coming {
                 size: file.metadata()?.len(),
@@ -471,12 +503,11 @@ mod windows {
             Ok(())
         }
 
-        /// What has arrived by then stays.
+        /// Stops a download. What has arrived by then stays.
         fn remove(&self, path: &Path) -> anyhow::Result<()> {
-            let Some(coming) = self.coming(path) else {
-                return free_space(path);
-            };
-            coming.stop.store(true, Ordering::Relaxed);
+            if let Some(coming) = self.coming(path) {
+                coming.stop.store(true, Ordering::Relaxed);
+            }
             Ok(())
         }
 
@@ -556,7 +587,7 @@ mod windows {
                 failed.into_iter().next().map(|(_, why)| why)
             };
             assert!(!crate::cloud::is_cloud_folder(&root));
-            let cloud = Cloud::new(&root).unwrap();
+            let mut cloud = Cloud::new(&root).unwrap();
             assert!(crate::cloud::is_cloud_folder(&root));
             assert!(!crate::cloud::is_cloud_folder(temp.path()));
             let album = cloud.folder("Album").unwrap();
@@ -589,13 +620,26 @@ mod windows {
             fetch(std::slice::from_ref(&two), &mut |_| Ok(())).unwrap();
             let before = cloud.downloads();
 
+            // A provider that doesn't answer.
+            let why = free(&one).unwrap();
+            assert!(why.contains("hasn't done it yet"), "{why}");
+            let stopped = remove(std::slice::from_ref(&one), &mut || {
+                Err(std::io::ErrorKind::Interrupted.into())
+            });
+            assert!(stopped.is_err());
+            assert_eq!(state(&one), Some(Downloaded));
+            cloud.frees_space();
+
             // The space of a folder's files, but for those that are kept.
             set_kept(&two, true).unwrap();
             assert_eq!(free(&album), None);
             assert_eq!(state(&one), Some(OnlineOnly));
             assert_eq!(state(&two), Some(Downloaded));
             assert_eq!(cloud.downloads(), before);
-            assert_eq!(std::fs::read(&one).unwrap(), b"song");
+            // Downloaded again, it stays.
+            fetch(std::slice::from_ref(&one), &mut |_| Ok(())).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(state(&one), Some(Downloaded));
             assert_eq!(cloud.downloads(), before + 1);
             assert_eq!(cloud.listings(), 0);
 
@@ -604,7 +648,7 @@ mod windows {
                 use std::io::Read;
                 let mut open = std::fs::File::open(&one).unwrap();
                 let why = free(&one);
-                println!("while it is open: {why:?}");
+                assert!(why.is_some_and(|why| why.contains("hasn't done it yet")));
                 let mut text = String::new();
                 open.read_to_string(&mut text).unwrap();
                 assert_eq!(text, "song");

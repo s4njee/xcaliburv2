@@ -1387,7 +1387,8 @@ fn cloud_files_say_how_they_stand() {
         .unwrap()
         .join("Cloud");
     fs::create_dir(&root).unwrap();
-    let cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    let mut cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    cloud.frees_space();
     cloud.folder("Album").unwrap();
     let here = cloud.file("here.txt", b"here").unwrap();
     let online = cloud.file("online.txt", b"online").unwrap();
@@ -1435,7 +1436,6 @@ fn cloud_files_say_how_they_stand() {
         if start.elapsed() > Duration::from_secs(8) {
             screen_reader::print("not freed", &reader.read(window));
             println!("standing: {:?}", xx_winapi::cloud::standing(&here));
-            println!("here: {:?}", xx_winapi::cloud::free_space(&here));
             panic!("its space isn't free");
         }
         thread::sleep(Duration::from_millis(50));
