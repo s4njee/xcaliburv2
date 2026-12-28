@@ -30,6 +30,7 @@ use crate::{
     host::{self, LEASE_GRACE, Session},
     publish, queue,
     socket::Listener,
+    space,
     tasks::{keep_reading, task_for, task_list, with_corrections},
     transfer::{self, Completion, PullFile, PullRequest, Remote, StageFile, StageRequest},
 };
@@ -1908,6 +1909,22 @@ impl Coordinator {
         }
     }
 
+    /// The bytes of the sources on their way to a host. One that is half there counts in full.
+    fn incoming(&self, index: usize) -> Result<u64> {
+        let mut bytes = 0_u64;
+        for stage in self
+            .staging
+            .get(&index)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+        {
+            bytes = bytes.saturating_add(self.store.job(stage.job)?.spec.source_id.size);
+        }
+        Ok(bytes)
+    }
+
+    /// Deletes sources that no job needs, one at a time, from hosts that are short of space. A
+    /// long queue copies almost without a pause, so this does not wait for the copies to end.
     fn evict_sources(&mut self, sources: &mut [SourceRow]) -> Result<()> {
         let now = Instant::now();
         for &index in &self.order {
@@ -1915,11 +1932,10 @@ impl Coordinator {
             let Some(facts) = host.facts.as_ref().filter(|facts| facts.cache_eviction) else {
                 continue;
             };
-            if self.staging.contains_key(&index)
-                || self
-                    .eviction_check
-                    .get(&index)
-                    .is_some_and(|next| now < *next)
+            if self
+                .eviction_check
+                .get(&index)
+                .is_some_and(|next| now < *next)
                 || self.evicting.get(&index).is_some_and(|entry| {
                     entry.generation == host.generation && entry.sent.elapsed() < LEASE_GRACE
                 })
@@ -1933,10 +1949,12 @@ impl Coordinator {
             let victim = match victim {
                 Some(victim) => victim,
                 None => {
+                    let floor = host.target.scratch_floor;
+                    let incoming = self.incoming(index)?;
                     let pressure = host
                         .stats
                         .scratch_free_bytes
-                        .is_some_and(|bytes| bytes < host.target.scratch_floor);
+                        .is_some_and(|free| space::short(free, floor, incoming));
                     let key = if pressure {
                         self.store.begin_source_eviction(name)?
                     } else {
