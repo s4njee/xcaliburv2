@@ -39,6 +39,8 @@ pub struct Record {
     pub app: Option<String>,
     pub mode: String,
     pub view_only: bool,
+    #[serde(default)]
+    pub permissions: Option<streetlight_proto::control::Permissions>,
     /// Unix seconds.
     pub started: u64,
     pub seconds: f64,
@@ -98,6 +100,7 @@ impl Recorder {
                 app: opts.app.clone(),
                 mode: opts.mode.name().into(),
                 view_only: opts.view_only,
+                permissions: None,
                 started: now.as_secs(),
                 seconds: 0.0,
                 ended: None,
@@ -147,6 +150,11 @@ impl Recorder {
         (self.record.width, self.record.height, self.record.fps) =
             (info.width, info.height, info.fps);
         self.record.codec = crate::view::codec_name(info.codec).into();
+        if matches!(link.state(), LinkState::Up)
+            && let Some(permissions) = link.client().permissions()
+        {
+            self.record.permissions = Some(permissions);
+        }
         self.record.seconds = self.clock.elapsed().as_secs_f64();
         (self.record.link, self.record.window) = link.summary();
         if let Err(error) = self.write() {
@@ -473,6 +481,7 @@ mod tests {
             app: None,
             mode: "work".into(),
             view_only: false,
+            permissions: None,
             started,
             seconds: 65.0,
             ended: ended.map(Into::into),

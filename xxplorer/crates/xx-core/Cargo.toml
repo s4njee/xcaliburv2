@@ -11,6 +11,7 @@ publish = false
 url.workspace = true
 anyhow.workspace = true
 base64.workspace = true
+blackbird-tokens.workspace = true
 glob.workspace = true
 jiff.workspace = true
 md-5.workspace = true

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=xxv
+GenericName=Remote Desktop
+Comment=Connect to your computers with xv
+Exec=xxv
+Icon=dev.xxv.Xxv
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupWMClass=dev.xxv.Xxv
