@@ -1466,6 +1466,9 @@ fn files_have_the_icons_of_windows() {
         thread::sleep(Duration::from_secs(2));
         let large = colourful();
         picture(&format!("icons {style} large"));
+        // The app remembers the view, and other tests expect the list.
+        press_with_ctrl(b'1'.into());
+        thread::sleep(Duration::from_secs(2));
         [list, large]
     });
     println!("pixels with a colour: {plain:?} as lines, {theirs:?} from Windows");
