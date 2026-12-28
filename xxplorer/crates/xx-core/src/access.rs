@@ -1184,7 +1184,9 @@ fn windows_details(why: &WindowsReason) -> Vec<String> {
     match why {
         WindowsReason::InUse(_) => one("Close it there, then try again."),
         WindowsReason::ReadOnly => Vec::new(),
-        WindowsReason::WriteProtected => one("Some cards and sticks have a switch for that."),
+        WindowsReason::WriteProtected => one(
+            "Some cards and sticks have a switch for that. A CD or DVD takes no changes at all.",
+        ),
         WindowsReason::Rules {
             owner,
             yours,

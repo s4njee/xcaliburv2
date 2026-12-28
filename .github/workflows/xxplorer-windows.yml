@@ -233,6 +233,48 @@ jobs:
           $failed = $LASTEXITCODE
           Remove-LocalUser xxother
           exit $failed
+      - name: Refusals
+        # What "Why?" explains, each made here: a write-protected disk, one that BitLocker has
+        # locked, a file that another account has encrypted, and a server that isn't there.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $protected = Join-Path $env:RUNNER_TEMP 'protected.vhdx'
+          @("create vdisk file=`"$protected`" maximum=100", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXPROTECT quick',
+            'assign letter=G') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          Set-Content G:\kept.txt 'text'
+          @("select vdisk file=`"$protected`"", 'attributes disk set readonly') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $image = Join-Path $env:RUNNER_TEMP 'refused.vhdx'
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXREFUSED quick',
+            'assign letter=H') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $key = ConvertTo-SecureString ([guid]::NewGuid().ToString()) -AsPlainText -Force
+          Enable-BitLocker H: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+          foreach ($i in 1..60) {
+            if ((Get-BitLockerVolume H:).VolumeStatus -eq 'FullyEncrypted') { break }
+            Start-Sleep 1
+          }
+          Lock-BitLocker H: -ForceDismount -ErrorAction Stop | Out-Host
+          $key = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+          New-LocalUser xxsecret -Password $key | Out-Host
+          Add-LocalGroupMember Users xxsecret
+          $folder = 'C:\Users\Public\xxsecret'
+          New-Item -ItemType Directory $folder | Out-Null
+          icacls $folder /grant '*S-1-1-0:(OI)(CI)F' | Out-Host
+          $who = [pscredential]::new("$env:COMPUTERNAME\xxsecret", $key)
+          Start-Process cmd.exe -ArgumentList '/c', "echo text>$folder\secret.txt & cipher /e /a $folder\secret.txt >$folder\said.txt 2>&1" `
+            -Credential $who -LoadUserProfile -WorkingDirectory C:\Windows -Wait
+          Get-Content "$folder\said.txt" | Out-Host
+          $env:XXPLORER_TEST_REFUSED = @('protected=G:\kept.txt', 'locked=H:\',
+            "encrypted=$folder\secret.txt", 'offline=\\xx-nobody.invalid\share\file.txt') -join '|'
+          cargo test --locked -p xx-core --lib -- --ignored --nocapture each_cause
+          $failed = $LASTEXITCODE
+          Remove-LocalUser xxsecret
+          exit $failed
       - name: Notices
         run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
       - name: Share
