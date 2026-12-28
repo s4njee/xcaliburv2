@@ -131,7 +131,7 @@ pub fn is_read_only_share(error: &anyhow::Error) -> bool {
 pub mod windows {
     use std::collections::HashMap;
     use std::ffi::OsString;
-    use std::path::{Component, Path, PathBuf, Prefix};
+    use std::path::{Component, Path, Prefix};
     use std::sync::RwLock;
 
     /// By `\\server\share`, in lower case.
@@ -154,11 +154,25 @@ pub mod windows {
                 if !xx_winapi::volumes::is_remote(path) {
                     return None;
                 }
-                xx_winapi::shares::mapped(char::from(letter)).ok()?
+                let mapped = xx_winapi::shares::mapped(char::from(letter)).ok()?;
+                first_two(mapped)
             }
             _ => return None,
         };
         Some(share.to_ascii_lowercase())
+    }
+
+    /// `\\server\srv` of `\\server\srv\media`: a letter can stand for a folder in a share, and an NFS
+    /// export's path has any length. Windows picks its client by these two.
+    fn first_two(name: OsString) -> OsString {
+        let Some(text) = name.to_str() else {
+            return name;
+        };
+        let mut parts = text.split('\\').filter(|part| !part.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(server), Some(share)) => format!(r"\\{server}\{share}").into(),
+            _ => name,
+        }
     }
 
     /// Find out whether `path` is on an NFS share, once for each share. This may wait for its
@@ -174,10 +188,14 @@ pub mod windows {
         if let Some(nfs) = known {
             return nfs;
         }
-        let mut root = share.clone();
-        root.push(r"\");
-        // Asked again next time if it doesn't answer.
-        let Ok(filesystem) = xx_winapi::volumes::filesystem(&PathBuf::from(root)) else {
+        // The nearest that is there. A server that doesn't answer is asked once, and again next time.
+        let found =
+            path.ancestors()
+                .find_map(|path| match xx_winapi::file_identity::filesystem_of(path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    found => Some(found),
+                });
+        let Some(Ok(filesystem)) = found else {
             return false;
         };
         let nfs = filesystem.eq_ignore_ascii_case("NFS");

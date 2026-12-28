@@ -1461,7 +1461,7 @@ fn a_folder_comes_off_an_nfs_share_and_nothing_goes_onto_it() -> Result {
         vec![7; 3_000_000]
     );
     for (sources, to, operation) in [
-        (&off[..], &*fixture.to, Transfer::Move),
+        (&off[..], &*fixture.from, Transfer::Move),
         (&[fixture.album()][..], shared, Transfer::Copy),
     ] {
         let error = match create(sources, to, operation) {

@@ -90,12 +90,6 @@ pub fn is_remote(path: &Path) -> bool {
     }
 }
 
-/// The name of the file system at `root` (`C:\`, `\\server\share\`), such as "NTFS", or "NFS". Asks
-/// the other computer for a share.
-pub fn filesystem(root: &Path) -> io::Result<String> {
-    Ok(volume_info(&wide(root.as_os_str())?)?.filesystem)
-}
-
 /// What kind of drive a letter stands for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DriveKind {
@@ -193,7 +187,7 @@ fn closed(error: &io::Error) -> Option<Closed> {
     }
 }
 
-fn volume_info(root: &[u16]) -> io::Result<VolumeInfo> {
+fn volume_info(root: &[u16; 4]) -> io::Result<VolumeInfo> {
     let text = |wide: &[u16]| {
         let end = wide.iter().position(|&unit| unit == 0);
         String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])

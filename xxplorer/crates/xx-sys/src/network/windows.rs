@@ -8,6 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, bail, ensure};
 use percent_encoding::percent_decode_str;
@@ -242,6 +243,15 @@ pub fn share_at(path: &Path) -> Option<(String, PathBuf)> {
     root.push(r"\");
     let share = share.into_string().ok()?;
     if xx_core::shares::windows::known_nfs(path) {
+        // An export's path can have more than one part, which only its server knows.
+        if let Some(export) = EXPORTS.lock().ok().and_then(|exports| {
+            (exports.iter())
+                .filter(|(_, root)| path.starts_with(root))
+                .max_by_key(|(_, root)| root.components().count())
+                .cloned()
+        }) {
+            return Some(export);
+        }
         let (host, folder) = share.trim_start_matches('\\').split_once('\\')?;
         let server = Server::parse(&format!("nfs://{host}")).ok()?;
         let folder = format!("/{}", folder.replace('\\', "/"));
@@ -262,6 +272,9 @@ pub fn remount(server: &Server) -> anyhow::Result<()> {
     }
 }
 
+/// The NFS exports opened in this run: their addresses and folders.
+static EXPORTS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
 /// Open an NFS export, or a folder in one. Windows does it, if it has its client for that.
 pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
     ensure!(server.protocol == Protocol::Nfs, "Expected an NFS address");
@@ -271,7 +284,7 @@ pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
          under Services for NFS, and try again. Windows Home doesn't have it."
     );
     let host = server.host();
-    let shown = super::nfs_folder_exported(server)?;
+    let (shown, export) = super::nfs_folder_exported(server)?;
     let (_, folder) = paths(server)?;
     match std::fs::metadata(&folder) {
         Ok(meta) if meta.is_dir() => {}
@@ -288,6 +301,12 @@ pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
         "“{host}” offers this folder as a Windows share too, and Windows opens that one. \
          Connect to smb://{host} instead"
     );
+    let export = server.with_share(&export);
+    if let (Ok((_, root)), Ok(mut exports)) = (paths(&export), EXPORTS.lock())
+        && !exports.iter().any(|(_, known)| *known == root)
+    {
+        exports.push((export.uri().to_owned(), root));
+    }
     Ok(folder)
 }
 

@@ -540,20 +540,20 @@ pub fn list_nfs_exports(server: &Server) -> anyhow::Result<Vec<Share>> {
     Ok(exports)
 }
 
-/// The folder an NFS address names, for people. Fails if the server doesn't answer, or doesn't
+/// The folder an NFS address names, for people, and the path of the export that holds it. Fails if the server doesn't answer, or doesn't
 /// export it.
 #[cfg(any(target_os = "linux", windows))]
-fn nfs_folder_exported(server: &Server) -> anyhow::Result<String> {
+fn nfs_folder_exported(server: &Server) -> anyhow::Result<(String, Vec<u8>)> {
     let host = server.host();
     let path = server
         .share()
         .context("Enter the exported folder after the server, as in nfs://server/srv/media")?;
     let shown = String::from_utf8_lossy(&path).into_owned();
     let exports = crate::nfs::exports(&host, NFS_ASK)?;
-    if crate::nfs::export_for(&exports, &path).is_none() {
+    let Some(export) = crate::nfs::export_for(&exports, &path) else {
         bail!("“{host}” doesn't export {shown} to this computer");
-    }
-    Ok(shown)
+    };
+    Ok((shown, export.path.clone()))
 }
 
 /// Mount an NFS export (or a folder in one) through GVfs, read-only in xxplorer (N6). The
@@ -564,7 +564,7 @@ fn nfs_folder_exported(server: &Server) -> anyhow::Result<String> {
 pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
     ensure!(server.protocol == Protocol::Nfs, "Expected an NFS address");
     let host = server.host();
-    let shown = nfs_folder_exported(server)?;
+    let (shown, _) = nfs_folder_exported(server)?;
     with_gio(|| async {
         let file = gio::File::for_uri(server.uri());
         match mount_location(&file, None).await {

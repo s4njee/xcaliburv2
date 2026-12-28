@@ -65,6 +65,13 @@ impl Dir {
         }
     }
 
+    /// [`open_shown`](Self::open_shown) to change something in it: refused on a share that is only
+    /// read (WIN-N05, N17).
+    pub fn open_to_change(path: &Path) -> io::Result<Self> {
+        xx_core::shares::refuse_writes(path)?;
+        Self::open_shown(path)
+    }
+
     pub fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
         self.0.open_dir(name).map(Self)
     }
