@@ -195,7 +195,7 @@ fn a_job_is_paused_outside_its_window() {
     let closed = format!("{}-{}", clock(120), clock(180));
     let rule = |window: &str| {
         q.config(&format!(
-            "[groups.night]\nwindow = \"{window}\"\nwindow_stop = true\n"
+            "[groups.night]\nslots = 2\nwindow = \"{window}\"\nwindow_stop = true\n"
         ));
     };
     rule(&open);
@@ -210,9 +210,12 @@ fn a_job_is_paused_outside_its_window() {
     let other = q.add(&["--", "true"]);
     q.until_state(other, "succeeded");
     assert_eq!(q.state(job), "running");
-    // It opens, and closes again.
+    // It opens, and closes again. The daemon reads the file after it has answered a client, so only
+    // a job that starts in the window shows that it saw it open.
+    let next = q.add(&["-g", "night", "--", "true"]);
+    assert_eq!(q.state(next), "queued");
     rule(&open);
-    q.ok(&["list"]);
+    q.until_state(next, "succeeded");
     rule(&closed);
     q.until_state(job, "paused");
     rule(&open);

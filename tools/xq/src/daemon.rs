@@ -3218,7 +3218,12 @@ mod tests {
         assert_eq!(peer_uid(&a), Some(unsafe { libc::geteuid() }));
         assert!(!gone(&a));
         drop(b);
-        assert!(gone(&a));
+        // A process that another test starts at this moment has a copy of `b` until its program runs.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !gone(&a) {
+            assert!(Instant::now() < deadline, "its leaving is not seen");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
