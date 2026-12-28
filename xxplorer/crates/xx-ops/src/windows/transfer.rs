@@ -25,7 +25,7 @@ use xx_winapi::directory::rename::RenameStamp;
 use xx_winapi::file_identity::Stamp;
 
 use super::blame::Blame;
-use super::copy::{CopyError, MetadataDifference, SHARED_FROM};
+use super::copy::{CopyError, MetadataDifference, SHARED_FROM, UPLOAD};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
 use super::redo::{self, Again};
@@ -859,6 +859,7 @@ impl Job {
         let stage = self.make_stage(index, Side::Target, target)?;
         // What an interrupted copy left. It starts again.
         clear(&stage, ITEM)?;
+        clear(&stage, UPLOAD)?;
         let mut copier = Copier {
             index,
             report,
@@ -1390,6 +1391,7 @@ impl Job {
         }
         if let Some(stage) = self.open_stage(index, Side::Target, target)? {
             clear(&stage, ITEM)?;
+            clear(&stage, UPLOAD)?;
             if self.states[index].published.is_some() {
                 clear(&stage, DISPLACED)?;
             }

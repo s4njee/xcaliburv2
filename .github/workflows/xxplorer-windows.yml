@@ -3,33 +3,57 @@ on:
   push:
     branches: [claude/xxplorer-windows-8-test]
 jobs:
-  dav:
+  webdav:
+    # Windows Server needs a restart before it opens WebDAV folders. Windows 11 doesn't, and has
+    # runners for ARM only (WIN-N07).
+    name: WebDAV
     runs-on: windows-11-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
-      - shell: bash
-        run: rustup toolchain install && rustc -vV
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
           key: dav-arm
-          cache-on-failure: true
-      - name: Drive
+      - name: libarchive
+        run: xxplorer/scripts/fetch-libarchive.sh
+      - name: Build
+        run: |
+          cargo test --locked -p xx-ops --test windows_transfer --test windows_attributes --no-run
+          cargo test --locked -p xx-sys --test windows_share --no-run
+      - name: Test
+        # On a server that keeps the dates it is given, and on one that doesn't.
         shell: pwsh
         run: |
           Start-Service WebClient
           python -m pip install -q wsgidav==4.4.1 cheroot==11.1.2
+          $failed = 0
           foreach ($server in @('W:', 8098, ''), @('Z:', 8099, '--no-dates')) {
             $drive, $port, $option = $server
             $folder = Join-Path $env:RUNNER_TEMP "served$port"
             New-Item -ItemType Directory "$folder\share" | Out-Null
             Start-Process -NoNewWindow python -ArgumentList "xxplorer/scripts/webdav-test-server.py `"$folder`" $port $option"
-            Start-Sleep 5
+            foreach ($try in 1..30) {
+              if (Test-NetConnection 127.0.0.1 -Port $port -InformationLevel Quiet) { break }
+              Start-Sleep 1
+            }
             net use $drive "http://localhost:$port/share" /persistent:no | Out-Host
-            echo "=== $drive $option"
-            $env:XX_DAV = "$drive\"
-            $env:XX_SERVED = "$folder\share"
-            cargo test -q --locked -p xx-winapi --test zz_dav -- --ignored --nocapture
+            if ($LASTEXITCODE) { exit 1 }
+            echo "--- $drive $option"
+            $env:XXPLORER_TEST_FAT = "$drive\"
+            $env:XXPLORER_TEST_DATES = if ($option) { 'lost' } else { 'kept' }
+            cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
+            $failed += $LASTEXITCODE
+            cargo test --locked -p xx-ops --test windows_attributes -- --ignored --test-threads=1 stick
+            $failed += $LASTEXITCODE
+            net use $drive /delete /y | Out-Host
+            $env:XX_T03_SMB = "http://localhost:$port/share"
+            cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
+            $failed += $LASTEXITCODE
           }
-          exit 0
+          exit $failed

@@ -22,6 +22,7 @@ if "--no-dates" in sys.argv[3:]:
 app = WsgiDAVApp(
     {
         "provider_mapping": {"/": folder},
+        "hotfixes": {"emulate_win32_lastmod": True},
         "simple_dc": {"user_mapping": {"*": True}},
         "verbose": 1,
     }

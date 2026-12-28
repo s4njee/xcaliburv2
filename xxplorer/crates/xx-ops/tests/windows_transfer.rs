@@ -135,10 +135,11 @@ fn whole_without_mark(album: &Path) -> Result {
     assert_eq!(fs::read_dir(inner.join("empty"))?.count(), 0);
     assert_eq!(fs::read(album.join("none"))?, b"");
     assert_eq!(fs::read_dir(album)?.count(), 5);
+    let meta = fs::metadata(&text)?;
     if through_webdav()? {
+        assert!(!keeps_dates() || meta.modified()? == old());
         return Ok(());
     }
-    let meta = fs::metadata(&text)?;
     assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
     for folder in [album, &inner, &inner.join("empty")] {
         assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
@@ -1061,7 +1062,7 @@ fn a_move_between_drives_comes_back() -> Result {
 
 /// The marks of downloaded files are all that a stick may leave out. A WebDAV server may leave out
 /// more, and then it is said.
-fn done_on_a_stick(job: &mut Job) -> Result {
+fn done_on_a_stick(job: &mut Job) -> Result<Vec<&'static str>> {
     let outcome = run(job)?;
     if let Some(error) = outcome.errors.first() {
         return Err(format!("{:#}", error.error).into());
@@ -1074,7 +1075,16 @@ fn done_on_a_stick(job: &mut Job) -> Result {
                 || webdav && what != "extra data streams"),
         "{lost:?}"
     );
-    Ok(())
+    assert!(
+        !lost.contains(&"modification dates") || !keeps_dates(),
+        "{lost:?}"
+    );
+    Ok(outcome.metadata_dropped)
+}
+
+/// Whether a server is known to keep the dates it is given.
+fn keeps_dates() -> bool {
+    std::env::var_os("XXPLORER_TEST_DATES").is_some_and(|dates| dates == "kept")
 }
 
 fn on_sticks(test: impl Fn(PathBuf) -> Result) -> Result {
@@ -1098,7 +1108,10 @@ fn a_folder_goes_onto_a_stick_and_back() -> Result {
             let fixture = Fixture::new(None)?;
             let sources = [fixture.album()];
             let mut job = Job::create(&fixture.jobs, &sources, &stick, operation, |_| Ok(()))?;
-            done_on_a_stick(&mut job)?;
+            let lost = done_on_a_stick(&mut job)?;
+            if through_webdav()? {
+                assert_eq!(!lost.contains(&"modification dates"), keeps_dates());
+            }
             let there = stick.join("Album");
             whole_without_mark(&there)?;
             assert_eq!(fixture.album().try_exists()?, operation == Transfer::Copy);
@@ -1140,7 +1153,11 @@ fn undo_of_a_move_takes_it_off_a_stick_and_a_copy_stays() -> Result {
         done_on_a_stick(&mut job)?;
         // Taking it back would need a Recycle Bin.
         assert_eq!(job.undo(&Trash)?, 0);
-        fs::remove_file(fixture.to.join("Album").join("hidden.ini"))?;
+        // Windows remembers for a while that a name is gone from a WebDAV server, also once it is
+        // back.
+        if !through_webdav()? {
+            fs::remove_file(fixture.to.join("Album").join("hidden.ini"))?;
+        }
         fs::rename(fixture.to.join("Album"), fixture.to.join("first"))?;
         let mut job = fixture.job(Transfer::Move)?;
         done_on_a_stick(&mut job)?;
