@@ -1,6 +1,10 @@
 //! Cancellation stops a job within 250 ms in every format and phase, reports
 //! a cancellation rather than a failure, and publishes no partial archive.
 
+#[path = "support/crowding.rs"]
+mod crowding;
+
+use crowding::crowding;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,20 +20,6 @@ use xc_core::progress::{Event, Observer, Progress};
 use xc_core::{Result, Sink};
 
 const BUDGET: Duration = Duration::from_millis(250);
-
-/// How many times longer than its processor time a short computation takes now: 1 on a quiet
-/// machine, and more when other programs want the processors.
-fn crowding() -> f64 {
-    let cpu = || {
-        let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
-    };
-    let (started, used) = (Instant::now(), cpu());
-    while cpu() - used < Duration::from_millis(40) {
-        std::hint::spin_loop();
-    }
-    (started.elapsed().as_secs_f64() / (cpu() - used).as_secs_f64()).max(1.0)
-}
 
 /// Check that a job stopped within the budget, and return how long it took.
 ///

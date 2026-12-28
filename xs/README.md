@@ -100,4 +100,5 @@ root. They check that xs still talks to hosts that have not been upgraded.
 - **[The engine as a library](rs/README.md#xs-engine-as-a-library)**: running transfers in-process
 - **[Benchmarks](benchmarks/README.md)**: the lab, its harness and how results are recorded
 - **[Backlog](backlog.md)**: open work, in order
+- **[Backlog 2](backlog-2.md)**: new work since 2026-12-27, in order
 - `man xs`: the man page, in [`../man/xs.1`](../man/xs.1)

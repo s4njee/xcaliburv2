@@ -193,6 +193,7 @@ fn selected_extract_and_conflict_modes_map_without_silent_fallbacks() {
 }
 
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn collision_proof_does_not_follow_dangling_links_or_recode_raw_names() {
     let dir = tempfile::tempdir().unwrap();
     let filename = dir

@@ -62,7 +62,7 @@ fn archive_view_modes_keep_folder_cursor_keyboard_grid_and_preferences(cx: &mut 
     let (view, cx) = add_browser(cx, |window, cx| {
         Browser::new(vec![archive.clone(), second.clone()], window, cx)
     });
-    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
     wait_for_job_state(&view, cx, |b| {
         b.tabs.len() == 2 && b.tabs.iter().all(|t| t.session().is_some())
     });
@@ -542,15 +542,18 @@ fn settings_apply_changes_defaults_and_escape_discards_the_draft(cx: &mut TestAp
     assert!(!saved.settings.extract.open_when_done);
     assert_eq!(saved.settings.temp.open_mib, 128);
     assert_eq!(saved.settings.temp.drag_mib, 64);
-    assert!(!saved.settings.use_keyring);
+    // Shown disabled on a Mac: the saved choice stays as it was.
+    assert_eq!(saved.settings.use_keyring, cfg!(target_os = "macos"));
 }
 
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_removed_archive_cannot_open_a_stale_member_and_the_browser_recovers(cx: &mut TestAppContext) {
     let scratch = tempfile::tempdir().unwrap();
-    let archive = scratch.path().join("removed.tar");
-    let good = scratch.path().join("valid.tar");
+    // Tabs hold resolved paths, and macOS reaches its temporary folder through a link.
+    let folder = scratch.path().canonicalize().unwrap();
+    let archive = folder.join("removed.tar");
+    let good = folder.join("valid.tar");
     fixture(&archive, &["member.txt"]);
     fixture(&good, &["other.txt"]);
     cx.update(crate::init);
@@ -845,6 +848,7 @@ fn archive_checksums_copy_compare_and_accept_a_dropped_reference(cx: &mut TestAp
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn convert_menu_protects_the_source_and_shows_engine_limitations(cx: &mut TestAppContext) {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     use xt_core::engine::{
@@ -875,7 +879,7 @@ fn convert_menu_protects_the_source_and_shows_engine_limitations(cx: &mut TestAp
     });
     assert_eq!(
         cx.debug_bounds("convert-dialog").unwrap().size,
-        gpui::size(gpui::px(640.), gpui::px(380.))
+        gpui::size(gpui::px(640.), gpui::px(400.))
     );
     click_debug(cx, "convert-submit");
     wait_for_job_state(&view, cx, |b| {
@@ -1056,6 +1060,7 @@ fn add_tabs_keep_unsupported_fields_inert_and_round_trip_profiles(cx: &mut TestA
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn add_archive_choosers_preserve_raw_paths_and_require_overwrite(cx: &mut TestAppContext) {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     use xt_core::{
@@ -1736,6 +1741,7 @@ fn stream_fixture(path: &Path, filter: xt_core::engine::codec::Filter, content: 
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn browser_decompresses_non_utf8_stream_only_after_overwrite_consent(cx: &mut TestAppContext) {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     use xt_core::{
@@ -3186,28 +3192,40 @@ fn browser_region_sizes_at_artboard_width(cx: &mut TestAppContext) {
     let path = dir.path().join("Fixture.tar");
     fixture(&path, &["album/Image.CR3"]);
     cx.update(crate::init);
-    let (_, cx) = add_browser(cx, |window, cx| Browser::new(vec![path], window, cx));
-    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
-    cx.run_until_parked();
-    for (selector, height) in [
-        ("browse-title", 52.),
-        ("archive-menu", 29.),
-        ("archive-tabs", 30.),
-        ("archive-toolbar", 63.),
-        ("file-list-header", 28.),
-        ("archive-status", 28.),
+    for (blackbird, heights) in [
+        (false, [48., 28., 41., 41., 29., 28.]),
+        (true, [52., 29., 30., 63., 28., 28.]),
     ] {
-        let bounds = cx.debug_bounds(selector).expect(selector);
-        assert!(
-            (f32::from(bounds.size.height) - height).abs() <= 2.,
-            "{selector}: {bounds:?}"
-        );
-    }
-    for (selector, width) in [("folders-pane", 220.), ("details-pane", 280.)] {
-        let bounds = cx.debug_bounds(selector).expect(selector);
-        assert!(
-            (f32::from(bounds.size.width) - width).abs() <= 2.,
-            "{selector}: {bounds:?}"
-        );
+        if blackbird {
+            cx.update(crate::look::use_blackbird);
+        }
+        let path = path.clone();
+        let (_, cx) = add_browser(cx, |window, cx| Browser::new(vec![path], window, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+        cx.run_until_parked();
+        for (selector, height) in [
+            "browse-title",
+            "archive-menu",
+            "archive-tabs",
+            "archive-toolbar",
+            "file-list-header",
+            "archive-status",
+        ]
+        .into_iter()
+        .zip(heights)
+        {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            assert!(
+                (f32::from(bounds.size.height) - height).abs() <= 2.,
+                "{selector}: {bounds:?}"
+            );
+        }
+        for (selector, width) in [("folders-pane", 220.), ("details-pane", 280.)] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            assert!(
+                (f32::from(bounds.size.width) - width).abs() <= 2.,
+                "{selector}: {bounds:?}"
+            );
+        }
     }
 }

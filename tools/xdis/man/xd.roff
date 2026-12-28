@@ -13,6 +13,7 @@ options goes to
 which finds the files on this machine. Each command runs on a worker: here in the current
 directory, as fd would run it, or on an ssh worker in a mirror of the file's path. Files a
 remote command creates or changes under that mirror come back; writes anywhere else do not.
+A remote command that fails leaves its file here as it was.
 .SH "EXIT STATUS"
 0 when every command succeeded, 1 when one failed, 2 for a usage error, 20 when interrupted.
 .SH "SEE ALSO"

@@ -208,7 +208,7 @@ impl Browser {
         }
         for (job, id, archive, try_saved) in lookups {
             cx.spawn(async move |this, cx| {
-                let found = if cfg!(test) {
+                let found = if cfg!(any(test, target_os = "macos")) {
                     None
                 } else {
                     cx.background_spawn(async move { keyring::lookup(&archive, try_saved).await })

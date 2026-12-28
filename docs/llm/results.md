@@ -13,7 +13,7 @@
 | `xt` | The command's own code. Otherwise **1** failed, **2** wrong command, **3** a time over 24 hours away without `-y`, **20** interrupted, **124** stopped by `-k` |
 | `xon` | The highest code of all machines, **2** wrong command, **20** interrupted |
 | `xd` | **1** a command failed, or a listed file doesn't exist, **2** wrong command, **20** interrupted |
-| `xdis` | **1** some files failed, **2** wrong command or settings, **3** no usable machine, **20** interrupted: the same command resumes |
+| `xdis` | **1** some files failed, now or in an earlier run, **2** wrong command or settings, **3** no usable machine, **20** interrupted: the same command resumes |
 | `xsum` | **1** something differs, or a signature doesn't match, **2** wrong command. It couldn't check: **3** output exists, **20** interrupted, **65** damaged list or key, **66** no such file, **69** other machine not reached, **74** read or write failed, **75** try again, **77** no permission |
 | `xsend` | **1** failed, **2** wrong command, **3** the file exists there, **20** interrupted |
 | `xdu` | **1** some folders couldn't be read, **2** wrong command, **20** interrupted, **64** to **78** other failures |
@@ -23,11 +23,10 @@
 | `xv` | 1 wrong command or failed, 2 machine not reached, 3 pairing refused, 4 the machine's identity changed, 5 denied, 6 no common video format, 7 connection lost, 10 the other machine couldn't capture |
 | `xcalibur` | The tool's own code. Otherwise 1 a link was skipped, 2 wrong command, 126 the tool didn't start |
 
-Four that are easy to misread:
+Three that are easy to misread:
 
 - **`xq COMMAND` exits 0 when the job is queued.** It says nothing about the job itself. Use `xq -w COMMAND`
   or `xq wait JOB`.
-- **`xdis run` exits 0 on a rerun although files failed before.** It leaves them alone. `xdis status --json` counts them.
 - **`xs diff`, `xc diff`, `xc grep` and `xc find` exit 1 for an ordinary answer:** there are differences, or
   nothing matched.
 - **`xs FOLDER DEST` without `-a` or `-r` copies nothing and exits 0.**

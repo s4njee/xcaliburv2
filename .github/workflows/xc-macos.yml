@@ -119,6 +119,11 @@ jobs:
           make -j"$(sysctl -n hw.ncpu)"
           make install
           echo "$RUNNER_TEMP/xc-gnu-tar/bin" >> "$GITHUB_PATH"
+      # With nextest nothing runs beside the tests that measure time (xc/nextest.toml).
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
       - name: Build XC
         env:
           CARGO_BUILD_TARGET: ${{ matrix.target }}

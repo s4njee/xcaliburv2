@@ -14,6 +14,7 @@ use xt_core::{
 use crate::{
     bb::{self, Button, Progress, ProgressStyle, Tone},
     browser::{Browser, Tab},
+    chrome,
     extract_view::{action, button, caption, modal_frame, title_bar},
     info_ui::{HashState, InfoDialog, InfoPage},
     scale::px,
@@ -202,7 +203,7 @@ impl Browser {
                                     .id("checksum-archive")
                                     .role(Role::RadioButton)
                                     .aria_toggled(true.into())
-                                    .bg(p.accent_tint)
+                                    .bg(chrome::selected(p))
                                     .text_color(p.text_primary)
                                     .rounded(px(p.radius_chip))
                                     .px(px(8.))
@@ -350,7 +351,7 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(caption("COMPARE WITH", p))
+                    .child(caption("Compare with", p))
                     .child(
                         div()
                             .id("checksum-reference")
@@ -620,17 +621,17 @@ fn info_summary(info: &ArchiveInfo, p: Palette) -> impl IntoElement {
                 ratio_hint.into(), true, p)))
         .child(div().flex().gap(px(24.))
             .child(div().min_w_0().flex_1().flex().flex_col().gap(px(8.))
-                .child(caption("FORMAT", p))
+                .child(caption("Format", p))
                 .children(props.into_iter().map(|(label, value)| div()
                     .flex().items_start().gap(px(12.))
                     .child(div().w(px(120.)).flex_none().text_color(p.text_dim).child(label))
                     .child(div().min_w_0().flex_1().text_color(p.text_body).child(value)))))
             .child(div().min_w_0().flex_1().flex().flex_col().gap(px(10.))
-                .when(info.multi_volume, |d| d.child(caption("VOLUMES", p))
+                .when(info.multi_volume, |d| d.child(caption("Volumes", p))
                     .child(div().text_color(p.text_secondary)
                         .child("This is a multi-volume archive. xc does not report a volume list yet.")))
                 .when_some(info.comment.as_deref().filter(|comment| !comment.is_empty()), |d, comment|
-                    d.child(caption("COMMENT", p))
+                    d.child(caption("Comment", p))
                         .child(div().id("info-comment").debug_selector(|| "info-comment".into())
                             .flex().flex_col().gap(px(2.)).p(px(10.)).rounded(px(p.radius_card))
                             .border_1().border_color(p.border_subtle).bg(p.bg_panel).font_family(p.mono)
@@ -661,7 +662,7 @@ fn archive_stat(
         .rounded(px(p.radius_card))
         .border_1()
         .border_color(p.border_default)
-        .child(caption(label, p))
+        .child(crate::extract_view::label(label, p))
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -682,7 +683,12 @@ fn test_table(report: &TestReport, problems_only: bool, p: Palette) -> impl Into
             .min_h(px(28.))
             .px(px(12.))
     };
-    let heading = |text: &'static str| div().id(text).role(Role::ColumnHeader).child(text);
+    let heading = |text: &'static str| {
+        div()
+            .id(text)
+            .role(Role::ColumnHeader)
+            .child(chrome::caption(text, p))
+    };
     div()
         .id("info-result-table")
         .debug_selector(|| "info-result-table".into())
@@ -699,10 +705,10 @@ fn test_table(report: &TestReport, problems_only: bool, p: Palette) -> impl Into
                 .bg(p.bg_chrome)
                 .text_size(px(10.5))
                 .text_color(p.text_dim)
-                .child(heading("RESULT").w(px(80.)).flex_none())
-                .child(heading("FILE").flex_1().min_w_0())
-                .child(heading("SIZE").w(px(82.)).flex_none().text_right())
-                .child(heading("DETAIL").flex_1().min_w_0()),
+                .child(heading("Result").w(px(80.)).flex_none())
+                .child(heading("File").flex_1().min_w_0())
+                .child(heading("Size").w(px(82.)).flex_none().text_right())
+                .child(heading("Detail").flex_1().min_w_0()),
         )
         .children(
             report

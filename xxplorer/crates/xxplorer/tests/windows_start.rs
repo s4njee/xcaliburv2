@@ -2,7 +2,7 @@
 //! was asked to open (WIN-S01). It has a pipe of its own and shows folders made for the test.
 #![cfg(windows)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
@@ -19,8 +19,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6,
-    VK_F10, VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE,
-    VK_TAB, mouse_event,
+    VK_F10, VK_F11, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN,
+    VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
 use xx_sys::windows_app::{Instance, Service};
+use xx_winapi::known_folders::KnownFolder;
 use xx_winapi::{taskbar, virtual_files};
 
 #[path = "support/screen_reader.rs"]
@@ -615,6 +616,26 @@ impl Windows {
             if start.elapsed() > Duration::from_secs(15) {
                 picture("failed");
                 panic!("{what}: {shown:?}, not {lines:?}");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Wait until the first pane shows `count` items of `place`, whatever is chosen there.
+    fn counts(&self, what: &str, place: &str, count: usize) {
+        let wanted = format!("{place}\t{count}");
+        let start = Instant::now();
+        loop {
+            let lines = self.pipe.locations().unwrap_or_default();
+            let line = lines.first().map_or("", |line| line);
+            if line.splitn(3, '\t').take(2).eq(wanted.split('\t')) {
+                println!("{what}: {} ms", start.elapsed().as_millis());
+                thread::sleep(Duration::from_millis(400));
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                picture("failed");
+                panic!("{what}: {lines:?}, not {wanted:?}");
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -1287,29 +1308,7 @@ fn files_are_found_with_the_keyboard() {
     fs::write(deep.join("photo.png"), "").unwrap();
     let windows = Windows::new();
     let mut app = with_the_keyboard_and_pipe(&work, windows.key);
-    let expect = |what: &str, place: &str, count: usize| {
-        let wanted = format!("{place}\t{count}");
-        let start = Instant::now();
-        loop {
-            let lines = windows.pipe.locations().unwrap_or_default();
-            // What is chosen is no matter here.
-            let line: Vec<_> = lines
-                .first()
-                .map_or("", |line| line)
-                .splitn(3, '\t')
-                .collect();
-            if line.len() > 1 && line[..2].join("\t") == wanted {
-                println!("{what}: {} ms", start.elapsed().as_millis());
-                thread::sleep(Duration::from_millis(400));
-                return;
-            }
-            if start.elapsed() > Duration::from_secs(15) {
-                picture("failed");
-                panic!("{what}: {lines:?}, not {wanted:?}");
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
+    let expect = |what: &str, place: &str, count: usize| windows.counts(what, place, count);
     let here = work.display().to_string();
     expect("the folder", &here, 2);
     press_with_ctrl(b'F'.into());
@@ -1773,6 +1772,395 @@ fn settings_are_shown_and_changed() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// A file of xxplorer's own that a test makes, on an account of the test's own; gone at its end.
+struct OwnFile(PathBuf);
+
+impl OwnFile {
+    /// None unless `XXPLORER_TEST_ACCOUNT` says that the account is the test's.
+    fn new(path: PathBuf) -> Option<Self> {
+        if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+            println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+            return None;
+        }
+        assert!(!path.exists(), "{path:?} is somebody's");
+        Some(Self(path))
+    }
+
+    fn text(&self) -> String {
+        fs::read_to_string(&self.0).unwrap_or_default()
+    }
+}
+
+impl Drop for OwnFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The mouse, on what a screen reader is told is in the window.
+struct Mouse {
+    window: HWND,
+    reader: screen_reader::ScreenReader,
+}
+
+/// Where the sidebar ends: some of its places have the names of things beside it.
+const SIDEBAR: i32 = 230;
+
+impl Mouse {
+    fn new(app: &App) -> Self {
+        Self {
+            window: windows_of(app.0.id())[0].0,
+            reader: screen_reader::ScreenReader::new(),
+        }
+    }
+
+    fn find(&self, name: &str, sidebar: bool) -> Option<(i32, i32)> {
+        (self.reader.read(self.window).into_iter())
+            .find(|node| node.name == name && (node.at.0 < SIDEBAR) == sidebar)
+            .map(|node| node.at)
+    }
+
+    fn wait(&self, name: &str, sidebar: bool) -> (i32, i32) {
+        let start = Instant::now();
+        loop {
+            if let Some(at) = self.find(name, sidebar) {
+                println!("{name} is at {at:?}");
+                return at;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                screen_reader::print(name, &self.reader.read(self.window));
+                picture("failed");
+                panic!("no {name}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn click(&self, name: &str) {
+        let (x, y) = self.wait(name, false);
+        click(x, y);
+    }
+
+    fn sidebar(&self, name: &str) {
+        let (x, y) = self.wait(name, true);
+        click(x, y);
+    }
+
+    fn menu_at(&self, (x, y): (i32, i32)) {
+        // SAFETY: moves the pointer.
+        unsafe { SetCursorPos(x, y) };
+        thread::sleep(Duration::from_millis(100));
+        RIGHT.into_iter().for_each(button);
+        thread::sleep(Duration::from_millis(700));
+    }
+}
+
+/// `settings-s1-hidden.sh` on Windows (WIN-P05): what counts as hidden, Ctrl+H for each folder,
+/// also after a restart, and the settings as they are edited by hand.
+#[test]
+#[ignore = "opens windows and types"]
+fn hidden_items_are_shown_and_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let work = root.join("work");
+    let src = work.join("src");
+    fs::create_dir_all(src.join(".git")).unwrap();
+    fs::create_dir(work.join(".cache")).unwrap();
+    fs::write(src.join("main.rs"), "").unwrap();
+    for name in [
+        ".bashrc",
+        "listed",
+        "notes.txt",
+        "notes.txt~",
+        "secret.txt",
+        "system.txt",
+    ] {
+        fs::write(work.join(name), "").unwrap();
+    }
+    fs::write(work.join(".hidden"), "listed\n").unwrap();
+    for (mark, name) in [("+h", "secret.txt"), ("+s", "system.txt")] {
+        let marked = Command::new("attrib")
+            .arg(mark)
+            .arg(work.join(name))
+            .status();
+        assert!(marked.unwrap().success());
+    }
+    let (here, inside) = (work.display().to_string(), src.display().to_string());
+    let windows = Windows::new();
+    let chosen = || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        lines[0].split('\t').nth(2).unwrap_or_default().to_owned()
+    };
+    let ctrl_h = || press_with_ctrl(b'H'.into());
+
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    windows.counts("notes.txt, notes.txt~ and src", &here, 3);
+    ctrl_h();
+    windows.counts("everything", &here, 9);
+    picture("hidden items");
+    press(VK_HOME);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(chosen(), inside, "hidden items come last");
+    press(VK_END);
+    thread::sleep(Duration::from_millis(500));
+    let last = chosen();
+    let hidden = [".bashrc", ".hidden", "listed", "secret.txt", "system.txt"];
+    assert!(
+        hidden
+            .iter()
+            .any(|name| work.join(name) == Path::new(&last)),
+        "{last:?} is last"
+    );
+    press(VK_HOME);
+    press(VK_RETURN);
+    windows.counts("src hides its own", &inside, 1);
+    press_with(&[VK_MENU], VK_LEFT);
+    windows.counts("Back", &here, 9);
+    press_with_ctrl(b'Q'.into());
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    drop(app);
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    windows.counts("after a restart", &here, 9);
+
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    let Some(config) = OwnFile::new(config) else {
+        return;
+    };
+    fs::create_dir_all(config.0.parent().unwrap()).unwrap();
+    let write = |lines: &str| fs::write(&config.0, format!("[files]\n{lines}\n")).unwrap();
+    write("hidden_folders = \"hide\"");
+    windows.counts("without .cache", &here, 8);
+    write("hidden_folders = \"hide\"\nhide_patterns = [\"*~\"]");
+    thread::sleep(Duration::from_secs(1));
+    windows.counts("a pattern is hidden, so it shows", &here, 8);
+    ctrl_h();
+    windows.counts("notes.txt and src", &here, 2);
+    write("hide_patterns = [\"*~\"]\nhonour_hidden_file = false");
+    windows.counts("and listed", &here, 3);
+    write("show_hidden = true");
+    windows.counts("everything again", &here, 9);
+    windows.open(&[&src]);
+    windows.counts("everything in src", &inside, 2);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `my-computer.sh` on Windows (WIN-Q06): the page's own items and sections, and a pinned file.
+#[test]
+#[ignore = "opens a window, and takes the keyboard and the mouse"]
+fn my_computer_shows_folders_drives_and_pinned_files() {
+    let Some(pinned) = OwnFile::new(xx_core::pinned::default_file()) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::write(root.join("budget.txt"), "").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &root.display().to_string(), 1);
+    let page = || {
+        mouse.sidebar("My Computer");
+        until("My Computer", 15, || {
+            let lines = windows.pipe.locations().ok()?;
+            let count = lines[0].strip_prefix("computer:\t")?;
+            count.parse::<usize>().ok()
+        })
+    };
+
+    press(VK_HOME);
+    press_with(&[VK_SHIFT], VK_F10);
+    thread::sleep(Duration::from_millis(700));
+    mouse.click("Pin to My Computer");
+    until("it is pinned", 10, || {
+        let file = xx_core::pinned::Pinned::load(pinned.0.clone());
+        file.is_pinned(&root.join("budget.txt")).then_some(())
+    });
+    let all = page();
+    let region = mouse.wait("My Computer", false);
+    mouse.wait("budget.txt", false);
+    picture("my computer");
+
+    // The home folder's list is under the page, and out of reach.
+    let documents = KnownFolder::Documents.path().unwrap();
+    press_with_ctrl(b'A'.into());
+    press(VK_DELETE);
+    thread::sleep(Duration::from_secs(1));
+    assert!(documents.is_dir());
+    assert_eq!(page(), all, "nothing was deleted");
+
+    for hidden in [true, false] {
+        mouse.menu_at((region.0, 140));
+        picture(&format!("my computer menu {hidden}"));
+        mouse.click("Drives");
+        until("the section is kept", 10, || {
+            let file = xx_core::pinned::Pinned::load(pinned.0.clone());
+            (file.section_hidden("drives") == hidden).then_some(())
+        });
+        let now = page();
+        assert!(
+            if hidden { now < all } else { now == all },
+            "{now} of {all}"
+        );
+    }
+
+    mouse.click("Unpin budget.txt");
+    until("it is gone", 10, || {
+        mouse.find("budget.txt", false).is_none().then_some(())
+    });
+    assert!(!pinned.text().contains("budget"), "{}", pinned.text());
+
+    mouse.click("Documents");
+    let there = format!("{}\t", documents.display());
+    until("Documents", 15, || {
+        let lines = windows.pipe.locations().ok()?;
+        lines[0].starts_with(&there).then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `gallery.sh` on Windows (WIN-Q06), with the Pictures folder moved, as OneDrive does.
+#[test]
+#[ignore = "opens a window, takes the keyboard and the mouse, and moves the Pictures folder"]
+fn the_gallery_shows_the_pictures_folder() {
+    let config = xx_core::paths::config_home().join("xxplorer/config.toml");
+    let Some(config) = OwnFile::new(config) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let pictures = root.join("Cloud").join("Bilder");
+    let library = "Photos Library.photoslibrary";
+    for file in [
+        "d.png",
+        "clip.mp4",
+        "family/c.jpg",
+        "Trip/b.jpg",
+        "Trip/beach/a.jpg",
+        &format!("{library}/originals/0/e.jpg"),
+        // Neither of these is a picture of the user's.
+        &format!("{library}/resources/derivatives/e_1.jpg"),
+        "Viewer Library/thumbs/ab/x.jpg",
+    ] {
+        let file = pictures.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "not really").unwrap();
+    }
+    let work = root.join("work");
+    fs::create_dir_all(work.join("more")).unwrap();
+    fs::write(work.join("more/f.jpg"), "elsewhere").unwrap();
+    let folder = Setting::new(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        "My Pictures",
+    );
+    folder.set("REG_EXPAND_SZ", pictures.to_str().unwrap());
+
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    let here = work.display().to_string();
+    windows.counts("the folder", &here, 1);
+    mouse.sidebar("Gallery");
+    windows.counts("the Gallery", "gallery:", 6);
+    picture("gallery");
+    let trip = pictures.join("Trip");
+    mouse.click("Trip, 2 items");
+    windows.counts("an album", &format!("gallery:{}", trip.display()), 2);
+    mouse.click("beach, 1 item");
+    let beach = trip.join("beach");
+    windows.counts("its album", &format!("gallery:{}", beach.display()), 1);
+    press_with(&[VK_MENU], VK_LEFT);
+    windows.counts("Back", &format!("gallery:{}", trip.display()), 2);
+    press_with(&[VK_MENU], VK_LEFT);
+    windows.counts("Back again", "gallery:", 6);
+    mouse.click("Videos");
+    windows.counts("the video", "gallery:", 1);
+    mouse.click("All");
+    windows.counts("everything", "gallery:", 6);
+    press_with_ctrl(b'A'.into());
+    press(VK_DELETE);
+    thread::sleep(Duration::from_secs(1));
+    windows.counts("nothing was deleted", "gallery:", 6);
+    assert!(pictures.join("d.png").exists() && trip.join("b.jpg").exists());
+
+    windows.open(&[&work]);
+    windows.counts("the folder again", &here, 1);
+    press(VK_HOME);
+    press_with(&[VK_SHIFT], VK_F10);
+    thread::sleep(Duration::from_millis(700));
+    mouse.click("Tools");
+    picture("gallery menu");
+    mouse.click("Add to Gallery");
+    until("the folder is saved", 10, || {
+        let folders = xx_core::config::Config::parse(&config.text())
+            .0
+            .gallery
+            .folders?;
+        (folders == [pictures.clone(), work.join("more")]).then_some(())
+    });
+    mouse.sidebar("Gallery");
+    windows.counts("with the other folder", "gallery:", 7);
+    picture("gallery with another folder");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// A search that is saved is in the sidebar, runs in its folder from there, and is there after a
+/// restart until it is removed (WIN-Q06).
+#[test]
+#[ignore = "opens windows, and takes the keyboard and the mouse"]
+fn searches_are_saved() {
+    let Some(saved) = OwnFile::new(xx_core::searches::default_file()) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let work = root.join("work");
+    fs::create_dir_all(work.join("sub")).unwrap();
+    for name in ["report.txt", "sub/old report.txt", "sub/photo.png"] {
+        fs::write(work.join(name), "").unwrap();
+    }
+    let here = work.display().to_string();
+    let found = format!("search:{here}?report");
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &here, 2);
+    press_with_ctrl(b'F'.into());
+    thread::sleep(Duration::from_millis(500));
+    write("report");
+    press(VK_RETURN);
+    windows.counts("the search", &found, 2);
+    mouse.click("More options");
+    mouse.click("Save search…");
+    thread::sleep(Duration::from_millis(700));
+    press_with_ctrl(b'A'.into());
+    answer("my reports");
+    until("it is saved", 10, || {
+        saved.text().contains("my reports").then_some(())
+    });
+    mouse.wait("my reports", true);
+    picture("saved search");
+    press_with_ctrl(b'Q'.into());
+    let ended = until("it quits", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    drop(app);
+
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("another folder", &root.display().to_string(), 1);
+    mouse.sidebar("my reports");
+    windows.counts("it runs in its folder", &found, 2);
+    mouse.menu_at(mouse.wait("my reports", true));
+    let at = mouse.reader.middle(mouse.window, "menu item", "Remove");
+    let (x, y) = at.expect("Remove");
+    click(x, y);
+    until("it is gone", 10, || {
+        mouse.find("my reports", true).is_none().then_some(())
+    });
+    assert!(!saved.text().contains("my reports"), "{}", saved.text());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// `xxdu-standalone` on Windows (WIN-U03): a report read back is the same, Disk Usage is an app
 /// of its own whose later starts open a window in the first, and what it moves to the Recycle Bin
 /// comes back with Undo.
@@ -2002,18 +2390,18 @@ fn places<'a>(bytes: &'a [u8], start: &'a [u8]) -> impl Iterator<Item = usize> +
 struct Setting {
     key: &'static str,
     value: &'static str,
-    before: Option<String>,
+    /// Its kind and data.
+    before: Option<(String, String)>,
 }
 
 impl Setting {
     fn new(key: &'static str, value: &'static str) -> Self {
         let before = reg(&["query", key, "/v", value]).and_then(|said| {
-            let mut words = said
-                .lines()
-                .find(|line| line.contains(value))?
-                .split_whitespace();
-            words.nth(2).map(str::to_owned)
+            let line = (said.lines()).find_map(|line| line.trim().strip_prefix(value))?;
+            let (kind, data) = line.trim().split_once(char::is_whitespace)?;
+            Some((kind.to_owned(), data.trim().to_owned()))
         });
+        println!("{value} was {before:?}");
         Self { key, value, before }
     }
 
@@ -2028,9 +2416,8 @@ impl Setting {
 
 impl Drop for Setting {
     fn drop(&mut self) {
-        let kind = "REG_DWORD";
         let done = match &self.before {
-            Some(data) => reg(&[
+            Some((kind, data)) => reg(&[
                 "add", self.key, "/v", self.value, "/t", kind, "/d", data, "/f",
             ]),
             None => reg(&["delete", self.key, "/v", self.value, "/f"]),

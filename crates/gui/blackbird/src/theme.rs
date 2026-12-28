@@ -223,6 +223,44 @@ fn hex_tint(hex: u32, a: f32) -> Rgba {
     Rgba { a, ..rgb(hex) }
 }
 
+/// How dark a tinted background goes: this share of the theme's own brightness, so Blackbird's
+/// #101214 becomes about #080808. Borders keep theirs, so panes still stand apart.
+pub const TINT_DEPTH: f32 = 0.45;
+/// How far a tint leans toward its hue: the leading channel at most this share above grey...
+const TINT_SHARE: f32 = 0.25;
+/// ...and never more than 2 levels of 255, so it is barely there even on a border.
+const TINT_MOST: f32 = 2. / 255.;
+
+/// `colour` at `depth` of its brightness, as plain grey (`hue` None) or leaned toward `hue`
+/// degrees by a hair.
+fn tinted(colour: Rgba, hue: Option<f32>, depth: f32) -> Rgba {
+    let grey = (colour.r + colour.g + colour.b) / 3. * depth;
+    let Some(hue) = hue else {
+        return Rgba {
+            r: grey,
+            g: grey,
+            b: grey,
+            a: colour.a,
+        };
+    };
+    let pure = Rgba::from(gpui::Hsla {
+        h: hue / 360.,
+        s: 1.,
+        l: 0.5,
+        a: 1.,
+    });
+    let mean = (pure.r + pure.g + pure.b) / 3.;
+    // A pure primary sits 2/3 above the mean: scaled so that one reaches the amount.
+    let amount = (TINT_SHARE * grey).min(TINT_MOST) * 1.5;
+    let lean = |part: f32| (grey + amount * (part - mean)).clamp(0., 1.);
+    Rgba {
+        r: lean(pure.r),
+        g: lean(pure.g),
+        b: lean(pure.b),
+        a: colour.a,
+    }
+}
+
 fn shadow(x: f32, y: f32, blur: f32, a: f32) -> ShadowToken {
     ShadowToken {
         x,
@@ -319,6 +357,42 @@ impl Palette {
             Scheme::MacLight => mac_light(),
             Scheme::HighContrast => high_contrast(),
         }
+    }
+
+    /// A dark theme's backgrounds all but black, in plain grey (`hue` None) or leaned toward
+    /// `hue` degrees by a hair, and its borders with the same lean. Light and high-contrast
+    /// themes keep theirs, as do text and the accent.
+    pub fn with_tint(mut self, hue: Option<f32>) -> Self {
+        if !self.dark || self.scheme == Scheme::HighContrast {
+            return self;
+        }
+        for colour in [
+            &mut self.bg_canvas,
+            &mut self.bg_app,
+            &mut self.bg_row_alt,
+            &mut self.bg_panel,
+            &mut self.bg_chrome,
+            &mut self.bg_elevated,
+            &mut self.bg_control,
+            &mut self.bg_control_active,
+            &mut self.bg_track,
+            &mut self.bg_track_dim,
+            &mut self.bg_sidebar,
+            &mut self.bg_toolbar,
+        ] {
+            *colour = tinted(*colour, hue, TINT_DEPTH);
+        }
+        for colour in [
+            &mut self.border_default,
+            &mut self.border_control,
+            &mut self.border_subtle,
+            &mut self.border_row,
+            &mut self.border_row_dim,
+            &mut self.border_window,
+        ] {
+            *colour = tinted(*colour, hue, 1.);
+        }
+        self
     }
 
     /// With the desktop's or the user's accent colour instead of the theme's. High contrast

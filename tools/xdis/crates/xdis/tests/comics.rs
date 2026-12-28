@@ -392,7 +392,8 @@ fn a_failed_page_keeps_the_original_and_is_not_encoded_again() {
         &["run", "comics-avif", "library", "--in-place"],
         &[("XDIS_FAKE_LOG", log_s)],
     );
-    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    // LLM-G12: not everything is converted, and a script can tell.
+    assert_eq!(again.status.code(), Some(1), "{}", stderr(&again));
     let err = stderr(&again);
     assert!(err.contains("Resuming run"), "{err}");
     assert!(err.contains("1 files failed before and are left alone"), "{err}");
@@ -409,6 +410,7 @@ fn a_failed_page_keeps_the_original_and_is_not_encoded_again() {
         &[("XDIS_FAKE_LOG", log_s)],
     );
     let err = stderr(&fresh);
+    assert_eq!(fresh.status.code(), Some(1), "{err}");
     assert!(err.contains("1 failed before (not retried)"), "{err}");
     assert_eq!(encodes(&log_path), 0, "{err}");
 
@@ -2323,6 +2325,50 @@ fn xd_refuses_to_overwrite_what_a_remote_command_creates() {
         "bravo\n"
     );
     assert!(out.stdout.is_empty());
+}
+
+/// A command that fails on another machine may have written half of its file.
+#[test]
+fn a_remote_command_that_fails_keeps_the_original() {
+    let Some(env) = remote_env() else { return };
+    let (k, v) = ssh_vars(&env);
+    std::fs::create_dir_all(env.lib()).unwrap();
+    let list = env.path().join("list");
+    std::fs::write(&list, "bad.txt\0gone.txt\0good.txt\0").unwrap();
+    for name in ["bad", "gone", "good"] {
+        std::fs::write(env.lib().join(format!("{name}.txt")), "original\n").unwrap();
+    }
+    let script = "echo note > \"$1.log\"; case \"$1\" in \
+        *bad*) echo half > \"$1\"; exit 3;; *gone*) rm \"$1\"; exit 3;; *) echo whole > \"$1\";; esac";
+    let args = [
+        "--xd-files",
+        list.to_str().unwrap(),
+        "-x",
+        "sh",
+        "-c",
+        script,
+        "sh",
+        "{}",
+        ";",
+        "--xd-hosts",
+        "far=2",
+        "--xd-apply-deletes",
+    ];
+    let out = xd(&env, &env.lib(), &args, &[(k, &v)]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let read = |name: &str| std::fs::read_to_string(env.lib().join(name)).unwrap();
+    assert_eq!(read("bad.txt"), "original\n", "{err}");
+    assert_eq!(read("gone.txt"), "original\n", "{err}");
+    assert_eq!(read("good.txt"), "whole\n", "{err}");
+    // New files harm nothing, and may say what went wrong.
+    assert_eq!(read("bad.txt.log"), "note\n", "{err}");
+    assert!(
+        err.contains("bad.txt remotely; the original is kept here")
+            && err.contains("gone.txt remotely; it is kept here"),
+        "{err}"
+    );
+    assert!(leftovers(&env.lib()).is_empty());
 }
 
 #[test]

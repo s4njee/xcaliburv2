@@ -23,6 +23,8 @@ pub struct Node {
     pub focusable: bool,
     pub selected: bool,
     pub on: bool,
+    /// Its middle, on the screen.
+    pub at: (i32, i32),
 }
 
 pub struct ScreenReader {
@@ -108,6 +110,7 @@ impl ScreenReader {
 fn node(element: &IUIAutomationElement, depth: usize) -> Option<Node> {
     // SAFETY: only getters, on an element that lives through them.
     unsafe {
+        let place = element.CurrentBoundingRectangle().unwrap_or_default();
         let property = |id| element.GetCurrentPropertyValue(id).unwrap_or_default();
         Some(Node {
             depth,
@@ -124,6 +127,10 @@ fn node(element: &IUIAutomationElement, depth: usize) -> Option<Node> {
             selected: bool::try_from(&property(UIA_SelectionItemIsSelectedPropertyId))
                 .unwrap_or(false),
             on: i32::try_from(&property(UIA_ToggleToggleStatePropertyId)) == Ok(1),
+            at: (
+                (place.left + place.right) / 2,
+                (place.top + place.bottom) / 2,
+            ),
         })
     }
 }

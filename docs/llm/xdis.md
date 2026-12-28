@@ -75,8 +75,8 @@ xdis ladder --spec ladder.toml --output ~/streams film.mkv
 
 ## What you need to know
 
-- **A second run of the same command exits 0 although files failed the first time.** It leaves them alone and says
-  `1 files failed before`. Use `xdis status --json` to decide whether everything worked.
+- **A second run of the same command leaves the files that failed alone**, says `1 files failed before`, and exits 1. That
+  goes on until `--retry-failures` converts them, or they change or are gone.
 - Don't start a second run over the same input while one works.
 - **It never replaces a file in the output folder.** `--in-place` replaces the originals and keeps no backup.
 - `match` compares names without regard to case, in all subfolders. The output keeps the subfolders.
@@ -89,8 +89,8 @@ xdis ladder --spec ladder.toml --output ~/streams film.mkv
 
 | Code | Meaning |
 |---|---|
-| 0 | Everything in this run was converted, or was left alone because it failed before |
-| 1 | Some files failed, or the run couldn't start |
+| 0 | No file is failed. Each was converted, or skipped for a reason that the output gives |
+| 1 | Some files failed, now or in an earlier run, or the run couldn't start |
 | 2 | Wrong command, job file or settings |
 | 3 | No usable machine |
 | 20 | Interrupted. The same command goes on |
