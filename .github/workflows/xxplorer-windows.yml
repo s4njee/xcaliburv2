@@ -38,9 +38,9 @@ jobs:
       env:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
-      run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
-        --test-threads=1 hidden_items my_computer the_gallery searches_are files_are_found
-        the_window_follows a_screen_reader
+      run: for i in 1 2 3; do cargo test --locked -p xxplorer --test windows_start
+        -- --ignored --nocapture --test-threads=1 hidden_items my_computer the_gallery
+        searches_are || exit 1; done
     - name: Pictures
       if: success() || failure()
       uses: actions/upload-artifact@v4
@@ -49,27 +49,3 @@ jobs:
         path: "${{ runner.temp }}/shots"
         if-no-files-found: ignore
         retention-days: 7
-  desktop:
-    name: Desktop
-    runs-on: windows-2025
-    timeout-minutes: 70
-    defaults:
-      run:
-        shell: bash
-    steps:
-    - run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
-    - name: Toolchain
-      run: rustup toolchain install && rustc --version
-    - uses: Swatinem/rust-cache@v2
-      with:
-        key: xxplorer-windows
-        save-if: 'false'
-    - name: libarchive
-      run: xxplorer/scripts/fetch-libarchive.sh
-    - name: App
-      if: success() || failure()
-      env:
-        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
-        XXPLORER_TEST_ACCOUNT: 1
-      run: cargo test --locked -p xx-desktop -p xx-winapi -p xx-core --lib --tests

@@ -1992,6 +1992,7 @@ fn my_computer_shows_folders_drives_and_pinned_files() {
     for hidden in [true, false] {
         mouse.menu_at((region.0, 140));
         picture(&format!("my computer menu {hidden}"));
+        assert_eq!(mouse.find("Format a Drive…", false), None, "WIN-H06");
         mouse.click("Drives");
         until("the section is kept", 10, || {
             let file = xx_core::pinned::Pinned::load(pinned.0.clone());
