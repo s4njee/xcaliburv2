@@ -580,7 +580,7 @@ mod windows {
 
         /// WIN-P06: the states Explorer shows, and its commands.
         #[test]
-        fn items_say_how_they_stand_and_are_kept_or_let_go() {
+        fn cloud_items_say_how_they_stand_and_are_kept_or_let_go() {
             use crate::downloads::{fetch, is_kept, remove, set_kept};
             use xx_core::cloud::CloudState::{self, *};
             let temp = tempfile::tempdir().unwrap();

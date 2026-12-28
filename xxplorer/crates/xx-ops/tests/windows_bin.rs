@@ -182,3 +182,43 @@ fn a_retired_snapshot_cannot_remove_a_new_recycled_file_at_the_same_display_path
     assert_eq!(fs::read(root.path().join(name))?, b"new fixture");
     Ok(())
 }
+
+/// Windows makes a drive's Recycle Bin with the first item in it. `XXPLORER_TEST_NEW_BIN` is the
+/// root of a drive made for tests, whose bin is removed.
+#[test]
+#[ignore = "needs a drive made for tests"]
+fn a_drive_without_a_bin_yet_takes_several_items_at_once() -> io::Result<()> {
+    let drive = std::env::var("XXPLORER_TEST_NEW_BIN").expect("XXPLORER_TEST_NEW_BIN names it");
+    let mut failed = Vec::new();
+    for _ in 0..20 {
+        let bin = format!("{drive}$Recycle.Bin");
+        if Path::new(&bin).exists() {
+            let status = Command::new("cmd")
+                .args(["/c", "rd", "/s", "/q", &bin])
+                .status()?;
+            assert!(status.success() && !Path::new(&bin).exists());
+        }
+        let root = tempfile::tempdir_in(&drive)?;
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|number| {
+                    let (root, start) = (root.path(), &start);
+                    scope.spawn(move || {
+                        let file = root.join(format!("{number}.txt"));
+                        fs::write(&file, b"x")?;
+                        start.wait();
+                        Trash.put(&file).map_err(io::Error::other)?;
+                        assert!(!file.exists());
+                        io::Result::Ok(())
+                    })
+                })
+                .collect();
+            for thread in threads {
+                failed.extend(thread.join().unwrap().err());
+            }
+        });
+    }
+    assert!(failed.is_empty(), "{} of 160: {failed:#?}", failed.len());
+    Ok(())
+}

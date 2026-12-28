@@ -508,7 +508,7 @@ impl Directory {
         }
         Ok(match self.0.file_system()? {
             FileSystem::Fat | FileSystem::Exfat => Some(FlushLimit::FatOrExfat),
-            FileSystem::Other => Some(FlushLimit::UnknownVolume),
+            FileSystem::Nfs | FileSystem::Other => Some(FlushLimit::UnknownVolume),
             FileSystem::Ntfs | FileSystem::Refs if characteristics & FILE_REMOVABLE_MEDIA != 0 => {
                 Some(FlushLimit::Removable)
             }
@@ -561,7 +561,7 @@ impl Directory {
         match self.0.file_system()? {
             _ if self.is_remote()? => (),
             FileSystem::Ntfs | FileSystem::Refs | FileSystem::Fat | FileSystem::Exfat => (),
-            FileSystem::Other => {
+            FileSystem::Nfs | FileSystem::Other => {
                 return Err(unsupported(
                     "This Windows filesystem is not supported for no-replace publication",
                 ));
