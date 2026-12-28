@@ -294,7 +294,7 @@ fn parent_of(path: &Path) -> io::Result<(Dir, &OsStr)> {
             "A drive has no attributes of its own",
         ));
     };
-    Ok((Dir::open_shown(parent)?, name))
+    Ok((Dir::open_to_change(parent)?, name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

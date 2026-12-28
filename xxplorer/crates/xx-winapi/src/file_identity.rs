@@ -73,6 +73,7 @@ pub(crate) enum FileSystem {
     Refs,
     Fat,
     Exfat,
+    Nfs,
     Other,
 }
 
@@ -191,6 +192,18 @@ fn is_cloud_tag(tag: u32) -> bool {
     tag & !0xf000 == IO_REPARSE_TAG_CLOUD
 }
 
+/// The name of the file system that `path` is on, such as "NTFS", or "NFS". Asks the server of a
+/// share, about this item only: an NFS server may offer nothing above it.
+pub fn filesystem_of(path: &Path) -> io::Result<String> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let (name, _) = MetadataHandle(file).system_info()?;
+    Ok(String::from_utf16_lossy(&name))
+}
+
 /// `attributes` without the mark of a reparse point, if that only says that a cloud provider
 /// keeps the item. It leads nowhere: the item is an ordinary file or folder in its place. Whether
 /// its contents are here is in the `RECALL` attributes, which stay.
@@ -266,7 +279,12 @@ impl MetadataHandle {
             directory: standard.directory != 0,
             delete_pending: standard.delete_pending != 0,
             attributes: basic.FileAttributes,
-            created: basic.CreationTime,
+            // NFS keeps none. Windows makes one up from the other dates, so reading a file is
+            // enough to change it.
+            created: match system {
+                Ok(FileSystem::Nfs) => 0,
+                _ => basic.CreationTime,
+            },
             modified: basic.LastWriteTime,
             changed: basic.ChangeTime,
         })
@@ -462,7 +480,8 @@ impl MetadataHandle {
         self.volume_info().map(|(system, _)| system)
     }
 
-    pub(crate) fn volume_info(&self) -> io::Result<(FileSystem, u32)> {
+    /// The name of the file system it is on, and what that can do.
+    fn system_info(&self) -> io::Result<(Vec<u16>, u32)> {
         let mut name = [0u16; 261];
         let mut flags = 0;
         // SAFETY: the requested outputs are writable and the file owns the live handle.
@@ -485,7 +504,12 @@ impl MetadataHandle {
             .iter()
             .position(|&unit| unit == 0)
             .unwrap_or(name.len());
-        let name = &name[..len];
+        Ok((name[..len].to_vec(), flags))
+    }
+
+    pub(crate) fn volume_info(&self) -> io::Result<(FileSystem, u32)> {
+        let (name, flags) = self.system_info()?;
+        let name = &name[..];
         let system = if eq_ascii(name, b"NTFS") {
             FileSystem::Ntfs
         } else if eq_ascii(name, b"ReFS") {
@@ -497,6 +521,8 @@ impl MetadataHandle {
             .any(|fs| eq_ascii(name, fs))
         {
             FileSystem::Fat
+        } else if eq_ascii(name, b"NFS") {
+            FileSystem::Nfs
         } else {
             FileSystem::Other
         };

@@ -89,6 +89,9 @@ fn stream(
             // A folder that isn't there (or can't be read) just adds nothing.
             Err(_) => break,
         };
+        // The window asks later whether anything can be written here, and can't wait then.
+        #[cfg(windows)]
+        crate::shares::windows::look(folder);
         let hidden_file = read_hidden_file_for(folder, opts);
         #[cfg(unix)]
         let dir_dev = device(folder);

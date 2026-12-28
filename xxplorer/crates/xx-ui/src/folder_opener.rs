@@ -9,7 +9,7 @@ use xx_sys::folder_opener::{Folders, Opener};
 use crate::scale::px;
 use crate::theme::palette;
 
-const DETAIL: &str = "Folders and drives that other apps and the desktop open, and smb: links, \
+const DETAIL: &str = "Folders and drives that other apps and the desktop open, and smb: and nfs: links, \
      will open in xxplorer. Win+E and “Show in folder” stay with Explorer. You can change it back here, and \
      removing xxplorer does too.";
 
