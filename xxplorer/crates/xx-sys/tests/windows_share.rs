@@ -190,9 +190,15 @@ fn an_nfs_export_opens_and_is_only_read() {
     };
     run(&["use", "Y:", &share, "/persistent:no"]);
     let letter = why_read_only(r"Y:\Album".as_ref());
+    let named = xx_winapi::shares::mapped('Y');
+    let remote = xx_winapi::volumes::is_remote(r"Y:\Album".as_ref());
     let volume = mapped("Y:\\");
     run(&["use", "Y:", "/delete", "/y"]);
-    assert_eq!(letter, Some(ReadOnlyShare::Nfs));
+    assert_eq!(
+        letter,
+        Some(ReadOnlyShare::Nfs),
+        "{named:?} for {share}, {remote}"
+    );
     assert_eq!(volume.unwrap().kind, VolumeKind::Network);
 
     let missing = Server::parse(&format!("nfs://{}/no-such", export.host())).unwrap();
