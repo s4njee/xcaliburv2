@@ -1451,6 +1451,93 @@ fn cloud_files_say_how_they_stand() {
     assert_eq!((cloud.downloads(), cloud.listings()), (2, 0));
 }
 
+/// WIN-P06: a provider's folder that is in Windows' list, as OneDrive's is, is in the sidebar, and
+/// what a search finds in it is marked there.
+#[test]
+#[ignore = "opens a window, takes the keyboard and the mouse, and adds to Windows' list"]
+fn cloud_folders_are_in_the_sidebar_and_in_searches() {
+    struct Listed(String);
+    impl Drop for Listed {
+        fn drop(&mut self) {
+            println!(
+                "out of the list: {}",
+                reg(&["delete", &self.0, "/f"]).is_some()
+            );
+        }
+    }
+    if std::env::var_os("XXPLORER_TEST_ACCOUNT").is_none() {
+        println!("skipped: XXPLORER_TEST_ACCOUNT is not set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let work = root.join("work");
+    let home = work.join("Cloud");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(work.join("report one.txt"), "one").unwrap();
+    let cloud = xx_winapi::test_cloud::Cloud::new(&home).unwrap();
+    cloud.file("report two.txt", b"two").unwrap();
+    cloud.folder("Album").unwrap();
+    cloud.file("Album\\report three.txt", b"three").unwrap();
+    fs::write(home.join("report four.txt"), "four").unwrap();
+    let user = xx_winapi::refusal::user().unwrap().text();
+    let listed = Listed(format!(
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager\xxplorer tests!{user}!1"
+    ));
+    let name = [
+        "add",
+        &listed.0,
+        "/v",
+        "DisplayNameResource",
+        "/d",
+        "Test Cloud",
+        "/f",
+    ];
+    assert!(reg(&name).is_some());
+    let folders = format!(r"{}\UserSyncRoots", listed.0);
+    let place = [
+        "add",
+        &folders,
+        "/v",
+        &user,
+        "/d",
+        home.to_str().unwrap(),
+        "/f",
+    ];
+    assert!(reg(&place).is_some());
+
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    let here = work.display().to_string();
+    windows.counts("the folder", &here, 2);
+    mouse.wait("Test Cloud", true);
+    press_with_ctrl(b'F'.into());
+    thread::sleep(Duration::from_millis(500));
+    write("report");
+    press(VK_RETURN);
+    windows.counts("the search", &format!("search:{here}?report"), 4);
+    let marks = |state: &str| {
+        (mouse.reader.read(mouse.window).iter())
+            .filter(|node| node.name == state)
+            .count()
+    };
+    until("the marks", 15, || {
+        (marks("Online only") == 2 && marks("Waiting to upload") == 1).then_some(())
+    });
+    picture("cloud files in a search");
+    mouse.sidebar("Test Cloud");
+    windows.counts("the cloud folder", &home.display().to_string(), 3);
+    picture("cloud folder from the sidebar");
+    assert_eq!(cloud.downloads(), 0);
+
+    drop(listed);
+    until("it leaves the sidebar", 15, || {
+        mouse.find("Test Cloud", true).is_none().then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// How many of the files' area's pixels have a colour of their own, looking at every second one.
 fn colourful() -> usize {
     let (left, top, width, height) = (205, 100, 770, 580);
