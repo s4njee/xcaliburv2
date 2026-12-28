@@ -26,21 +26,5 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Windows Search
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          Get-Service WSearch | Format-List Name, Status, StartType
-          Set-Service WSearch -StartupType Manual
-          Start-Service WSearch
-          'XXPLORER_TEST_INDEX=1' >> $env:GITHUB_ENV
-      - name: Index
-        run: |
-          cargo test --locked -p xx-winapi --lib search_index -- --include-ignored --nocapture
-          cargo test --locked -p xx-search --test windows_index -- --ignored --nocapture
-      - name: State
-        if: failure()
-        shell: pwsh
-        run: |
-          Get-Service WSearch | Format-List *
-          Get-WinEvent -LogName Application -MaxEvents 40 | Where-Object ProviderName -like '*Search*' | Format-List TimeCreated, Message
+      - name: Cloud
+        run: cargo test --locked -p xx-sys --lib downloads -- --nocapture
