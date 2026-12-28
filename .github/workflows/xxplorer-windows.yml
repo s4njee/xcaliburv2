@@ -2,40 +2,58 @@ name: trial
 on:
   push:
     branches: [claude/xxplorer-windows-8-test]
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  test:
+  nfs:
     runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 25
     steps:
-      # Fixtures are compared byte for byte.
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - name: Toolchain
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: xxplorer-windows
-      - name: libarchive
-        # Built from source into the app (WIN-B05).
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: New bins
-        shell: pwsh
+      - shell: pwsh
+        run: Install-WindowsFeature NFS-Client | Out-Null
+      - shell: pwsh
         run: |
-          $failed = 0
-          foreach ($one in @(@('refs', 'J', 12000), @('ntfs', 'K', 500))) {
-            $image = Join-Path $env:RUNNER_TEMP "$($one[0]).vhdx"
-            @("create vdisk file=`"$image`" maximum=$($one[2]) type=expandable", 'attach vdisk',
-              'create partition primary', "format fs=$($one[0]) quick", "assign letter=$($one[1])") | diskpart | Out-Host
-            $env:XXPLORER_TEST_NEW_BIN = "$($one[1]):\"
-            cargo test --locked -p xx-ops --test windows_bin -- --ignored --nocapture without_a_bin
-            $failed += $LASTEXITCODE
+          $env:WSL_UTF8 = 1
+          $d = 'Ubuntu-24.04'
+          foreach ($try in 1..5) {
+            wsl --install $d --no-launch | Out-Host
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep 20
           }
-          exit $failed
+          $script = @'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q >/dev/null
+          uname -r; grep nfsd /proc/filesystems; modprobe nfsd; grep nfsd /proc/filesystems; zcat /proc/config.gz | grep NFSD
+          apt-get install -qy --no-install-recommends nfs-kernel-server rpcbind 2>&1 | tail -4
+          mkdir -p "/srv/media files/Album"; echo x > "/srv/media files/Album/one.txt"
+          echo '"/srv/media files" *(ro,insecure,no_subtree_check)' > /etc/exports
+          systemctl restart rpcbind nfs-server; systemctl --no-pager status nfs-server | tail -8; exportfs -v; rpcinfo -p | head -20
+          '@
+          ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+          wsl -d $d -u root -- bash ./setup.sh | Out-Host
+          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+          $a = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+          echo "address $a"
+          & "$env:SystemRoot\System32\showmount.exe" -e $a
+          echo '--- top'; cmd /c "dir \\$a\srv"
+          echo '--- export'; cmd /c "dir ""\\$a\srv\media files"""
+          echo '--- inside'; cmd /c "dir ""\\$a\srv\media files\Album"""
+          cmd /c "type ""\\$a\srv\media files\Album\one.txt"""
+          net use Y: "\\$a\srv\media files" /persistent:no
+          net use X: "\\$a\srv\media files\Album" /persistent:no
+          & "$env:SystemRoot\System32\mount.exe" -o anon "\\$a\srv\media files" Z:
+          Add-Type -Namespace W -Name N -MemberDefinition @'
+          [DllImport("mpr.dll", CharSet=CharSet.Unicode)] public static extern int WNetGetConnectionW(string l, System.Text.StringBuilder r, ref int n);
+          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int QueryDosDeviceW(string l, System.Text.StringBuilder r, int n);
+          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int GetDriveTypeW(string l);
+          '@
+          foreach ($l in 'X:','Y:','Z:','Q:') {
+            foreach ($size in 16, 64, 260, 512, 1024) {
+              $b = New-Object System.Text.StringBuilder $size; $n = $size
+              $e = [W.N]::WNetGetConnectionW($l, $b, [ref]$n)
+              echo "$l $size -> $e [$b] $n"
+            }
+            $b = New-Object System.Text.StringBuilder 2048
+            $e = [W.N]::QueryDosDeviceW($l, $b, 2048)
+            echo "$l dos $e [$b] type $([W.N]::GetDriveTypeW($l + '\')) or $([W.N]::GetDriveTypeW($l))"
+            cmd /c "dir $l\"; cmd /c "dir $l\Album"; cmd /c "type $l\Album\one.txt"; cmd /c "type $l\one.txt"
+          }
+          exit 0

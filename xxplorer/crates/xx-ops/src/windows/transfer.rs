@@ -330,8 +330,14 @@ impl Job {
             operation != Transfer::Link,
             "Links are made one at a time on Windows"
         );
+        // A move takes nothing off a share that is only read.
+        if operation == Transfer::Move {
+            for (path, _) in &sources {
+                xx_core::shares::refuse_writes(path)?;
+            }
+        }
         let to =
-            Dir::open_shown(target).with_context(|| format!("Opening {}", target.display()))?;
+            Dir::open_to_change(target).with_context(|| format!("Opening {}", target.display()))?;
         let folder = encode(target.as_os_str())?;
         let target = to.pin()?;
         let case = to.name_case()?;
@@ -1492,6 +1498,7 @@ impl Job {
             self.finished.is_some() && !self.plan.internal,
             "Only a finished transfer can be undone"
         );
+        xx_core::shares::refuse_writes(&self.plan.folder())?;
         let mut undone = 0;
         for index in (0..self.states.len()).rev() {
             let state = &self.states[index];
@@ -1500,6 +1507,9 @@ impl Job {
             };
             let item = self.plan.items[index].clone();
             let name = decode(&item.name)?;
+            if self.plan.operation == Transfer::Move {
+                xx_core::shares::refuse_writes(&item.folder())?;
+            }
             let to = self.target_name(index)?;
             let target = self.plan.target.open()?;
             let there = self.plan.folder().join(&to);

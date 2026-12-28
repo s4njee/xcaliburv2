@@ -72,6 +72,8 @@ pub fn all(_: bool) -> Vec<Recent> {
         .filter(|found| {
             !found.path.starts_with(&library) || kept.iter().any(|k| found.path.starts_with(k))
         })
+        // Spotlight has no type for some apps, such as one that was just built.
+        .filter(|found| found.path.extension() != Some("app".as_ref()))
         .filter_map(|found| {
             Some(Recent {
                 path: found.path,
