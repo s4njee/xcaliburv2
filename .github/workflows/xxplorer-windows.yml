@@ -38,7 +38,6 @@ jobs:
           fsutil fsinfo volumeinfo C: | Out-Host
           New-Item -ItemType Directory J:\tmp | Out-Null
           New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
-          New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
           cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-run
           $env:TMP = 'J:\tmp'
           $env:TEMP = 'J:\tmp'
