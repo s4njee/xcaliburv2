@@ -5,9 +5,9 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
-    UIA_ValueValuePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationTreeWalker, UIA_InvokePatternId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_ToggleToggleStatePropertyId, UIA_ValueValuePropertyId,
 };
 
 /// One thing in the window.
@@ -50,6 +50,46 @@ impl ScreenReader {
             self.add(&root, 0, &mut nodes);
         }
         nodes
+    }
+
+    /// Press the `kind` of thing called `name` as a screen reader does, without the pointer or the
+    /// keyboard. False: there is none, or it can't be pressed.
+    pub fn press(&self, window: *mut std::ffi::c_void, kind: &str, name: &str) -> bool {
+        // SAFETY: a window that is gone is an error.
+        let Ok(root) = (unsafe { self.automation.ElementFromHandle(HWND(window)) }) else {
+            return false;
+        };
+        let wanted = |node: &Node| node.kind == kind && node.name == name;
+        let Some(element) = self.find(&root, &wanted) else {
+            return false;
+        };
+        // SAFETY: a live element, whose pattern may be missing.
+        unsafe {
+            element
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                .and_then(|pattern| pattern.Invoke())
+                .is_ok()
+        }
+    }
+
+    fn find(
+        &self,
+        element: &IUIAutomationElement,
+        wanted: &dyn Fn(&Node) -> bool,
+    ) -> Option<IUIAutomationElement> {
+        if node(element, 0).is_some_and(|node| wanted(&node)) {
+            return Some(element.clone());
+        }
+        // SAFETY: the walker and the elements live through the calls.
+        let mut next = unsafe { self.walker.GetFirstChildElement(element) };
+        while let Ok(child) = next {
+            if let Some(found) = self.find(&child, wanted) {
+                return Some(found);
+            }
+            // SAFETY: as above.
+            next = unsafe { self.walker.GetNextSiblingElement(&child) };
+        }
+        None
     }
 
     /// Where the keyboard is, as Windows has it.

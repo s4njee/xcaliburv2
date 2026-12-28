@@ -116,7 +116,8 @@ pub fn is_kept(path: &Path) -> bool {
     kept_by(path).is_some()
 }
 
-/// What the item is kept by: itself, or the folder above it that has the mark.
+/// What the item is kept by: itself, or the folder above it that has the mark. On Windows each item
+/// has its own.
 pub fn kept_by(path: &Path) -> Option<&Path> {
     path.ancestors()
         .enumerate()
@@ -131,13 +132,13 @@ fn marked(at: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn marked(_at: &Path) -> bool {
-    false
+fn marked(at: &Path) -> bool {
+    xx_winapi::cloud::is_kept(at)
 }
 
 #[cfg(windows)]
-pub fn set_kept(_path: &Path, _kept: bool) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
+    xx_winapi::cloud::set_kept(path, kept)
 }
 
 #[cfg(unix)]
@@ -362,6 +363,8 @@ mod windows {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Instant;
 
+    use xx_core::cloud::is_online_only;
+
     #[derive(Default)]
     struct Coming {
         size: u64,
@@ -379,6 +382,53 @@ mod windows {
             all.get(path).cloned()
         }
     }
+
+    /// Of the file, or of all files in the folder that aren't kept.
+    fn free_space(path: &Path) -> anyhow::Result<()> {
+        let mut first = None;
+        let mut failed = 0;
+        let mut todo = vec![path.to_owned()];
+        while let Some(at) = todo.pop() {
+            let meta = std::fs::symlink_metadata(&at)?;
+            if is_online_only(&at, &meta) || at != path && xx_winapi::cloud::is_kept(&at) {
+                // Nothing is here, not even a folder's list; or it is to stay.
+            } else if meta.is_dir() {
+                for entry in std::fs::read_dir(&at)? {
+                    todo.push(entry?.path());
+                }
+            } else if meta.is_file()
+                && let Err(error) = xx_winapi::cloud::free_space(&at)
+            {
+                failed += 1;
+                first.get_or_insert((at, error));
+            }
+        }
+        let Some((at, error)) = first else {
+            return Ok(());
+        };
+        let why = match error.raw_os_error().map(|code| code as u32) {
+            // Windows' own words speak of clouds and placeholders.
+            Some(NOT_IN_SYNC | NOT_A_CLOUD_FILE) => {
+                "It has changes that aren't uploaded yet".to_owned()
+            }
+            Some(IN_USE | SHARING_VIOLATION) => "A program has it open".to_owned(),
+            _ => error.to_string(),
+        };
+        if at == path {
+            anyhow::bail!(why);
+        }
+        let name = at.file_name().unwrap_or_default().to_string_lossy();
+        match failed {
+            1 => anyhow::bail!("“{name}” in it: {why}"),
+            n => anyhow::bail!("{n} files in it, such as “{name}”: {why}"),
+        }
+    }
+
+    // ERROR_CLOUD_FILE_NOT_IN_SYNC, _IN_USE, ERROR_NOT_A_CLOUD_FILE and ERROR_SHARING_VIOLATION.
+    const NOT_IN_SYNC: u32 = 377;
+    const IN_USE: u32 = 391;
+    const NOT_A_CLOUD_FILE: u32 = 376;
+    const SHARING_VIOLATION: u32 = 32;
 
     impl Drop for System {
         fn drop(&mut self) {
@@ -424,7 +474,7 @@ mod windows {
         /// What has arrived by then stays.
         fn remove(&self, path: &Path) -> anyhow::Result<()> {
             let Some(coming) = self.coming(path) else {
-                anyhow::bail!("Removing downloads isn't available on Windows yet");
+                return free_space(path);
             };
             coming.stop.store(true, Ordering::Relaxed);
             Ok(())
@@ -488,6 +538,86 @@ mod windows {
             assert!(songs.iter().all(|song| !online_only(song)));
             assert!(online_only(&other));
             assert_eq!(std::fs::read(&songs[1]).unwrap(), b"song");
+        }
+
+        /// WIN-P06: the states Explorer shows, and its commands.
+        #[test]
+        fn items_say_how_they_stand_and_are_kept_or_let_go() {
+            use crate::downloads::{fetch, is_kept, remove, set_kept};
+            use xx_core::cloud::CloudState::{self, *};
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("cloud");
+            std::fs::create_dir(&root).unwrap();
+            let state = |path: &std::path::Path| -> Option<CloudState> {
+                crate::cloud::status(path).map(|status| status.state)
+            };
+            let free = |path: &std::path::Path| -> Option<String> {
+                let failed = remove(&[path.to_owned()], &mut || Ok(())).unwrap();
+                failed.into_iter().next().map(|(_, why)| why)
+            };
+            assert!(!crate::cloud::is_cloud_folder(&root));
+            let cloud = Cloud::new(&root).unwrap();
+            assert!(crate::cloud::is_cloud_folder(&root));
+            assert!(!crate::cloud::is_cloud_folder(temp.path()));
+            let album = cloud.folder("Album").unwrap();
+            let [one, two] =
+                ["Album/one", "Album/two"].map(|name| cloud.file(name, b"song").unwrap());
+            let unlisted = cloud.unlisted_folder("Album/unlisted").unwrap();
+            let new = root.join("new.txt");
+            std::fs::write(&new, "new").unwrap();
+            let outside = temp.path().join("outside.txt");
+            std::fs::write(&outside, "x").unwrap();
+            assert_eq!(state(&one), Some(OnlineOnly));
+            assert_eq!(state(&album), Some(Downloaded));
+            assert_eq!(state(&unlisted), Some(OnlineOnly));
+            assert_eq!(state(&new), Some(WaitingToUpload));
+            assert_eq!(state(&outside), None);
+            assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+
+            // Kept with its folder, and downloaded only when asked.
+            assert!(!is_kept(&one));
+            set_kept(&album, true).unwrap();
+            assert!(is_kept(&album) && is_kept(&one) && is_kept(&two));
+            assert_eq!(state(&one), Some(WaitingToDownload));
+            fetch(std::slice::from_ref(&one), &mut |_| Ok(())).unwrap();
+            assert_eq!(state(&one), Some(Downloaded));
+            assert_eq!(state(&two), Some(WaitingToDownload));
+            let why = free(&one).unwrap();
+            assert!(why.contains("kept downloaded"), "{why}");
+            set_kept(&album, false).unwrap();
+            assert!(!is_kept(&album) && !is_kept(&one));
+            fetch(std::slice::from_ref(&two), &mut |_| Ok(())).unwrap();
+            let before = cloud.downloads();
+
+            // The space of a folder's files, but for those that are kept.
+            set_kept(&two, true).unwrap();
+            assert_eq!(free(&album), None);
+            assert_eq!(state(&one), Some(OnlineOnly));
+            assert_eq!(state(&two), Some(Downloaded));
+            assert_eq!(cloud.downloads(), before);
+            assert_eq!(std::fs::read(&one).unwrap(), b"song");
+            assert_eq!(cloud.downloads(), before + 1);
+            assert_eq!(cloud.listings(), 0);
+
+            // What the provider doesn't have, or a program has open, stays.
+            {
+                use std::io::Read;
+                let mut open = std::fs::File::open(&one).unwrap();
+                let why = free(&one);
+                println!("while it is open: {why:?}");
+                let mut text = String::new();
+                open.read_to_string(&mut text).unwrap();
+                assert_eq!(text, "song");
+            }
+            std::fs::write(&one, "changed").unwrap();
+            assert_eq!(state(&one), Some(WaitingToUpload));
+            let changed = "It has changes that aren't uploaded yet";
+            assert_eq!(free(&one).as_deref(), Some(changed));
+            assert_eq!(free(&new).as_deref(), Some(changed));
+            let inside = free(&album).unwrap();
+            assert_eq!(inside, format!("“one” in it: {changed}"));
+            assert_eq!(std::fs::read(&one).unwrap(), b"changed");
+            assert_eq!(std::fs::read(&new).unwrap(), b"new");
         }
     }
 }

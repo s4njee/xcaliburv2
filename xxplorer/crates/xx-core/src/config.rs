@@ -3744,7 +3744,7 @@ mod tests {
             problem
                 .unwrap()
                 .0
-                .contains("\"auto\", \"baloo\", \"plocate\", \"spotlight\", \"walk\" or \"windows\"")
+                .contains("\"auto\", \"baloo\", \"plocate\", \"spotlight\", \"windows\" or \"walk\"")
         );
         assert_eq!(config.general.search_index, SearchIndex::Auto);
 

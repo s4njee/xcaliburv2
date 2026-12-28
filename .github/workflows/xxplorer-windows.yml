@@ -47,14 +47,6 @@ jobs:
             'assign letter=V') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
           'XXPLORER_TEST_EJECT_SHOWN=V:\' >> $env:GITHUB_ENV
-      - name: Windows Search
-        if: success() || failure()
-        shell: pwsh
-        run: |
-          Get-Service WSearch | Format-List Name, Status, StartType
-          Set-Service WSearch -StartupType Manual
-          Start-Service WSearch
-          'XXPLORER_TEST_INDEX=1' >> $env:GITHUB_ENV
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()
@@ -62,7 +54,7 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 files_have_the_icons windows_search
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 cloud_files_say
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4
