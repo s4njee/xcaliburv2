@@ -63,7 +63,7 @@ fn draw_here(path: &[u16], size: u32) -> io::Result<Picture> {
     bitmap.read(alpha == WTSAT_ARGB)
 }
 
-struct Bitmap(HBITMAP);
+pub(crate) struct Bitmap(pub(crate) HBITMAP);
 
 impl Drop for Bitmap {
     fn drop(&mut self) {
@@ -75,7 +75,7 @@ impl Drop for Bitmap {
 }
 
 impl Bitmap {
-    fn read(&self, transparent: bool) -> io::Result<Picture> {
+    pub(crate) fn read(&self, transparent: bool) -> io::Result<Picture> {
         let unusable = || io::Error::other("The program that draws it gave no usable picture");
         let mut about = BITMAP::default();
         // SAFETY: `about` is the structure of a bitmap, and of the given size.

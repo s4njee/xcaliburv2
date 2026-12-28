@@ -1,4 +1,4 @@
-//! The icons macOS draws for files, folders, apps and drives (MAC-A10).
+//! The icons macOS draws for files, folders, apps and drives (MAC-A10), and Windows (WIN-S05).
 
 use std::path::Path;
 
@@ -9,7 +9,19 @@ pub fn draw(path: &Path, size: u32) -> Option<Vec<u8>> {
     crate::cloud::provider_icon(path, size)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The icon Windows shows for the item at `path`, as a PNG at most `size` pixels square.
+#[cfg(windows)]
+pub fn draw(path: &Path, size: u32) -> Option<Vec<u8>> {
+    crate::openers::png(xx_winapi::shell_icons::of_item(path, size).ok()?)
+}
+
+/// The icon Windows shows for files with `extension`. No file is read.
+#[cfg(windows)]
+pub fn draw_type(extension: Option<&std::ffi::OsStr>, size: u32) -> Option<Vec<u8>> {
+    crate::openers::png(xx_winapi::shell_icons::of_type(extension, size).ok()?)
+}
+
+#[cfg(target_os = "linux")]
 pub fn draw(_: &Path, _: u32) -> Option<Vec<u8>> {
     None
 }

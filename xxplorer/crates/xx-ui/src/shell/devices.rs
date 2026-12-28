@@ -986,7 +986,7 @@ pub(super) fn own_icon(v: &Volume, cx: &gpui::App) -> Option<std::sync::Arc<gpui
         return None;
     }
     let entry = xx_core::Entry::new(at.clone(), true, 0, None);
-    crate::mac_icons::get(&entry, crate::theme::sidebar_icons().0, false, cx)
+    crate::system_icons::get(&entry, crate::theme::sidebar_icons().0, false, false, cx)
 }
 
 #[cfg(not(target_os = "macos"))]

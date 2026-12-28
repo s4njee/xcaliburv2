@@ -16490,6 +16490,7 @@ dependencies = [
  "xx-core",
  "xx-du",
  "xx-sys",
+ "xx-winapi",
 ]
 
 [[package]]

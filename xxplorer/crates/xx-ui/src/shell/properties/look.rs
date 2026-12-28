@@ -90,7 +90,7 @@ impl PropertiesView {
                     this.notice = Some(format!("Couldn't change the folder's icon · {error}"));
                 }
                 #[cfg(target_os = "macos")]
-                crate::mac_icons::changed(&this.path, cx);
+                crate::system_icons::changed(&this.path, cx);
                 crate::folder_looks::changed(&this.path, cx);
                 cx.notify();
             })

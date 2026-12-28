@@ -44,10 +44,11 @@ pub(super) enum Source {
     Pending,
     /// A walk. With an index chosen in Settings, why it couldn't answer.
     Walk { why: Option<String> },
-    /// Baloo or plocate, and when plocate's database was written.
+    /// An index, when plocate's database was written, and what it may miss now.
     Index {
         backend: Backend,
         updated: Option<SystemTime>,
+        note: Option<String>,
     },
 }
 
@@ -457,6 +458,7 @@ impl Shell {
                 Some(Plan::Index(run)) => Source::Index {
                     backend: run.backend,
                     updated: run.updated,
+                    note: run.note.clone(),
                 },
                 None => Source::Walk { why: None },
             };
@@ -535,14 +537,29 @@ impl Shell {
             let mut total = xx_search::Stats::default();
             for (root, plan) in &plans {
                 let stats = match plan {
-                    Plan::Index(run) => xx_search::index::search_index(
-                        run,
-                        root,
-                        &query,
-                        &options,
-                        &walk_cancel,
-                        &sink,
-                    ),
+                    Plan::Index(run) => {
+                        let asked = xx_search::index::search_index(
+                            run,
+                            root,
+                            &query,
+                            &options,
+                            &walk_cancel,
+                            &sink,
+                        );
+                        // Windows may stop its index at any time.
+                        match asked {
+                            Err(error)
+                                if run.backend == Backend::Windows
+                                    && found.lock().is_ok_and(|found| found.is_empty()) =>
+                            {
+                                tracing::warn!("{error:#}");
+                                let why = Some("Windows Search gave no answer".to_owned());
+                                let _ = tx.send_blocking(Found::Source(Source::Walk { why }));
+                                xx_search::search(root, &query, &options, &walk_cancel, &sink)
+                            }
+                            asked => asked,
+                        }
+                    }
                     Plan::Walk { .. } => {
                         xx_search::search(root, &query, &options, &walk_cancel, &sink)
                     }
@@ -880,13 +897,18 @@ impl Shell {
             .map(|smart| format!(" · not shown as terms: {}", smart.left_out.join("; ")))
             .unwrap_or_default();
         let index = match &run.source {
-            Source::Index { backend, updated } => Some(match updated {
-                Some(time) => format!(
+            Source::Index {
+                backend,
+                updated,
+                note,
+            } => Some(match (updated, note) {
+                (Some(time), _) => format!(
                     "{} index, updated {}",
                     backend.label(),
                     crate::diskusage::ago(*time)
                 ),
-                None => format!("{} index", backend.label()),
+                (None, Some(note)) => format!("{} index ({note})", backend.label()),
+                (None, None) => format!("{} index", backend.label()),
             }),
             _ => None,
         };
