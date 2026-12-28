@@ -44,7 +44,23 @@ const PROVIDERS: &str = "Library/CloudStorage";
 
 /// The cloud folders in `home`: iCloud Drive first, then the other providers by name. Reads
 /// nothing inside them, which macOS would ask the user's permission for.
+///
+/// Windows has a list of them, wherever they are. [`below_a_root`] and [`place_of`] know what was
+/// read last.
 pub fn places(home: &Path) -> Vec<CloudPlace> {
+    #[cfg(windows)]
+    {
+        let _ = home;
+        roots::read()
+    }
+    #[cfg(not(windows))]
+    {
+        places_in(home)
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn places_in(home: &Path) -> Vec<CloudPlace> {
     if !can_be_online_only() {
         return Vec::new();
     }
@@ -138,6 +154,10 @@ fn container_name(folder: &Path) -> String {
 
 /// The cloud folder `path` is in, by its path alone.
 pub fn place_of(path: &Path, home: &Path) -> Option<CloudPlace> {
+    #[cfg(windows)]
+    if let Some(place) = roots::place_of(path) {
+        return Some(place);
+    }
     if !can_be_online_only() {
         return None;
     }
@@ -174,6 +194,65 @@ pub fn sync_root(path: &Path) -> Option<&Path> {
         .last()
 }
 
+/// The providers' folders that Windows lists, as they were read last.
+#[cfg(windows)]
+mod roots {
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::sync::{PoisonError, RwLock};
+
+    use super::CloudPlace;
+
+    static KNOWN: RwLock<Vec<CloudPlace>> = RwLock::new(Vec::new());
+
+    pub fn read() -> Vec<CloudPlace> {
+        let found = xx_winapi::cloud::roots().unwrap_or_else(|error| {
+            tracing::warn!("reading the cloud folders: {error}");
+            Vec::new()
+        });
+        let places = named(found.into_iter().map(|root| (root.name, root.path)));
+        KNOWN
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&places);
+        places
+    }
+
+    /// By name. Two of one name are told apart by their folders.
+    pub fn named(found: impl Iterator<Item = (String, std::path::PathBuf)>) -> Vec<CloudPlace> {
+        let mut found: Vec<_> = found
+            .map(|(name, path)| CloudPlace { name, path })
+            .collect();
+        found.sort_by_cached_key(|place| (place.name.to_lowercase(), place.path.clone()));
+        found.dedup_by(|a, b| same(a.path.as_os_str(), b.path.as_os_str()));
+        let names: Vec<String> = found.iter().map(|place| place.name.clone()).collect();
+        for place in &mut found {
+            let twice = names.iter().filter(|name| **name == place.name).count() > 1;
+            if let (true, Some(folder)) = (twice, place.path.file_name()) {
+                place.name = format!("{} ({})", place.name, folder.to_string_lossy());
+            }
+        }
+        found
+    }
+
+    pub fn place_of(path: &Path) -> Option<CloudPlace> {
+        let known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
+        known.iter().find(|place| is_in(path, &place.path)).cloned()
+    }
+
+    /// Whether `path` is `folder` or in it. The list may write it in other capitals.
+    pub fn is_in(path: &Path, folder: &Path) -> bool {
+        let mut parts = path.components();
+        folder.components().all(|wanted| {
+            (parts.next()).is_some_and(|part| same(part.as_os_str(), wanted.as_os_str()))
+        })
+    }
+
+    fn same(a: &OsStr, b: &OsStr) -> bool {
+        a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+}
+
 /// "GoogleDrive-ann@example.com" is Google Drive, for ann@example.com.
 fn provider(folder: &str) -> (String, String) {
     let (name, account) = folder.split_once('-').unwrap_or((folder, ""));
@@ -185,7 +264,7 @@ fn provider(folder: &str) -> (String, String) {
     (name.to_owned(), account.to_owned())
 }
 
-/// Whether `path` is below one of the folders macOS keeps cloud items in. Asks nobody.
+/// Whether `path` is below one of the folders the system keeps cloud items in. Asks nobody.
 pub fn below_a_root(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -200,6 +279,10 @@ pub fn below_a_root(path: &Path) -> bool {
     }
     #[cfg(target_os = "linux")]
     if crate::sync_clients::session().has(path) {
+        return true;
+    }
+    #[cfg(windows)]
+    if roots::place_of(path).is_some_and(|place| place.path != path) {
         return true;
     }
     pretended_status(path, false).is_some()
@@ -614,7 +697,7 @@ mod tests {
         let home = temp.path();
         // Elsewhere than on a Mac, cloud folders only exist while some item pretends.
         pretend_status(&home.join("x"), Some(CloudState::Uploading.into()));
-        assert_eq!(places(home), []);
+        assert_eq!(places_in(home), []);
         for folder in [
             "Library/Mobile Documents/com~apple~CloudDocs",
             "Library/CloudStorage/OneDrive-Personal",
@@ -625,7 +708,7 @@ mod tests {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
         std::fs::write(home.join("Library/CloudStorage/.DS_Store"), "").unwrap();
-        let found = places(home);
+        let found = places_in(home);
         let names: Vec<_> = found.iter().map(|place| place.name.as_str()).collect();
         assert_eq!(
             names,
@@ -644,6 +727,31 @@ mod tests {
         assert_eq!(place_of(&found[2].path, home).as_ref(), Some(&found[2]));
         assert_eq!(place_of(&home.join("Library/CloudStorage"), home), None);
         assert_eq!(place_of(&home.join("Documents"), home), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders_are_told_apart() {
+        let found = [
+            ("OneDrive", r"C:\Users\ann\OneDrive"),
+            ("Dropbox", r"D:\Dropbox"),
+            ("OneDrive", r"C:\Users\ann\OneDrive - Example"),
+        ];
+        let named = roots::named((found.into_iter()).map(|(name, at)| (name.into(), at.into())));
+        let names: Vec<_> = named.iter().map(|place| place.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Dropbox",
+                "OneDrive (OneDrive)",
+                "OneDrive (OneDrive - Example)"
+            ]
+        );
+        let is_in = |path: &str| roots::is_in(Path::new(path), &named[1].path);
+        assert!(is_in(r"C:\Users\ann\OneDrive"));
+        assert!(is_in(r"c:\users\Ann\onedrive\a\b.txt"));
+        assert!(!is_in(r"C:\Users\ann\OneDrive - Example\a"));
+        assert!(!is_in(r"C:\Users\ann"));
     }
 
     #[test]
