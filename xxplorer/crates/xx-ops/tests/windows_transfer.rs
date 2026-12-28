@@ -219,7 +219,8 @@ fn done(job: &mut Job) -> Result {
     if let Some(error) = outcome.errors.first() {
         return Err(format!("{:#}", error.error).into());
     }
-    assert!(outcome.metadata_dropped.is_empty());
+    // A WebDAV server's dates may be out of reach of anything here.
+    assert!(outcome.metadata_dropped.is_empty() || through_webdav()?);
     Ok(())
 }
 
@@ -1079,7 +1080,11 @@ fn done_on_a_stick(job: &mut Job) -> Result {
 fn on_sticks(test: impl Fn(PathBuf) -> Result) -> Result {
     let sticks = std::env::var("XXPLORER_TEST_FAT").expect("disks made for this test");
     for stick in sticks.split(';') {
-        test(stick.into()).map_err(|error| format!("on {stick}: {error}"))?;
+        test(stick.into()).map_err(|error| {
+            let causes = std::iter::successors(error.source(), |cause| cause.source());
+            let causes: Vec<_> = causes.map(ToString::to_string).collect();
+            format!("on {stick}: {error}: {}", causes.join(": "))
+        })?;
     }
     Ok(())
 }

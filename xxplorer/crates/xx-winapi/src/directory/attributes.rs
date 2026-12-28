@@ -118,10 +118,15 @@ impl Directory {
     }
 
     /// Acquire metadata only, without following or recalling the selected entry.
+    pub fn observe_entry(&self, name: &OsStr) -> io::Result<Stamp> {
+        checked(&self.attribute_open(name, false, false)?)
+    }
+
+    /// The same with all of its attributes, also where a stamp leaves some out. So this one isn't
+    /// for comparing with others.
     pub fn observe_attributes(&self, name: &OsStr) -> io::Result<Stamp> {
         let handle = self.attribute_open(name, false, false)?;
         let mut stamp = checked(&handle)?;
-        // All of them, also where a stamp leaves some out.
         stamp.attributes = handle.attributes()?;
         Ok(stamp)
     }

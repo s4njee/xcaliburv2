@@ -1660,7 +1660,7 @@ fn observe(dir: &Dir, name: &OsStr, opaque: bool, shown: &Path) -> anyhow::Resul
         });
     }
     Ok(RenameStamp {
-        stamp: dir.0.observe_attributes(name)?,
+        stamp: dir.0.observe_entry(name)?,
         reparse_tag: None,
     })
 }
