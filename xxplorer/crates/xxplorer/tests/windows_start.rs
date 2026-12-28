@@ -1162,6 +1162,8 @@ fn files_are_dragged_to_explorer_and_back() {
             };
             hold(0);
             drag(point, LEFT, &format!("drag {what}"));
+            // Let go after the drop, as a person does: Explorer looks at the key as it is then.
+            thread::sleep(Duration::from_millis(500));
             hold(KEYEVENTF_KEYUP);
             let start = Instant::now();
             while names(to).is_empty() && start.elapsed() < Duration::from_secs(8) {
