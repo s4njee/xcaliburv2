@@ -246,7 +246,8 @@ pub fn for_kind(kind: EntryKind) -> &'static str {
 
 /// Folders with an icon of their own: home and the XDG user directories, from
 /// `user-dirs.dirs` (`contents`, None when the file is missing) with xdg-user-dirs' defaults
-/// for the ones it doesn't set. A directory set to `$HOME` is disabled and gets none.
+/// for the ones it doesn't set. A directory set to `$HOME` is disabled and gets none. Windows has
+/// no such file: it says itself where the account's folders are, which OneDrive moves.
 pub fn special_folders(home: &Path, contents: Option<&str>) -> Vec<(PathBuf, &'static str)> {
     const DIRS: &[(&str, &str, &str)] = &[
         ("XDG_DESKTOP_DIR", "Desktop", "user-desktop"),
@@ -258,6 +259,13 @@ pub fn special_folders(home: &Path, contents: Option<&str>) -> Vec<(PathBuf, &'s
         ("XDG_PICTURES_DIR", "Pictures", "folder-pictures"),
         ("XDG_VIDEOS_DIR", "Videos", "folder-videos"),
     ];
+    let own = |name| {
+        if home == crate::xdg::home() {
+            crate::places::own_folder(home, name)
+        } else {
+            home.join(name)
+        }
+    };
     let mut out = vec![(home.to_path_buf(), "user-home")];
     for (key, default, icon) in DIRS {
         let configured = contents.and_then(|c| {
@@ -267,7 +275,7 @@ pub fn special_folders(home: &Path, contents: Option<&str>) -> Vec<(PathBuf, &'s
             })
         });
         let path = match configured.as_deref() {
-            None => home.join(default),
+            None => own(default),
             Some("$HOME") | Some("$HOME/") => continue,
             Some(v) => match v.strip_prefix("$HOME/") {
                 Some(rel) => home.join(rel),

@@ -520,7 +520,7 @@ pub(crate) fn downloads_folder(prefs: &DownloadPrefs) -> PathBuf {
             })
         })
         .filter(|path| path.is_absolute());
-    named.unwrap_or_else(|| home.join("Downloads"))
+    named.unwrap_or_else(|| xx_desktop::places::own_folder(&home, "Downloads"))
 }
 
 #[cfg(test)]

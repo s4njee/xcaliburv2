@@ -9,9 +9,10 @@ use windows_sys::Win32::{
     },
     UI::Shell::{
         FOLDERID_CommonTemplates, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
-        FOLDERID_LocalAppData, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Recent,
-        FOLDERID_RoamingAppData, FOLDERID_SendTo, FOLDERID_Templates, FOLDERID_Videos,
-        FOLDERID_Windows, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        FOLDERID_LocalAppData, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
+        FOLDERID_Public, FOLDERID_Recent, FOLDERID_RoamingAppData, FOLDERID_SendTo,
+        FOLDERID_Templates, FOLDERID_Videos, FOLDERID_Windows, KF_FLAG_DONT_VERIFY,
+        SHGetKnownFolderPath,
     },
 };
 
@@ -21,8 +22,11 @@ pub enum KnownFolder {
     Desktop,
     Documents,
     Downloads,
+    Music,
     Pictures,
     Videos,
+    /// Shared by everyone who uses this computer.
+    Public,
     /// Shortcuts to what was used lately.
     Recent,
     /// What Explorer's Send to menu has.
@@ -41,7 +45,9 @@ impl KnownFolder {
             Self::Desktop => &FOLDERID_Desktop,
             Self::Documents => &FOLDERID_Documents,
             Self::Downloads => &FOLDERID_Downloads,
+            Self::Music => &FOLDERID_Music,
             Self::Pictures => &FOLDERID_Pictures,
+            Self::Public => &FOLDERID_Public,
             Self::Videos => &FOLDERID_Videos,
             Self::Recent => &FOLDERID_Recent,
             Self::SendTo => &FOLDERID_SendTo,
