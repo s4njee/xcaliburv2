@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
@@ -14,7 +12,13 @@ fn fixture_name(bytes: &[u8]) -> std::ffi::OsString {
     #[cfg(target_os = "macos")]
     return String::from_utf8_lossy(bytes).into_owned().into();
     #[cfg(target_os = "linux")]
-    std::ffi::OsString::from_vec(bytes.to_vec())
+    return std::ffi::OsString::from_vec(bytes.to_vec());
+    // Windows' names have no colons or newlines either.
+    #[cfg(windows)]
+    (String::from_utf8_lossy(bytes).chars())
+        .map(|c| if c == ':' || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .into()
 }
 
 fn tool_fails(tool: &str) -> bool {

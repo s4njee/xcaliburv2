@@ -1,59 +1,58 @@
-name: trial
-on:
+---
+'on':
   push:
-    branches: [claude/xxplorer-windows-8-test]
+    branches:
+    - claude/xxplorer-windows-8-test
+name: xxplorer (Windows)
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  PACKAGES: "-p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops
+    -p xx-gallery -p xx-sys -p xx-du -p xx-preview -p xx-search -p xx-meta -p xx-thumb
+    -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
-  webdav:
-    # Windows Server needs a restart before it opens WebDAV folders. Windows 11 doesn't, and has
-    # runners for ARM only (WIN-N07).
-    name: WebDAV
-    runs-on: windows-11-arm
-    timeout-minutes: 60
+  desktop:
+    name: Desktop
+    runs-on: windows-2025
+    timeout-minutes: 70
     defaults:
       run:
         shell: bash
     steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - name: Toolchain
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: dav-arm
-      - name: libarchive
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Build
-        run: |
-          cargo test --locked -p xx-ops --test windows_transfer --test windows_attributes --no-run
-          cargo test --locked -p xx-sys --test windows_share --no-run
-      - name: Test
-        # On a server that keeps the dates it is given, and on one that doesn't.
-        shell: pwsh
-        run: |
-          Start-Service WebClient
-          python -m pip install -q wsgidav==4.4.1 cheroot==11.1.2
-          $failed = 0
-          foreach ($server in @('W:', 8098, ''), @('Z:', 8099, '--no-dates')) {
-            $drive, $port, $option = $server
-            $folder = Join-Path $env:RUNNER_TEMP "served$port"
-            New-Item -ItemType Directory "$folder\share" | Out-Null
-            Start-Process -NoNewWindow python -ArgumentList "xxplorer/scripts/webdav-test-server.py `"$folder`" $port $option"
-            foreach ($try in 1..30) {
-              if (Test-NetConnection 127.0.0.1 -Port $port -InformationLevel Quiet) { break }
-              Start-Sleep 1
-            }
-            net use $drive "http://localhost:$port/share" /persistent:no | Out-Host
-            if ($LASTEXITCODE) { exit 1 }
-            echo "--- $drive $option"
-            $env:XXPLORER_TEST_FAT = "$drive\"
-            $env:XXPLORER_TEST_DATES = if ($option) { 'lost' } else { 'kept' }
-            cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
-            $failed += $LASTEXITCODE
-            cargo test --locked -p xx-ops --test windows_attributes -- --ignored --test-threads=1 stick
-            $failed += $LASTEXITCODE
-            net use $drive /delete /y | Out-Host
-            $env:XX_T03_SMB = "http://localhost:$port/share"
-            cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
-            $failed += $LASTEXITCODE
-          }
-          exit $failed
+    - run: git config --global core.autocrlf false
+    - uses: actions/checkout@v5
+    - name: Toolchain
+      run: rustup toolchain install && rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: xxplorer-windows
+        save-if: 'false'
+    - name: libarchive
+      run: xxplorer/scripts/fetch-libarchive.sh
+    - name: Tools
+      shell: pwsh
+      env:
+        GH_TOKEN: "${{ github.token }}"
+      run: |
+        choco install ffmpeg -y --no-progress | Select-Object -Last 3
+        gh release list -R libvips/build-win64-mxe -L 3
+        gh release download -R libvips/build-win64-mxe -p 'vips-dev-*64-all-*.zip' -D vips
+        Get-ChildItem vips
+        $zip = Get-ChildItem vips/*.zip | Where-Object Name -NotMatch 'arm64|static|ffi|debug|pdb' | Select-Object -First 1
+        Expand-Archive $zip.FullName C:\vips
+        $bin = (Get-ChildItem C:\vips -Recurse -Filter vips.exe | Select-Object -First 1).DirectoryName
+        Get-ChildItem $bin -Filter *.exe | ForEach-Object Name
+        $bin | Out-File -Append $env:GITHUB_PATH
+        Get-Command magick -ErrorAction SilentlyContinue
+    - name: App
+      if: success() || failure()
+      env:
+        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
+        XXPLORER_TEST_ACCOUNT: 1
+      run: |
+        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion -- --nocapture
+        cargo test --locked --no-fail-fast -p xx-convert -- --nocapture

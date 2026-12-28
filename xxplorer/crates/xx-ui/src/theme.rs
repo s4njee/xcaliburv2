@@ -523,77 +523,11 @@ fn tokens(
     }
 }
 
-/// How dark a chosen background goes: this share of the theme's own brightness, so Blackbird's
-/// #101214 becomes about #080808. Borders keep theirs, so panes still stand apart.
-const TINT_DEPTH: f32 = 0.45;
-/// How far a tint leans toward its hue: the leading channel at most this share above grey...
-const TINT_SHARE: f32 = 0.25;
-/// ...and never more than 2 levels of 255, so it is barely there even on a border.
-const TINT_MOST: f32 = 2. / 255.;
-
-/// `colour` at `depth` of its brightness, as plain grey (`hue` None) or leaned toward `hue`
-/// degrees by a hair.
-fn tinted(colour: gpui::Rgba, hue: Option<f32>, depth: f32) -> gpui::Rgba {
-    let grey = (colour.r + colour.g + colour.b) / 3. * depth;
-    let Some(hue) = hue else {
-        return gpui::Rgba {
-            r: grey,
-            g: grey,
-            b: grey,
-            a: colour.a,
-        };
-    };
-    let pure = gpui::Rgba::from(Hsla {
-        h: hue / 360.,
-        s: 1.,
-        l: 0.5,
-        a: 1.,
-    });
-    let mean = (pure.r + pure.g + pure.b) / 3.;
-    // A pure primary sits 2/3 above the mean: scaled so that one reaches the amount.
-    let amount = (TINT_SHARE * grey).min(TINT_MOST) * 1.5;
-    let lean = |part: f32| (grey + amount * (part - mean)).clamp(0., 1.);
-    gpui::Rgba {
-        r: lean(pure.r),
-        g: lean(pure.g),
-        b: lean(pure.b),
-        a: colour.a,
-    }
-}
-
-/// The dark themes' backgrounds, darker and with `tint` (Settings › Appearance › Background),
-/// and their borders with the tint; light and high-contrast themes keep theirs, as do text and
-/// the accent.
+/// The dark themes' backgrounds with `tint` (Settings › Appearance › Background), by the kit's
+/// rule ([`kit::Palette::with_tint`]).
 fn tint_backgrounds(t: &mut kit::Palette, tint: BackgroundTint) {
-    if !t.dark || t.scheme == Scheme::HighContrast || tint == BackgroundTint::Theme {
-        return;
-    }
-    let hue = tint.hue();
-    for colour in [
-        &mut t.bg_canvas,
-        &mut t.bg_app,
-        &mut t.bg_row_alt,
-        &mut t.bg_panel,
-        &mut t.bg_chrome,
-        &mut t.bg_elevated,
-        &mut t.bg_control,
-        &mut t.bg_control_active,
-        &mut t.bg_track,
-        &mut t.bg_track_dim,
-        &mut t.bg_sidebar,
-        &mut t.bg_toolbar,
-    ] {
-        *colour = tinted(*colour, hue, TINT_DEPTH);
-    }
-    for colour in [
-        &mut t.border_default,
-        &mut t.border_control,
-        &mut t.border_subtle,
-        &mut t.border_row,
-        &mut t.border_row_dim,
-        &mut t.border_window,
-    ] {
-        *colour = tinted(*colour, hue, 1.);
+    if tint != BackgroundTint::Theme {
+        *t = t.with_tint(tint.hue());
     }
 }
 
@@ -1090,9 +1024,9 @@ mod tests {
         {
             let t = theme(tint);
             for (was, now, depth) in [
-                (own.bg_canvas, t.bg_canvas, TINT_DEPTH),
-                (own.bg_app, t.bg_app, TINT_DEPTH),
-                (own.bg_sidebar, t.bg_sidebar, TINT_DEPTH),
+                (own.bg_canvas, t.bg_canvas, kit::TINT_DEPTH),
+                (own.bg_app, t.bg_app, kit::TINT_DEPTH),
+                (own.bg_sidebar, t.bg_sidebar, kit::TINT_DEPTH),
                 (own.border_default, t.border_default, 1.),
             ] {
                 assert!(

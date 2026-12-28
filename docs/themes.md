@@ -23,7 +23,7 @@ Every theme, with every accent, keeps body text, muted text, chips and status co
 | App | Where | Values |
 | --- | --- | --- |
 | xxplorer | Settings → Appearance, or `theme` in `~/.config/xxplorer/config.toml`; `XXPLORER_THEME` overrides both | `system` (default), `blackbird`, `blackbird-light`, `dark`, `light`, `macos-dark`, `macos-light`, `high-contrast` |
-| xxtract | `XCAL_XXTRACT_THEME` (or `XXTRACT_THEME`) | the same; the default is `blackbird` |
+| xxtract | `XCAL_XXTRACT_THEME` (or `XXTRACT_THEME`) | the same; the default is `dark`, with xxplorer's red background tint and a red accent |
 
 Names from before BLACKBIRD still work: `shadcn-dark` and `dark-chrome` read as `dark`,
 `shadcn-light` and `metal-light` as `light`. In xxplorer, the desktop's accent colour (Plasma's)

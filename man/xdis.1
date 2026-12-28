@@ -97,10 +97,10 @@ Print this message or the help of the given subcommand(s)
 .SH "EXIT STATUS"
 .TP
 .B 0
-No unit failed in this invocation. Those that failed in an earlier one are left alone and counted.
+No unit failed, in this invocation or an earlier one.
 .TP
 .B 1
-Some units failed;
+Some units failed, now or in an earlier invocation;
 .B xdis failures
 lists them, and a rerun leaves them alone unless
 .BR \-\-retry\-failures .

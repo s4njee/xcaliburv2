@@ -1,5 +1,4 @@
-//! What differs between systems. Converting isn't available on Windows yet: the settings, names
-//! and queue are the same there, and [`Tools`](crate::Tools) finds no encoder.
+//! What differs between systems.
 
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
@@ -13,8 +12,16 @@ pub(crate) fn symlink(source: impl AsRef<Path>, link: impl AsRef<Path>) -> io::R
 
 #[cfg(windows)]
 pub(crate) fn symlink(source: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
-    // Links need a privilege there that people don't have.
-    std::fs::hard_link(source, link)
+    // Links need a privilege there that people don't have. A second name does as well, but only
+    // on the same disk, and one of a read-only file couldn't be removed again.
+    let (source, link) = (source.as_ref(), link.as_ref());
+    if !std::fs::metadata(source)?.permissions().readonly()
+        && std::fs::hard_link(source, link).is_ok()
+    {
+        return Ok(());
+    }
+    let mut copy = File::create_new(link)?;
+    io::copy(&mut File::open(source)?, &mut copy).map(drop)
 }
 
 pub(crate) fn is_program(metadata: &Metadata) -> bool {

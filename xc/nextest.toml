@@ -26,6 +26,11 @@ binary(cancel_latency) | binary(interaction_budgets) | binary(stream_memory) | b
 '''
 threads-required = "num-test-threads"
 
+# The times it measured, which scripts/slow-tests.py lists beside their limits.
+[[profile.default.overrides]]
+filter = 'binary(interaction_budgets)'
+junit.store-success-output = true
+
 [[profile.default.overrides]]
 filter = 'binary(progress_tty)'
 test-group = "terminal"

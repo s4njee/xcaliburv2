@@ -16035,6 +16035,9 @@ dependencies = [
  "gpui-pre",
  "image",
  "mkit",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "oo7",
  "raw-window-handle",
  "roxmltree 0.20.0",
@@ -16316,6 +16319,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "xx-core",
  "xx-ops",
+ "xx-winapi",
 ]
 
 [[package]]

@@ -62,6 +62,10 @@ pub fn local_roots() -> Vec<DestinationRoot> {
     if roots.first().is_none_or(|home| home != Path::new("/")) {
         roots.push(PathBuf::from("/"));
     }
+    // Volumes other than the startup disk, which is a link to `/` here.
+    if cfg!(target_os = "macos") {
+        roots.extend(children(Path::new("/Volumes")).unwrap_or_default());
+    }
     if let Ok(mounts) = fs::read("/proc/self/mountinfo") {
         for mount in mounts.split(|byte| *byte == b'\n') {
             if let Some(path) = mount.split(|byte| *byte == b' ').nth(4) {

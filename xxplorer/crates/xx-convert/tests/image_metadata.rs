@@ -1,6 +1,5 @@
 //! Real selective image metadata round-trips. The fixture deliberately stores
 //! coordinates in both Exif and XMP, and puts a private marker inside its preview.
-#![cfg(unix)]
 
 use std::{
     fs::{self, File, FileTimes},
@@ -119,7 +118,7 @@ fn vips_field(path: &Path, field: &str) -> Option<Vec<u8>> {
     // vips treats brackets as syntax, so inspect every fixture through an alias.
     let link = tempfile::tempdir_in(path.parent().unwrap()).unwrap();
     let input = link.path().join("input");
-    std::os::unix::fs::symlink(path, &input).unwrap();
+    fs::copy(path, &input).unwrap();
     let out = Command::new("vipsheader")
         .arg("-f")
         .arg(field)

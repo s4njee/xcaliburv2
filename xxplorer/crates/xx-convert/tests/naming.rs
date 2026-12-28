@@ -1,8 +1,5 @@
-#![cfg(unix)]
-
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
-use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
@@ -12,6 +9,14 @@ use xx_convert::{
     VideoGeometry, VideoJob, VideoSize, execute, preview_names, probe_image, probe_video,
 };
 use xx_ops::JobControl;
+
+/// Windows has only text in names.
+fn name(bytes: &[u8]) -> OsString {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(bytes.to_vec());
+    #[cfg(windows)]
+    String::from_utf8_lossy(bytes).into_owned().into()
+}
 
 fn present(tool: &str) -> bool {
     Command::new(tool)
@@ -50,9 +55,7 @@ fn mixed_batch_names_match_the_written_geometry_and_original_dates() {
     }
     let dir = tempfile::tempdir().unwrap();
     let camera = dir.path().join("camera.jpg");
-    let bare = dir
-        .path()
-        .join(OsString::from_vec(b"bare-\xff.png".to_vec()));
+    let bare = dir.path().join(name(b"bare-\xff.png"));
     // vips treats its output as text, so generate a clean alias before renaming.
     let png = dir.path().join("bare.png");
     photo(&camera, 401, 301);
@@ -76,7 +79,7 @@ fn mixed_batch_names_match_the_written_geometry_and_original_dates() {
             .unwrap();
     }
     let original = fs::read(&camera).unwrap();
-    let export = dir.path().join(OsString::from_vec(b"export-\xff".to_vec()));
+    let export = dir.path().join(name(b"export-\xff"));
     fs::create_dir(&export).unwrap();
     let image = ImageJob {
         format: Format::Png,
@@ -98,9 +101,7 @@ fn mixed_batch_names_match_the_written_geometry_and_original_dates() {
     let paths = [camera.clone(), bare];
     let expected = [
         export.join("1-camera-2020-08-03-170x128.png"),
-        export.join(OsString::from_vec(
-            b"2-bare-\xff-2000-01-01-82x170.png".to_vec(),
-        )),
+        export.join(name(b"2-bare-\xff-2000-01-01-82x170.png")),
     ];
     assert_eq!(
         preview_names(tools, &job.name_plan_request().unwrap(), &paths, &control).unwrap(),

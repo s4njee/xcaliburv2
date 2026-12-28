@@ -25,9 +25,16 @@ oo7 = { workspace = true, features = ["async-std", "native_crypto"] }
 tracing.workspace = true
 xt-core.workspace = true
 zbus = { workspace = true, features = ["async-io"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle.workspace = true
 wayland-client = { workspace = true, features = ["system"] }
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSNotification", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -4,7 +4,10 @@ use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 use tracing_subscriber::EnvFilter;
 use xt_ui::DesktopAction;
 
+#[cfg(not(target_os = "macos"))]
 mod instance;
+#[cfg(target_os = "macos")]
+mod mac;
 
 const HELP: &str = "Usage: xxtract [ARCHIVE ...]\n       xxtract --extract-here FILE ... | --extract-to FILE ... | --compress PATH ...";
 
@@ -82,6 +85,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    #[cfg(target_os = "macos")]
+    mac::run(launch);
+    #[cfg(not(target_os = "macos"))]
+    return run(launch);
+    #[cfg(target_os = "macos")]
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(launch: Launch) -> ExitCode {
     let handoffs = if let Launch::Archives(paths) = &launch {
         match instance::claim_or_forward(paths) {
             Ok(instance::LaunchRoute::Forwarded) => return ExitCode::SUCCESS,

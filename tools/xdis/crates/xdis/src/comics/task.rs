@@ -330,7 +330,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// Publishes what a remote xd command created or changed (E13.4): a new file only where nothing
-/// is; the changed input only if it is unchanged here since it was staged.
+/// is; the changed input only if it is unchanged here since it was staged. A command that failed may
+/// have left its input half-written, so the original then stays as it is.
 pub(super) fn finish_xd(f: &XdFinish) -> Result<XdDone, String> {
     let path = f.done_dir.join(MANIFEST_FILE);
     let manifest: ExecManifest = fs::read(&path)
@@ -345,6 +346,7 @@ pub(super) fn finish_xd(f: &XdFinish) -> Result<XdDone, String> {
             f.job.cwd.join(rel)
         }
     };
+    let failed = manifest.exit != 0;
     let mut notes = Vec::new();
     let mut conflicts = Vec::new();
     for file in &manifest.files {
@@ -353,6 +355,13 @@ pub(super) fn finish_xd(f: &XdFinish) -> Result<XdDone, String> {
         };
         let from = f.done_dir.join(&file.name);
         let dst = real(rel);
+        if failed && *change == Change::Changed {
+            notes.push(format!(
+                "xd: the command failed after it changed {} remotely; the original is kept here",
+                dst.display()
+            ));
+            continue;
+        }
         let unchanged = || {
             dst.symlink_metadata()
                 .is_ok_and(|m| FileStamp::from_metadata(&m) == f.stamp)
@@ -371,7 +380,7 @@ pub(super) fn finish_xd(f: &XdFinish) -> Result<XdDone, String> {
         let unchanged = dst
             .symlink_metadata()
             .is_ok_and(|m| FileStamp::from_metadata(&m) == f.stamp);
-        if f.job.apply_deletes && dst == f.src && unchanged {
+        if f.job.apply_deletes && !failed && dst == f.src && unchanged {
             fs::remove_file(&dst).map_err(|e| format!("delete {}: {e}", dst.display()))?;
         } else {
             notes.push(format!(

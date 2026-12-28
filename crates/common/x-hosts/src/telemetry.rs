@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::stats::{DiskBusy, GpuStats, HostStats, NetLink, Temp};
 
@@ -20,6 +22,7 @@ struct Counters {
 
 /// The CPU package's RAPL domain (AMD and Intel alike).
 const RAPL: &str = "sys/class/powercap/intel-rapl:0";
+const HWMON: &str = "sys/class/hwmon";
 
 pub struct HostSampler {
     /// `/` normally; a test's fake tree otherwise.
@@ -34,6 +37,7 @@ pub struct HostSampler {
     /// The CPU package's energy counter (µJ) when last read, and where it wraps.
     energy: Option<(Instant, u64)>,
     energy_range: u64,
+    drives: DriveTemps,
 }
 
 impl HostSampler {
@@ -58,6 +62,7 @@ impl HostSampler {
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(u64::MAX);
+        let drives = DriveTemps::start(root.join(HWMON));
         let mut sampler = HostSampler {
             root,
             last: None,
@@ -68,6 +73,7 @@ impl HostSampler {
             cores_total: cores.len(),
             energy: None,
             energy_range,
+            drives,
         };
         // The first sample has something to compare with.
         let _ = sampler.sample_at(Instant::now());
@@ -345,7 +351,8 @@ impl HostSampler {
                 *cpu = Some((rank, c));
             }
         }
-        let hwmon = self.root.join("sys/class/hwmon");
+        let hwmon = self.root.join(HWMON);
+        let drives = self.drives.latest();
         let mut dirs: Vec<PathBuf> = fs::read_dir(&hwmon)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
@@ -355,8 +362,14 @@ impl HostSampler {
                 continue;
             };
             let name = name.trim();
-            let sensors = sensors(&dir);
-            let first = sensors.first().map(|(_, c)| *c);
+            let sensors = match is_drive(name) {
+                true => Vec::new(),
+                false => sensors(&dir),
+            };
+            let first = match is_drive(name) {
+                true => drives.get(&dir).copied(),
+                false => sensors.first().map(|(_, c)| *c),
+            };
             match name {
                 "k10temp" | "zenpower" => {
                     for (label, c) in &sensors {
@@ -461,6 +474,75 @@ impl HostSampler {
         out.extend(nics);
         out.extend(hottest("hdd", &hdd));
         out
+    }
+}
+
+/// The hwmon names of drivers that ask a drive for its temperature.
+fn is_drive(name: &str) -> bool {
+    matches!(name, "nvme" | "drivetemp")
+}
+
+/// Temperatures by hwmon folder, and when they were read; `None` before the first reading.
+type Reading = Option<(Instant, HashMap<PathBuf, f32>)>;
+
+/// The drives' temperatures, read in a thread of its own. Each reading is a command to the drive,
+/// which may take its time: Amazon's virtual NVMe drives answer about two a second, for everyone
+/// on the machine together. That must not hold up a sample.
+struct DriveTemps(Arc<(Mutex<Reading>, Condvar)>);
+
+impl DriveTemps {
+    const EVERY: Duration = Duration::from_secs(5);
+    /// What the first sample waits, so that it has the temperatures of drives that answer at once.
+    const FIRST: Duration = Duration::from_millis(100);
+    /// An older reading, as when a drive no longer answers, says nothing about now.
+    const FRESH: Duration = Duration::from_secs(15);
+
+    fn start(hwmon: PathBuf) -> Self {
+        let shared = Arc::new((Mutex::new(None), Condvar::new()));
+        let weak = Arc::downgrade(&shared);
+        let reader = thread::Builder::new().name("drive-temps".into());
+        let started = reader.spawn(move || {
+            // Until the sampler is dropped.
+            while weak.strong_count() > 0 {
+                let began = Instant::now();
+                let read = Self::read(&hwmon);
+                let Some(shared) = weak.upgrade() else { return };
+                *shared.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((began, read));
+                shared.1.notify_all();
+                drop(shared);
+                thread::sleep(Self::EVERY);
+            }
+        });
+        if started.is_ok() {
+            let latest = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = shared
+                .1
+                .wait_timeout_while(latest, Self::FIRST, |latest| latest.is_none());
+        }
+        Self(shared)
+    }
+
+    fn read(hwmon: &Path) -> HashMap<PathBuf, f32> {
+        let folders = fs::read_dir(hwmon).into_iter().flatten().flatten();
+        folders
+            .map(|folder| folder.path())
+            .filter(|folder| {
+                fs::read_to_string(folder.join("name")).is_ok_and(|name| is_drive(name.trim()))
+            })
+            .filter_map(|folder| {
+                let (_, celsius) = sensors(&folder).into_iter().next()?;
+                // Absolute zero is how a drive says that it does not know.
+                (celsius > -273.0).then_some((folder, celsius))
+            })
+            .collect()
+    }
+
+    fn latest(&self) -> HashMap<PathBuf, f32> {
+        let latest = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*latest {
+            Some((at, read)) if at.elapsed() <= Self::FRESH => read.clone(),
+            _ => HashMap::new(),
+        }
     }
 }
 
@@ -579,7 +661,6 @@ fn average_mhz(cpuinfo: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn write(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);
@@ -650,6 +731,53 @@ mod tests {
         assert_eq!(s.mhz, Some(4500));
         assert_eq!(s.temp_c, Some(71.5));
         assert_eq!(s.uptime_secs, 3600);
+        assert!(s.temps.iter().any(|t| t.celsius == 40.0), "{:?}", s.temps);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_that_answers_late_holds_up_no_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        fake(dir.path(), 0, 0, 0);
+        write(dir.path(), "sys/class/hwmon/hwmon1/name", "nvme\n");
+        write(
+            dir.path(),
+            "sys/class/hwmon/hwmon1/temp1_input",
+            "-273150\n",
+        );
+        // Reading a pipe waits for someone to write to it.
+        let slow = dir.path().join("sys/class/hwmon/hwmon0/temp1_input");
+        fs::remove_file(&slow).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&slow).status();
+        assert!(made.unwrap().success());
+
+        let began = Instant::now();
+        let mut sampler = HostSampler::new(dir.path());
+        let labels = |sampler: &mut HostSampler| -> Vec<String> {
+            let temps = sampler.sample().unwrap().temps;
+            temps.into_iter().map(|temp| temp.label).collect()
+        };
+        assert_eq!(labels(&mut sampler), ["cpu"]);
+        assert!(began.elapsed() < Duration::from_secs(5));
+
+        fs::write(&slow, "40000\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // The one at absolute zero stays out.
+        while labels(&mut sampler) != ["cpu", "nvme0"] {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn an_old_drive_temperature_is_left_out() {
+        let read_ago = |ago| {
+            let at = Instant::now().checked_sub(ago).unwrap();
+            let read = HashMap::from([(PathBuf::from("hwmon0"), 40.0)]);
+            DriveTemps(Arc::new((Mutex::new(Some((at, read))), Condvar::new())))
+        };
+        assert_eq!(read_ago(Duration::from_secs(6)).latest().len(), 1);
+        assert!(read_ago(Duration::from_secs(16)).latest().is_empty());
     }
 
     #[test]

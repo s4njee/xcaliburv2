@@ -99,8 +99,8 @@ and cancellation — never blocking the UI and never trusting the archive. It sh
 - A general file manager (that is xxplorer). xxtract browses *inside* archives only; the outside
   world is reached through the system file chooser, the Extract destination tree and drag and drop.
 - Archive engine work. Engine changes are made in the xc repository under its backlog IDs.
-- Mounting archives, remote (SFTP/SMB) archives, Windows, macOS (macOS is a later port, like
-  xxplorer's M9).
+- Mounting archives, remote (SFTP/SMB) archives, Windows. (The macOS port started on 2026-12-27; see
+  §11.)
 - Creating self-extracting executables (an explicit xc non-goal; §10 Q3).
 
 ---
@@ -1172,3 +1172,5 @@ tree (XR-1) vs list (XR-2) vs details (XR-3) once XB-3 exists; dialogs XE-4/XE-5
 | 2026-12-11 | Run Extract To with selected items through xc's indexed extraction request. Keep raw paths and conflict settings in job history. Native Wayland restored a selected hard link from its unselected archive target and preserved the stale local file with the target's name. |
 | 2026-12-11 | Stage drag-out by entry ID from the open archive index. Count logical bytes after xc resolves hard links, including the bytes materialized for targets outside the selection. View and Open also check the resolved payload size before making a temporary copy. |
 | 2026-12-11 | Record the single-root-folder check when opening the archive index. Two private Wayland replays on a flat 100,000-entry ZIP reduced median warm Extract To response from 38.43 and 40.07 ms to 23.63 and 30.11 ms. |
+| 2026-12-27 | macOS port started at the owner's request. The Linux-only parts (Wayland activation, D-Bus instance, portals, Secret Service, GIO Trash) are behind `cfg`; on a Mac the native chooser and NSFileManager's Trash stand in, and the keyring setting shows disabled. Finder's right-click menu gets Extract Here and Extract To… as system Services, answered by the one running app in the standalone windows of XD-1. `scripts/install-macos.sh` builds with xc's vendored libarchive and installs into `~/Applications` without changing which app opens archives. Open: Keychain, notifications, a Mac CI job, menu labels that say Cmd. |
+| 2026-12-27 | The default look is xxplorer's design system (owner): Dark with the red background tint, accent `#e5484d` and 85 % scale, in place of Blackbird. The sidebar stands on the window and stays without an archive; the content is one rounded panel with xxplorer's 48 px header, "/" breadcrumbs, tabs, menu row, 28 px toolbar buttons, neutral rounded selections and sentence-case captions. The tabs are above the menu row (owner). `xt-ui/src/chrome.rs` holds the shape. Blackbird keeps its bars and the artboard's metrics behind `XCAL_XXTRACT_THEME=blackbird`. The tint rule moved from xx-ui into the kit (`Palette::with_tint`), so both apps share it. This replaces the theme line of §3.2 for the default look; the artboards still show Blackbird. Open: a KWin screenshot of the new look. |
