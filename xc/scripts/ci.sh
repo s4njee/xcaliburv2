@@ -78,7 +78,7 @@ step_test() {
     rm -f -- "$report"
     env -u CI -u GITHUB_ACTIONS cargo nextest run --locked --config-file xc/nextest.toml "${packages[@]}" || status=$?
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$report" ]; then
-        python3 -I xc/scripts/slow-tests.py "$report" >>"$GITHUB_STEP_SUMMARY" || status=1
+        python3 -I xc/scripts/slow-tests.py "$report" | tee -a "$GITHUB_STEP_SUMMARY" || status=1
     fi
     # nextest has no doc tests.
     tests --doc -p xc-core || status=1
