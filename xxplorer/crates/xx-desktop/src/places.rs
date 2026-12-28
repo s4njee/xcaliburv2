@@ -381,8 +381,12 @@ pub fn own_folder(home: &Path, name: &str) -> PathBuf {
         "Desktop" => KnownFolder::Desktop,
         "Documents" => KnownFolder::Documents,
         "Downloads" => KnownFolder::Downloads,
+        "Music" => KnownFolder::Music,
         "Pictures" => KnownFolder::Pictures,
-        _ => KnownFolder::Videos,
+        "Public" => KnownFolder::Public,
+        "Templates" => KnownFolder::Templates,
+        "Videos" => KnownFolder::Videos,
+        _ => return home.join(name),
     };
     known.path().unwrap_or_else(|_| home.join(name))
 }

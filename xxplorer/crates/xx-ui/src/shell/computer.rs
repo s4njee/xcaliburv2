@@ -296,8 +296,11 @@ impl Shell {
             })
             .collect();
         // Blank sticks and ZFS sticks have no sidebar entry to right-click (2026-12-03).
-        items.push(MenuItem::separator());
-        items.push(MenuItem::new("format-drive", "Format a Drive…").icon("icons/drive.svg"));
+        // Windows can't format from here yet (WIN-H06).
+        if !cfg!(windows) {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("format-drive", "Format a Drive…").icon("icons/drive.svg"));
+        }
         if xx_sys::imager::available() {
             items.push(MenuItem::new("flash-drive", "Flash an Image…").icon("icons/usb-stick.svg"));
         }
