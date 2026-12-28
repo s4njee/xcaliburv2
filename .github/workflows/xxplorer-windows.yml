@@ -2,34 +2,40 @@ name: trial
 on:
   push:
     branches: [claude/xxplorer-windows-8-test]
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  nfs:
+  test:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
-      - shell: pwsh
+      # Fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows
+      - name: libarchive
+        # Built from source into the app (WIN-B05).
+        run: xxplorer/scripts/fetch-libarchive.sh
+      - name: New bins
+        shell: pwsh
         run: |
-          Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
-          New-Item -ItemType Directory C:\exported\Album | Out-Null
-          icacls C:\exported /grant '*S-1-5-7:(OI)(CI)RX' /T | Out-Null
-          & "$env:SystemRoot\System32\nfsshare.exe" "xxnfs=C:\exported" -o ro anon=yes
-          New-SmbShare -Name xxsmb -Path C:\exported -FullAccess Everyone | Out-Null
-          net use Y: \\localhost\xxnfs /persistent:no
-          net use X: \\localhost\xxsmb /persistent:no
-          & "$env:SystemRoot\System32\mount.exe" -o anon \\localhost\xxnfs Z:
-          & "$env:SystemRoot\System32\mount.exe" -o anon \\localhost\xxnfs\Album V:
-          Add-Type -Namespace W -Name N -MemberDefinition @'
-          [DllImport("mpr.dll", CharSet=CharSet.Unicode)] public static extern int WNetGetConnectionW(string l, System.Text.StringBuilder r, ref int n);
-          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int QueryDosDeviceW(string l, System.Text.StringBuilder r, int n);
-          '@
-          foreach ($l in 'X:','Y:','Z:','V:') {
-            foreach ($size in 16, 64, 260, 512, 1024, 4096) {
-              $b = New-Object System.Text.StringBuilder $size; $n = $size
-              $e = [W.N]::WNetGetConnectionW($l, $b, [ref]$n)
-              echo "$l $size -> $e [$b] $n"
-            }
-            $b = New-Object System.Text.StringBuilder 2048
-            $e = [W.N]::QueryDosDeviceW($l, $b, 2048)
-            echo "$l dos $e [$b]"
+          $failed = 0
+          foreach ($one in @(@('refs', 'J', 12000), @('ntfs', 'K', 500))) {
+            $image = Join-Path $env:RUNNER_TEMP "$($one[0]).vhdx"
+            @("create vdisk file=`"$image`" maximum=$($one[2]) type=expandable", 'attach vdisk',
+              'create partition primary', "format fs=$($one[0]) quick", "assign letter=$($one[1])") | diskpart | Out-Host
+            $env:XXPLORER_TEST_NEW_BIN = "$($one[1]):\"
+            cargo test --locked -p xx-ops --test windows_bin -- --ignored --nocapture without_a_bin
+            $failed += $LASTEXITCODE
           }
-          exit 0
+          exit $failed
