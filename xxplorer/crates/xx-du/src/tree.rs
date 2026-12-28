@@ -547,7 +547,7 @@ impl Tree {
     /// `\\?\`.
     pub fn find(&self, path: &Path) -> Option<NodeId> {
         let (root, path) = (unprefixed(&self.info.root), unprefixed(path));
-        let rest = path.strip_prefix(&root).ok()?;
+        let rest = path.strip_prefix(root).ok()?;
         let mut cur = ROOT;
         for comp in rest.components() {
             let Component::Normal(name) = comp else {

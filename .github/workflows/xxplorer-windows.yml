@@ -26,5 +26,5 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Disk usage
-        run: cargo test --locked -p xx-du --lib --tests
+      - name: Icons
+        run: cargo test --locked -p xx-winapi --lib shell_icons -- --nocapture && cargo test --locked -p xx-ui --lib system_icons
