@@ -469,7 +469,7 @@ impl DiskUsageView {
                     .flex_col()
                     .gap(px(16.))
                     .w(px(420.))
-                    .child(text.clone())
+                    .child(crate::widgets::read_aloud("question", text.clone()))
                     .child(
                         div()
                             .flex()

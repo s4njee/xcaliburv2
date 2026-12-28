@@ -1552,7 +1552,10 @@ impl Operations {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(div().whitespace_normal().child(question.text.clone()))
+                    .child(div().whitespace_normal().child(crate::widgets::read_aloud(
+                        "question",
+                        question.text.clone(),
+                    )))
                     .child(
                         div()
                             .whitespace_normal()

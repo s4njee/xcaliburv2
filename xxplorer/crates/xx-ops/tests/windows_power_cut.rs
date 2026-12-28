@@ -5,7 +5,7 @@
 #![cfg(windows)]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -31,6 +31,8 @@ fn diskpart(lines: &[&str]) {
 struct Disk {
     root: PathBuf,
     folder: tempfile::TempDir,
+    /// In megabytes.
+    size: usize,
 }
 
 impl Disk {
@@ -38,10 +40,13 @@ impl Disk {
         let root = PathBuf::from(std::env::var("XXPLORER_TEST_POWER").expect("a free letter"));
         let folder = tempfile::tempdir().unwrap();
         let letter = format!("assign letter={}", &root.to_str().unwrap()[..1]);
-        let disk = Self { root, folder };
+        // ReFS isn't made on less. What was never written takes no time to read, so the disk is
+        // read before Windows writes more of its own accord.
+        let size = if format == "refs" { 2048 } else { 64 };
+        let disk = Self { root, folder, size };
         let format = format!("format fs={format} label=XXPOWER quick");
         let image = disk.image("before");
-        let create = format!("create vdisk file=\"{image}\" maximum=64 type=fixed");
+        let create = format!("create vdisk file=\"{image}\" maximum={size} type=expandable");
         diskpart(&[
             &create,
             "attach vdisk",
@@ -68,7 +73,7 @@ impl Disk {
     /// after a restart.
     fn cut_after<T>(&self, work: impl FnOnce() -> T) -> T {
         let mut raw = File::open(self.device("before")).unwrap();
-        let mut held = vec![0; 64 * MB];
+        let mut held = vec![0; self.size * MB];
         let done = work();
         let began = Instant::now();
         raw.read_exact(&mut held).unwrap();
@@ -76,14 +81,21 @@ impl Disk {
         drop(raw);
         self.detach("before");
         let after = self.image("after");
-        let create = format!("create vdisk file=\"{after}\" maximum=64 type=fixed");
+        let create = format!(
+            "create vdisk file=\"{after}\" maximum={} type=expandable",
+            self.size
+        );
         diskpart(&[&create, "attach vdisk"]);
         let mut raw = OpenOptions::new()
             .write(true)
             .open(self.device("after"))
             .unwrap();
-        for part in held.chunks(MB) {
-            raw.write_all(part).unwrap();
+        for (at, part) in held.chunks(MB).enumerate() {
+            // The new disk is empty already.
+            if part.iter().any(|byte| *byte != 0) {
+                raw.seek(SeekFrom::Start((at * MB) as u64)).unwrap();
+                raw.write_all(part).unwrap();
+            }
         }
         raw.sync_all().unwrap();
         drop(raw);
@@ -145,7 +157,7 @@ fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 fn fill(folder: &Path) {
     fs::create_dir_all(folder.join("inner/empty")).unwrap();
     for n in 0..20_u8 {
-        let data: Vec<u8> = (0..50_000_usize).map(|i| (i % 249) as u8 ^ n).collect();
+        let data: Vec<u8> = (0..150_000_usize).map(|i| (i % 249) as u8 ^ n).collect();
         let place = if n % 2 == 0 { "inner" } else { "" };
         fs::write(folder.join(place).join(format!("file {n}")), data).unwrap();
     }
@@ -153,12 +165,12 @@ fn fill(folder: &Path) {
 
 /// Bring a folder to the disk, or to another place on it, and cut the power once the job says
 /// that it is done, or at the report that `stop` picks.
-fn check(operation: Transfer, within: bool, stop: Option<fn(&JobProgress) -> bool>) {
+fn check(format: &str, operation: Transfer, within: bool, stop: Option<fn(&JobProgress) -> bool>) {
     println!(
-        "{operation:?}, within the disk: {within}, stopped: {}",
+        "{format}: {operation:?}, within the disk: {within}, stopped: {}",
         stop.is_some()
     );
-    let disk = Disk::new("ntfs");
+    let disk = Disk::new(format);
     let here = tempfile::tempdir().unwrap();
     let from = if within {
         disk.root.join("from")
@@ -215,20 +227,37 @@ fn check(operation: Transfer, within: bool, stop: Option<fn(&JobProgress) -> boo
     }
 }
 
+fn finished(format: &str) {
+    check(format, Transfer::Copy, false, None);
+    check(format, Transfer::Copy, true, None);
+    check(format, Transfer::Move, false, None);
+    check(format, Transfer::Move, true, None);
+}
+
+fn stopped(format: &str) {
+    let ready = |progress: &JobProgress| matches!(progress, JobProgress::Ready { .. });
+    let named = |progress: &JobProgress| matches!(progress, JobProgress::Published { .. });
+    check(format, Transfer::Move, false, Some(ready));
+    check(format, Transfer::Move, false, Some(named));
+    check(format, Transfer::Move, true, Some(named));
+}
+
 #[test]
 #[ignore = "makes disk images, and needs an administrator"]
 fn a_finished_job_outlives_a_power_cut() {
-    check(Transfer::Copy, false, None);
-    check(Transfer::Move, false, None);
-    check(Transfer::Move, true, None);
+    finished("ntfs");
 }
 
 #[test]
 #[ignore = "makes disk images, and needs an administrator"]
 fn a_job_goes_on_after_a_power_cut() {
-    let ready = |progress: &JobProgress| matches!(progress, JobProgress::Ready { .. });
-    let named = |progress: &JobProgress| matches!(progress, JobProgress::Published { .. });
-    check(Transfer::Move, false, Some(ready));
-    check(Transfer::Move, false, Some(named));
-    check(Transfer::Move, true, Some(named));
+    stopped("ntfs");
+}
+
+/// Where a copy on the same disk shares its blocks with the original.
+#[test]
+#[ignore = "makes disk images, and needs an administrator"]
+fn jobs_on_refs_outlive_a_power_cut() {
+    finished("refs");
+    stopped("refs");
 }

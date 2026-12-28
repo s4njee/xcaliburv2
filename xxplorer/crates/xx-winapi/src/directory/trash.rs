@@ -196,8 +196,10 @@ impl Directory {
     /// Verify the drive and name before the Shell gets the item.
     pub fn check_recycle_support(&self, name: &OsStr) -> io::Result<()> {
         self.publication_volume()?;
-        if !matches!(self.0.file_system()?, FileSystem::Ntfs) {
-            return Err(unsupported("Recycle Bin is only verified on local NTFS"));
+        if !matches!(self.0.file_system()?, FileSystem::Ntfs | FileSystem::Refs) {
+            return Err(unsupported(
+                "Recycle Bin is only verified on local NTFS and ReFS",
+            ));
         }
         let path = self.0.diagnostic_drive_path()?;
         let ordinary = shell_recycle::drive_path(&path)?;

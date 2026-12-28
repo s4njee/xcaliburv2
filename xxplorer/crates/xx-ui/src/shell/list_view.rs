@@ -16,7 +16,7 @@ use super::Shell;
 use super::gestures::up_and_down;
 use super::views::{LIST_PAD_X, LIST_PAD_Y, Line, Lines};
 use crate::theme::Palette;
-use crate::widgets::{icon, row_fill};
+use crate::widgets::{FILE_ROWS, icon, row_fill};
 
 /// How a row's dates are written: in the setting's style (B16), relative to `now`.
 struct Dates {
@@ -556,7 +556,8 @@ impl Shell {
         }
         let table = div()
             .id("details")
-            .role(Role::Table)
+            .role(FILE_ROWS.0)
+            .a11y_synthetic_children(|builder| builder.parent_node().set_multiselectable())
             .aria_label(super::folder_label(&self.location))
             .aria_column_count(columns.len() + 1 + usize::from(badges))
             .aria_row_count(self.listing.len() + 1)
@@ -617,7 +618,7 @@ impl Shell {
         let e = &self.listing.entries()[ix];
         let mut row = div()
             .id(ElementId::Path(e.path.as_path().into()))
-            .role(Role::Row)
+            .role(FILE_ROWS.1)
             .aria_row_index(ix + 1)
             .aria_label(SharedString::from(e.display_name.clone()))
             .aria_selected(selected)

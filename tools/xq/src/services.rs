@@ -539,14 +539,22 @@ mod tests {
             ..Health::default()
         };
         assert_eq!(check(&tcp, shell), Ok(()));
-        let cmd = |line: &str| Health {
+        let cmd = |line: &str, timeout_ms| Health {
             cmd: Some(line.into()),
-            timeout_ms: 300,
+            timeout_ms,
             ..Health::default()
         };
-        assert_eq!(check(&cmd("true"), shell), Ok(()));
-        assert!(check(&cmd("exit 4"), shell).unwrap_err().contains('4'));
-        assert!(check(&cmd("sleep 9"), shell).unwrap_err().contains("long"));
+        assert_eq!(check(&cmd("true", 20_000), shell), Ok(()));
+        assert!(
+            check(&cmd("exit 4", 20_000), shell)
+                .unwrap_err()
+                .contains('4')
+        );
+        assert!(
+            check(&cmd("sleep 9", 300), shell)
+                .unwrap_err()
+                .contains("long")
+        );
     }
 
     #[test]
@@ -568,15 +576,22 @@ mod tests {
                 let _ = tell.send(path.to_path_buf());
             })
         });
-        // The watcher starts, and says nothing of what was there before.
-        std::thread::sleep(Duration::from_millis(500));
-        while told.try_recv().is_ok() {}
+        // On a busy Mac it takes seconds until the watcher sees anything: change a file until it does.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            std::fs::write(root.join("src/first"), "x").unwrap();
+            if told.recv_timeout(Duration::from_millis(500)).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the watcher sees nothing");
+        }
+        while told.recv_timeout(Duration::from_secs(1)).is_ok() {}
         std::fs::write(root.join("target/out"), "x").unwrap();
         std::fs::write(root.join("a.log"), "x").unwrap();
         assert!(told.recv_timeout(Duration::from_millis(900)).is_err());
         std::fs::write(root.join("src/main.rs"), "1").unwrap();
         std::fs::write(root.join("src/main.rs"), "2").unwrap();
-        let path = told.recv_timeout(Duration::from_secs(5)).unwrap();
+        let path = told.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(path.ends_with("src/main.rs"), "{}", path.display());
         assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
         drop(stop);
