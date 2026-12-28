@@ -353,3 +353,94 @@ fn stream_incapable_destination_reports_what_it_leaves_out()
     );
     Ok(())
 }
+
+/// WIN-O05: on ReFS a copy shares its blocks with the original until one of the two is changed.
+#[test]
+#[ignore = "requires an explicitly provided disposable ReFS directory"]
+fn a_copy_on_refs_shares_its_blocks() -> Result<(), Box<dyn std::error::Error>> {
+    let refs =
+        PathBuf::from(std::env::var_os("XXPLORER_TEST_REFS").expect("disposable ReFS directory"));
+    let temp = tempfile::tempdir_in(refs)?;
+    let root = temp.path();
+    let from = Dir::open_absolute(root)?;
+    let stage = from.create_stage(".xxpart-shared")?;
+    let staged = root.join(".xxpart-shared");
+    // Not a whole number of blocks, and not flushed before it is copied.
+    let data: Vec<u8> = (0..9 * 1024 * 1024 + 777u32)
+        .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let name = OsStr::new("large");
+    fs::write(root.join(name), &data)?;
+    let stamp = from.open_entry(name)?.stamp()?;
+    let mut transferred = 0;
+    let report = stage.copy_regular_from(&from, name, stamp, name, |bytes| {
+        transferred = bytes;
+        Ok(())
+    })?;
+    assert_eq!(report.shared, data.len() as u64);
+    assert_eq!(transferred, data.len() as u64);
+    assert!(fs::read(staged.join(name))? == data);
+
+    // Each keeps its own contents from then on.
+    let mut original = OpenOptions::new().write(true).open(root.join(name))?;
+    original.write_all(b"changed")?;
+    original.sync_all()?;
+    drop(original);
+    assert!(fs::read(staged.join(name))? == data);
+    fs::remove_file(root.join(name))?;
+    assert!(fs::read(staged.join(name))? == data);
+
+    // One with holes keeps them, and shares the rest.
+    let name = OsStr::new("holes");
+    let end = 64 * 1024 * 1024 + 5;
+    let mut file = File::create(root.join(name))?;
+    native(
+        "fsutil.exe",
+        &[
+            OsStr::new("sparse"),
+            OsStr::new("setflag"),
+            root.join(name).as_os_str(),
+        ],
+    )?;
+    file.write_all(&data[..1024 * 1024])?;
+    file.set_len(end)?;
+    file.seek(SeekFrom::Start(end - 3))?;
+    file.write_all(b"end")?;
+    drop(file);
+    let report = copy(&from, name, &stage, name)?;
+    assert!(
+        report.shared >= 1024 * 1024 && report.shared < end / 2,
+        "{} bytes shared",
+        report.shared
+    );
+    assert!(
+        !report
+            .differences
+            .contains(&MetadataDifference::SparseAllocation)
+    );
+    assert!(fs::read(staged.join(name))? == fs::read(root.join(name))?);
+
+    // One with checksums can't share blocks with one that has none. It is copied as anywhere.
+    let name = OsStr::new("checksums");
+    fs::write(root.join(name), [])?;
+    let path = root.join(name);
+    let script = format!(
+        "Set-FileIntegrity -Enable $true -LiteralPath '{}' -ErrorAction Stop",
+        path.display()
+    );
+    // Without the module path of a newer PowerShell, which this one can't use.
+    let done = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .env_remove("PSModulePath")
+        .output()?;
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    fs::write(&path, &data)?;
+    let report = copy(&from, name, &stage, name)?;
+    assert_eq!(report.shared, 0);
+    assert!(fs::read(staged.join(name))? == data);
+    Ok(())
+}

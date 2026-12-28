@@ -14,8 +14,14 @@ use windows_sys::Win32::{
     },
     System::{
         IO::DeviceIoControl,
-        Ioctl::{FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE},
-        SystemServices::{FILE_NAMED_STREAMS, FILE_SUPPORTS_SPARSE_FILES},
+        Ioctl::{
+            DUPLICATE_EXTENTS_DATA, FILE_ALLOCATED_RANGE_BUFFER, FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+            FSCTL_GET_INTEGRITY_INFORMATION, FSCTL_GET_INTEGRITY_INFORMATION_BUFFER,
+            FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE,
+        },
+        SystemServices::{
+            FILE_NAMED_STREAMS, FILE_SUPPORTS_BLOCK_REFCOUNTING, FILE_SUPPORTS_SPARSE_FILES,
+        },
     },
 };
 
@@ -79,6 +85,8 @@ pub struct StagedCopy {
     pub file: FinishedFile,
     pub differences: Vec<MetadataDifference>,
     pub named_streams_copied: usize,
+    /// How much of the file shares its blocks with the original instead of being written again.
+    pub shared: u64,
     source: FileMetadata,
     staged: FileMetadata,
 }
@@ -169,6 +177,15 @@ impl Directory {
         let mut writer = self.create_staged_file(staged_name)?;
         let mut differences = Vec::new();
         let mut buffer = vec![0; 128 * 1024];
+        // ReFS, as on a Dev Drive, can let two files share their blocks until one is changed.
+        let mut sharing = Sharing::default();
+        if target_flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0
+            && expected.len >= buffer.len() as u64
+            && expected.volume_guid.is_some()
+            && expected.volume_guid == self.0.stamp()?.volume_guid
+        {
+            sharing.cluster = shared_cluster(&source.0, &writer.writer.0);
+        }
         let mut transferred = 0u64;
         let mut advance = |n| {
             transferred = transferred.saturating_add(n);
@@ -182,6 +199,7 @@ impl Directory {
             expected.len,
             sparse,
             sparse_target,
+            &mut sharing,
             &mut buffer,
             &mut advance,
         )? {
@@ -212,6 +230,7 @@ impl Directory {
                 stream.size,
                 stream_sparse,
                 sparse_target,
+                &mut Sharing::default(),
                 &mut buffer,
                 &mut advance,
             )? && !differences.contains(&MetadataDifference::SparseAllocation)
@@ -268,6 +287,7 @@ impl Directory {
             file,
             differences,
             named_streams_copied,
+            shared: sharing.shared,
             source,
             staged,
         })
@@ -586,18 +606,127 @@ fn validate_stream_suffix(suffix: &[u16]) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether and how much of a copy shares its blocks with the original.
+#[derive(Default)]
+struct Sharing {
+    /// The size of a block, where the two files can share them.
+    cluster: Option<u64>,
+    shared: u64,
+}
+
+/// The cluster size, if the file system can let `output` share blocks with `source`. Both must
+/// have the same checksums, which a new file takes from its folder.
+fn shared_cluster(source: &File, output: &File) -> Option<u64> {
+    let (from, to) = (integrity(source)?, integrity(output)?);
+    let cluster = u64::from(from.ClusterSizeInBytes);
+    (from.ChecksumAlgorithm == to.ChecksumAlgorithm
+        && from.Flags == to.Flags
+        && from.ClusterSizeInBytes == to.ClusterSizeInBytes
+        && cluster.is_power_of_two())
+    .then_some(cluster)
+}
+
+fn integrity(file: &File) -> Option<FSCTL_GET_INTEGRITY_INFORMATION_BUFFER> {
+    let mut info = FSCTL_GET_INTEGRITY_INFORMATION_BUFFER::default();
+    let mut bytes = 0;
+    // SAFETY: the synchronous file handle is live, the control has no input, and `info` is its
+    // exact output layout, writable until the call returns.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_GET_INTEGRITY_INFORMATION,
+            ptr::null(),
+            0,
+            ptr::from_mut(&mut info).cast(),
+            size_of::<FSCTL_GET_INTEGRITY_INFORMATION_BUFFER>() as u32,
+            &mut bytes,
+            ptr::null_mut(),
+        )
+    };
+    (ok != 0 && bytes as usize == size_of::<FSCTL_GET_INTEGRITY_INFORMATION_BUFFER>())
+        .then_some(info)
+}
+
+impl Sharing {
+    /// Let `output` share the blocks of `source` from `start` on, and return how far that went.
+    /// The rest, up to `end`, has to be written. A refusal is not an error: some blocks can't be
+    /// shared, for one those that too many files share already.
+    fn share(
+        &mut self,
+        source: &File,
+        output: &File,
+        start: u64,
+        end: u64,
+        advance: &mut impl FnMut(u64) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        // One call takes less than 4 GiB. Small enough to stop between two of them.
+        const STEP: u64 = 256 * 1024 * 1024;
+        let Some(cluster) = self
+            .cluster
+            .filter(|cluster| start.is_multiple_of(*cluster))
+        else {
+            return Ok(start);
+        };
+        let mut done = start;
+        while done < end {
+            let next = end.min(done + STEP);
+            // Blocks are shared whole. The last one can reach past the end of both files, but not
+            // into anything else.
+            let whole = next.next_multiple_of(cluster);
+            if whole != next && next != source.metadata()?.len() {
+                break;
+            }
+            if output.metadata()?.len() < next {
+                output.set_len(next)?;
+            }
+            let request = DUPLICATE_EXTENTS_DATA {
+                FileHandle: source.as_raw_handle(),
+                SourceFileOffset: done as i64,
+                TargetFileOffset: done as i64,
+                ByteCount: (whole - done) as i64,
+            };
+            let mut bytes = 0;
+            // SAFETY: both synchronous file handles are live, `request` is the exact input layout
+            // and lives until the call returns, and there is no output buffer.
+            let ok = unsafe {
+                DeviceIoControl(
+                    output.as_raw_handle(),
+                    FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                    ptr::from_ref(&request).cast(),
+                    size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
+                    ptr::null_mut(),
+                    0,
+                    &mut bytes,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                self.cluster = None;
+                break;
+            }
+            self.shared += next - done;
+            advance(next - done)?;
+            done = next;
+        }
+        Ok(done)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn copy_data(
     source: &mut File,
     output: &mut File,
     size: u64,
     sparse: bool,
     sparse_target: bool,
+    sharing: &mut Sharing,
     buffer: &mut [u8],
     advance: &mut impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<bool> {
     if sparse && sparse_target && set_sparse(output)? {
         output.set_len(size)?;
         let copied = for_each_allocated(source, size, |source, start, end| {
+            let start = sharing.share(source, output, start, end, advance)?;
             source.seek(SeekFrom::Start(start))?;
             output.seek(SeekFrom::Start(start))?;
             transfer(source, output, end - start, buffer, advance)
@@ -608,8 +737,16 @@ fn copy_data(
         source.seek(SeekFrom::Start(0))?;
         output.seek(SeekFrom::Start(0))?;
     }
+    // A file with holes can only share its blocks with another that has them.
+    if !sparse {
+        let start = sharing.share(source, output, 0, size, advance)?;
+        source.seek(SeekFrom::Start(start))?;
+        output.seek(SeekFrom::Start(start))?;
+        transfer(source, output, size - start, buffer, advance)?;
+        return Ok(true);
+    }
     transfer(source, output, size, buffer, advance)?;
-    Ok(!sparse)
+    Ok(false)
 }
 
 fn transfer(

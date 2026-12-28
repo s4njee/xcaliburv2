@@ -14,8 +14,16 @@
 #include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/statfs.h>
+#include <linux/version.h>
 
 #include "xsfs.h"
+
+/* Linux 7.4 made the idmap that getattr and its helpers take const. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
+typedef const struct mnt_idmap xsfs_idmap;
+#else
+typedef struct mnt_idmap xsfs_idmap;
+#endif
 
 static struct kmem_cache *xsfs_inode_cachep;
 
@@ -116,7 +124,7 @@ static int xsfs_refresh(struct inode *inode)
 	return 0;
 }
 
-static int xsfs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat,
+static int xsfs_getattr(xsfs_idmap *idmap, const struct path *path, struct kstat *stat,
 			u32 request_mask, unsigned int flags)
 {
 	struct inode *inode = d_inode(path->dentry);
