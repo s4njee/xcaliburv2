@@ -3741,10 +3741,9 @@ mod tests {
         assert_eq!(config.general.search_index, SearchIndex::Plocate);
         let (config, problem) = Config::parse("[search]\nindex = \"google\"\n");
         assert!(
-            problem
-                .unwrap()
-                .0
-                .contains("\"auto\", \"baloo\", \"plocate\", \"spotlight\", \"windows\" or \"walk\"")
+            problem.unwrap().0.contains(
+                "\"auto\", \"baloo\", \"plocate\", \"spotlight\", \"windows\" or \"walk\""
+            )
         );
         assert_eq!(config.general.search_index, SearchIndex::Auto);
 
