@@ -21,9 +21,9 @@ jobs:
           foreach ($f in 'C:\exported', 'C:\writable', 'C:\srv') {
             icacls $f /grant '*S-1-5-7:(OI)(CI)F' '*S-1-1-0:(OI)(CI)F' /T | Out-Null }
           $n = 'C:\Windows\System32\nfsshare.exe'
-          & $n exported=C:\exported -o ro unmapped=yes anon=yes root
-          & $n writable=C:\writable -o rw unmapped=yes anon=yes root
-          & $n 'media=C:\srv\media files' -o ro unmapped=yes anon=yes root
+          & $n exported=C:\exported -o ro anon=yes
+          & $n writable=C:\writable -o rw anon=yes
+          & $n 'media=C:\srv\media files' -o ro anon=yes
           exit 0
       - name: Use
         if: success() || failure()
