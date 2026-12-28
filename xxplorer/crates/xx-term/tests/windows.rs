@@ -38,6 +38,13 @@ fn until(what: &str, terminal: &Terminal, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// PowerShell drops what is typed while it is still busy with Ctrl+C, so wait as a person would.
+fn until_prompt(terminal: &Terminal) {
+    until("the prompt", terminal, || {
+        shown(terminal).trim_end().ends_with('>')
+    });
+}
+
 fn enter(terminal: &mut Terminal, text: &str) {
     terminal.text(text);
     assert!(terminal.key(Key::Enter, Modifiers::default()));
@@ -71,7 +78,11 @@ fn each_shell_goes_to_folders_with_any_name() {
 
         terminal.text("half");
         assert!(!terminal.go_to(&odd), "something is typed");
+        until("what is typed", &terminal, || {
+            shown(&terminal).trim_end().ends_with("half")
+        });
         terminal.key(Key::Char('c'), Modifiers::CONTROL);
+        until_prompt(&terminal);
         assert!(terminal.go_to(&odd), "{program}");
         assert_eq!(terminal.folder().unwrap(), odd);
         enter(&mut terminal, "echo two > here");
@@ -82,6 +93,7 @@ fn each_shell_goes_to_folders_with_any_name() {
         assert!(!terminal.go_to(&first));
         terminal.key(Key::Char('c'), Modifiers::CONTROL);
         until("its end", &terminal, || terminal.is_idle());
+        until_prompt(&terminal);
         enter(&mut terminal, "exit");
         until("the shell's end", &terminal, || {
             events.try_iter().any(|event| event == Event::Ended)

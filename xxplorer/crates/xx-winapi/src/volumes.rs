@@ -18,8 +18,6 @@ use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
 /// `DRIVE_REMOTE` of `GetDriveTypeW`.
 const REMOTE: u32 = 4;
-/// `DRIVE_NO_ROOT_DIR`.
-const NO_ROOT: u32 = 1;
 
 fn wide(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
     let mut wide: Vec<u16> = text.encode_wide().collect();
@@ -86,13 +84,7 @@ pub fn is_remote(path: &Path) -> bool {
         Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
             let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
             // SAFETY: `root` is NUL-terminated and outlives the call.
-            match unsafe { GetDriveTypeW(root.as_ptr()) } {
-                REMOTE => true,
-                // Windows' NFS client says so of a letter for a folder deeper in a server, though
-                // what is in that folder opens.
-                NO_ROOT => crate::shares::mapped(char::from(letter)).is_ok(),
-                _ => false,
-            }
+            unsafe { GetDriveTypeW(root.as_ptr()) == REMOTE }
         }
         _ => false,
     }

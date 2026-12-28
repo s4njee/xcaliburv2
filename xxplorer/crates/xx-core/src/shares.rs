@@ -4,7 +4,6 @@
 //! (`spikes/shares/RESULTS.md` findings 3–5). Until the kernel NFS client arrives through the
 //! mount helper (N16), xxplorer browses those shares and copies off them, and every write
 //! (`xx-ops` jobs, new items, Trash, attribute changes) is refused with [`ReadOnlyShare`].
-
 //!
 //! Shares the user chose to keep read-only (Connect to Server's Options, N17) are refused the
 //! same way: the app says which they are through [`set_chosen`].

@@ -540,8 +540,8 @@ pub fn list_nfs_exports(server: &Server) -> anyhow::Result<Vec<Share>> {
     Ok(exports)
 }
 
-/// The folder an NFS address names, for people, and the path of the export that holds it. Fails if the server doesn't answer, or doesn't
-/// export it.
+/// The folder an NFS address names, for people, and the path of the export that holds it. Fails if
+/// the server doesn't answer, or doesn't export it.
 #[cfg(any(target_os = "linux", windows))]
 fn nfs_folder_exported(server: &Server) -> anyhow::Result<(String, Vec<u8>)> {
     let host = server.host();
