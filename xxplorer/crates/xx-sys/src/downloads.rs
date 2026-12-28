@@ -100,7 +100,14 @@ pub fn remove(
     for path in paths {
         check()?;
         let removed = if is_kept(path) {
-            Err(anyhow::anyhow!("It is set to be kept downloaded"))
+            Err(anyhow::anyhow!(
+                "It is set to be kept {}",
+                if cfg!(windows) {
+                    "on this device"
+                } else {
+                    "downloaded"
+                }
+            ))
         } else {
             #[cfg(windows)]
             let removed = windows::free_space(path, check)?;
@@ -614,7 +621,7 @@ mod windows {
             assert_eq!(state(&one), Some(Downloaded));
             assert_eq!(state(&two), Some(WaitingToDownload));
             let why = free(&one).unwrap();
-            assert!(why.contains("kept downloaded"), "{why}");
+            assert!(why.contains("kept on this device"), "{why}");
             set_kept(&album, false).unwrap();
             assert!(!is_kept(&album) && !is_kept(&one));
             fetch(std::slice::from_ref(&two), &mut |_| Ok(())).unwrap();

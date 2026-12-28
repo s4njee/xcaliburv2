@@ -1414,7 +1414,7 @@ fn cloud_files_say_how_they_stand() {
         thread::sleep(Duration::from_secs(1));
         picture(&format!("cloud {what}"));
         let kind = if what.starts_with("Always") {
-            "check box"
+            "menu item checkbox"
         } else {
             "menu item"
         };
