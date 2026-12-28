@@ -720,7 +720,12 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(div().w(px(440.)).max_w_full().child(text.clone()))
+                    .child(
+                        div()
+                            .w(px(440.))
+                            .max_w_full()
+                            .child(crate::widgets::read_aloud("question", text.clone())),
+                    )
                     .child(
                         div()
                             .flex()
