@@ -8,7 +8,9 @@ use std::ptr::null_mut;
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows_sys::Win32::UI::Shell::{Common::ITEMIDLIST, ILGetSize, SHParseDisplayName};
+use windows_sys::Win32::UI::Shell::{
+    Common::ITEMIDLIST, ILGetSize, ILIsParent, SHParseDisplayName,
+};
 
 /// Each item is looked up on its disk, so a very large selection is left to the list of paths.
 const MOST: usize = 1000;
@@ -69,24 +71,34 @@ fn last(list: &[u8]) -> Option<usize> {
     }
 }
 
+/// Whether `list` is right inside `folder`. The Shell says so: its items have dates and the like in
+/// them, which may differ from one time to the next.
+fn is_inside(folder: &[u8], list: &[u8]) -> bool {
+    // SAFETY: both are whole lists with their END, and a list needs no alignment.
+    unsafe { ILIsParent(folder.as_ptr().cast(), list.as_ptr().cast(), 1) != 0 }
+}
+
 /// `lists` as `CIDA` has them: how many, where each begins, their folder, then each within it.
 fn array(lists: &[Vec<u8>]) -> Option<Vec<u8>> {
     let first = lists.first()?;
-    let folder = &first[..last(first)?];
-    let together =
-        (lists.iter()).all(|list| last(list).is_some_and(|last| &list[..last] == folder));
-    // Items of several folders are given from the desktop down.
-    let folder = if together { folder } else { &[] };
-    let parent: Vec<u8> = folder.iter().copied().chain(END).collect();
-    let parts =
-        || std::iter::once(&parent[..]).chain(lists.iter().map(|list| &list[folder.len()..]));
+    let folder: Vec<u8> = first[..last(first)?].iter().copied().chain(END).collect();
+    let mut parts = if lists.iter().all(|list| is_inside(&folder, list)) {
+        vec![&folder[..]]
+    } else {
+        // Items of several folders are given from the desktop down.
+        vec![&END[..]]
+    };
+    let together = parts[0] != END;
+    for list in lists {
+        parts.push(if together { &list[last(list)?..] } else { list });
+    }
     let mut bytes = u32::try_from(lists.len()).ok()?.to_ne_bytes().to_vec();
-    let mut start = size_of::<u32>() * (lists.len() + 2);
-    for part in parts() {
+    let mut start = size_of::<u32>() * (parts.len() + 1);
+    for part in &parts {
         bytes.extend(u32::try_from(start).ok()?.to_ne_bytes());
         start += part.len();
     }
-    parts().for_each(|part| bytes.extend(part));
+    parts.iter().for_each(|part| bytes.extend(*part));
     Some(bytes)
 }
 
