@@ -3,10 +3,11 @@
 use crate::{
     bb::{self, Button, Progress, ProgressStyle, Tone},
     browser::*,
+    chrome::{self, panels},
     scale::{self, px},
     theme::{Palette, box_shadow},
     widgets,
-    window::{TitleParts, titlebar},
+    window::{TitleParts, header, sidebar_bar, titlebar},
 };
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClickEvent, ContentMask, Context, CursorStyle, Div,
@@ -147,12 +148,11 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.global::<Palette>();
         let width = f32::from(window.viewport_size().width) / scale::get();
+        let panels = panels(p);
+        let sidebar = self.show_folders && width >= 840.;
         let pane_width = width
-            - if self.show_folders && width >= 840. {
-                self.folder_width + 1.
-            } else {
-                0.
-            }
+            - if panels { chrome::PANEL_EDGES } else { 0. }
+            - if sidebar { self.folder_width + 1. } else { 0. }
             - if self.show_details && width >= 1000. {
                 self.details_width + 1.
             } else {
@@ -195,7 +195,6 @@ impl Render for Browser {
                 });
             });
         }
-        let tab = self.tab();
         div()
             .id("archive-browser")
             .role(Role::Application)
@@ -311,42 +310,77 @@ impl Render for Browser {
                     w.remove_window();
                 }
             }))
-            .child(titlebar(window, Some(self.title(window, p, cx)), p))
-            .child(self.menubar(p, cx))
-            .child(self.tabbar(p, cx))
-            .child(self.toolbar(p, cx))
-            .child(match tab.map(|t| &t.state) {
-                Some(TabState::Ready(_)) => self.panes(width, p, window, cx).into_any_element(),
-                Some(TabState::Stream(stream)) => {
-                    self.stream_pane(stream, p, cx).into_any_element()
+            .map(|root| {
+                let title = self.title(window, p, cx);
+                if !panels {
+                    return root
+                        .child(titlebar(window, Some(title), p))
+                        .child(self.menubar(p, cx))
+                        .child(self.tabbar(p, cx))
+                        .child(self.toolbar(p, cx))
+                        .child(self.body(width, p, window, cx))
+                        .child(self.status(p, cx));
                 }
-                Some(TabState::Loading) => self
-                    .placeholder("Reading archive…", tab.map(Tab::name), None, p, cx)
-                    .into_any_element(),
-                Some(TabState::Failed(error)) => self
-                    .placeholder(
-                        error.title,
-                        Some(error.body.clone()),
-                        Some(error.action.clone()),
-                        p,
-                        cx,
+                root.flex_row()
+                    .when(sidebar, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_col()
+                                .h_full()
+                                .child(sidebar_bar(p))
+                                .child(self.folder_pane(p, cx)),
+                        )
+                        .child(self.splitter(Pane::Folders, p, cx))
+                    })
+                    .child(
+                        chrome::content_panel(p)
+                            .child(header(window, title, sidebar, p))
+                            .child(self.tabbar(p, cx))
+                            .child(self.menubar(p, cx))
+                            .child(self.toolbar(p, cx))
+                            .child(self.body(width, p, window, cx))
+                            .child(self.status(p, cx)),
                     )
-                    .into_any_element(),
-                None => self
-                    .placeholder("No archive open", None, None, p, cx)
-                    .into_any_element(),
             })
-            .child(self.status(p, cx))
             .children(self.dropdown.as_ref().map(|dropdown| dropdown.view.clone()))
     }
 }
 
 impl Browser {
+    /// Everything between the toolbar and the status bar.
+    fn body(&self, width: f32, p: Palette, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let tab = self.tab();
+        // Dark's sidebar lists the recent archives already.
+        let recents = !(panels(p) && self.show_folders && width >= 840.);
+        match tab.map(|t| &t.state) {
+            Some(TabState::Ready(_)) => self.panes(width, p, window, cx).into_any_element(),
+            Some(TabState::Stream(stream)) => self.stream_pane(stream, p, cx).into_any_element(),
+            Some(TabState::Loading) => self
+                .placeholder("Reading archive…", tab.map(Tab::name), None, recents, p, cx)
+                .into_any_element(),
+            Some(TabState::Failed(error)) => self
+                .placeholder(
+                    error.title,
+                    Some(error.body.clone()),
+                    Some(error.action.clone()),
+                    recents,
+                    p,
+                    cx,
+                )
+                .into_any_element(),
+            None => self
+                .placeholder("No archive open", None, None, recents, p, cx)
+                .into_any_element(),
+        }
+    }
+
     fn title(&self, window: &Window, p: Palette, cx: &Context<Self>) -> TitleParts {
         let tab = self.tab();
         let session = tab.and_then(Tab::session);
         let nav = |which, icon, label, can| {
-            let el = widgets::icon_button(which, icon, true, p);
+            let el = chrome::header_button(which, icon, can, p);
             if can {
                 widgets::tip(
                     label,
@@ -369,7 +403,7 @@ impl Browser {
         let navigation = div()
             .flex()
             .flex_none()
-            .ml(px(p.space_8))
+            .when(!panels(p), |d| d.ml(px(p.space_8)))
             .gap(px(p.space_4))
             .child(nav(
                 "back",
@@ -391,6 +425,7 @@ impl Browser {
             ));
         let browser = cx.weak_entity();
         let previous_width = self.location_width;
+        let panels = panels(p);
         let mut breadcrumb = div()
             .id("location")
             .role(Role::Navigation)
@@ -402,16 +437,25 @@ impl Browser {
             .flex()
             .items_center()
             .overflow_hidden()
-            .gap(px(p.space_6))
-            .px(px(p.space_10))
-            .h(px(30.))
-            .rounded(px(p.radius_native))
-            .border_1()
-            .border_color(p.border_control)
-            .bg(p.bg_panel)
             .font_family(p.font)
             .text_size(px(13.))
-            .child(widgets::icon("archive", 13., p.accent))
+            .map(|d| {
+                if panels {
+                    // xxplorer's: plain crumbs on the header itself.
+                    return d
+                        .h(px(28.))
+                        .pl(px(p.space_6))
+                        .child(widgets::icon("archive", 14., p.text_dim));
+                }
+                d.gap(px(p.space_6))
+                    .px(px(p.space_10))
+                    .h(px(30.))
+                    .rounded(px(p.radius_native))
+                    .border_1()
+                    .border_color(p.border_control)
+                    .bg(p.bg_panel)
+                    .child(widgets::icon("archive", 13., p.accent))
+            })
             .child(
                 gpui::canvas(
                     move |bounds, window, cx| {
@@ -448,7 +492,7 @@ impl Browser {
                 let active = index + 1 == path.len();
                 let mut font = gpui::font(p.font);
                 if active {
-                    font.weight = FontWeight::SEMIBOLD;
+                    font.weight = current_crumb_weight(p);
                 }
                 window
                     .text_system()
@@ -466,11 +510,17 @@ impl Browser {
                         None,
                     )
                     .width()
+                    + px(if panels { 2. * CRUMB_PADDING } else { 0. })
             };
-            // 13 px icon, its gap, and the location field's padding and border.
-            let available = self.location_width - px(13. + p.space_6 + 20. + 2.);
-            let first_visible =
-                visible_crumb_suffix(path.len(), available, px(13. + 2. * p.space_6), width);
+            let (used, separator) = if panels {
+                // The icon and the padding before it, then a slash between crumbs.
+                (14. + p.space_6, 14.)
+            } else {
+                // 13 px icon, its gap, and the location field's padding and border.
+                (13. + p.space_6 + 20. + 2., 13. + 2. * p.space_6)
+            };
+            let available = self.location_width - px(used);
+            let first_visible = visible_crumb_suffix(path.len(), available, px(separator), width);
             for (index, node) in path.iter().enumerate() {
                 if index == 1 && first_visible > 1 {
                     breadcrumb = breadcrumb.child(self.crumb_overflow(first_visible, p, cx));
@@ -493,7 +543,12 @@ impl Browser {
                 ));
             }
         } else {
-            breadcrumb = breadcrumb.child(div().text_color(p.text_dim).child("No archive open"));
+            breadcrumb = breadcrumb.child(
+                div()
+                    .when(panels, |d| d.px(px(CRUMB_PADDING)))
+                    .text_color(p.text_dim)
+                    .child("No archive open"),
+            );
         }
         let search_box = div()
             .id("archive-search")
@@ -519,7 +574,7 @@ impl Browser {
                     .role(Role::TextInput)
                     .aria_label("Find in archive")
                     .aria_description("No archive is open")
-                    .h(px(26.))
+                    .h(px(if panels { 28. } else { 26. }))
                     .px(px(p.space_10))
                     .border_1()
                     .border_color(p.border_control)
@@ -546,8 +601,8 @@ impl Browser {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(p.space_6))
-            .child(widgets::icon("chevron-right", 13., p.text_faint))
+            .when(!panels(p), |d| d.gap(px(p.space_6)))
+            .child(chrome::separator(p))
             .child(widgets::tip(
                 "Show hidden archive folders",
                 div()
@@ -583,11 +638,9 @@ impl Browser {
         div()
             .flex()
             .items_center()
-            .gap(px(p.space_6))
+            .when(!panels(p), |d| d.gap(px(p.space_6)))
             .min_w(px(16.))
-            .when(separator, |d| {
-                d.child(widgets::icon("chevron-right", 13., p.text_faint))
-            })
+            .when(separator, |d| d.child(chrome::separator(p)))
             .child(
                 div()
                     .id(("crumb", id.0 as usize))
@@ -602,12 +655,15 @@ impl Browser {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_color(if active {
-                        p.text_primary
-                    } else {
-                        p.text_secondary
+                    .text_color(if active { p.text_primary } else { p.text_muted })
+                    .when(active, |d| d.font_weight(current_crumb_weight(p)))
+                    .when(panels(p), |d| {
+                        d.h(px(28.))
+                            .line_height(px(28.))
+                            .px(px(CRUMB_PADDING))
+                            .rounded(px(p.radius_control))
+                            .hover(move |s| s.bg(chrome::hover(p)))
                     })
-                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, widgets::stop)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(id, cx)))
@@ -616,19 +672,21 @@ impl Browser {
     }
 
     fn tabbar(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let panels = panels(p);
         div()
             .id("archive-tabs")
             .role(Role::TabList)
             .aria_label("Open archives")
             .debug_selector(|| "archive-tabs".into())
-            .h(px(p.h_row) + gpui::px(1.))
+            .h(px(if panels { TAB_STRIP } else { p.h_row }) + gpui::px(1.))
+            .when(panels, |d| d.gap(px(2.)))
             .flex_none()
             .flex()
             .items_center()
             .px(px(p.space_8))
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
-            .bg(p.bg_sidebar)
+            .when(!panels, |d| d.bg(p.bg_sidebar))
             .border_b_1()
             .border_color(p.border_default)
             .children(self.tabs.iter().map(|tab| {
@@ -664,21 +722,34 @@ impl Browser {
                     .flex()
                     .items_center()
                     .flex_none()
-                    .w(px(210.))
-                    .h_full()
-                    .px(px(p.space_14))
+                    .map(|d| {
+                        if panels {
+                            d.w(px(176.))
+                                .h(px(28.))
+                                .pl(px(p.space_10))
+                                .pr(px(p.space_4))
+                                .rounded(px(p.radius_control))
+                        } else {
+                            d.w(px(210.)).h_full().px(px(p.space_14))
+                        }
+                    })
                     .gap(px(8.))
                     .cursor_pointer()
                     .focusable()
                     .tab_index(0)
                     .focus_visible(move |s| s.border_2().border_color(p.accent))
                     .when(active, |d| {
-                        d.bg(p.bg_app)
-                            .text_color(p.text_primary)
-                            .shadow(vec![widgets::top_bar(p.accent)])
+                        d.text_color(p.text_primary).map(|d| {
+                            if panels {
+                                d.bg(chrome::selected(p))
+                            } else {
+                                d.bg(p.bg_app).shadow(vec![widgets::top_bar(p.accent)])
+                            }
+                        })
                     })
                     .when(!active, |d| {
-                        d.text_color(p.text_dim).hover(move |s| s.bg(p.bg_control))
+                        d.text_color(p.text_dim)
+                            .hover(move |s| s.bg(chrome::hover(p)))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.set_active(id, cx)))
                     .on_mouse_down(
@@ -702,8 +773,16 @@ impl Browser {
                 widgets::focusable_button(
                     div()
                         .id("add-tab")
-                        .px(px(p.space_12))
-                        .h_full()
+                        .map(|d| {
+                            if panels {
+                                d.size(px(28.))
+                                    .justify_center()
+                                    .rounded(px(p.radius_control))
+                                    .hover(move |s| s.bg(chrome::hover(p)))
+                            } else {
+                                d.px(px(p.space_12)).h_full()
+                            }
+                        })
                         .flex_none()
                         .flex()
                         .items_center()
@@ -756,6 +835,8 @@ impl Browser {
         title: &'static str,
         message: Option<String>,
         action: Option<String>,
+        // Whether to list them here: not beside a sidebar that does.
+        recents: bool,
         p: Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -792,12 +873,12 @@ impl Browser {
                         p,
                         button_action(cx, |this, _, cx| this.choose_archive(cx)),
                     ))
-                    .when(!self.recent.archives.is_empty(), |d| {
+                    .when(recents && !self.recent.archives.is_empty(), |d| {
                         d.child(
                             div()
                                 .min_w(px(230.))
                                 .mt(px(8.))
-                                .child(widgets::section_label("Recent archives", p))
+                                .child(chrome::section_label("Recent archives", p))
                                 .children(
                                     self.recent
                                         .archives
@@ -825,7 +906,7 @@ impl Browser {
             .min_h_0()
             .min_w_0()
             .flex()
-            .when(self.show_folders && width >= 840., |d| {
+            .when(!panels(p) && self.show_folders && width >= 840., |d| {
                 d.child(self.folder_pane(p, cx))
                     .child(self.splitter(Pane::Folders, p, cx))
             })
@@ -852,6 +933,7 @@ impl Browser {
             ),
         };
         let (min, max) = pane.limits();
+        let panels = panels(p);
         let increase = cx.listener(move |this, _: &(), _, cx| {
             pane.resize(this, |width| width + RESIZE_STEP, cx);
         });
@@ -880,7 +962,7 @@ impl Browser {
             .flex_none()
             .h_full()
             .cursor(CursorStyle::ResizeLeftRight)
-            .hover(move |s| s.bg(p.accent_tint))
+            .hover(move |s| s.bg(if panels { chrome::hover(p) } else { p.accent_tint.into() }))
             .focus_visible(move |s| s.border_2().border_color(p.accent))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.modifiers != Modifiers::default() {
@@ -914,9 +996,13 @@ impl Browser {
                 move |this, event: &DragMoveEvent<Pane>, window, cx| {
                     let x = f32::from(event.event.position.x) / scale::get();
                     let target = *event.drag(cx);
+                    let (left, right) = chrome::window_insets(window);
+                    let panel = if panels { chrome::PANEL_EDGES / 2. } else { 0. };
                     let width = match target {
-                        Pane::Folders => x - 10.,
-                        Pane::Details => f32::from(window.viewport_size().width) / scale::get() - x - 10.,
+                        Pane::Folders => x - left,
+                        Pane::Details => {
+                            f32::from(window.viewport_size().width) / scale::get() - x - right - panel
+                        }
                     };
                     target.resize(this, |_| width, cx);
                 },
@@ -924,20 +1010,24 @@ impl Browser {
     }
 
     fn folder_pane(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let tab = self.tab().expect("an open archive");
-        let session = tab.session().expect("indexed");
-        let root = Folder {
-            id: session.root(),
-            label: tab.name(),
-            entries: session.info.entries,
-            has_children: true,
-        };
-        let mut rows = vec![(0, root)];
-        rows.extend(
-            tab.tree_rows()
-                .into_iter()
-                .map(|(depth, folder)| (depth, folder.clone())),
-        );
+        let panels = panels(p);
+        // Dark's sidebar stays while no archive is open or one is being read.
+        let open = self.tab().and_then(|tab| Some((tab, tab.session()?)));
+        let mut rows = Vec::new();
+        if let Some((tab, session)) = open {
+            let root = Folder {
+                id: session.root(),
+                label: tab.name(),
+                entries: session.info.entries,
+                has_children: true,
+            };
+            rows.push((0, root));
+            rows.extend(
+                tab.tree_rows()
+                    .into_iter()
+                    .map(|(depth, folder)| (depth, folder.clone())),
+            );
+        }
         let tree_height = (rows.len().min(13) as f32) * p.h_row_compact;
         let tree = uniform_list(
             "tree-rows",
@@ -954,26 +1044,38 @@ impl Browser {
         )
         .w_full()
         .h(px(tree_height))
-        .track_scroll(&tab.tree_scroll);
+        .when_some(open, |tree, (tab, _)| tree.track_scroll(&tab.tree_scroll));
         div()
             .id("folders-pane")
             .debug_selector(|| "folders-pane".into())
             .role(Role::Navigation)
             .aria_label("Archive folders")
             .w(px(self.folder_width))
-            .flex_none()
-            .h_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .px(px(p.space_8))
-            .pt(px(p.space_12))
-            .pb(px(p.space_16))
-            .bg(p.bg_sidebar)
-            .border_r_1()
-            .border_color(p.border_default)
-            .child(widgets::section_label("In this archive", p))
-            .child(
+            .map(|d| {
+                if panels {
+                    d.flex_1()
+                        .min_h_0()
+                        .pl(px(11.))
+                        .pr(px(3.))
+                        .pb(px(p.space_12))
+                } else {
+                    d.flex_none()
+                        .h_full()
+                        .px(px(p.space_8))
+                        .pt(px(p.space_12))
+                        .pb(px(p.space_16))
+                        .bg(p.bg_sidebar)
+                        .border_r_1()
+                        .border_color(p.border_default)
+                }
+            })
+            .when(open.is_some(), |d| {
+                d.child(chrome::section_label("In this archive", p))
+            })
+            .children(open.map(|_| {
                 div()
                     .id("archive-tree")
                     .track_focus(&self.tree_focus)
@@ -995,12 +1097,12 @@ impl Browser {
                         cx.listener(|this, _: &TreeRight, _, cx| this.tree_horizontal(true, cx)),
                     )
                     .on_action(cx.listener(|this, _: &ActivateTree, _, cx| this.activate_tree(cx)))
-                    .child(tree),
-            )
+                    .child(tree)
+            }))
             .child(
                 div()
                     .mt(px(14.))
-                    .child(widgets::section_label("Recent archives", p))
+                    .child(chrome::section_label("Recent archives", p))
                     .children(
                         self.recent
                             .archives
@@ -1012,7 +1114,7 @@ impl Browser {
             .child(
                 div()
                     .mt(px(10.))
-                    .child(widgets::section_label("Favorites", p))
+                    .child(chrome::section_label("Favorites", p))
                     .children(
                         self.favorites
                             .folders
@@ -1021,7 +1123,7 @@ impl Browser {
                             .map(|(i, item)| self.favorite_row(i, item, p, cx)),
                     ),
             )
-            .child(
+            .children(open.map(|_| {
                 div().mt_auto().pt(px(16.)).mx(px(8.)).child(widgets::tip(
                     "Adding to an existing archive needs xc (CRT-4)",
                     div()
@@ -1032,14 +1134,18 @@ impl Browser {
                         .rounded(px(p.radius_card))
                         .border_1()
                         .border_dashed()
-                        .border_color(p.border_strong)
-                        .text_color(p.text_dim)
+                        .border_color(if panels {
+                            p.border_default
+                        } else {
+                            p.border_strong
+                        })
+                        .text_color(if panels { p.text_faint } else { p.text_dim })
                         .text_size(px(11.))
                         .line_height(px(16.))
                         .text_center()
                         .child("Drop files here to add them to this archive"),
-                )),
-            )
+                ))
+            }))
     }
 
     fn recent_row(
@@ -1059,7 +1165,7 @@ impl Browser {
             .h(px(p.h_row_compact))
             .px(px(8.))
             .gap(px(5.))
-            .text_size(px(12.5))
+            .map(|d| sidebar_text(d, p))
             .child(widgets::tip(
                 fmt::label(&path.to_string_lossy()),
                 div()
@@ -1073,7 +1179,7 @@ impl Browser {
                             .aria_description("Missing archive")
                     })
                     .when(!item.missing, |d| {
-                        d.text_color(p.text_secondary)
+                        d.text_color(sidebar_name(p))
                             .cursor_pointer()
                             .focusable()
                             .tab_index(0)
@@ -1088,7 +1194,7 @@ impl Browser {
                 d.child(
                     div()
                         .flex_none()
-                        .text_color(p.text_dim)
+                        .text_color(quiet(p))
                         .text_size(px(11.))
                         .child(fmt::size(item.size)),
                 )
@@ -1131,6 +1237,7 @@ impl Browser {
             .h(px(p.h_row_compact))
             .px(px(8.))
             .gap(px(8.))
+            .map(|d| sidebar_text(d, p))
             .child(
                 div()
                     .size(px(7.))
@@ -1146,8 +1253,7 @@ impl Browser {
                     .aria_label(path_label(&path))
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.5))
-                    .text_color(p.text_secondary)
+                    .text_color(sidebar_name(p))
                     .focusable()
                     .tab_index(0)
                     .cursor_pointer()
@@ -1191,6 +1297,7 @@ impl Browser {
             .role(Role::TreeItem)
             .aria_label(folder.label.clone())
             .aria_selected(active)
+            .w_full()
             .h(px(p.h_row_compact))
             .flex()
             .items_center()
@@ -1198,18 +1305,14 @@ impl Browser {
             .pl(px(8. + 16. * depth.min(10) as f32))
             .pr(px(8.))
             .overflow_hidden()
-            .text_size(px(12.5))
+            .map(|d| sidebar_text(d, p))
             .cursor_pointer()
-            .when(active, |d| {
-                d.bg(p.accent_tint)
-                    .text_color(p.text_primary)
-                    .shadow(vec![widgets::inset_bar(p.accent)])
-            })
+            .when(active, |d| chrome::current_row(d, p))
             .when(!active, |d| {
-                d.text_color(p.text_secondary)
-                    .hover(move |s| s.bg(p.bg_control))
+                d.text_color(sidebar_name(p))
+                    .hover(move |s| s.bg(chrome::hover(p)))
             })
-            .when(focused && !active, |d| d.bg(p.bg_control))
+            .when(focused && !active, |d| d.bg(chrome::hover(p)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.tree_focus.focus(w, cx);
                 this.navigate(id, cx);
@@ -1245,15 +1348,19 @@ impl Browser {
             )
             .child(widgets::icon(
                 if depth == 0 { "archive" } else { "folder" },
-                13.,
-                if active { p.accent_text } else { p.text_muted },
+                if panels(p) { 16. } else { 13. },
+                match (panels(p), active) {
+                    (true, true) => p.text_primary,
+                    (false, true) => p.accent_text,
+                    (_, false) => p.text_muted,
+                },
             ))
             .child(text(folder.label.clone()))
             .child(
                 div()
                     .flex_none()
                     .text_size(px(11.))
-                    .text_color(p.text_dim)
+                    .text_color(quiet(p))
                     .child(fmt::count(folder.entries)),
             )
     }
@@ -1358,6 +1465,9 @@ impl Browser {
                         )
                         .track_scroll(&tab.scroll)
                         .size_full()
+                        .when(panels(p), |list| {
+                            list.px(px(LIST_MARGIN)).pt(px(3.)).pb(px(LIST_MARGIN))
+                        })
                         .into_any_element()
                     }),
             )
@@ -1381,7 +1491,8 @@ impl Browser {
                 }),
             )
             .track_scroll(&tab.scroll)
-            .size_full();
+            .size_full()
+            .when(panels(p), |grid| grid.pt(px(6.)).pb(px(6.)));
             if thumbs {
                 grid = grid.with_decoration(crate::thumbnail::VisibleThumbnails::new(
                     cx.weak_entity(),
@@ -1441,12 +1552,12 @@ impl Browser {
             if row.unsafe_name.is_some() || member_damage(tab, row).is_some() {
                 p.error_text
             } else {
-                p.text_primary
+                entry_name(tab.selection.contains(row.id), p)
             },
         );
         let icon = |large| {
             if row.folder {
-                widgets::icon("folder", if large { 35. } else { 16. }, p.accent_text)
+                widgets::icon("folder", if large { 35. } else { 16. }, folder_color(p))
                     .into_any_element()
             } else {
                 entry_badge(row, large, p).into_any_element()
@@ -1474,7 +1585,7 @@ impl Browser {
                         .items_center()
                         .justify_center()
                         .rounded(px(p.radius_card))
-                        .bg(p.bg_chrome)
+                        .bg(if panels(p) { p.bg_control } else { p.bg_chrome })
                         .child(match image {
                             Some(image) => img(image)
                                 .size_full()
@@ -1523,15 +1634,20 @@ impl Browser {
             .debug_selector(|| "file-list-header".into())
             .flex_none()
             .h(px(p.h_header) + gpui::px(1.))
-            .w_full()
+            .map(|d| {
+                if panels(p) {
+                    d.mx(px(LIST_MARGIN))
+                        .px(px(ROW_PADDING - LIST_MARGIN))
+                        .text_size(px(12.))
+                } else {
+                    d.w_full().px(px(ROW_PADDING)).bg(p.bg_chrome).text_size(px(10.5))
+                }
+            })
             .flex()
             .items_center()
-            .px(px(14.))
             .gap(px(10.))
-            .bg(p.bg_chrome)
             .border_b_1()
             .border_color(p.border_default)
-            .text_size(px(10.5))
             .children(
                 Column::ALL
                     .into_iter()
@@ -1574,7 +1690,9 @@ impl Browser {
                             .flex()
                             .items_center()
                             .h_full()
-                            .text_color(if column == Column::Name {
+                            .text_color(if panels(p) {
+                                p.text_faint
+                            } else if column == Column::Name {
                                 p.text_secondary
                             } else {
                                 p.text_dim
@@ -1596,12 +1714,12 @@ impl Browser {
                                 }),
                             )
                             .child(if column == Column::Encrypted {
-                                widgets::icon("lock", 13., p.text_dim).into_any_element()
+                                widgets::icon("lock", 13., quiet(p)).into_any_element()
                             } else {
                                 if matches!(column, Column::Size | Column::Packed | Column::Ratio) {
-                                    div().child(label.to_uppercase()).into_any_element()
+                                    div().child(chrome::caption(&label, p)).into_any_element()
                                 } else {
-                                    text(label.to_uppercase()).into_any_element()
+                                    text(chrome::caption(&label, p)).into_any_element()
                                 }
                             })
                             .child(
@@ -1642,6 +1760,7 @@ impl Browser {
             return div().into_any_element();
         };
         let damage = member_damage(tab, row);
+        let selected = tab.selection.contains(row.id);
         let global = matches!(tab.query, Query::Archive(_));
         let columns = Column::ALL
             .into_iter()
@@ -1675,12 +1794,15 @@ impl Browser {
             .flex_none()
             .w_full()
             .h(px(p.h_row_compact))
-            .px(px(14.))
             .gap(px(10.))
-            .border_b_1()
-            .border_color(p.border_row)
-            .when(i % 2 == 1 && !tab.selection.contains(row.id), |d| {
-                d.bg(p.bg_row_alt)
+            .map(|d| {
+                if panels(p) {
+                    return d.px(px(ROW_PADDING - LIST_MARGIN));
+                }
+                d.px(px(ROW_PADDING))
+                    .border_b_1()
+                    .border_color(p.border_row)
+                    .when(i % 2 == 1 && !selected, |d| d.bg(p.bg_row_alt))
             })
             .children(
                 columns
@@ -1693,7 +1815,7 @@ impl Browser {
                             && row.version_count <= 1
                         {
                             return sized(
-                                table_name(row, global, p),
+                                table_name(row, global, selected, p),
                                 column,
                                 self.col_widths[index],
                             )
@@ -1714,7 +1836,7 @@ impl Browser {
                                 .overflow_hidden()
                                 .gap(px(8.))
                                 .child(if row.folder {
-                                    widgets::icon("folder", 16., p.accent_text).into_any_element()
+                                    widgets::icon("folder", 16., folder_color(p)).into_any_element()
                                 } else {
                                     entry_badge(row, false, p).into_any_element()
                                 })
@@ -1728,7 +1850,7 @@ impl Browser {
                                         if damage.is_some() || row.unsafe_name.is_some() {
                                             p.error_text
                                         } else {
-                                            p.text_primary
+                                            entry_name(selected, p)
                                         },
                                     ),
                                 )
@@ -1788,12 +1910,19 @@ impl Browser {
             })
             .debug_selector(move || format!("member-{}", id.0))
             .flex()
-            .when(selected, |d| {
-                d.bg(p.accent.opacity(0.13))
-                    .text_color(p.text_primary)
-                    .shadow(vec![widgets::inset_bar(p.accent)])
+            .map(|d| match (panels(p), role) {
+                (true, Role::Row) => d
+                    .relative()
+                    .group(ROW_GROUP)
+                    .child(chrome::row_fill(selected, ROW_GROUP, p)),
+                (true, _) if selected => d.bg(chrome::selected(p)),
+                (true, _) => d.hover(move |s| s.bg(chrome::hover(p))),
+                (false, _) if selected => d
+                    .bg(p.accent.opacity(0.13))
+                    .shadow(vec![widgets::inset_bar(p.accent)]),
+                (false, _) => d.hover(move |s| s.bg(p.bg_chrome)),
             })
-            .when(!selected, |d| d.hover(move |s| s.bg(p.bg_chrome)))
+            .when(selected, |d| d.text_color(p.text_primary))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.list_focus.focus(w, cx);
                 this.select_row(id, event.modifiers(), cx);
@@ -1829,7 +1958,7 @@ impl Browser {
             .overflow_y_scroll()
             .gap(px(p.space_14))
             .p(px(p.space_16))
-            .bg(p.bg_panel)
+            .when(!panels(p), |d| d.bg(p.bg_panel))
             .border_l_1()
             .border_color(p.border_default)
             .when(selected > 1, |d| {
@@ -1863,16 +1992,25 @@ impl Browser {
                     .mt(px(6.))
                     .p(px(12.))
                     .rounded(px(p.radius_card))
-                    .bg(p.bg_chrome)
-                    .border_1()
-                    .border_color(p.border_default)
+                    .map(|d| {
+                        if panels(p) {
+                            d.bg(p.bg_control)
+                        } else {
+                            d.bg(p.bg_chrome).border_1().border_color(p.border_default)
+                        }
+                    })
                     .child(
                         div()
-                            .text_color(p.text_dim)
-                            .text_size(px(10.))
+                            .map(|d| {
+                                if panels(p) {
+                                    d.text_color(p.text_primary)
+                                } else {
+                                    d.text_color(p.text_dim).text_size(px(10.))
+                                }
+                            })
                             .font_weight(FontWeight::MEDIUM)
                             .pb(px(2.))
-                            .child("ARCHIVE"),
+                            .child(chrome::caption("Archive", p)),
                     )
                     .child(property(
                         "Format",
@@ -2117,12 +2255,18 @@ impl Browser {
             .gap(px(p.space_14))
             .min_h(px(p.h_header))
             .px(px(14.))
-            .py(px(4.))
-            .bg(p.bg_toolbar)
             .border_t_1()
             .border_color(p.border_default)
-            .text_size(px(11.5))
-            .text_color(p.text_dim)
+            .map(|d| {
+                if panels(p) {
+                    d.py(px(3.)).text_size(px(12.)).text_color(p.text_faint)
+                } else {
+                    d.py(px(4.))
+                        .bg(p.bg_toolbar)
+                        .text_size(px(11.5))
+                        .text_color(p.text_dim)
+                }
+            })
             .child(text(label))
             .children(self.member_status(p, cx))
             .children(self.jobs_status(p, cx))
@@ -2207,6 +2351,64 @@ fn sized<T: Styled>(cell: T, column: Column, width: f32) -> T {
         cell.min_w(px(width)).flex_1()
     } else {
         cell.w(px(width)).flex_none()
+    }
+}
+
+/// Room at each end of a breadcrumb, a row and the rounded list, and the tab strip's height.
+const CRUMB_PADDING: f32 = 8.;
+const ROW_PADDING: f32 = 14.;
+const LIST_MARGIN: f32 = 8.;
+const TAB_STRIP: f32 = 40.;
+const ROW_GROUP: &str = "member-row";
+/// How many of the toolbar's first commands show their names in Dark: Add to View.
+const LABELLED_COMMANDS: usize = 5;
+
+fn current_crumb_weight(p: Palette) -> FontWeight {
+    if panels(p) {
+        FontWeight::MEDIUM
+    } else {
+        FontWeight::SEMIBOLD
+    }
+}
+
+/// Dark's names are quiet until selected.
+fn entry_name(selected: bool, p: Palette) -> gpui::Rgba {
+    if panels(p) && !selected {
+        p.text_muted
+    } else {
+        p.text_primary
+    }
+}
+
+fn folder_color(p: Palette) -> gpui::Rgba {
+    if panels(p) {
+        p.text_muted
+    } else {
+        p.accent_text
+    }
+}
+
+/// Counts and icons beside a name.
+fn quiet(p: Palette) -> gpui::Rgba {
+    if panels(p) { p.text_faint } else { p.text_dim }
+}
+
+fn sidebar_name(p: Palette) -> gpui::Rgba {
+    if panels(p) {
+        p.text_muted
+    } else {
+        p.text_secondary
+    }
+}
+
+/// A sidebar row's text size and corners.
+fn sidebar_text(row: Stateful<Div>, p: Palette) -> Stateful<Div> {
+    if panels(p) {
+        row.text_size(px(13.))
+            .rounded(px(p.radius_control))
+            .flex_none()
+    } else {
+        row.text_size(px(12.5))
     }
 }
 
@@ -2308,10 +2510,10 @@ fn entry_badge(row: &EntryRow, large: bool, p: Palette) -> Div {
                 .border_1()
                 .border_color(p.border_strong)
                 .bg(p.bg_chrome)
-                .text_color(p.accent_text)
+                .text_color(if panels(p) { p.text_dim } else { p.accent_text })
         })
         .child(if row.folder && !large {
-            widgets::icon("folder", 16., p.accent_text).into_any_element()
+            widgets::icon("folder", 16., folder_color(p)).into_any_element()
         } else {
             text(badge_text(row)).text_center().into_any_element()
         })
@@ -2332,12 +2534,17 @@ fn value(row: &EntryRow, column: Column) -> String {
     text.unwrap_or_else(|| UNKNOWN.into())
 }
 
-fn table_name(row: &EntryRow, global: bool, palette: Palette) -> impl IntoElement + Styled {
+fn table_name(
+    row: &EntryRow,
+    global: bool,
+    selected: bool,
+    palette: Palette,
+) -> impl IntoElement + Styled {
     let name = SharedString::from(if global { &row.path } else { &row.name }.clone());
     let name_color = if row.unsafe_name.is_some() {
         palette.error_text
     } else {
-        palette.text_primary
+        entry_name(selected, palette)
     };
     let badge = SharedString::from(badge_text(row));
     canvas(
@@ -2500,15 +2707,21 @@ fn table_metadata(
     if cells.is_empty() {
         return None;
     }
-    let color = gpui::Hsla::from(palette.text_secondary);
+    let (color, figures, figure_size) = if panels(palette) {
+        // xxplorer sets Dark's figures in its UI font, quieter than the names.
+        (palette.text_faint, palette.font, 12.)
+    } else {
+        (palette.text_secondary, palette.mono, 11.)
+    };
+    let color = gpui::Hsla::from(color);
     Some(
         canvas(
             move |bounds, window, cx| {
                 let mut text_style = window.text_style();
                 text_style.color = color;
-                let mut mono_style = text_style.clone();
-                mono_style.font_family = palette.mono.into();
-                mono_style.font_size = px(11.).into();
+                let mut figure_style = text_style.clone();
+                figure_style.font_family = figures.into();
+                figure_style.font_size = px(figure_size).into();
                 cells
                     .into_iter()
                     .map(|(column, offset, width, text)| {
@@ -2519,7 +2732,7 @@ fn table_metadata(
                                 TextAlign::Left
                             };
                         let style = if matches!(column, Column::Attr | Column::Crc) {
-                            &mono_style
+                            &figure_style
                         } else {
                             &text_style
                         };
@@ -3235,9 +3448,11 @@ impl Browser {
             .gap(px(2.))
             .py(px(2.))
             .px(px(8.))
-            .bg(p.bg_toolbar)
-            .border_b_1()
-            .border_color(p.border_default)
+            .when(!panels(p), |d| {
+                d.bg(p.bg_toolbar)
+                    .border_b_1()
+                    .border_color(p.border_default)
+            })
             .children(MENU_HEADERS.map(|(which, label)| {
                 let open = menu_header == Some(which);
                 div()
@@ -3251,9 +3466,15 @@ impl Browser {
                                 .flex()
                                 .items_center()
                                 .rounded(px(p.radius_control))
-                                .text_color(p.text_secondary)
-                                .hover(move |s| s.bg(p.bg_control))
-                                .when(open, |d| d.bg(p.bg_control))
+                                .text_color(sidebar_name(p))
+                                .hover(move |s| s.bg(chrome::hover(p)))
+                                .when(open, |d| {
+                                    d.bg(if panels(p) {
+                                        chrome::selected(p)
+                                    } else {
+                                        p.bg_control.into()
+                                    })
+                                })
                                 .child(label),
                             label,
                             p,
@@ -3335,7 +3556,7 @@ impl Browser {
                         } else {
                             el.aria_label(entry.label)
                                 .when(self.menu_row == Some(i), |d| {
-                                    d.bg(p.accent_tint).aria_active_descendant()
+                                    d.bg(chrome::selected(p)).aria_active_descendant()
                                 })
                                 .cursor_pointer()
                                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -3476,10 +3697,11 @@ impl Browser {
     }
 
     fn toolbar(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let panels = panels(p);
         let divider = || {
             div()
                 .w(gpui::px(1.))
-                .h(px(34.))
+                .h(px(if panels { 16. } else { 34. }))
                 .mx(px(6.))
                 .bg(p.border_default)
         };
@@ -3495,7 +3717,7 @@ impl Browser {
             .gap(px(2.))
             .px(px(10.))
             .py(px(6.))
-            .bg(p.bg_app)
+            .when(!panels, |d| d.bg(p.bg_app))
             .border_b_1()
             .border_color(p.border_default);
         for (index, (icon, item)) in self.command_items().into_iter().enumerate() {
@@ -3504,22 +3726,42 @@ impl Browser {
             }
             let el = div()
                 .id(item.label.clone())
-                // At least the design's 64: a wider font (Geist, in the mkit themes) widens a
-                // long label rather than wrapping it.
-                .min_w(px(64.))
-                .px(px(2.))
-                .h(px(50.))
                 .flex_none()
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(4.))
                 .rounded(px(p.radius_card))
-                .text_size(px(11.))
-                .text_color(p.text_secondary)
-                .child(widgets::icon(icon, 20., p.text_muted))
-                .child(div().whitespace_nowrap().child(item.label.clone()));
+                .map(|d| {
+                    if !panels {
+                        // At least the design's 64: a wider font (Geist, in the mkit themes)
+                        // widens a long label rather than wrapping it.
+                        return d
+                            .min_w(px(64.))
+                            .px(px(2.))
+                            .h(px(50.))
+                            .flex_col()
+                            .gap(px(4.))
+                            .text_size(px(11.))
+                            .text_color(p.text_secondary)
+                            .child(widgets::icon(icon, 20., p.text_muted))
+                            .child(div().whitespace_nowrap().child(item.label.clone()));
+                    }
+                    // xxplorer's 28 px buttons. The everyday commands say their names; the
+                    // others are icons, named by their tooltips.
+                    let color = if item.reason.is_some() {
+                        p.state_disabled
+                    } else {
+                        p.text_primary
+                    };
+                    let d = d.h(px(28.)).child(widgets::icon(icon, 16., color));
+                    if index < LABELLED_COMMANDS {
+                        d.px(px(p.space_8))
+                            .gap(px(p.space_6))
+                            .child(div().whitespace_nowrap().child(item.label.clone()))
+                    } else {
+                        d.w(px(28.))
+                    }
+                });
             toolbar = if let Some(reason) = item.reason {
                 toolbar.child(widgets::command_tip(
                     item.label.clone(),
@@ -3529,7 +3771,7 @@ impl Browser {
                         .aria_label(item.label)
                         .aria_description(reason)
                         .a11y_synthetic_children(|b| b.parent_node().set_disabled())
-                        .text_color(p.text_dim),
+                        .text_color(if panels { p.state_disabled } else { p.text_dim }),
                 ))
             } else {
                 toolbar.child(widgets::command_tip(
@@ -3537,7 +3779,7 @@ impl Browser {
                     item.shortcut,
                     None,
                     widgets::focusable_button(
-                        el.hover(move |s| s.bg(p.bg_control)),
+                        el.hover(move |s| s.bg(chrome::hover(p))),
                         item.label,
                         p,
                         button_action(cx, move |this, w, cx| this.use_command(item.action, w, cx)),
@@ -3554,22 +3796,41 @@ impl Browser {
                 .flex()
                 .p(px(2.))
                 .gap(px(2.))
-                .rounded(px(p.radius_native))
-                .border_1()
-                .border_color(p.bg_control_selected)
                 .bg(p.bg_control)
+                .map(|d| {
+                    if panels {
+                        d.rounded(px(p.radius_control))
+                    } else {
+                        d.rounded(px(p.radius_native))
+                            .border_1()
+                            .border_color(p.bg_control_selected)
+                    }
+                })
                 .children(
                     [
-                        ("Details", "Ctrl+1", ViewMode::Details, Command::Details),
-                        ("List", "Ctrl+2", ViewMode::List, Command::ListMode),
+                        (
+                            "Details",
+                            "list",
+                            "Ctrl+1",
+                            ViewMode::Details,
+                            Command::Details,
+                        ),
+                        (
+                            "List",
+                            "columns",
+                            "Ctrl+2",
+                            ViewMode::List,
+                            Command::ListMode,
+                        ),
                         (
                             "Thumbnails",
+                            "grid",
                             "Ctrl+3",
                             ViewMode::Thumbnails,
                             Command::ThumbnailMode,
                         ),
                     ]
-                    .map(|(label, shortcut, mode, command)| {
+                    .map(|(label, icon, shortcut, mode, command)| {
                         let tab = self.tab().filter(|tab| tab.session().is_some());
                         let active = tab.is_some_and(|tab| tab.mode == mode);
                         let el = div()
@@ -3578,13 +3839,24 @@ impl Browser {
                             .aria_label(label)
                             .aria_selected(active)
                             .h(px(p.h_control))
-                            .px(px(12.))
-                            .rounded(px(5.))
                             .flex()
                             .items_center()
-                            .text_color(if active { p.text_primary } else { p.text_muted })
-                            .when(active, |d| d.bg(p.bg_control_selected))
-                            .child(label);
+                            .justify_center()
+                            .map(|d| {
+                                let color = if active { p.text_primary } else { p.text_muted };
+                                if panels {
+                                    return d
+                                        .w(px(32.))
+                                        .rounded(px(p.radius_chip))
+                                        .when(active, |d| d.bg(p.bg_app).shadow_sm())
+                                        .child(widgets::icon(icon, 16., color));
+                                }
+                                d.px(px(12.))
+                                    .rounded(px(5.))
+                                    .text_color(color)
+                                    .when(active, |d| d.bg(p.bg_control_selected))
+                                    .child(label)
+                            });
                         let reason = if tab.is_some() {
                             return widgets::command_tip(
                                 label.into(),
