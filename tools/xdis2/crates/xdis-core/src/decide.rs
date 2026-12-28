@@ -176,6 +176,11 @@ pub struct Decision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
     pub color_args: Vec<String>,
+    /// The frames get the source's range and matrix before the encoder: without them FFmpeg
+    /// would convert the colours (G21.8). Not in jobs that were added before, so that all chunks
+    /// of a job have the same colours.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tag_frames: bool,
     /// A PQ or HLG source: what the encoder is told and every result is checked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<Hdr>,
@@ -425,6 +430,18 @@ fn pick<'a>(
     }
 }
 
+/// Whether FFmpeg would convert frames without colour tags, as Y4M's are, to give the output these:
+/// it reads them as limited range and BT.601.
+fn converted(color_args: &[String]) -> bool {
+    color_args.chunks(2).any(|pair| match pair {
+        [flag, value] if flag == "-color_range" => value != "tv",
+        [flag, value] if flag == "-colorspace" => {
+            !matches!(value.as_str(), "smpte170m" | "bt470bg")
+        }
+        _ => false,
+    })
+}
+
 fn known(value: &Option<String>) -> Option<&str> {
     value
         .as_deref()
@@ -649,6 +666,7 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         height: video.height.unwrap_or(0),
         crop: None,
         script: None,
+        tag_frames: hdr.is_none() && converted(&color_args),
         color_args,
         hdr,
         dropped,
@@ -934,6 +952,39 @@ pub(crate) mod tests {
 
     const PROFILE_7: &str = r#"{"side_data_type":"DOVI configuration record","dv_profile":7,
         "rpu_present_flag":1,"el_present_flag":1,"bl_present_flag":1,"dv_bl_signal_compatibility_id":6}"#;
+
+    /// FFmpeg's guess for frames without tags is limited BT.601: only other colours need theirs on
+    /// the frames, and all other files keep the chunks they have.
+    #[test]
+    fn frames_are_tagged_when_their_colours_would_change() {
+        let decided = |range: &str, matrix: &str| {
+            let mut probe = interlaced();
+            let video = probe
+                .streams
+                .iter_mut()
+                .find(|s| s.codec_type == "video")
+                .unwrap();
+            video.color_range = Some(range.into());
+            video.color_space = Some(matrix.into());
+            decide(&probe, 156_048, &text_subtitles())
+                .unwrap()
+                .tag_frames
+        };
+        for (range, matrix, tagged) in [
+            ("tv", "bt709", true),
+            ("unknown", "bt709", true),
+            ("tv", "bt2020nc", true),
+            ("tv", "smpte240m", true),
+            ("pc", "unknown", true),
+            ("pc", "smpte170m", true),
+            ("tv", "unknown", false),
+            ("tv", "smpte170m", false),
+            ("tv", "bt470bg", false),
+            ("unknown", "unknown", false),
+        ] {
+            assert_eq!(decided(range, matrix), tagged, "{range} {matrix}");
+        }
+    }
 
     #[test]
     fn hdr10_keeps_its_metadata_and_says_what_dolby_vision_loses() {

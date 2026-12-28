@@ -118,6 +118,10 @@ impl Spec {
         if self.picture() != d.part() {
             list.push(serde_json::json!({ "scale": self.picture() }));
         }
+        if d.tag_frames {
+            // Chunks from before have converted colours.
+            list.push(serde_json::json!("tag_frames"));
+        }
         if let Some(hdr) = &d.hdr {
             // Tagged, with its metadata in every chunk: never an SDR chunk's.
             list.push(serde_json::json!({ "hdr": hdr }));

@@ -117,6 +117,18 @@ Stop the job, and add the file again.
 | the output folder must be an absolute path | Write the whole path, from `/` |
 | the output would replace the source | Choose another folder, or another name |
 
+## The picture is darker than its source
+
+Files that xdis2 made before 2026-12-26 from standard dynamic range video with BT.709 colour tags are 2 to 5% darker
+than their source, with a little less colour. Files of other sources are right. `ffprobe` shows a source's tags:
+
+```bash
+ffprobe -v error -select_streams v:0 -show_entries stream=color_space -of csv=p=0 video.mkv
+```
+
+If it says `bt709`, add the title again with `--replace`. The picture is encoded again. A title that was added before
+the update keeps its old colours until you do that.
+
 ## add refuses a title
 
 Nothing is queued then.

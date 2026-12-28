@@ -242,6 +242,19 @@ pub fn encode(ctx: &Ctx, chunk: &Chunk, part: &Path) -> (Command, Command) {
         // A Y4M frame has a range and a matrix, and no primaries or transfer: the output options
         // below lose to the frames' "unknown", so the frames are tagged.
         filters.push(setparams(&d.color_args));
+    } else if d.tag_frames {
+        // Without a matrix and a range on the frames, FFmpeg converts them from BT.601 to what the
+        // output options say. The mux writes the primaries and the transfer (G21.7); the filter
+        // does not know every name of a transfer.
+        let of_y4m = |pair: &&[String]| matches!(pair[0].as_str(), "-color_range" | "-colorspace");
+        let args: Vec<String> = d
+            .color_args
+            .chunks(2)
+            .filter(of_y4m)
+            .flatten()
+            .cloned()
+            .collect();
+        filters.push(setparams(&args));
     }
     if !filters.is_empty() {
         ff.args(["-vf", &filters.join(",")]);
@@ -774,6 +787,7 @@ mod tests {
                 crop: None,
                 script: None,
                 color_args: vec!["-color_range".into(), "tv".into()],
+                tag_frames: false,
                 hdr: None,
                 dropped: Vec::new(),
                 audio: vec![AudioTrack {
@@ -1035,15 +1049,56 @@ mod tests {
             ),
             "{m}"
         );
-        // An SDR job's encode stays as it was: its chunk keys and bytes do not change.
-        let mut sdr = spec.clone();
-        sdr.decision.hdr = None;
-        let ctx = Ctx { spec: &sdr, ..ctx };
-        let (_, ff) = encode(&ctx, &sdr.decision.chunks[0], Path::new("/p.mkv"));
-        let ff = argv(&ff).join(" ");
+    }
+
+    /// FFmpeg reads Y4M frames without a matrix as BT.601's, and `-colorspace bt709` makes it
+    /// convert them. An SDR job whose colours that would change has them on its frames (G21.8).
+    #[test]
+    fn an_sdr_encode_keeps_its_colours() {
+        let mut spec = spec();
+        let (tools, layout) = (tools(), Layout::new(Path::new("/s")));
+        let words = |spec: &Spec| {
+            let ctx = Ctx {
+                spec,
+                source: &spec.source,
+                tools: &tools,
+                layout: &layout,
+                job: 7,
+                index: None,
+                lp: None,
+            };
+            let (_, ff) = encode(&ctx, &spec.decision.chunks[0], Path::new("/p.mkv"));
+            argv(&ff).join(" ")
+        };
+        // The transfer stays out of the filter, which does not know all names (`gamma28`).
+        spec.decision.color_args = [
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "gamma28",
+        ]
+        .map(String::from)
+        .to_vec();
+        let (before, key) = (words(&spec), spec.video_key(""));
+        // A job that was added before keeps its command, so its chunks go together.
+        assert!(!before.contains("setparams"), "{before}");
+        spec.decision.tag_frames = true;
+        let now = words(&spec);
         assert!(
-            !ff.contains("setparams") && !ff.contains("-mastering_display"),
-            "{ff}"
+            now.contains(" -vf setparams=range=tv:colorspace=bt709 -c:v libsvtav1 "),
+            "{now}"
+        );
+        assert_ne!(spec.video_key(""), key);
+        // After the other filters, which must not convert either.
+        spec.settings.video.height = Some(540);
+        let scaled = words(&spec);
+        assert!(
+            scaled.contains(",setparams=range=tv:colorspace=bt709 -c:v"),
+            "{scaled}"
         );
     }
 
