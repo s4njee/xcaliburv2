@@ -1,29 +1,5 @@
 ---
 name: xxplorer (Windows)
-true:
-  push:
-    branches:
-    - main
-    paths:
-    - xxplorer/crates/**
-    - xxplorer/vendor/**
-    - xs/rs/xs-download/**
-    - xxplorer/scripts/fetch-libarchive.sh
-    - xxplorer/scripts/webdav-test-server.py
-    - xxplorer/scripts/windows-limit.ps1
-    - rust-toolchain.toml
-    - ".github/workflows/xxplorer-windows.yml"
-  pull_request:
-    paths:
-    - xxplorer/crates/**
-    - xxplorer/vendor/**
-    - xs/rs/xs-download/**
-    - xxplorer/scripts/fetch-libarchive.sh
-    - xxplorer/scripts/webdav-test-server.py
-    - xxplorer/scripts/windows-limit.ps1
-    - rust-toolchain.toml
-    - ".github/workflows/xxplorer-windows.yml"
-  workflow_dispatch: 
 permissions:
   contents: read
 concurrency:
