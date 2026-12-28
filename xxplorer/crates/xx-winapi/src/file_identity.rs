@@ -762,3 +762,25 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    #[test]
+    #[ignore = "probe"]
+    fn probe_refs_ids() {
+        for root in std::env::var("XXPROBE").unwrap().split(';') {
+            let root = Path::new(root);
+            std::fs::create_dir_all(root.join("one/two/three")).unwrap();
+            for f in ["a", "one/b", "one/c", "one/two/d", "one/two/three/e"] {
+                std::fs::write(root.join(f), f).unwrap();
+            }
+            for p in ["", "one", "one/two", "one/two/three", "a", "one/b", "one/c", "one/two/d", "one/two/three/e"] {
+                use std::os::windows::fs::OpenOptionsExt;
+                let file = File::options().read(true).custom_flags(0x0200_0000).open(root.join(p)).unwrap();
+                let h = MetadataHandle(file);
+                println!("PROBE {} {:?} full {:x?} legacy {:x?} stamp {:x?}", root.display(), p, h.file_id(), h.legacy_id(), h.stamp().map(|s| (s.file_id, s.reliability)));
+            }
+        }
+    }
+}

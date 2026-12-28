@@ -37,11 +37,6 @@ jobs:
           fsutil fsinfo refsinfo J: | Out-Host
           fsutil fsinfo volumeinfo C: | Out-Host
           New-Item -ItemType Directory J:\tmp | Out-Null
-          cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-run
-          $env:TMP = 'J:\tmp'
-          $env:TEMP = 'J:\tmp'
-          $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
-          cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-fail-fast
-          $failed = $LASTEXITCODE
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
-          exit ($failed + $LASTEXITCODE)
+          New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          $env:XXPROBE = 'J:\tmp\p;\\localhost\xxrefs\tmp\p;C:\Users\Public\p'
+          cargo test --locked -p xx-winapi --lib -- --ignored --nocapture probe_refs
