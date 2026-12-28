@@ -4345,6 +4345,17 @@ fn a_script_of_the_users_own_filters_the_picture() {
     assert_eq!(count("inverted"), 3, "{log:?}");
 }
 
+/// Text that does not shrink on the way: 16 bytes for each of `words`.
+fn noise(words: usize) -> String {
+    let mut word = 1_u64;
+    std::iter::repeat_with(|| {
+        word = word.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        format!("{word:016x}")
+    })
+    .take(words)
+    .collect()
+}
+
 /// G25.4: a limit in hosts.toml slows a source on its way to a worker, and lifting it counts for
 /// the copy that runs. At 64 KiB a second this one would need more than a minute.
 #[test]
@@ -4352,15 +4363,7 @@ fn a_running_copy_follows_a_new_bandwidth() {
     let f = FleetFixture::empty();
     let source = f.fixture.root().join("library").join(EPISODE);
     let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
-    // Text that does not shrink on the way.
-    let mut word = 1_u64;
-    let noise: Vec<String> = std::iter::repeat_with(|| {
-        word = word.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        format!("{word:016x}")
-    })
-    .take(5 << 16)
-    .collect();
-    media["noise"] = json!(noise.concat());
+    media["noise"] = json!(noise(5 << 16));
     std::fs::write(&source, media.to_string()).unwrap();
     f.fixture.add();
     let text = std::fs::read_to_string(&f.hosts).unwrap();
@@ -4410,6 +4413,88 @@ fn a_running_copy_follows_a_new_bandwidth() {
     assert!(client.wait().unwrap().success());
     let north = fleet_host(&f, "north");
     assert_eq!(north["normal_bandwidth"], "64K");
+}
+
+/// A long queue copies sources to a worker almost without a pause. Those of published episodes are
+/// deleted during a copy too, or its disk gets full.
+#[test]
+fn a_worker_makes_room_while_a_source_is_copied_to_it() {
+    let f = FleetFixture::new();
+    let root = f.fixture.root();
+    let mut coordinator = f.daemon_with(|daemon| {
+        daemon.env("XDIS2_FAKE_DELAY", "0");
+    });
+    // One worker, so the first source is there when the second one comes.
+    let drained = f.command(&["fleet", "drain", "south"]).status().unwrap();
+    assert!(drained.success());
+    run_fleet_job(&f, &mut coordinator);
+    let store = xdis_store::Store::open(&root.join("fleet.db")).unwrap();
+    let cached = |store: &xdis_store::Store| -> Vec<String> {
+        let sources = store.sources().unwrap();
+        let north = sources.into_iter().filter(|source| source.host == "north");
+        north.map(|source| source.key).collect()
+    };
+    let [old] = &cached(&store)[..] else {
+        panic!("{}", f.diagnostics());
+    };
+
+    let hosts = std::fs::read_to_string(&f.hosts).unwrap();
+    let slow = hosts.replace("slots = 1\n", "slots = 1\nbandwidth = \"256K\"\n");
+    std::fs::write(&f.hosts, &slow).unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || fleet_host(&f, "north")["bandwidth"] == "256K",
+        || f.diagnostics(),
+    );
+    let first = root.join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
+    // More than a minute at that speed.
+    media["noise"] = json!(noise(1 << 20));
+    let second = first.with_file_name(EPISODE.replace("S01E02", "S01E03"));
+    std::fs::write(&second, media.to_string()).unwrap();
+    f.fixture.add();
+    let mut client = f
+        .command(&["job", "run", "2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The part file of the copy.
+    let copying = || !files_named(&root.join("north"), ".source.mkv").is_empty();
+    await_child(coordinator.0.as_mut().unwrap(), copying, || f.diagnostics());
+    assert_eq!(
+        cached(&store),
+        std::slice::from_ref(old),
+        "{}",
+        f.diagnostics()
+    );
+
+    // No disk has that much, so there is always too little.
+    let short = slow.replace(
+        "slots = 1\n",
+        "slots = 1\nmin_scratch_free_mib = 999999999\n",
+    );
+    std::fs::write(&f.hosts, &short).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while cached(&store).contains(old) && copying() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(
+        copying() && !cached(&store).contains(old),
+        "nothing was deleted during the copy: {}",
+        f.diagnostics()
+    );
+
+    // The copy was not disturbed.
+    std::fs::write(&f.hosts, short.replace("bandwidth = \"256K\"\n", "")).unwrap();
+    await_child(
+        coordinator.0.as_mut().unwrap(),
+        || cached(&store).iter().any(|key| key != old),
+        || f.diagnostics(),
+    );
+    client.kill().unwrap();
+    client.wait().unwrap();
+    assert!(first.is_file() && second.is_file());
 }
 
 /// G22.1: a file that changed or went away is found, and `--decode` finds one that does not play,

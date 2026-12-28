@@ -952,7 +952,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
 - The ledger orders unused source caches by last use and records an eviction before the agent
   removes files. Pending evictions survive coordinator restart. Sources referenced by queued,
   running, stopped or failed jobs are retained. Eviction clears only the index for sources
-  read in place.
+  read in place. It goes on while sources are copied to the host, and leaves room for them.
 - Two synthetic interlaced inputs shared one verified upload batch on Workstation1 and another on
   Windows WSL. Both outputs decoded cleanly as 300-frame, 50 fps, 10-bit AV1. The fleet test
   also verified batches of returned chunks. A restart with a raised scratch floor reclaimed
