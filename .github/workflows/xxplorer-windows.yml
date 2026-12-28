@@ -156,7 +156,7 @@ jobs:
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
           $failed += $LASTEXITCODE
           Remove-SmbShare -Name xxrefs -Force
           exit $failed
@@ -337,7 +337,7 @@ jobs:
           Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
           $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
           $env:XX_T03_SMB = '\\localhost\xxtest'
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
           $failed += $LASTEXITCODE
@@ -444,6 +444,8 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q >/dev/null
           apt-get install -qy --no-install-recommends nfs-kernel-server >/dev/null
+          # From the last step. Windows would ask it for the share first, and it wants a name.
+          systemctl disable -q --now smbd 2>/dev/null || true
           mkdir -p "/srv/media files/Album"
           echo x > "/srv/media files/Album/one.txt"
           echo '"/srv/media files" *(ro,insecure,no_subtree_check)' > /etc/exports
