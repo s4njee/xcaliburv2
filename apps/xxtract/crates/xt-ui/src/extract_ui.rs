@@ -476,7 +476,7 @@ impl Browser {
         let folder = dialog.destination.clone();
         let dialog_id = dialog.field.entity_id();
         cx.spawn(async move |this, cx| {
-            let portal = if cfg!(test) {
+            let portal = if cfg!(any(test, target_os = "macos")) {
                 None
             } else {
                 cx.background_spawn(

@@ -6,6 +6,7 @@ use xt_core::{archive_output::suffix, caps::unavailable_reason, compression::Com
 use crate::{
     bb::{self, Button},
     browser::Browser,
+    chrome,
     create_view::{section, segment, segments},
     extract_ui::display_path,
     extract_view::{button, footer, modal_frame, title_bar},
@@ -185,16 +186,16 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(section("SOURCE", p).child(path_text(&d.source)))
-                    .child(section("TARGET FORMAT", p).child(formats))
-                    .child(section("COMPRESSION LEVEL", p).child(levels))
+                    .child(section("Source", p).child(path_text(&d.source)))
+                    .child(section("Target format", p).child(formats))
+                    .child(section("Compression level", p).child(levels))
                     .child(
                         div()
                             .flex()
                             .items_end()
                             .gap(px(8.))
                             .child(
-                                section("OUTPUT ARCHIVE", p).flex_1().min_w_0().child(
+                                section("Output archive", p).flex_1().min_w_0().child(
                                     div()
                                         .id("convert-path")
                                         .debug_selector(|| "convert-path".into())
@@ -225,7 +226,7 @@ impl Browser {
                 self,
                 "convert-dialog",
                 "Convert archive",
-                (640., 380.),
+                (640., if chrome::panels(p) { 400. } else { 380. }),
                 content,
                 p,
                 cx,

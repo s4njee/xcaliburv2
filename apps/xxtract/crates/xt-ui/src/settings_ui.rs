@@ -9,9 +9,9 @@ use xt_core::{
 use crate::{
     bb::Button,
     browser::Browser,
-    create_view::{section, segment, segments},
+    create_view::{segment, segments},
     extract_ui::{POLICIES, TRASH_CHOICES},
-    extract_view::{button, checkbox, footer, modal_frame, title_bar},
+    extract_view::{button, checkbox, footer, label, modal_frame, title_bar},
     scale::px,
     theme::Palette,
 };
@@ -152,8 +152,8 @@ impl Browser {
             .px(px(16.))
             .py(px(12.))
             .text_size(px(12.))
-            .child(section("Default archive view", p).child(views))
-            .child(section("Details columns", p).child(columns))
+            .child(group_section("Default archive view", p).child(views))
+            .child(group_section("Details columns", p).child(columns))
             .child(checkbox(
                 "settings-reopen",
                 "Reopen archive tabs on startup",
@@ -163,7 +163,7 @@ impl Browser {
                 cx,
                 |this, _, cx| this.change_settings(cx, |draft| draft.reopen_tabs ^= true),
             ))
-            .child(section("If a file already exists", p).child(conflicts))
+            .child(group_section("If a file already exists", p).child(conflicts))
             .child(checkbox(
                 "settings-archive-folder",
                 "Create a folder named after the archive",
@@ -197,7 +197,7 @@ impl Browser {
                     this.change_settings(cx, |draft| draft.extract.open_when_done ^= true)
                 },
             ))
-            .child(section("Move the archive to Trash after extraction", p).child(trash))
+            .child(group_section("Move the archive to Trash after extraction", p).child(trash))
             .child(self.temp_limit_control(
                 "Temporary copy per opened member",
                 false,
@@ -215,8 +215,9 @@ impl Browser {
             .child(checkbox(
                 "settings-keyring",
                 "Use the desktop keyring for archive passwords",
-                draft.use_keyring,
-                None,
+                draft.use_keyring && !cfg!(target_os = "macos"),
+                cfg!(target_os = "macos")
+                    .then_some("Saving passwords in the Mac's Keychain is not available yet"),
                 p,
                 cx,
                 |this, _, cx| this.change_settings(cx, |draft| draft.use_keyring ^= true),
@@ -298,7 +299,7 @@ impl Browser {
             (1024, "1 GiB"),
             (2048, "2 GiB"),
         ];
-        section(group, p).child(
+        group_section(group, p).child(
             segments(group, p).children(
                 choices
                     .into_iter()
@@ -325,4 +326,8 @@ impl Browser {
             ),
         )
     }
+}
+
+fn group_section(title: &'static str, p: Palette) -> gpui::Div {
+    div().flex().flex_col().gap(px(6.)).child(label(title, p))
 }

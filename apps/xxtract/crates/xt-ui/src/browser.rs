@@ -199,6 +199,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", TreeRight, tree),
         KeyBinding::new("enter", ActivateTree, tree),
     ]);
+    // The Mac's own keys, beside the ones the menus name.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenArchive, global),
+        KeyBinding::new("cmd-n", AddArchive, global),
+        KeyBinding::new("cmd-w", CloseTab, global),
+        KeyBinding::new("cmd-f", Find, global),
+        KeyBinding::new("cmd-shift-c", CopyPath, global),
+        KeyBinding::new("cmd-1", Details, global),
+        KeyBinding::new("cmd-2", ListMode, global),
+        KeyBinding::new("cmd-3", ThumbnailMode, global),
+        KeyBinding::new("cmd-i", ArchiveInfo, global),
+        KeyBinding::new("cmd-,", MenuSettings, global),
+        KeyBinding::new("cmd-a", SelectAll, list),
+        KeyBinding::new("cmd-up", ParentFolder, list),
+        KeyBinding::new("cmd-q", Quit, None),
+    ]);
 }
 
 pub(crate) struct Browser {
@@ -768,7 +785,7 @@ impl Browser {
     pub(crate) fn choose_archive_at(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         self.menu = None;
         cx.spawn(async move |this, cx| {
-            let chosen = if cfg!(test) {
+            let chosen = if cfg!(any(test, target_os = "macos")) {
                 None
             } else {
                 match crate::chooser::open_at(folder).await {

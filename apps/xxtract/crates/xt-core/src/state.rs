@@ -397,6 +397,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
     fn ordering_missing_and_byte_paths_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store {

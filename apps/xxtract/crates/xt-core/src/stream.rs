@@ -167,6 +167,7 @@ mod tests {
     use xc_core::job::{Engine, Status};
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
     fn engine_decompresses_bare_streams_and_preserves_the_raw_output_name() {
         let tmp = tempfile::tempdir().unwrap();
         for (filter, extension) in [

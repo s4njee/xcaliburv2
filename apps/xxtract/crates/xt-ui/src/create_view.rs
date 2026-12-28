@@ -3,6 +3,7 @@
 use crate::{
     bb::{self, Button},
     browser::Browser,
+    chrome,
     create_ui::{AddPage, CreateDialog, PendingCreate},
     extract_ui::display_path,
     extract_view::{action, button, caption, checkbox, footer, modal_frame, title_bar},
@@ -197,7 +198,7 @@ impl Browser {
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(caption("ARCHIVE", p))
+                            .child(caption("Archive", p))
                             .child(
                                 div()
                                     .id("create-path")
@@ -235,8 +236,8 @@ impl Browser {
                     .flex()
                     .flex_wrap()
                     .gap(px(20.))
-                    .child(section("FORMAT", p).child(self.archive_formats(d, p, cx)))
-                    .child(section("COMPRESSION LEVEL", p).child(self.archive_levels(d, p, cx))),
+                    .child(section("Format", p).child(self.archive_formats(d, p, cx)))
+                    .child(section("Compression level", p).child(self.archive_levels(d, p, cx))),
             )
             .child(
                 div()
@@ -251,7 +252,7 @@ impl Browser {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(caption("SOURCES", p))
+                    .child(caption("Sources", p))
                     .child(button(
                         "create-add-files",
                         "Add files…",
@@ -583,7 +584,7 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(9.))
-                    .child(caption("OPTIONS", p))
+                    .child(caption("Options", p))
                     .child(checkbox(
                         "create-test-after",
                         "Test archive after compressing",
@@ -635,10 +636,14 @@ pub(crate) fn segments(label: &'static str, p: Palette) -> gpui::Stateful<Div> {
         .flex_wrap()
         .gap(px(1.))
         .rounded(px(p.radius_control))
-        .border_1()
-        .border_color(p.border_default)
-        .bg(p.bg_panel)
         .p(px(1.))
+        .map(|d| {
+            if chrome::panels(p) {
+                d.bg(p.bg_control)
+            } else {
+                d.bg(p.bg_panel).border_1().border_color(p.border_default)
+            }
+        })
 }
 
 pub(crate) fn segment<F>(
@@ -668,7 +673,7 @@ where
         } else {
             p.text_secondary
         })
-        .when(selected, |d| d.bg(p.accent_tint))
+        .when(selected, |d| d.bg(chrome::selected(p)))
         .child(label);
     if let Some(reason) = reason {
         widgets::tip(
@@ -685,7 +690,15 @@ where
         widgets::focusable_button(control, label, p, action(cx, select))
             .role(Role::RadioButton)
             .aria_toggled(selected.into())
-            .hover(move |style| style.bg(p.accent_tint))
+            .when(!selected || !chrome::panels(p), |d| {
+                d.hover(move |style| {
+                    style.bg(if chrome::panels(p) {
+                        chrome::hover(p)
+                    } else {
+                        p.accent_tint.into()
+                    })
+                })
+            })
             .into_any_element()
     }
 }

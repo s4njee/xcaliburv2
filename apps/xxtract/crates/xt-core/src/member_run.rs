@@ -283,6 +283,7 @@ fn cancelled_member_copy_leaves_no_temporary_file() {
 
 #[cfg(test)]
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let sandbox = tempfile::tempdir().unwrap();
