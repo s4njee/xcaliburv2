@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, NO_ERROR};
+use windows_sys::Win32::Foundation::{ERROR_CONNECTION_UNAVAIL, ERROR_MORE_DATA, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
 use windows_sys::Win32::NetworkManagement::WNet::{
     CONNECT_TEMPORARY, CONNECT_UPDATE_PROFILE, NETRESOURCEW, RESOURCETYPE_DISK,
@@ -138,7 +138,9 @@ pub fn mapped(letter: char) -> io::Result<OsString> {
         let mut length = remote.len() as u32;
         // SAFETY: a NUL-terminated name, and a buffer of the length given.
         match unsafe { WNetGetConnectionW(name.as_ptr(), remote.as_mut_ptr(), &mut length) } {
-            NO_ERROR => {
+            // The second comes with the name too: a share that is offline, or that Windows has just
+            // given the letter to.
+            NO_ERROR | ERROR_CONNECTION_UNAVAIL if remote[0] != 0 => {
                 let end = remote.iter().position(|&unit| unit == 0);
                 return Ok(OsString::from_wide(&remote[..end.unwrap_or(0)]));
             }

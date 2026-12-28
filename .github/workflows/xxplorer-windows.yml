@@ -64,9 +64,11 @@ jobs:
           Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
           $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
           $env:XX_PROBE = "\\$address\srv\media files"
-          cargo test --locked -p xx-core --test zz_probe -- --ignored --nocapture
-          cargo test --locked -p xx-core --test zz_probe -- --ignored --nocapture
           $env:XXPLORER_TEST_NFS = "nfs://$address/srv/media%20files"
           cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          cargo test --locked -p xx-core --test zz_probe -- --ignored --nocapture
           cargo test --locked -p xx-core --test zz_probe -- --ignored --nocapture
           exit 0

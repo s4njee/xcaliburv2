@@ -190,16 +190,6 @@ fn an_nfs_export_opens_and_is_only_read() {
     };
     run(&["use", "Y:", &share, "/persistent:no"]);
     let letter = why_read_only(r"Y:\Album".as_ref());
-    for _ in 0..4 {
-        println!(
-            "PROBE remote {} mapped {:?} why {:?} fs {:?} share {share:?}",
-            xx_winapi::volumes::is_remote(r"Y:\Album".as_ref()),
-            xx_winapi::shares::mapped('Y'),
-            why_read_only(r"Y:\Album".as_ref()),
-            xx_winapi::file_identity::filesystem_of(r"Y:\Album".as_ref()),
-        );
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
     let named = share_at(r"Y:\Album".as_ref());
     let volume = mapped("Y:\\");
     // Windows itself can't open the letter of an export whose path has more than one part.
