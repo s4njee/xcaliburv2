@@ -26,5 +26,22 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Words
-        run: 'cargo test --locked -p xx-winapi --lib -- clipboard:: id_list:: virtual_files::'
+      - name: ReFS
+        shell: pwsh
+        run: |
+          $image = 'C:\refs.vhdx'
+          @("create vdisk file=`"$image`" maximum=12000 type=expandable", 'attach vdisk',
+            'convert gpt noerr', 'create partition primary', 'assign letter=J') | diskpart | Out-Host
+          Format-Volume -DriveLetter J -FileSystem ReFS -NewFileSystemLabel XXREFS -Force -Confirm:$false | Out-Host
+          fsutil fsinfo volumeinfo J: | Out-Host
+          fsutil fsinfo refsinfo J: | Out-Host
+          fsutil fsinfo volumeinfo C: | Out-Host
+          New-Item -ItemType Directory J:\tmp | Out-Null
+          cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-run
+          $env:TMP = 'J:\tmp'
+          $env:TEMP = 'J:\tmp'
+          $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
+          cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-fail-fast
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+          exit ($failed + $LASTEXITCODE)

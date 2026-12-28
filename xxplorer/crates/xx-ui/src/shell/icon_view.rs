@@ -60,6 +60,7 @@ impl Shell {
         div()
             .id("icon-area")
             .role(Role::ListBox)
+            .a11y_synthetic_children(|builder| builder.parent_node().set_multiselectable())
             .aria_label(super::folder_label(&self.location))
             .relative()
             .flex_1()

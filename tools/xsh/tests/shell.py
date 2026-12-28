@@ -219,7 +219,9 @@ def check_login(fixture):
     assert home.groups()[1:] == (str(fixture.server).encode(), b"xterm-256color", b"tester", b"C.UTF-8", b"unset"), home
     term.run("stty size", rb"\n24 80\r")
     term.resize(40, 132)
-    term.run("sleep .1; stty size", rb"\n40 132\r")
+    # The new size can arrive just after Enter. Bash then redraws the finished command line, and the
+    # output starts at its end, without a newline before it.
+    term.run("until stty size | grep -x '40 132'; do sleep .05; done", rb"40 132\r")
     term.type("sleep 100\r")
     time.sleep(.3)
     term.type(b"\x03")
