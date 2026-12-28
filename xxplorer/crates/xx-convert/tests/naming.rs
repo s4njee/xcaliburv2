@@ -176,7 +176,7 @@ fn video_names_use_the_metadata_date_and_encoded_dimensions() {
     }
     let dir = tempfile::tempdir().unwrap();
     // Planned names have symlinks resolved, and macOS's temporary folder is behind one.
-    let root = dir.path().canonicalize().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
     let source = root.join("clip.mp4");
     run(Command::new("ffmpeg")
         .args([

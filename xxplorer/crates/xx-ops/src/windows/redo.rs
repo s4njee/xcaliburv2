@@ -14,6 +14,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::PinnedDir;
+use super::edit::Past;
 use super::rename::{Proof, decode, encode};
 use super::transfer::{Job, look};
 use super::trash::Trash;
@@ -243,7 +244,7 @@ impl UndoHistory {
                     let Some(step) = steps.last_mut() else {
                         break Ok(());
                     };
-                    match step.undo(trash, true) {
+                    match step.undo(trash, true, &Past::default()) {
                         Ok(inverse) => {
                             unrecorded |= inverse.is_none();
                             inverses.extend(inverse);
@@ -265,7 +266,7 @@ impl UndoHistory {
                 forget(self.directory());
                 recorded.context("Redone, but recording Undo failed")?;
                 ensure!(!unrecorded, "Redone, but recording Undo failed");
-                done
+                pending.count
             }
         };
         Ok(Some(done))

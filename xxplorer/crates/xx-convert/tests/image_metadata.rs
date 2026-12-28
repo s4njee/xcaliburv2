@@ -220,12 +220,17 @@ fn image_metadata_controls_written_packets_dates_and_file_tags() {
     let source = fixture(dir.path());
     let original = fs::read(&source).unwrap();
     let stamp = UNIX_EPOCH + Duration::from_secs(946_684_800);
-    File::open(&source)
+    (File::options().write(true).open(&source))
         .unwrap()
         .set_times(FileTimes::new().set_modified(stamp))
         .unwrap();
-    let tags = vec!["xx-fixture".into()];
-    xx_core::tags::write(&source, &tags).unwrap();
+    // Files have no tags on Windows yet.
+    let mut tags = vec!["xx-fixture".into()];
+    if cfg!(windows) {
+        tags.clear();
+    } else {
+        xx_core::tags::write(&source, &tags).unwrap();
+    }
     let profile = vips_field(&source, "icc-profile-data").expect("fixture has ICC");
     for (policy, keep_mtime) in [
         (ImageMetadata::ALL, true),

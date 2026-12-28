@@ -348,8 +348,9 @@ fn execute_inner(
         }
         Job::Image(image) => ensure!(
             tools.image_available(image.format),
-            "{} is unavailable. Install libvips (libvips-tools on Debian/Ubuntu) with this format enabled",
-            image.format.label()
+            "{} is unavailable. Install {} with this format enabled",
+            image.format.label(),
+            image.format.install_hint()
         ),
     }
     let total = plan.len();

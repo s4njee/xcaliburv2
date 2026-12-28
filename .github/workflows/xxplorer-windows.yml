@@ -33,29 +33,113 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: Tools
-      shell: pwsh
-      env:
-        GH_TOKEN: "${{ github.token }}"
-      run: |
-        choco install ffmpeg -y --no-progress | Select-Object -Last 3
-        gh release list -R libvips/build-win64-mxe -L 3
-        gh release download -R libvips/build-win64-mxe -p 'vips-dev-*64-all-*.zip' -D vips
-        Get-ChildItem vips
-        $zip = Get-ChildItem vips/*.zip | Where-Object Name -NotMatch 'arm64|static|ffi|debug|pdb' | Select-Object -First 1
-        Expand-Archive $zip.FullName C:\vips
-        $bin = (Get-ChildItem C:\vips -Recurse -Filter vips.exe | Select-Object -First 1).DirectoryName
-        Get-ChildItem $bin -Filter *.exe | ForEach-Object Name
-        $bin | Out-File -Append $env:GITHUB_PATH
-        Get-Command magick -ErrorAction SilentlyContinue
     - name: App
-      if: success() || failure()
       env:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
       run: |
         set +e
-        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion --test windows_undo -- --nocapture; a=$?
-        cargo test --locked --no-fail-fast -p xx-convert -- --nocapture; b=$?
-        exit $((a+b))
+        cargo test --locked --no-fail-fast -p xx-ops --lib edit; a=$?
+        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion --test windows_undo --test windows_transfer; b=$?
+        cargo test --locked -p xx-ui --lib pictures; c=$?
+        exit $((a+b+c))
       shell: bash
+    - name: Sticks
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $n = 0
+        $env:XXPLORER_TEST_FAT = (@(@('fat32', 'S'), @('exfat', 'T')) | ForEach-Object {
+          $n += 1
+          $image = Join-Path $env:RUNNER_TEMP "stick$n.vhdx"
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', "format fs=$($_[0]) label=XXTEST quick",
+            "assign letter=$($_[1])") | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          "$($_[1]):\"
+        }) -join ';'
+        $env:XXPLORER_TEST_COPY_FAT = 'S:\'
+        $env:XXPLORER_TEST_DUR_FAT = 'T:\'
+        # More than once: what exFAT does when a file is closed depends on the moment.
+        $failed = 0
+        1..5 | ForEach-Object {
+          $failed += $LASTEXITCODE
+        }
+        $failed += $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+        $failed += $LASTEXITCODE
+        exit $failed
+    - name: Share
+      timeout-minutes: 25
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'share')
+        New-SmbShare -Name xxtest -Path $folder -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+        Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
+        $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
+        $env:XX_T03_SMB = '\\localhost\xxtest'
+        $failed = $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+        $failed += $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
+        $failed += $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        # A Linux server beside this machine: Windows never uses a saved password for its own shares.
+        $password = [guid]::NewGuid().ToString()
+        echo "::add-mask::$password"
+        $env:WSL_UTF8 = 1
+        $d = 'Ubuntu-24.04'
+        foreach ($try in 1..5) {
+          wsl --install $d --no-launch | Out-Host
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep 20
+        }
+        if ($LASTEXITCODE -ne 0) {
+          echo "::warning::No Linux to be had, so remembered passwords were not tested"
+          exit $failed
+        }
+        $script = @'
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -q >/dev/null
+        apt-get install -qy --no-install-recommends samba >/dev/null
+        useradd -M xxshare
+        printf '%s\n%s\n' "$XXPASS" "$XXPASS" | smbpasswd -a -s xxshare
+        mkdir -p /srv/xx; chown xxshare /srv/xx
+        printf '[global]\nserver role = standalone server\n[xxprivate]\npath = /srv/xx\nvalid users = xxshare\nread only = no\n' > /etc/samba/smb.conf
+        testparm -s 2>&1 | tail -8
+        '@
+        $env:XXPASS = $password
+        $env:WSLENV = 'XXPASS'
+        ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+        wsl -d $d -u root -- bash ./setup.sh | Out-Host
+        Remove-Item setup.sh
+        # Linux stops when nothing of it runs.
+        Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+        wsl -d $d -u root -- bash -c 'systemctl restart smbd; sleep 3' | Out-Host
+        $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+        $env:XXPLORER_TEST_SMB_USER = "smb://$address/xxprivate;xxshare;$password"
+        $failed += $LASTEXITCODE
+        # The same server goes away and comes back, and then tells of no changes.
+        $share = "\\$address\xxprivate"
+        $server = "wsl -d $d -u root -- systemctl"
+        net use $share /user:xxshare $password | Out-Host
+        $env:XXPLORER_TEST_FAT = $share
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
+        $failed += $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        net use $share /delete /y | Out-Host
+        wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
+        net use $share /user:xxshare $password | Out-Host
+        $env:XXPLORER_TEST_MUTE = $share
+        $failed += $LASTEXITCODE
+        net use $share /delete /y | Out-Host
+        exit $failed

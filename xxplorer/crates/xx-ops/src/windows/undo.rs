@@ -17,6 +17,7 @@ use xx_winapi::errors::FileFailure;
 
 use super::blame::Blame;
 use super::delete::ReadOnlyPolicy;
+use super::edit::{Edited, Past};
 use super::redo::{self, Again};
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
@@ -74,6 +75,8 @@ pub(super) enum Inverse {
         /// Taken out of the Recycle Bin, but not yet back under its name.
         waiting: Option<PinnedDir>,
     },
+    /// The bytes it had are put back.
+    Edited(Edited),
 }
 
 impl Inverse {
@@ -101,6 +104,14 @@ impl Inverse {
     pub(super) fn name(&self) -> io::Result<OsString> {
         match self {
             Self::Created { name, .. } | Self::Trashed { name, .. } => decode(name),
+            Self::Edited(edited) => decode(&edited.name),
+        }
+    }
+
+    fn parent(&self) -> &PinnedDir {
+        match self {
+            Self::Created { parent, .. } | Self::Trashed { parent, .. } => parent,
+            Self::Edited(edited) => &edited.parent,
         }
     }
 
@@ -108,9 +119,11 @@ impl Inverse {
     /// `before` are the steps that are done first: one of them may free the name.
     pub(super) fn check(&self, before: &[Self]) -> anyhow::Result<()> {
         let name = self.name()?;
-        let (Self::Created { parent, .. } | Self::Trashed { parent, .. }) = self;
+        let parent = self.parent();
         let live = look(&open(parent)?, &name)?;
         match self {
+            // Undo of an edit can't be redone, on any system.
+            Self::Edited(_) => anyhow::bail!("This can't be done again"),
             Self::Created { proof, .. } => ensure!(
                 live.is_some_and(|live| Proof::capture(live).is_ok_and(|live| live == *proof)),
                 "“{}” was changed or moved since the Undo",
@@ -144,10 +157,15 @@ impl Inverse {
 
     /// Returns what takes this back in turn, or `None` if that can't be told. With `exact`, an
     /// item that changed since is left alone.
-    pub(super) fn undo(&mut self, trash: &Trash, exact: bool) -> anyhow::Result<Option<Self>> {
-        let (Self::Created { parent, .. } | Self::Trashed { parent, .. }) = &*self;
-        xx_core::shares::refuse_writes(&parent.path)?;
+    pub(super) fn undo(
+        &mut self,
+        trash: &Trash,
+        exact: bool,
+        past: &Past,
+    ) -> anyhow::Result<Option<Self>> {
+        xx_core::shares::refuse_writes(&self.parent().path)?;
         match self {
+            Self::Edited(edited) => edited.undo(past).map(|()| None),
             Self::Created {
                 parent,
                 name,
@@ -158,12 +176,17 @@ impl Inverse {
                 let stamp =
                     look(&parent, &name)?.with_context(|| format!("{} is gone", name.display()))?;
                 let live = Proof::capture(stamp)?;
+                let proof = if exact {
+                    past.resolve(*proof)
+                } else {
+                    past.resolve_item(*proof)
+                };
                 ensure!(
-                    live.same_item(*proof),
+                    live.same_item(proof),
                     "Something else is called {} now",
                     name.display()
                 );
-                ensure!(!exact || live == *proof, "{} changed since", name.display());
+                ensure!(!exact || live == proof, "{} changed since", name.display());
                 // The Recycle Bin takes no links, and a link has nothing in it to keep. This checks
                 // once more that it is the same one.
                 const SYMLINK: u32 = 0xA000_000C;
@@ -208,6 +231,13 @@ impl Inverse {
     }
 }
 
+impl Item {
+    /// A file that a conversion replaces is one item to the user: the one that was there.
+    fn counts(&self, kind: OperationKind) -> bool {
+        kind != OperationKind::Convert || matches!(self.inverse, Inverse::Trashed { .. })
+    }
+}
+
 impl Batch {
     pub(super) fn new(kind: OperationKind, for_items: bool, items: Vec<Inverse>) -> Self {
         let mut batch = Self {
@@ -232,15 +262,30 @@ impl Batch {
         self.items.iter().all(|item| item.done)
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn drop_last(&mut self) {
+        self.items.pop();
+    }
+
+    pub(super) fn edits(&self) -> impl Iterator<Item = &Edited> {
+        self.items.iter().filter_map(|item| match &item.inverse {
+            Inverse::Edited(edited) => Some(edited),
+            _ => None,
+        })
+    }
+
     /// Undo what was added last.
     pub(super) fn take_back_last(&mut self, trash: &Trash) -> anyhow::Result<()> {
         let last = self.items.last_mut().context("There is nothing to undo")?;
-        last.inverse.undo(trash, false)?;
+        last.inverse.undo(trash, false, &Past::default())?;
         last.done = true;
         Ok(())
     }
 
-    fn load(path: &Path) -> anyhow::Result<Self> {
+    pub(super) fn load(path: &Path) -> anyhow::Result<Self> {
         let batch: Self = serde_json::from_slice(&fs::read(path)?)
             .with_context(|| format!("Reading Undo from {}", path.display()))?;
         ensure!(batch.version == VERSION, "Unsupported Undo version");
@@ -256,7 +301,7 @@ impl Batch {
     }
 
     fn last_operation(&self) -> Option<LastOperation> {
-        let mut left = self.items.iter().filter(|item| !item.done);
+        let mut left = (self.items.iter()).filter(|item| !item.done && item.counts(self.kind));
         let first = left.next()?;
         Some(LastOperation {
             kind: self.kind,
@@ -275,15 +320,22 @@ impl Batch {
         let mut undone = 0;
         // A copy that Redo brought back is taken back as the job would: unless it changed.
         let exact = self.kind == OperationKind::Copy;
+        let directory = path.parent().context("Missing Undo folder")?;
+        let mut past = Past::read(directory)?;
         for index in (0..self.items.len()).rev() {
             if self.items[index].done {
                 continue;
             }
-            let result = self.items[index].inverse.undo(trash, exact);
+            let result = self.items[index].inverse.undo(trash, exact, &past);
             self.items[index].done = result.is_ok();
             self.save(path)?;
+            if let (Inverse::Edited(edited), true) = (&self.items[index].inverse, result.is_ok()) {
+                edited.forget(&past);
+                // The same file may have been changed twice.
+                past.add(edited);
+            }
             again.push(result?);
-            undone += 1;
+            undone += usize::from(self.items[index].counts(self.kind));
         }
         Ok(undone)
     }
@@ -585,7 +637,7 @@ impl UndoHistory {
         let mut job = Job::open(&path)?;
         let operation = job.last_operation();
         let mut again = job.nothing_undone().then(|| job.again());
-        let undone = job.undo_noting(trash, &mut again)?;
+        let undone = job.undo_noting(trash, &mut again, &Past::read(&self.directory)?)?;
         let emptied = job.moved_into().cloned();
         drop(job);
         if let Some(emptied) = emptied {
@@ -724,7 +776,7 @@ fn is_note_of(record: &Path, journal: &Path) -> bool {
     journal.with_extension(EXTENSION).file_name() == record.file_name()
 }
 
-fn is_batch(path: &Path) -> bool {
+pub(super) fn is_batch(path: &Path) -> bool {
     path.extension() == Some(OsStr::new(EXTENSION))
 }
 
@@ -739,7 +791,10 @@ pub(crate) fn fresh() -> String {
 }
 
 /// Make something in a hidden folder in `dir`, and have `make` publish it.
-fn staged(dir: &Dir, make: impl FnOnce(&Dir, &OsStr) -> anyhow::Result<()>) -> anyhow::Result<()> {
+pub(super) fn staged<T>(
+    dir: &Dir,
+    make: impl FnOnce(&Dir, &OsStr) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let name = format!(".xxpart-new-{}", fresh());
     let item = OsStr::new("item");
     let stage = dir.create_stage(&name)?;

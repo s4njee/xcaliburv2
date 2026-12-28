@@ -76,11 +76,11 @@ fn a_replaced_file_and_the_recycled_source_come_back_in_one_step() {
     assert_eq!(place.history.undo(&Trash).unwrap(), None);
     drop(undo);
     let undone = place.history.undo_if_latest(&Trash, &journal);
-    assert_eq!(undone.unwrap(), Some(3));
+    assert_eq!(undone.unwrap(), Some(2));
     assert_eq!((read(&old), read(&source)), ("old".into(), "source".into()));
     assert_eq!(place.history.undo(&Trash).unwrap(), None);
     // And again.
-    assert_eq!(place.history.redo(&Trash).unwrap(), Some(3));
+    assert_eq!(place.history.redo(&Trash).unwrap(), Some(2));
     assert_eq!(read(&old), "new");
     assert!(!source.exists());
 }

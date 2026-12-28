@@ -19,6 +19,28 @@ use crate::report::OperationKind;
 
 const LOCK: &str = "converting";
 
+/// A step that is still being done. Undo passes it over while this is open.
+pub(super) struct Running {
+    pub(super) path: PathBuf,
+    /// Windows removes the file with us.
+    _lock: File,
+}
+
+impl Running {
+    pub(super) fn begin(history: &UndoHistory) -> anyhow::Result<Self> {
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        fs::create_dir_all(history.directory())?;
+        let path = (history.directory()).join(format!("{}.{EXTENSION}", fresh()));
+        let lock = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(path.with_extension(LOCK))?;
+        Ok(Self { path, _lock: lock })
+    }
+}
+
 /// Which file it is, whatever name leads to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemId(FileId, Option<VolumeGuid>);
@@ -78,14 +100,12 @@ impl TrashSnapshot {
 /// Keeps one conversion's destructive actions in a single Undo step. It is on disk after each
 /// of them, so the step can be undone after a crash too.
 pub struct ConversionUndo {
-    path: PathBuf,
+    running: Running,
     trash: Trash,
     batch: Batch,
-    /// Undo passes the step over while this is open. Windows removes the file with us.
-    _running: File,
 }
 
-/// Whether the conversion that writes `batch` still runs.
+/// Whether what writes `batch` still runs.
 pub(super) fn is_running(batch: &Path) -> bool {
     match fs::remove_file(batch.with_extension(LOCK)) {
         // Left by a power cut, or never there.
@@ -96,20 +116,10 @@ pub(super) fn is_running(batch: &Path) -> bool {
 
 impl UndoHistory {
     pub fn begin_conversion(&self, trash: Trash) -> anyhow::Result<ConversionUndo> {
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        fs::create_dir_all(self.directory())?;
-        let path = self.directory().join(format!("{}.{EXTENSION}", fresh()));
-        let running = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .open(path.with_extension(LOCK))?;
         Ok(ConversionUndo {
-            path,
+            running: Running::begin(self)?,
             trash,
             batch: Batch::new(OperationKind::Convert, false, Vec::new()),
-            _running: running,
         })
     }
 }
@@ -117,7 +127,7 @@ impl UndoHistory {
 impl ConversionUndo {
     /// The step can be undone once this is dropped.
     pub fn journal(&self) -> Option<&Path> {
-        (!self.batch.is_empty()).then_some(self.path.as_path())
+        (!self.batch.is_empty()).then_some(self.running.path.as_path())
     }
 
     /// Put `encoded` from `stage` in the place of `target`, which goes to the Recycle Bin.
@@ -174,6 +184,6 @@ impl ConversionUndo {
 
     fn save(&mut self) -> anyhow::Result<()> {
         self.batch.completed_at = SystemTime::now();
-        self.batch.save(&self.path)
+        self.batch.save(&self.running.path)
     }
 }

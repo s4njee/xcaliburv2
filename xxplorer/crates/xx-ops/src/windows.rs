@@ -8,6 +8,7 @@ pub mod delete;
 #[cfg(feature = "archives")]
 pub(crate) mod downloaded;
 pub mod durability;
+pub mod edit;
 pub mod failures;
 pub mod links;
 pub mod move_job;
