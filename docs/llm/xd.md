@@ -49,6 +49,8 @@ main.rs
 - **`fd` skips hidden files and what `.gitignore` lists.** Add `-H` and `-I` to include them.
 - **A list needs a NUL after each path.** Write it with `find -print0`. Paths are relative to the current folder.
 - `-X` runs one command with all files. `fd` does that, on this machine only.
+- **A command that fails on another machine leaves your file as it was.** One that fails on this machine may leave it
+  half-written.
 - Output comes in the order in which commands end, not in the order of the files.
 - An interrupted run goes on when you repeat the same command in the same folder. `--xd-fresh` starts over.
 - `-j N` limits how many run at once, over all machines. `--xd-hosts local=2,alpha=8` chooses machines.

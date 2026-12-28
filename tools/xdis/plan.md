@@ -910,6 +910,10 @@ Step 8 notes (E13, `xd`):
   counts as published. A changed input is replaced only when its stamp is unchanged. Any other case is a
   conflict: the unit fails, the message names the staged copy, and the exit status is 1. Deletions are
   reported, and applied only with `--xd-apply-deletes`.
+- A remote command that exits with another code than 0 may have left its file half-written, so the original stays
+  as it was: a changed input is not published, and `--xd-apply-deletes` does not count (Sanjee, 2026-12-28).
+  stderr says so. New files still come back. On this machine a command works on the real file, as with fd. Test:
+  `a_remote_command_that_fails_keeps_the_original`.
 - The tests run `fd -x` and `xd -x` on copies of the same tree with the five E13.9 templates, in three setups:
   local `-j 2`, `--xd-hosts far=2` (everything on the fake-ssh worker), and the default split. Each setup
   compares the trees, the sorted stdout and stderr lines, and the exit status. Further tests cover a conflict, a
@@ -1194,9 +1198,11 @@ Step 10 notes (2026-12-08, the full Dekai run):
     retried)"). It says how many at the start, and forgets a file once it converts.
   - `xdis failures` lists them (`--tsv` for scripts: job, xxh3, size, mtime_ns, failed_at, run, path,
     error). `--retry-failures` encodes them again.
-  - A run with failures stays active, and keeps its `errors.log`. The exit code is 1 only when this
-    invocation had new failures: a scheduled run over a library with one file that can never convert
-    would otherwise fail for ever (LLM-G12). The summary, the `failed_before` of `--progress=json` and
+  - A run with failures stays active, and keeps its `errors.log`. The exit code is 1 while any
+    file in the input is still failed, also when this invocation left it alone, so that a script can tell
+    (LLM-G12; Sanjee, 2026-12-28; before, only new failures counted). A scheduled run over a library
+    with one file that can never convert exits with 1 each time, until the file is repaired or moved
+    away. The summary, the `failed_before` of `--progress=json` and
     `xdis status --json` name them on every run. `xd` is not affected: like fd, it runs every command
     each time.
   - Tests: `a_failed_page_keeps_the_original_and_is_not_encoded_again` (resume, `--fresh`,

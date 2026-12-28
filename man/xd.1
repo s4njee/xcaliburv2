@@ -24,6 +24,7 @@ options goes to
 which finds the files on this machine. Each command runs on a worker: here in the current
 directory, as fd would run it, or on an ssh worker in a mirror of the file's path. Files a
 remote command creates or changes under that mirror come back; writes anywhere else do not.
+A remote command that fails leaves its file here as it was.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS
@@ -53,7 +54,7 @@ do not resume an interrupted run
 pass VAR from here to remote commands (repeatable)
 .TP
 \fB\-\-xd\-apply\-deletes\fR
-delete a file here when its remote command deleted it (if unchanged)
+delete a file here when its remote command succeeded and deleted it (if unchanged)
 .TP
 \fB\-\-xd\-dry\-run\fR
 print each command and where it may run, and run nothing
