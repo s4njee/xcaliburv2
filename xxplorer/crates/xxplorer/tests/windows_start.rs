@@ -1550,6 +1550,143 @@ fn settings_are_shown_and_changed() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// `xxdu-standalone` on Windows (WIN-U03): a report read back is the same, Disk Usage is an app
+/// of its own whose later starts open a window in the first, and what it moves to the Recycle Bin
+/// comes back with Undo.
+#[test]
+#[ignore = "opens windows and takes the keyboard"]
+fn disk_usage_is_an_app_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (first, next) = (root.join("first"), root.join("next one"));
+    let large = first.join("large.bin");
+    fs::create_dir_all(first.join("inner")).unwrap();
+    fs::create_dir(&next).unwrap();
+    fs::write(&large, vec![1; 3 << 20]).unwrap();
+    fs::write(first.join("inner/small Ελ.txt"), vec![2; 100 << 10]).unwrap();
+    fs::write(next.join("note.txt"), "text").unwrap();
+    // For "Clean up".
+    let built = first.join(r"app\target");
+    fs::create_dir_all(&built).unwrap();
+    fs::write(first.join(r"app\Cargo.toml"), "[package]").unwrap();
+    fs::write(built.join("app.exe"), vec![3; 200 << 10]).unwrap();
+
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let xxdu = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xxdu"));
+        command.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string());
+        command
+    };
+    let run = |arguments: &[&Path]| {
+        let ran = xxdu().args(arguments).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        println!("{said}{}", String::from_utf8_lossy(&ran.stderr));
+        (ran.status.code().unwrap(), said)
+    };
+    let [one, two] = ["one.json", "two.json"].map(|name| root.join(name));
+    for report in [&one, &two] {
+        assert_eq!(run(&[Path::new("--export"), report, &first]).0, 0);
+    }
+    let (code, said) = run(&[Path::new("--compare"), &one, &two]);
+    assert!(code == 0 && said.contains("same: "), "{said}");
+    assert!(
+        said.contains("  large.bin") && !said.contains('?'),
+        "{said}"
+    );
+    assert_eq!(run(&[Path::new("--export"), &two, &next]).0, 0);
+    assert_eq!(run(&[Path::new("--compare"), &one, &two]).0, 1);
+    // Not a folder but a device.
+    assert_eq!(run(&[Path::new(r"\\.\PhysicalDrive0")]).0, 2);
+
+    let pipe = Instance::for_test(Service::DiskUsage, key).unwrap();
+    let lines = |what: &str, wanted: &dyn Fn(&[String]) -> bool| {
+        let mut last = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(40) {
+            last = pipe.locations().unwrap_or_default();
+            if wanted(&last) {
+                println!("{what}: {last:?}");
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        picture("disk usage failed");
+        panic!("{what}: {last:?}");
+    };
+    let scanned = |folder: &Path| format!("du\t{}\tdone\t", folder.display());
+    let chosen = format!("\t{}", large.display());
+
+    let mut app = App(xxdu().arg(&first).spawn().unwrap());
+    lines("the first folder", &|lines| {
+        lines.len() == 1 && lines[0].starts_with(&scanned(&first))
+    });
+    let window = windows_of(app.0.id())[0].0;
+    println!("its title is {:?}", windows_of(app.0.id()));
+    // SAFETY: plain calls with this app's window, and the pointer.
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
+        SetCursorPos(500, 12);
+    }
+    thread::sleep(Duration::from_secs(1));
+    // Windows lets nobody take the keyboard but the person, so click the title bar.
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("the keyboard", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
+    picture("disk usage");
+    press(VK_DOWN);
+    lines("the largest is chosen", &|lines| {
+        lines[0].ends_with(&chosen)
+    });
+    press(VK_DELETE);
+    until("it is in the Recycle Bin", 20, || {
+        (!large.exists()).then_some(())
+    });
+    thread::sleep(Duration::from_secs(2));
+    picture("disk usage deleted");
+    press_with_ctrl(b'Z'.into());
+    until("it is back", 20, || large.exists().then_some(()));
+    assert_eq!(fs::read(&large).unwrap(), vec![1; 3 << 20]);
+    thread::sleep(Duration::from_secs(2));
+
+    click(851, 87);
+    thread::sleep(Duration::from_secs(1));
+    press(VK_DOWN);
+    picture("disk usage clean up");
+    let chosen = format!("\t{}", built.display());
+    lines("the build output is chosen", &|lines| {
+        lines[0].ends_with(&chosen)
+    });
+    press(VK_DELETE);
+    until("the build output is in the Recycle Bin", 20, || {
+        (!built.exists()).then_some(())
+    });
+    assert!(first.join(r"app\Cargo.toml").exists());
+
+    let mut second = App(xxdu().arg(&next).spawn().unwrap());
+    let ended = until("the second start", 15, || second.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    lines("another window in the first", &|lines| {
+        lines.len() == 2 && lines.iter().any(|line| line.starts_with(&scanned(&next)))
+    });
+    picture("disk usage twice");
+    let windows: Vec<HWND> = (windows_of(app.0.id()).into_iter())
+        .map(|(window, _)| window)
+        .collect();
+    assert_eq!(windows.len(), 2);
+    for window in windows {
+        // SAFETY: a message to this app's window, as its Close button sends.
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+    }
+    let ended = until("it ends", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+}
+
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).
 /// It writes into this account's own xxplorer folder, so only a test machine asks for it.
 #[test]
