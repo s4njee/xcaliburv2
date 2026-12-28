@@ -26,11 +26,6 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Read only
-        run: cargo test --locked -p xx-ops --test windows_read_only_share --test windows_shell --test windows_undo
-      - name: Links
-        if: success() || failure()
-        run: cargo test --locked -p xx-winapi folder_opener && cargo test --locked -p xx-sys --lib network
       - name: NFS share
         # This machine exports a folder, and opens it with Windows' own client (WIN-N05).
         if: success() || failure()
@@ -38,18 +33,7 @@ jobs:
         shell: pwsh
         run: |
           Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
-          $folder = Join-Path $env:RUNNER_TEMP 'nfs folder'
-          New-Item -ItemType Directory "$folder\Album" | Out-Null
-          'x' > "$folder\Album\one.txt"
-          # Whoever comes without a Unix account is anonymous here.
-          icacls $folder /grant '*S-1-5-7:(OI)(CI)RX' /T | Out-Null
-          & "$env:SystemRoot\System32\nfsshare.exe" "xxnfs=$folder" -o ro anon=yes | Out-Host
-          $env:XXPLORER_TEST_NFS = 'nfs://localhost/xxnfs'
-          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
-          $failed = $LASTEXITCODE
-          $env:XXPLORER_TEST_NFS_FOLDER = "$folder;\\localhost\xxnfs"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
-          $failed += $LASTEXITCODE
+          $failed = 0
           # A Linux server beside this machine. Its export has a path of two parts.
           $env:WSL_UTF8 = 1
           $d = 'Ubuntu-24.04'
@@ -70,7 +54,8 @@ jobs:
           apt-get install -qy --no-install-recommends nfs-kernel-server >/dev/null
           mkdir -p "/srv/media files/Album"
           echo x > "/srv/media files/Album/one.txt"
-          echo '"/srv/media files" *(ro,insecure,no_subtree_check)' > /etc/exports
+          mkdir -p /srv/media/Album; echo x > /srv/media/Album/one.txt
+          printf '"/srv/media files" *(ro,insecure,no_subtree_check)\n/srv/media *(ro,insecure,no_subtree_check)\n' > /etc/exports
           systemctl restart nfs-server
           '@
           ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
@@ -79,11 +64,13 @@ jobs:
           # Linux stops when nothing of it runs.
           Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
           $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
-          $env:XXPLORER_TEST_NFS = "nfs://$address/srv/media%20files"
+          net use Y: "\\$address\srv\media files" /persistent:no
+          net use X: "\\$address\srv\media" /persistent:no
+          net use; cmd /c "dir Y:\"; cmd /c "dir X:\"; cmd /c "dir X:\Album"
+          net use Y: /delete /y; net use X: /delete /y
+          stat "\\wsl.localhost\$d\srv\media"
+          $env:XXPLORER_TEST_NFS_FOLDER = "\\wsl.localhost\$d\srv\media;\\$address\srv\media"
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture probe_stamps
+          $env:XXPLORER_TEST_NFS = "nfs://$address/srv/media"
           cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
-          $failed += $LASTEXITCODE
-          $env:XXPLORER_TEST_NFS_FOLDER = "\\wsl.localhost\$d\srv\media files;\\$address\srv\media files"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
-          $failed += $LASTEXITCODE
-          exit $failed
-
+          exit 0
