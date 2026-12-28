@@ -13,7 +13,7 @@ A kernel client, a small Rust server and a documented protocol. No FUSE, no NFS,
 [![Protocol](https://img.shields.io/badge/protocol-draft%201-0a7bbb?style=flat-square)](../../docs/xsfs-protocol.md)
 [![Security](https://img.shields.io/badge/mutual%20TLS-1.3-6f42c1?style=flat-square)](#security)
 [![Tests](https://img.shields.io/badge/tests-unit%20in%20CI%20%C2%B7%20VM%20by%20hand-30D475?style=flat-square)](#testing)
-[![Kernel tested](https://img.shields.io/badge/kernel%20tested-6.18%20LTS-30D475?style=flat-square&logo=linux&logoColor=white)](#kernel-support)
+[![Kernel tested](https://img.shields.io/badge/kernel%20tested-6.18%20LTS%20%C2%B7%207.4-30D475?style=flat-square&logo=linux&logoColor=white)](#kernel-support)
 [![License: crate](https://img.shields.io/badge/crate-MIT%20OR%20Apache--2.0-blue?style=flat-square)](#license)
 [![License: module](https://img.shields.io/badge/kernel%20module-GPL--2.0-blue?style=flat-square)](#license)
 
@@ -82,7 +82,7 @@ A kernel module is built for one exact kernel, and in-kernel interfaces change b
 |---|---|
 | 6.18 LTS (CachyOS 6.18.66, 6.18.69) | Builds; the [VM test](#testing) passes |
 | 7.3.7 (CachyOS) | Builds; the VM test passed on 2026-12-18 |
-| 7.4.0 (CachyOS) | **Does not build yet**: the signature of `getattr` changed |
+| 7.4.0 (CachyOS) | Builds; the VM test passes |
 
 All of them are x86-64. Other distributions and architectures are untested.
 
