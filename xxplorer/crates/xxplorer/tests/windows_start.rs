@@ -1866,24 +1866,86 @@ fn a_screen_reader_reads_the_window() {
     let reader = screen_reader::ScreenReader::new();
     let look = |what: &str| {
         thread::sleep(Duration::from_millis(1500));
-        screen_reader::print(what, &reader.read(window));
-        println!("the keyboard is at {:?}", reader.focused());
+        let nodes = reader.read(window);
+        screen_reader::print(what, &nodes);
+        for node in &nodes {
+            let named = [
+                "button",
+                "edit",
+                "list item",
+                "menu item",
+                "check box",
+                "combo box",
+            ];
+            assert!(
+                !named.contains(&node.kind.as_str()) || !node.name.is_empty(),
+                "{what}: a nameless {node:?}"
+            );
+        }
+        nodes
     };
-    look("a folder");
+    let at = || reader.focused().map(|node| node.name).unwrap_or_default();
+    let chosen = |nodes: &[screen_reader::Node]| -> Vec<String> {
+        (nodes.iter().filter(|node| node.selected))
+            .map(|node| node.name.clone())
+            .collect()
+    };
+    let has = |nodes: &[screen_reader::Node], kind: &str, name: &str| {
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.kind == kind && node.name == name),
+            "no {kind} {name:?}"
+        );
+    };
+
+    let folder = look("a folder");
+    for name in [
+        "Home",
+        "Desktop",
+        "Recycle Bin",
+        "Back",
+        "Forward",
+        "New tab",
+        "Hide sidebar",
+        "More options",
+    ] {
+        has(&folder, "button", name);
+    }
+    for name in ["Inner", "apple.txt", "pear.txt"] {
+        has(&folder, "list item", name);
+    }
+    assert_eq!(chosen(&folder), [""; 0]);
+
     press(VK_HOME);
     press(VK_DOWN);
-    look("the second item");
+    assert_eq!(chosen(&look("the second item")), ["apple.txt"]);
+    assert_eq!(at(), "apple.txt");
+
     press_with(&[VK_SHIFT], VK_F10);
-    look("its menu");
+    has(&look("its menu"), "menu item", "Move to Recycle Bin");
     press(VK_ESCAPE);
+
     press(VK_F2);
-    look("renaming");
+    let name = look("renaming");
+    assert!(
+        name.iter()
+            .any(|node| node.focused && node.value == "apple.txt")
+    );
     press(VK_ESCAPE);
+
     press_with(&[VK_SHIFT], VK_DELETE);
-    look("deleting");
+    let dialog = look("deleting");
+    has(&dialog, "text", "Permanently delete 1 selected item?");
+    has(&dialog, "button", "Delete");
     press(VK_ESCAPE);
+
     press_with_ctrl(b'K'.into());
-    look("the palette");
-    answer("settings");
-    look("settings");
+    write("settings");
+    let palette = look("the palette");
+    let found = chosen(&palette);
+    assert_eq!(found.len(), 2, "the file, and the command: {found:?}");
+    answer("");
+    let settings = look("settings");
+    assert!(chosen(&settings).contains(&"Appearance".to_owned()));
 }

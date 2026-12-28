@@ -1313,7 +1313,7 @@ impl Shell {
                                 .w(px(440.))
                                 .max_w_full()
                                 .whitespace_normal()
-                                .child(text.clone())
+                                .child(crate::widgets::read_aloud("question", text.clone()))
                         }))
                         .children(editor_fields.iter().enumerate().map(|(i, field)| {
                             div()
@@ -1532,7 +1532,7 @@ impl Shell {
                             .w(px(440.))
                             .max_w_full()
                             .whitespace_normal()
-                            .child(text.clone()),
+                            .child(crate::widgets::read_aloud("question", text.clone())),
                     )
                     .children(remember.clone())
                     .child(

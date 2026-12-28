@@ -1,8 +1,9 @@
 //! Small element builders in the design's style (plan §3.2).
 
 use crate::scale::px;
+use gpui::accesskit::AriaCurrent;
 use gpui::{
-    App, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    App, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
     SharedString, Stateful, Styled, div, img, prelude::*,
 };
 use xx_core::EntryKind;
@@ -146,8 +147,21 @@ pub fn sidebar_row_with(
     disabled: bool,
     p: Palette,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .a11y_synthetic_children(move |builder| {
+            if active {
+                builder
+                    .parent_node()
+                    .set_aria_current(AriaCurrent::Location);
+            }
+            if disabled {
+                builder.parent_node().set_disabled();
+            }
+        })
         .h(px(if p.panels || p.mac { 28. } else { 32. }
             + crate::theme::sidebar_icons().1
             - if crate::theme::compact() {
@@ -177,7 +191,7 @@ pub fn sidebar_row_with(
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(label.into()),
+                .child(label),
         )
 }
 
@@ -218,6 +232,8 @@ pub fn icon_button(
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(p.hover))
+        // Callers name it.
+        .role(Role::Button)
         .on_mouse_down(MouseButton::Left, stop)
         .child(icon(ic, 16., color))
 }
@@ -233,6 +249,12 @@ pub fn nav_button(id: &'static str, ic: &'static str, enabled: bool, p: Palette)
         .flex()
         .items_center()
         .justify_center()
+        .role(Role::Button)
+        .a11y_synthetic_children(move |builder| {
+            if !enabled {
+                builder.parent_node().set_disabled();
+            }
+        })
         .on_mouse_down(MouseButton::Left, stop)
         .child(icon(ic, 16., if enabled { p.text } else { p.disabled }));
     if enabled {
@@ -270,6 +292,20 @@ pub fn capsule_edge(p: Palette) -> Vec<gpui::BoxShadow> {
     }]
 }
 
+/// What a row of the files is to a screen reader, and what holds the rows. Windows is only told
+/// which rows are selected when they are options of a list, as Explorer's are.
+pub const FILE_ROWS: (Role, Role) = if cfg!(windows) {
+    (Role::ListBox, Role::ListBoxOption)
+} else {
+    (Role::Table, Role::Row)
+};
+
+/// Text that a screen reader reads too, such as what a dialog asks. `id` must be the only one of
+/// its kind in what holds it.
+pub fn read_aloud(id: &'static str, text: impl Into<SharedString>) -> gpui::Text {
+    gpui::Text::new(id.into(), text.into())
+}
+
 pub fn window_control(id: &'static str, ic: &'static str, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -281,6 +317,7 @@ pub fn window_control(id: &'static str, ic: &'static str, p: Palette) -> Statefu
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.bg(p.border))
+        .role(Role::Button)
         .on_mouse_down(MouseButton::Left, stop)
         .child(icon(ic, 14., p.text))
 }

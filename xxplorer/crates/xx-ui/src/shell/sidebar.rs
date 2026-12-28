@@ -815,6 +815,8 @@ impl Shell {
         seen.style(
             div()
                 .id(("section", section as usize))
+                .role(Role::Heading)
+                .aria_label(section.label())
                 .child(section_label(section.label(), gap_above, p))
                 .on_mouse_down(
                     MouseButton::Right,
