@@ -15,6 +15,8 @@ jobs:
         with:
           key: dav-arm
           cache-on-failure: true
+      - shell: bash
+        run: xxplorer/scripts/fetch-libarchive.sh
       - name: Build
         shell: pwsh
         run: cargo test --locked -p xx-ops -p xx-sys --tests --no-run
