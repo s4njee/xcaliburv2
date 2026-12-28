@@ -6,6 +6,8 @@ Consolidated 2026-12-15 from [backlog.md](../docs/legacy/xs/backlog.md), [rs-bac
 
 It also has a row for each open story in the plans, which stay where they are: [plan-xdo.md](plan-xdo.md), [plan-mixed-order.md](plan-mixed-order.md), [mc.md](mc.md), [xs-kernel.md](xs-kernel.md) and [experiments.md](experiments.md).
 
+New work since 2026-12-27 is in [backlog-2.md](backlog-2.md), which also says what each group of rows still open here waits for.
+
 ## How to read it
 
 - **P** is the source's priority, P0 to P3, and `—` where it gave none. The Rust, GUI and site backlogs already use P0–P3. In the C++ backlog, P4 (engineering base) is shown as P3. In the SFTP plan, V0 is P0, V1 is P1, V1.1 is P2 and V2 is P3.
