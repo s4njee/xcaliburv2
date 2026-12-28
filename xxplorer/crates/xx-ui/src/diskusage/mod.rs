@@ -354,7 +354,7 @@ impl DiskUsageView {
         cx: &mut Context<Self>,
     ) -> Self {
         let root = match &imported {
-            Some(t) => t.info.root.clone(),
+            Some(t) => t.plain_path(xx_du::ROOT),
             None => xx_core::paths::canonicalize(&root).unwrap_or(root),
         };
         let style = map_style(cx);

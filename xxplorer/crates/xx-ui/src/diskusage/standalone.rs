@@ -33,7 +33,7 @@ pub fn open_window(source: Source, overrides: Overrides, cx: &mut App) -> anyhow
         crate::theme::system_appearance(window.appearance(), cx);
         let (root, imported) = match source {
             Source::Scan(path) => (path, None),
-            Source::Import(tree) => (tree.info.root.clone(), Some(*tree)),
+            Source::Import(tree) => (tree.plain_path(xx_du::ROOT), Some(*tree)),
         };
         let view = cx.new(|cx| {
             let mut view = DiskUsageView::with(root, overrides, imported, cx);
