@@ -1,11 +1,34 @@
 ---
-'on':
+name: xxplorer (Windows)
+true:
   push:
     branches:
-    - claude/xxplorer-windows-6
-name: xxplorer (Windows)
+    - main
+    paths:
+    - xxplorer/crates/**
+    - xxplorer/vendor/**
+    - xs/rs/xs-download/**
+    - xxplorer/scripts/fetch-libarchive.sh
+    - xxplorer/scripts/webdav-test-server.py
+    - xxplorer/scripts/windows-limit.ps1
+    - rust-toolchain.toml
+    - ".github/workflows/xxplorer-windows.yml"
+  pull_request:
+    paths:
+    - xxplorer/crates/**
+    - xxplorer/vendor/**
+    - xs/rs/xs-download/**
+    - xxplorer/scripts/fetch-libarchive.sh
+    - xxplorer/scripts/webdav-test-server.py
+    - xxplorer/scripts/windows-limit.ps1
+    - rust-toolchain.toml
+    - ".github/workflows/xxplorer-windows.yml"
+  workflow_dispatch: 
 permissions:
   contents: read
+concurrency:
+  group: xxplorer-windows-${{ github.ref }}
+  cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -15,10 +38,10 @@ env:
     -p xx-gallery -p xx-sys -p xx-du -p xx-preview -p xx-search -p xx-meta -p xx-thumb
     -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
-  desktop:
-    name: Desktop
+  test:
+    name: Windows ${{ matrix.copy }}
     runs-on: windows-2025
-    timeout-minutes: 70
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -30,9 +53,260 @@ jobs:
     - uses: Swatinem/rust-cache@v2
       with:
         key: xxplorer-windows
-        save-if: 'false'
+        save-if: false
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
+    - name: Beacon
+      shell: pwsh
+      env:
+        BEACON: "${{ github.token }}"
+      run: 'Start-Process pwsh -WindowStyle Hidden -ArgumentList ''-NoProfile'',''-File'',''xxplorer/scripts/beacon.ps1'',''${{
+        matrix.copy }}''
+
+'
+    - name: Windows Search
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        Set-Service WSearch -StartupType Manual
+        Start-Service WSearch
+        cargo test --locked -p xx-winapi --lib -- --ignored --nocapture the_index
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-search --test windows_index -- --ignored --nocapture
+        exit ($failed -bor $LASTEXITCODE)
+    - name: Between drives
+      if: success() || failure()
+      run: |
+        export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+    - name: Case
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' NtfsEnableDirCaseSensitivity 1 -Type DWord
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored differ_in_case
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_rename -- --ignored sensitive_directory
+        $failed += $LASTEXITCODE
+        exit $failed
+    - name: Sticks
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $n = 0
+        $env:XXPLORER_TEST_FAT = (@(@('fat32', 'S'), @('exfat', 'T')) | ForEach-Object {
+          $n += 1
+          $image = Join-Path $env:RUNNER_TEMP "stick$n.vhdx"
+          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+            'create partition primary', "format fs=$($_[0]) label=XXTEST quick",
+            "assign letter=$($_[1])") | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          "$($_[1]):\"
+        }) -join ';'
+        $env:XXPLORER_TEST_COPY_FAT = 'S:\'
+        $env:XXPLORER_TEST_DUR_FAT = 'T:\'
+        # More than once: what exFAT does when a file is closed depends on the moment.
+        $failed = 0
+        1..5 | ForEach-Object {
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick fat32
+          $failed += $LASTEXITCODE
+        }
+        cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+        $failed += $LASTEXITCODE
+        exit $failed
+    - name: ReFS
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $image = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
+        @("create vdisk file=`"$image`" maximum=12000 type=expandable", 'attach vdisk',
+          'create partition primary', 'format fs=refs label=XXREFS quick',
+          'assign letter=J') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        New-Item -ItemType Directory J:\tmp | Out-Null
+        New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+        $env:TMP = 'J:\tmp'
+        $env:TEMP = 'J:\tmp'
+        # Without the modules of this PowerShell, which the older one that some tests start can't use.
+        $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+        $env:XXPLORER_TEST_REFS = 'J:\'
+        cargo test --locked $env:PACKAGES.Split() --lib --bins --tests --no-fail-fast -- --skip ntfs_compressed --skip cloud
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_NEW_BIN = 'J:\'
+        cargo test --locked -p xx-ops --test windows_bin -- --ignored without_a_bin
+        $failed += $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
+        $failed += $LASTEXITCODE
+        Remove-SmbShare -Name xxrefs -Force
+        exit $failed
+    - name: Pulled
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $env:XXPLORER_TEST_PULL = (@(@('ntfs', 'P'), @('exfat', 'Q')) | ForEach-Object {
+          $image = Join-Path $env:RUNNER_TEMP "pull$($_[1]).vhdx"
+          @("create vdisk file=`"$image`" maximum=400", 'attach vdisk',
+            'create partition primary', "format fs=$($_[0]) label=XXPULL quick",
+            "assign letter=$($_[1])") | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          "$($_[1]):\=$image"
+        }) -join ';'
+        cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
+    - name: Power cut
+      if: success() || failure()
+      env:
+        XXPLORER_TEST_POWER: K:\
+      run: cargo test --locked -p xx-ops --test windows_power_cut -- --ignored --nocapture
+        --test-threads=1
+    - name: Mounted
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $image = Join-Path $env:RUNNER_TEMP 'mounted.vhdx'
+        $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'mounts/drive')
+        @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+          'create partition primary', 'format fs=ntfs label=XXMOUNT quick',
+          "assign mount=`"$folder`"") | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $env:XXPLORER_TEST_MOVE_VOLUME = $folder
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+        $failed = $LASTEXITCODE
+        $env:XXPLORER_TEST_MOUNTED = $folder
+        cargo test --locked -p xx-ops --test windows_mounted -- --ignored
+        $failed += $LASTEXITCODE
+        exit $failed
+    - name: Too large
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $image = Join-Path $env:RUNNER_TEMP 'small.vhdx'
+        @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+          'create partition primary', 'format fs=ntfs label=XXSMALL quick',
+          'assign letter=R') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $env:XX_T03_OVERSIZE = 'R:\'
+        cargo test --locked -p xx-ops --test windows_delete_route -- --ignored --nocapture oversize
+    - name: Eject
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $image = Join-Path $env:RUNNER_TEMP 'eject.vhdx'
+        @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+          'create partition primary size=100', 'format fs=ntfs label=XXONE quick', 'assign letter=U',
+          'create partition primary', 'format fs=exfat label=XXTWO quick',
+          'assign letter=V') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+        $env:XXPLORER_TEST_EJECT_IMAGE = $image
+        cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture volumes
+        $failed = $LASTEXITCODE
+        # Two that go as a USB drive does.
+        $env:XXPLORER_TEST_REMOVE = (@('N', 'O') | ForEach-Object {
+          $image = Join-Path $env:RUNNER_TEMP "remove$_.vhdx"
+          @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXGOES quick',
+            "assign letter=$_") | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          $disk = (Get-Partition -DriveLetter $_ | Get-Disk).Path
+          "$($_):\;" + ($disk -replace '^\\\\\?\\' -replace '#\{.*$' -replace '#', '\')
+        }) -join '|'
+        cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture device_goes
+        $failed += $LASTEXITCODE
+        # One that isn't formatted.
+        $image = Join-Path $env:RUNNER_TEMP 'raw.vhdx'
+        @("create vdisk file=`"$image`" maximum=100", 'attach vdisk',
+          'create partition primary', 'assign letter=W') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $env:XXPLORER_TEST_RAW = 'W:\'
+        cargo test --locked -p xx-sys --test windows_eject -- --ignored read
+        $failed += $LASTEXITCODE
+        # One that BitLocker has locked, with a password only for this run.
+        $image = Join-Path $env:RUNNER_TEMP 'locked.vhdx'
+        @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+          'create partition primary', 'format fs=ntfs label=XXLOCKED quick',
+          'assign letter=X') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $env:XXPLORER_TEST_LOCKED = 'X:\'
+        $env:XXPLORER_TEST_LOCKED_KEY = [guid]::NewGuid().ToString()
+        $key = ConvertTo-SecureString $env:XXPLORER_TEST_LOCKED_KEY -AsPlainText -Force
+        Enable-BitLocker X: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+        foreach ($i in 1..60) {
+          if ((Get-BitLockerVolume X:).VolumeStatus -eq 'FullyEncrypted') { break }
+          Start-Sleep 1
+        }
+        Lock-BitLocker X: -ForceDismount -ErrorAction Stop | Out-Host
+        cargo test --locked -p xx-sys --test windows_eject -- --ignored locked
+        $failed += $LASTEXITCODE
+        exit $failed
+    - name: Network
+      if: success() || failure()
+      run: cargo test --locked -p xx-winapi --lib -- --ignored wake
+    - name: Accounts
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $key = [guid]::NewGuid().ToString() + 'aA1!'
+        echo "::add-mask::$key"
+        New-LocalUser xxother -Password (ConvertTo-SecureString $key -AsPlainText -Force) | Out-Host
+        Add-LocalGroupMember Users xxother
+        $env:XXPLORER_TEST_OTHER = 'xxother'
+        $env:XXPLORER_TEST_OTHER_KEY = $key
+        cargo test --locked -p xx-winapi --lib -- --ignored another_account --nocapture --test-threads=1
+        $failed = $LASTEXITCODE
+        Remove-LocalUser xxother
+        exit $failed
+    - name: Refusals
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        $protected = Join-Path $env:RUNNER_TEMP 'protected.vhdx'
+        @("create vdisk file=`"$protected`" maximum=100", 'attach vdisk',
+          'create partition primary', 'format fs=ntfs label=XXPROTECT quick',
+          'assign letter=G') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        Set-Content G:\kept.txt 'text'
+        @("select vdisk file=`"$protected`"", 'attributes disk set readonly') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $image = Join-Path $env:RUNNER_TEMP 'refused.vhdx'
+        @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+          'create partition primary', 'format fs=ntfs label=XXREFUSED quick',
+          'assign letter=H') | diskpart | Out-Host
+        if ($LASTEXITCODE) { exit 1 }
+        $key = ConvertTo-SecureString ([guid]::NewGuid().ToString()) -AsPlainText -Force
+        Enable-BitLocker H: -PasswordProtector -Password $key -UsedSpaceOnly -ErrorAction Stop | Out-Host
+        foreach ($i in 1..60) {
+          if ((Get-BitLockerVolume H:).VolumeStatus -eq 'FullyEncrypted') { break }
+          Start-Sleep 1
+        }
+        Lock-BitLocker H: -ForceDismount -ErrorAction Stop | Out-Host
+        $key = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'aA1!') -AsPlainText -Force
+        New-LocalUser xxsecret -Password $key | Out-Host
+        Add-LocalGroupMember Users xxsecret
+        $folder = 'C:\Users\Public\xxsecret'
+        New-Item -ItemType Directory $folder | Out-Null
+        icacls $folder /grant '*S-1-1-0:(OI)(CI)F' | Out-Host
+        $who = [pscredential]::new("$env:COMPUTERNAME\xxsecret", $key)
+        Start-Process cmd.exe -ArgumentList '/c', "echo text>$folder\secret.txt & cipher /e /a $folder\secret.txt >$folder\said.txt 2>&1" `
+          -Credential $who -LoadUserProfile -WorkingDirectory C:\Windows -Wait
+        Get-Content "$folder\said.txt" | Out-Host
+        $env:XXPLORER_TEST_REFUSED = @('protected=G:\kept.txt', 'locked=H:\',
+          "encrypted=$folder\secret.txt", 'offline=\\xx-nobody.invalid\share\file.txt') -join '|'
+        cargo test --locked -p xx-core --lib -- --ignored --nocapture each_cause
+        $failed = $LASTEXITCODE
+        Remove-LocalUser xxsecret
+        exit $failed
+    - name: Notices
+      run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
     - name: Share
       if: success() || failure()
       shell: pwsh -NoProfile -File xxplorer/scripts/windows-limit.ps1 -Minutes 25
@@ -169,6 +443,18 @@ jobs:
         cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
         $failed += $LASTEXITCODE
         exit $failed
+    strategy:
+      fail-fast: false
+      matrix:
+        copy:
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+    permissions:
+      contents: read
+      statuses: write
   limit:
     name: Limit
     runs-on: windows-2025
@@ -214,3 +500,7 @@ jobs:
       run: echo ${{ steps.three.outcome }} ${{ steps.throws.outcome }} ${{ steps.hang.outcome
         }}; test ${{ steps.three.outcome }}${{ steps.throws.outcome }}${{ steps.hang.outcome
         }} = failurefailurefailure
+'on':
+  push:
+    branches:
+    - claude/xxplorer-windows-6

@@ -33,12 +33,15 @@ if ($ended) { exit $step.ExitCode }
 
 Write-Host "`n::error::This step took more than $Minutes minutes. What still runs of it:"
 $all = Get-CimInstance Win32_Process -OperationTimeoutSec 30
-$ours = @($step.Id)
+$ours = [Collections.Generic.List[int]]@($step.Id)
 do {
   $before = $ours.Count
-  $ours += ($all | Where-Object { $_.ParentProcessId -in $ours -and $_.ProcessId -notin $ours }).ProcessId
+  foreach ($one in $all) {
+    $id = [int] $one.ProcessId
+    if ($ours.Contains([int] $one.ParentProcessId) -and -not $ours.Contains($id)) { $ours.Add($id) }
+  }
 } while ($ours.Count -gt $before)
-foreach ($one in $all | Where-Object ProcessId -in $ours) {
+foreach ($one in $all | Where-Object { $ours.Contains([int] $_.ProcessId) }) {
   Write-Host "$($one.ProcessId) since $($one.CreationDate.ToString('HH:mm:ss')): $($one.CommandLine)"
 }
 # One that is stuck in a call may stay. Nobody waits for it.
