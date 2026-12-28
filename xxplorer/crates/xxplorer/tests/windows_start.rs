@@ -1569,16 +1569,14 @@ fn a_picture_is_converted() {
     click(accept.0, accept.1);
     windows.counts("the result", &here, 2);
     picture("converted");
-    let result: Vec<_> = (fs::read_dir(&work).unwrap())
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.file_name() != Some("photo.png".as_ref()))
-        .collect();
-    let [result] = result.as_slice() else {
-        panic!("{result:?}");
-    };
-    println!("made {}", result.display());
-    assert_eq!(result.file_stem(), Some("photo".as_ref()));
-    assert!(fs::metadata(result).unwrap().len() > 1000);
+    // The preset puts it in a folder beside the picture.
+    let result = work.join("converted").join("photo.webp");
+    until("the picture", 20, || result.exists().then_some(()));
+    assert_eq!(&fs::read(&result).unwrap()[8..12], b"WEBP");
+    until("no stage", 5, || {
+        (fs::read_dir(work.join("converted")).unwrap().count() == 1).then_some(())
+    });
+    assert!(work.join("photo.png").exists());
     assert!(app.0.try_wait().unwrap().is_none());
 }
 

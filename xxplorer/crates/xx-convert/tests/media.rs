@@ -2139,20 +2139,31 @@ fn overwrite_batch_accepts_only_the_planned_destinations_and_can_be_undone() {
     #[cfg(windows)]
     let trash = Trash;
     let history = UndoHistory::new(root.join("jobs"));
+    let original = [xx_ops::TrashSnapshot::file(&source).unwrap()];
     let mut undo = history.begin_conversion(trash.clone()).unwrap();
     let result = execute_with_undo(tools, &job, paths, &control, &mut undo, |_| {}).unwrap();
     assert_eq!(result.outputs, std::slice::from_ref(&target));
+    // Converting left the original as it was, or this would refuse it.
+    undo.trash_originals(&original).unwrap();
+    assert!(!source.exists());
     assert_eq!(&fs::read(&target).unwrap()[8..12], b"WEBP");
     assert!(undo.journal().is_some());
     drop(undo);
-    assert_eq!(history.undo(&trash).unwrap(), Some(1));
+    assert_eq!(history.undo(&trash).unwrap(), Some(2));
     assert_eq!(fs::read(&target).unwrap(), b"previous destination");
+    assert!(source.exists());
 
     fs::remove_file(&target).unwrap();
     fs::hard_link(&source, &target).unwrap();
     let mut undo = history.begin_conversion(trash).unwrap();
     let error = execute_with_undo(tools, &job, paths, &control, &mut undo, |_| {}).unwrap_err();
-    assert!(error.to_string().contains("aliases a source file"));
+    // Windows' Recycle Bin can't give a file with two names back, so it is refused before.
+    let reason = if cfg!(windows) {
+        "multiple hard links"
+    } else {
+        "aliases a source file"
+    };
+    assert!(format!("{error:#}").contains(reason), "{error:#}");
     assert_eq!(fs::read(&target).unwrap(), fs::read(&source).unwrap());
     assert!(undo.journal().is_none());
     clean(root);
