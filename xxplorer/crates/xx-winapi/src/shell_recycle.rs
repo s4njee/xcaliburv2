@@ -45,9 +45,9 @@ pub(crate) struct Receipt(pub(crate) PathBuf);
 pub(crate) fn recycle(
     folder: &Path,
     name: &std::ffi::OsStr,
-    verify: impl Fn() -> io::Result<()> + Send,
+    mut verify: impl FnMut() -> io::Result<()> + Send,
 ) -> io::Result<Receipt> {
-    on_sta(|| {
+    on_sta(move || {
         let parent = shell_item(folder)?;
         let source = shell_item(&folder.join(name))?;
         let bin = recycle_bin()?;
