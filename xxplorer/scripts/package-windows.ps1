@@ -26,13 +26,13 @@ $triple = 'x86_64-pc-windows-msvc'
 if (-not $NoBuild) {
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
     Run cargo build --locked --release --manifest-path "$root\Cargo.toml" -p xxplorer `
-        --bin xxplorer --bin xxplorer-thumbnailer --target $triple --target-dir $target
+        --bin xxplorer --bin xxplorer-thumbnailer --bin xxdu --target $triple --target-dir $target
 }
 
 $files = Join-Path ([IO.Path]::GetTempPath()) "xxplorer-package-$PID"
 New-Item -ItemType Directory $files, $Output -Force | Out-Null
 try {
-    foreach ($program in 'xxplorer.exe', 'xxplorer-thumbnailer.exe') {
+    foreach ($program in 'xxplorer.exe', 'xxplorer-thumbnailer.exe', 'xxdu.exe') {
         Copy-Item "$target\$triple\release\$program" $files
         $bytes = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$files\$program"))
         if ($bytes -match '(?i)(vcruntime|msvcp)140[_0-9a-z]*\.dll') {

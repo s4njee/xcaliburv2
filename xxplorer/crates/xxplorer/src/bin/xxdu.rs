@@ -13,6 +13,9 @@
 //!   xxdu --compare A.json B.json
 //!       Compare two exports of the same folder (exit 1 if they differ).
 
+// Opened from the Start menu, it brings no console along.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -72,7 +75,26 @@ enum ExportAction {
     Compare(PathBuf, PathBuf),
 }
 
+/// The folder an argument names. Names Windows reads as devices, streams or other items are
+/// refused.
+#[cfg(windows)]
+fn folder(argument: std::ffi::OsString) -> Result<PathBuf, ExitCode> {
+    xx_sys::windows_cli::resolve_open_argument(&argument)
+        .map(xx_core::windows_path::ordinary)
+        .map_err(|why| {
+            eprintln!("xxdu: {}: {why}", argument.to_string_lossy());
+            ExitCode::from(2)
+        })
+}
+
+#[cfg(unix)]
+fn folder(argument: std::ffi::OsString) -> Result<PathBuf, ExitCode> {
+    Ok(argument.into())
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    xx_winapi::console::attach_to_parent();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("XXPLORER_LOG")
@@ -119,7 +141,7 @@ fn main() -> ExitCode {
             }
             Some("--") => {
                 if root.is_none() {
-                    root = it.next().map(PathBuf::from);
+                    root = it.next();
                 }
                 if it.next().is_some() {
                     return usage();
@@ -127,7 +149,7 @@ fn main() -> ExitCode {
                 break;
             }
             _ if root.is_some() || a.as_encoded_bytes().starts_with(b"-") => return usage(),
-            _ => root = Some(PathBuf::from(a)),
+            _ => root = Some(a),
         }
     }
     let mode = if overrides.apparent {
@@ -176,6 +198,10 @@ fn main() -> ExitCode {
             }
         };
     }
+    let root = match root.map(folder).transpose() {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
     let Some(ExportAction::Write(out)) = action else {
         let root = root.unwrap_or_else(xx_core::paths::home);
         let root = xx_core::paths::canonicalize(&root).unwrap_or(root);
@@ -222,6 +248,15 @@ fn main() -> ExitCode {
 
 /// Run the app with one window on `source`, or give a scan request to the running instance.
 fn window(source: Source, overrides: Overrides) -> ExitCode {
+    // It shares xxplorer's settings and Undo (WIN-C03).
+    #[cfg(windows)]
+    if let Err(refusal) = xx_core::data_format::check(&xx_core::data_format::Folders {
+        roaming: xx_core::paths::config_home().join("xxplorer"),
+        local: xx_core::paths::state_home().join("xxplorer"),
+    }) {
+        xx_winapi::message::error("Disk Usage can't start", &refusal.to_string());
+        return ExitCode::FAILURE;
+    }
     let (tx, rx) = async_channel::unbounded::<DiskUsageScan>();
     let snapshot: xx_sys::dbus::LocationsSnapshot = Arc::new(std::sync::Mutex::new(Vec::new()));
     #[cfg(target_os = "linux")]
@@ -260,6 +295,9 @@ fn window(source: Source, overrides: Overrides) -> ExitCode {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut gpui::App| {
+            // The installer's shortcut carries it too: one button on the taskbar (WIN-K01).
+            #[cfg(windows)]
+            cx.set_app_identity(standalone::APP_ID, "Disk Usage");
             xx_ui::init_companion(cx);
             standalone::serve_locations(snapshot, cx);
             if let Err(e) = standalone::open_window(source, overrides, cx) {
