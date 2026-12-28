@@ -5,14 +5,19 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use std::{mem, ptr, slice};
 
-use windows_sys::Win32::Foundation::STATUS_SUCCESS;
+use windows_sys::Win32::Foundation::{HANDLE, STATUS_SUCCESS};
 use windows_sys::Win32::Storage::CloudFilters::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
 };
 use windows_sys::core::GUID;
 
@@ -33,11 +38,18 @@ pub struct Cloud {
     key: CF_CONNECTION_KEY,
     /// Windows holds its address until the connection ends.
     asked: Box<Asked>,
+    /// Frees the space of what is marked for it, until told to stop.
+    freeing: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    /// Windows can mix up two that come and go at once under one provider's name.
+    _alone: MutexGuard<'static, ()>,
 }
+
+static ALONE: Mutex<()> = Mutex::new(());
 
 impl Cloud {
     /// Make the empty folder `root` a provider's. It must be on NTFS.
     pub fn new(root: &Path) -> io::Result<Self> {
+        let alone = ALONE.lock().unwrap_or_else(|error| error.into_inner());
         let path = wide(root);
         let name = wide(Path::new("xxplorer tests"));
         let version = wide(Path::new("1"));
@@ -68,6 +80,8 @@ impl Cloud {
             root: root.to_owned(),
             key: 0,
             asked: Box::default(),
+            freeing: None,
+            _alone: alone,
         };
         let callbacks = [
             CF_CALLBACK_REGISTRATION {
@@ -112,6 +126,19 @@ impl Cloud {
     /// A folder whose list has to be asked for. It turns out empty.
     pub fn unlisted_folder(&self, name: &str) -> io::Result<PathBuf> {
         self.placeholder(name, b"folder", true, CF_PLACEHOLDER_CREATE_FLAG_NONE)
+    }
+
+    /// From now on free the space of files that are marked for it, as OneDrive does.
+    pub fn frees_space(&mut self) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (root, stopped) = (self.root.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let _ = free_marked(&root);
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        self.freeing = Some((stop, thread));
     }
 
     /// How often Windows asked for a file's contents.
@@ -175,6 +202,10 @@ impl Cloud {
 
 impl Drop for Cloud {
     fn drop(&mut self) {
+        if let Some((stop, thread)) = self.freeing.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = thread.join();
+        }
         let path = wide(&self.root);
         // SAFETY: the key is this connection's, or 0, which Windows refuses. Disconnecting waits
         // for the callbacks, so nothing reads the counters afterwards.
@@ -183,6 +214,46 @@ impl Drop for Cloud {
             CfUnregisterSyncRoot(path.as_ptr());
         }
     }
+}
+
+fn free_marked(folder: &Path) -> io::Result<()> {
+    const ELSEWHERE: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN;
+    for entry in std::fs::read_dir(folder)?.flatten() {
+        let path = entry.path();
+        let attributes = std::fs::symlink_metadata(&path)?.file_attributes();
+        if attributes & ELSEWHERE != 0 {
+            // Nothing is here.
+        } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            free_marked(&path)?;
+        } else if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
+            // A file that is open is tried again later.
+            let _ = free_space(&path);
+        }
+    }
+    Ok(())
+}
+
+/// Give back the space the file's contents take here. Windows refuses if the provider doesn't have
+/// them as they are, or if a program has the file open.
+fn free_space(file: &Path) -> io::Result<()> {
+    struct Protected(HANDLE);
+    impl Drop for Protected {
+        fn drop(&mut self) {
+            // SAFETY: CfOpenFileWithOplock gave it to us.
+            unsafe { CfCloseHandle(self.0) };
+        }
+    }
+    let path = wide(file);
+    let mut handle = ptr::null_mut();
+    // Alone, so that nobody writes to the file meanwhile.
+    let flags = CF_OPEN_FILE_FLAG_EXCLUSIVE | CF_OPEN_FILE_FLAG_WRITE_ACCESS;
+    // SAFETY: the path ends in NUL, and the handle is writable.
+    check(unsafe { CfOpenFileWithOplock(path.as_ptr(), flags, &mut handle) })?;
+    let handle = Protected(handle);
+    // SAFETY: a live handle, the whole file, and no overlapped call.
+    check(unsafe {
+        CfDehydratePlaceholder(handle.0, 0, -1, CF_DEHYDRATE_FLAG_NONE, ptr::null_mut())
+    })
 }
 
 /// An answer to what `info` asked for.

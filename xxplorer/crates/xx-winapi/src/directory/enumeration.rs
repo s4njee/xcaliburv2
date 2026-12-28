@@ -6,8 +6,9 @@ use std::mem::offset_of;
 use std::os::windows::ffi::OsStringExt;
 use std::slice;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_ID_EXTD_DIR_INFORMATION, FILE_ID_FULL_DIR_INFORMATION, FileIdExtdDirectoryInformation,
-    FileIdFullDirectoryInformation, NtQueryDirectoryFile,
+    FILE_FULL_DIR_INFORMATION, FILE_ID_EXTD_DIR_INFORMATION, FILE_ID_FULL_DIR_INFORMATION,
+    FileFullDirectoryInformation, FileIdExtdDirectoryInformation, FileIdFullDirectoryInformation,
+    NtQueryDirectoryFile,
 };
 use windows_sys::Win32::{
     Foundation::{STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_SUCCESS},
@@ -51,6 +52,8 @@ pub(super) enum DirectoryIds {
     Extended,
     /// The 64-bit IDs of FAT, exFAT and older servers.
     Short,
+    /// None, all zeros: Windows' NFS client lists no IDs.
+    Absent,
 }
 
 impl DirectoryIds {
@@ -85,6 +88,7 @@ impl DirectoryIds {
                 match self {
                     Self::Extended => FileIdExtdDirectoryInformation,
                     Self::Short => FileIdFullDirectoryInformation,
+                    Self::Absent => FileFullDirectoryInformation,
                 },
                 false,
                 ptr::null(),
@@ -116,10 +120,16 @@ impl DirectoryIds {
             assert!(offset_of!(Record, LastWriteTime) == offset_of!(Legacy, LastWriteTime));
             assert!(offset_of!(Record, EndOfFile) == offset_of!(Legacy, EndOfFile));
             assert!(offset_of!(Record, AllocationSize) == offset_of!(Legacy, AllocationSize));
+            // The plain record is the legacy one without its ID.
+            type Plain = FILE_FULL_DIR_INFORMATION;
+            assert!(offset_of!(Plain, FileNameLength) == offset_of!(Legacy, FileNameLength));
+            assert!(offset_of!(Plain, AllocationSize) == offset_of!(Legacy, AllocationSize));
+            assert!(offset_of!(Plain, EaSize) == offset_of!(Legacy, EaSize));
         }
         let (name_offset, id_offset, id_len) = match self {
             Self::Extended => (offset_of!(Record, FileName), offset_of!(Record, FileId), 16),
             Self::Short => (offset_of!(Legacy, FileName), offset_of!(Legacy, FileId), 8),
+            Self::Absent => (offset_of!(FILE_FULL_DIR_INFORMATION, FileName), 0, 0),
         };
         fn field(data: &[u8], offset: usize) -> u32 {
             u32::from_ne_bytes(
@@ -165,7 +175,7 @@ impl DirectoryIds {
                 id[..id_len].copy_from_slice(&data[id_offset..id_offset + id_len]);
                 let reparse_tag = match self {
                     Self::Extended => field(data, offset_of!(Record, ReparsePointTag)),
-                    Self::Short => 0,
+                    Self::Short | Self::Absent => 0,
                 };
                 let attributes = crate::file_identity::without_cloud(
                     field(data, offset_of!(Record, FileAttributes)),

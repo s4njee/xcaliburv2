@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::NO_ERROR;
+use windows_sys::Win32::Foundation::{ERROR_CONNECTION_UNAVAIL, ERROR_MORE_DATA, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
 use windows_sys::Win32::NetworkManagement::WNet::{
     CONNECT_TEMPORARY, CONNECT_UPDATE_PROFILE, NETRESOURCEW, RESOURCETYPE_DISK,
@@ -132,15 +132,23 @@ pub fn mapped(letter: char) -> io::Result<OsString> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let name = [letter as u16, u16::from(b':'), 0];
-    let mut remote = vec![0_u16; 1024];
-    let mut length = remote.len() as u32;
-    // SAFETY: a NUL-terminated name, and a buffer of the length given.
-    match unsafe { WNetGetConnectionW(name.as_ptr(), remote.as_mut_ptr(), &mut length) } {
-        NO_ERROR => {
-            let end = remote.iter().position(|&unit| unit == 0);
-            Ok(OsString::from_wide(&remote[..end.unwrap_or(0)]))
+    // Windows' NFS client fails when it is offered 1024 characters or more.
+    let mut remote = vec![0_u16; 512];
+    loop {
+        let mut length = remote.len() as u32;
+        // SAFETY: a NUL-terminated name, and a buffer of the length given.
+        match unsafe { WNetGetConnectionW(name.as_ptr(), remote.as_mut_ptr(), &mut length) } {
+            // The second comes with the name too: a share that is offline, or that Windows has just
+            // given the letter to.
+            NO_ERROR | ERROR_CONNECTION_UNAVAIL if remote[0] != 0 => {
+                let end = remote.iter().position(|&unit| unit == 0);
+                return Ok(OsString::from_wide(&remote[..end.unwrap_or(0)]));
+            }
+            ERROR_MORE_DATA if length as usize > remote.len() && length <= 65_536 => {
+                remote.resize(length as usize, 0);
+            }
+            error => return Err(io::Error::from_raw_os_error(error as i32)),
         }
-        error => Err(io::Error::from_raw_os_error(error as i32)),
     }
 }
 

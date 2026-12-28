@@ -147,13 +147,16 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
           $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_NEW_BIN = 'J:\'
+          cargo test --locked -p xx-ops --test windows_bin -- --ignored without_a_bin
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored refs
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
           $failed += $LASTEXITCODE
           Remove-SmbShare -Name xxrefs -Force
           exit $failed
@@ -323,6 +326,8 @@ jobs:
       - name: Notices
         run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
       - name: Share
+        # It takes 10. Without this a server that hangs would use up the job's time, and its log.
+        timeout-minutes: 25
         # A network share of this machine, through the same tests as the sticks.
         if: success() || failure()
         shell: pwsh
@@ -332,7 +337,7 @@ jobs:
           Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
           $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
           $env:XX_T03_SMB = '\\localhost\xxtest'
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
           $failed += $LASTEXITCODE
@@ -401,6 +406,63 @@ jobs:
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture tell
           $failed += $LASTEXITCODE
           net use $share /delete /y | Out-Host
+          exit $failed
+      - name: NFS share
+        # This machine exports a folder, and opens it with Windows' own client (WIN-N05).
+        if: success() || failure()
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
+          $folder = Join-Path $env:RUNNER_TEMP 'nfs folder'
+          New-Item -ItemType Directory "$folder\Album" | Out-Null
+          'x' > "$folder\Album\one.txt"
+          # Whoever comes without a Unix account is anonymous here.
+          icacls $folder /grant '*S-1-5-7:(OI)(CI)RX' /T | Out-Null
+          & "$env:SystemRoot\System32\nfsshare.exe" "xxnfs=$folder" -o ro anon=yes | Out-Host
+          $env:XXPLORER_TEST_NFS = 'nfs://localhost/xxnfs'
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          $failed = $LASTEXITCODE
+          $env:XXPLORER_TEST_NFS_FOLDER = "$folder;\\localhost\xxnfs"
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
+          $failed += $LASTEXITCODE
+          # A Linux server beside this machine. Its export has a path of two parts.
+          $env:WSL_UTF8 = 1
+          $d = 'Ubuntu-24.04'
+          foreach ($try in 1..5) {
+            wsl -d $d -u root -- true
+            if ($LASTEXITCODE -eq 0) { break }
+            wsl --install $d --no-launch | Out-Host
+            Start-Sleep 5
+          }
+          if ($LASTEXITCODE -ne 0) {
+            echo "::warning::No Linux to be had, so its NFS server was not tested"
+            exit $failed
+          }
+          $script = @'
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q >/dev/null
+          apt-get install -qy --no-install-recommends nfs-kernel-server >/dev/null
+          # From the last step. Windows would ask it for the share first, and it wants a name.
+          systemctl disable -q --now smbd 2>/dev/null || true
+          mkdir -p "/srv/media files/Album"
+          echo x > "/srv/media files/Album/one.txt"
+          echo '"/srv/media files" *(ro,insecure,no_subtree_check)' > /etc/exports
+          systemctl restart nfs-server
+          '@
+          ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
+          wsl -d $d -u root -- bash ./setup.sh | Out-Host
+          Remove-Item setup.sh
+          # Linux stops when nothing of it runs.
+          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
+          $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
+          $env:XXPLORER_TEST_NFS = "nfs://$address/srv/media%20files"
+          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_NFS_FOLDER = "\\wsl.localhost\$d\srv\media files;\\$address\srv\media files"
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
+          $failed += $LASTEXITCODE
           exit $failed
 
   app:
