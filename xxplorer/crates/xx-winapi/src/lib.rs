@@ -18,6 +18,7 @@ pub mod errors;
 pub mod file_identity;
 pub mod folder_opener;
 pub mod folder_watch;
+mod id_list;
 pub mod instance_pipe;
 mod journal_lock;
 pub mod known_folders;

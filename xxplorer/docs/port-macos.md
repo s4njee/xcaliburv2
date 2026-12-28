@@ -78,8 +78,7 @@ reported windows for xxplorer and standalone Disk Usage. The bundled `xxdu` scan
 and read its ncdu JSON export. The recovery tests exercised interruption after an APFS case-only
 rename and a cross-volume move on a disposable APFS image.
 
-Trash and undo currently use xxplorer’s own on-disk records for the startup filesystem.
-Finder Trash integration, built-in SFTP mounts, Disk Imager device selection, and the Format
+The Trash is Finder's own (`xx-ops/src/trash/system.rs`, MAC-F3). Built-in SFTP mounts, Disk Imager device selection, and the Format
 dialog’s device backend remain follow-ups. Existing mounted shares can be browsed. SMB and NFS
 connections use the system’s NetFS framework. Those connections need testing against real
 servers. A Mac build without the fetched libarchive links the system's 3.7.4, warns, and fails
@@ -396,3 +395,25 @@ for ZFS. It was verified on two real USB sticks on 2026-12-03 (plan §11). The m
   - thumbnails through Quick Look.
 - [ ] **Accessibility.** AccessKit's macOS adapter (`NSAccessibility`). Check VoiceOver reads the
   tree (`Role::Tree`/`TreeItem`), the list, the dialogs, and the Format confirmation.
+
+## 7. Where Linux, macOS and Windows part
+
+Callers expect the same of all three sides, so a change on one is a reason to look at the others.
+`cfg(unix)` is Linux and macOS. `cfg(not(target_os = "linux"))` is macOS and Windows, which is
+rarely what is meant.
+
+| What | Linux | macOS | Windows |
+|---|---|---|---|
+| Copy, move, rename, undo and their journals | `xx-ops/src/{tree,journal,undo,mutations}.rs` | the same, with `native.rs` | `xx-ops/src/windows/`, with journals of its own |
+| The Trash | `xx-ops/src/trash.rs` | `trash/system.rs` | `windows/trash.rs`, `windows/shell.rs`: the Recycle Bin |
+| Settings, state and cache folders | `xx-core/src/paths.rs`, XDG | the same file, `~/Library` | the same file, known folders |
+| Names as bytes | bytes | bytes, UTF-8 | UTF-16, kept by `xx-core/src/path_codec.rs`; new names are checked in `windows_path.rs` |
+| Dates from files | `xx-core/src/dates.rs` | the same | the same: `SystemTime` begins in 1601 there |
+| “Why?” | `xx-core/src/access.rs` | the same, with flags | `access_windows.rs` |
+| Watching a folder | `xx-watch`, inotify | FSEvents | `xx-winapi/src/folder_watch.rs` |
+| A second start, and what tests ask | `xx-sys/src/dbus.rs`, D-Bus | Launch Services, and a test socket | a pipe, `xx-winapi/src/instance_pipe.rs` |
+| Clipboard | `xx-sys/src/clipboard.rs` | `clipboard_macos.rs` | `clipboard_windows.rs` |
+| Secrets | Secret Service | Keychain | Credential Manager, `xx-winapi/src/secrets.rs` |
+| Words on screen | `xx-ui/src/words.rs`: `on_linux`, `pick` | `pick` | `on_windows`, `bin` |
+
+Calls to Windows itself are all in `xx-winapi`, as those to Linux and the Mac are in `xx-sys`.

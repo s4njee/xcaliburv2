@@ -1,5 +1,5 @@
-//! Files on the clipboard as Explorer puts them there: a list of paths (`CF_HDROP`), and whether
-//! they were cut (`Preferred DropEffect`).
+//! Files on the clipboard as Explorer puts them there: a list of paths (`CF_HDROP`), whether
+//! they were cut (`Preferred DropEffect`), and the Shell's own list of them (`Shell IDList Array`).
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -97,11 +97,11 @@ impl Drop for Open {
     }
 }
 
-fn effect_format() -> io::Result<u32> {
-    let name: Vec<u16> = OsStr::new("Preferred DropEffect")
-        .encode_wide()
-        .chain([0])
-        .collect();
+const EFFECT: &str = "Preferred DropEffect";
+const ID_LISTS: &str = "Shell IDList Array";
+
+fn registered(name: &str) -> io::Result<u32> {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: the name is NUL-terminated.
     match unsafe { RegisterClipboardFormatW(name.as_ptr()) } {
         0 => Err(io::Error::last_os_error()),
@@ -145,7 +145,9 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
     } else {
         DROPEFFECT_COPY | DROPEFFECT_LINK
     };
-    let format = effect_format()?;
+    let format = registered(EFFECT)?;
+    // Before the clipboard is open: other programs wait for it.
+    let lists = crate::id_list::of(paths).zip(registered(ID_LISTS).ok());
     let clipboard = Open::new()?;
     clipboard.empty()?;
     let done = clipboard
@@ -154,6 +156,9 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
     if done.is_err() {
         // Files that were cut must not look copied.
         let _ = clipboard.empty();
+    } else if let Some((lists, format)) = lists {
+        // The paths are there: without this too, only some programs miss the files.
+        let _ = clipboard.put(format, &lists);
     }
     done
 }
@@ -177,7 +182,7 @@ pub fn put_text(text: &str) -> io::Result<()> {
 
 /// The files on the clipboard, and whether they were cut. None if it holds no files.
 pub fn files() -> io::Result<Option<(Vec<PathBuf>, bool)>> {
-    let format = effect_format()?;
+    let format = registered(EFFECT)?;
     let _clipboard = Open::new()?;
     // SAFETY: the clipboard stays open until the end, so its memory stays valid. It is only read:
     // `DragQueryFileW` takes the list as it is, and is asked for each length first.
@@ -274,6 +279,25 @@ mod tests {
         }
         assert!(put_files(&[PathBuf::from("relative")], false).is_err());
         assert!(files().unwrap().is_some(), "a refusal changes nothing");
+        let lists = || Open::new().unwrap().bytes(registered(ID_LISTS).unwrap());
+        assert_eq!(lists().unwrap(), None, "files that aren't there");
+
+        let dir = tempfile::tempdir().unwrap();
+        // As people spell it: no short names, which the Shell would spell out.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let (one, two) = (root.join("one.txt"), root.join("d\u{e9}j\u{e0} vu"));
+        let inner = two.join("inner.txt");
+        std::fs::create_dir(&two).unwrap();
+        std::fs::write(&one, "1").unwrap();
+        std::fs::write(&inner, "2").unwrap();
+        for (real, together) in [(vec![one.clone(), two], true), (vec![one, inner], false)] {
+            put_files(&real, true).unwrap();
+            assert_eq!(files().unwrap(), Some((real.clone(), true)));
+            let bytes = lists().unwrap().unwrap();
+            assert_eq!(crate::id_list::tests::paths(&bytes), (real, together));
+        }
+
         put_text("a line").unwrap();
         assert_eq!(files().unwrap(), None);
         assert_eq!(text().unwrap().as_deref(), Some("a line"));
