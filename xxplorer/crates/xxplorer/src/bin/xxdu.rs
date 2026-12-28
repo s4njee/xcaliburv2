@@ -45,7 +45,7 @@ fn human(b: u64) -> String {
 fn summary(t: &Tree, mode: SizeMode) {
     println!(
         "{}: {} in {} items{}",
-        t.info.root.display(),
+        t.plain_path(ROOT).display(),
         human(t.size(ROOT, mode)),
         t.items(ROOT),
         if t.info.errors > 0 {
@@ -55,11 +55,7 @@ fn summary(t: &Tree, mode: SizeMode) {
         }
     );
     for c in t.sorted_children(ROOT, mode).into_iter().take(10) {
-        println!(
-            "  {:>10}  {}",
-            human(t.size(c, mode)),
-            String::from_utf8_lossy(t.name(c))
-        );
+        println!("  {:>10}  {}", human(t.size(c, mode)), t.name_text(c));
     }
 }
 

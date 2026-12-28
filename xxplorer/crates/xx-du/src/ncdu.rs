@@ -702,7 +702,7 @@ pub fn compare(a: &Tree, b: &Tree, limit: usize) -> Vec<String> {
         if diffs.len() >= limit {
             break;
         }
-        let path = || a.path(x).display().to_string();
+        let path = || a.plain_path(x).display().to_string();
         if a.is_dir(x) != b.is_dir(y) {
             diffs.push(format!("{}: folder in one, not the other", path()));
             continue;
@@ -746,7 +746,7 @@ pub fn compare(a: &Tree, b: &Tree, limit: usize) -> Vec<String> {
                     seen += 1;
                     stack.push((c, d));
                 }
-                None => diffs.push(format!("{}: only in the first", a.path(c).display())),
+                None => diffs.push(format!("{}: only in the first", a.plain_path(c).display())),
             }
         }
         if seen != theirs.len() {

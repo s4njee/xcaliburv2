@@ -529,9 +529,25 @@ impl Tree {
         p
     }
 
-    /// The node at `path`, which must be the root or below it.
+    /// [`Self::path`] as the app spells it: on Windows without `\\?\` where that names the same
+    /// item.
+    pub fn plain_path(&self, id: NodeId) -> PathBuf {
+        let path = self.path(id);
+        #[cfg(windows)]
+        let path = xx_core::windows_path::ordinary(path);
+        path
+    }
+
+    /// The node's name, for reading.
+    pub fn name_text(&self, id: NodeId) -> std::borrow::Cow<'_, str> {
+        native_name::textual(self.name(id))
+    }
+
+    /// The node at `path`, which must be the root or below it. On Windows with or without
+    /// `\\?\`.
     pub fn find(&self, path: &Path) -> Option<NodeId> {
-        let rest = path.strip_prefix(&self.info.root).ok()?;
+        let (root, path) = (unprefixed(&self.info.root), unprefixed(path));
+        let rest = path.strip_prefix(&root).ok()?;
         let mut cur = ROOT;
         for comp in rest.components() {
             let Component::Normal(name) = comp else {
@@ -807,6 +823,28 @@ impl Tree {
 fn to_time(t: u32) -> Option<SystemTime> {
     (t != 0)
         .then(|| SystemTime::UNIX_EPOCH + Duration::from_secs((i64::from(t) + EPOCH_2000) as u64))
+}
+
+#[cfg(unix)]
+fn unprefixed(path: &Path) -> &Path {
+    path
+}
+
+/// `path` without `\\?\`, only to compare it.
+#[cfg(windows)]
+fn unprefixed(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Prefix;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return path.to_path_buf();
+    };
+    let units = |from: usize| path.as_os_str().encode_wide().skip(from);
+    let plain: Vec<u16> = match prefix.kind() {
+        Prefix::VerbatimDisk(_) => units(4).collect(),
+        Prefix::VerbatimUNC(..) => [92, 92].into_iter().chain(units(8)).collect(),
+        _ => return path.to_path_buf(),
+    };
+    PathBuf::from(std::ffi::OsString::from_wide(&plain))
 }
 
 #[cfg(all(test, unix))]
