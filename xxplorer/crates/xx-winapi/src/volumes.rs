@@ -276,7 +276,9 @@ mod tests {
         assert!(is_remote(Path::new(r"\\?\UNC\server\share")));
         assert!(!is_remote(Path::new("relative")));
         assert!(free_space(&folder.join("not there")).is_err());
-        assert_eq!(root_of(&folder).unwrap().components().count(), 2);
+        let root = root_of(&folder).unwrap();
+        assert_eq!(root.components().count(), 2);
+        assert_eq!(free_space(&root).unwrap().1, total);
         assert!(root_of(&folder.join("not there")).is_err());
     }
 }
