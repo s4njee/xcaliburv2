@@ -40,12 +40,13 @@ impl Disk {
         let root = PathBuf::from(std::env::var("XXPLORER_TEST_POWER").expect("a free letter"));
         let folder = tempfile::tempdir().unwrap();
         let letter = format!("assign letter={}", &root.to_str().unwrap()[..1]);
-        // ReFS isn't made on less.
+        // ReFS isn't made on less. What was never written takes no time to read, so the disk is
+        // read before Windows writes more of its own accord.
         let size = if format == "refs" { 2048 } else { 64 };
         let disk = Self { root, folder, size };
         let format = format!("format fs={format} label=XXPOWER quick");
         let image = disk.image("before");
-        let create = format!("create vdisk file=\"{image}\" maximum={size} type=fixed");
+        let create = format!("create vdisk file=\"{image}\" maximum={size} type=expandable");
         diskpart(&[
             &create,
             "attach vdisk",
