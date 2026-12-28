@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -333,29 +333,7 @@ impl Job {
     }
 }
 
-/// Editing pictures in place isn't available on Windows yet, so there is none of these.
-pub enum EditBatch {}
-
-impl EditBatch {
-    pub fn journal(&self) -> Option<&Path> {
-        match *self {}
-    }
-
-    pub fn edit(
-        &mut self,
-        _path: &Path,
-        _keep_date: bool,
-        _change: impl FnOnce(&mut File) -> anyhow::Result<()>,
-    ) -> anyhow::Result<bool> {
-        match *self {}
-    }
-}
-
 impl UndoHistory {
-    pub fn begin_edit(&self) -> anyhow::Result<EditBatch> {
-        bail!("Changing files in place isn't available on Windows yet")
-    }
-
     pub fn repoint_link(&self, _trash: &Trash, _link: &Path, target: &Path) -> anyhow::Result<()> {
         ensure!(!target.as_os_str().is_empty(), "The link needs a target");
         bail!("Changing where a link leads isn't available on Windows yet")

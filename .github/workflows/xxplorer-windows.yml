@@ -134,6 +134,8 @@ jobs:
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+          $failed += $LASTEXITCODE
           exit $failed
       - name: ReFS
         # As on a Dev Drive: the tests with their temporary folder there. ReFS has no compression as
@@ -371,6 +373,8 @@ jobs:
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+          $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
@@ -421,6 +425,8 @@ jobs:
           net use $share /user:xxshare $password | Out-Host
           $env:XXPLORER_TEST_FAT = $share
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
+          $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone

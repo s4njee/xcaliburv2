@@ -1538,6 +1538,47 @@ fn cloud_folders_are_in_the_sidebar_and_in_searches() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// WIN-T04: "Rotate Right" in the menu changes the picture in place, and Ctrl+Z puts it back.
+#[test]
+#[ignore = "opens a window, and takes the keyboard and the mouse"]
+fn a_picture_is_turned_and_turned_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let path = work.join("photo.jpg");
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    fs::copy(windows.join("Web/Wallpaper/Windows/img0.jpg"), &path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait("photo.jpg", false));
+    picture("turn menu");
+    let at = mouse
+        .reader
+        .middle(mouse.window, "menu item", "Rotate Right");
+    let (x, y) = at.expect("Rotate Right");
+    click(x, y);
+    let turned = until("it is turned", 15, || {
+        fs::read(&path).ok().filter(|now| *now != before)
+    });
+    // Only its mark changed, not the picture.
+    assert!(turned.len() < before.len() + 1000);
+    thread::sleep(Duration::from_secs(1));
+    picture("turned");
+    press_with_ctrl(b'Z'.into());
+    until("Undo", 15, || {
+        fs::read(&path).is_ok_and(|now| now == before).then_some(())
+    });
+    until("no stage", 5, || {
+        (fs::read_dir(&work).unwrap().count() == 1).then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// A picture is converted in the Convert dialog, with the libvips that the user has. The original
 /// goes to the Recycle Bin and comes back with Undo.
 #[test]
