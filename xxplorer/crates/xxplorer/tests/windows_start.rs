@@ -1577,6 +1577,11 @@ fn a_picture_is_converted() {
         (fs::read_dir(work.join("converted")).unwrap().count() == 1).then_some(())
     });
     assert!(work.join("photo.png").exists());
+    // Undo takes the result back, and leaves the original alone.
+    press_with(&[VK_CONTROL], b'Z'.into());
+    until("Undo", 15, || (!result.exists()).then_some(()));
+    picture("convert-undone");
+    assert!(work.join("photo.png").exists());
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
