@@ -4,49 +4,25 @@ on:
     branches: [claude/xxplorer-windows-8-test]
 jobs:
   dav:
-    runs-on: windows-2025
-    timeout-minutes: 25
+    runs-on: windows-11-arm
+    timeout-minutes: 15
     steps:
       - shell: pwsh
         run: |
-          Get-Service WebClient, MRxDAV -ErrorAction SilentlyContinue | Out-Host
-          Get-WindowsFeature *WebDAV* | Out-Host
-          Install-WindowsFeature WebDAV-Redirector | Out-Host
-          Set-Service WebClient -StartupType Manual -ErrorAction Continue
-          Start-Service WebClient -ErrorAction Continue
-          Get-Service WebClient, MRxDAV -ErrorAction SilentlyContinue | Out-Host
-          sc.exe query MRxDAV
-      - shell: pwsh
-        run: |
-          $env:WSL_UTF8 = 1
-          $d = 'Ubuntu-24.04'
-          foreach ($try in 1..5) {
-            wsl --install $d --no-launch | Out-Host
-            if ($LASTEXITCODE -eq 0) { break }
-            Start-Sleep 20
-          }
-          $script = @'
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -q >/dev/null
-          apt-get install -qy --no-install-recommends apache2 2>&1 | tail -2
-          a2enmod dav dav_fs >/dev/null
-          mkdir -p "/srv/dav/my files/Album"; echo x > "/srv/dav/my files/Album/one.txt"; chown -R www-data /srv/dav
-          cat > /etc/apache2/conf-available/dav.conf <<'X'
-          Alias /dav /srv/dav
-          <Directory /srv/dav>
-          Dav On
-          Options Indexes
-          Require all granted
-          </Directory>
-          X
-          a2enconf dav >/dev/null; systemctl restart apache2; curl -s -X PROPFIND -H 'Depth: 1' "http://localhost/dav/" | head -c 1500
-          '@
-          ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
-          wsl -d $d -u root -- bash ./setup.sh | Out-Host
-          Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
-          $a = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
-          echo "address $a"
-          net use Z: "http://$a/dav" /persistent:no
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-Service WebClient, MRxDAV -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType | Out-Host
+          Set-Service WebClient -StartupType Manual
+          Start-Service WebClient
+          Get-Service WebClient | Out-Host
+          wsl --status | Out-Host
+          rustc --version; python --version
+          python -m pip install -q wsgidav cheroot
+          New-Item -ItemType Directory C:\served\dav\'my files'\Album | Out-Null
+          'x' > 'C:\served\dav\my files\Album\one.txt'
+          Start-Process -NoNewWindow python -ArgumentList '-m', 'wsgidav.server.server_cli', '--host', '0.0.0.0', '--port', '8099', '--root', 'C:\served', '--auth', 'anonymous', '-q'
+          Start-Sleep 5
+          $a = 'localhost@8099'
+          net use Z: "http://localhost:8099/dav" /persistent:no
           net use
           $u = "\\$a\DavWWWRoot\dav"
           foreach ($p in $u, "$u\my files", 'Z:\', 'Z:\my files\Album') { echo "--- $p"; cmd /c "dir ""$p""" }
