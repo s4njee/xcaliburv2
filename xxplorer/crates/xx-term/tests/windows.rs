@@ -82,6 +82,11 @@ fn each_shell_goes_to_folders_with_any_name() {
         assert!(!terminal.go_to(&first));
         terminal.key(Key::Char('c'), Modifiers::CONTROL);
         until("its end", &terminal, || terminal.is_idle());
+        // The program is gone before the shell is done with Ctrl+C, and drops what is typed until
+        // then.
+        until("the prompt after it", &terminal, || {
+            shown(&terminal).trim_end().ends_with('>')
+        });
         enter(&mut terminal, "exit");
         until("the shell's end", &terminal, || {
             events.try_iter().any(|event| event == Event::Ended)

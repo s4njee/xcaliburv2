@@ -586,6 +586,16 @@ would do before.
   without encoding again (`ffmpeg -i F -map 0 -c copy -bsf:v av1_metadata=color_primaries=1:transfer_characteristics=1`),
   but that rewrites library files, which is the owner's call.
 
+**G21.8 SDR colours are not converted.** P1 · S · **done 2026-12-26**
+- Found by comparing published files with their sources: SDR files with a BT.709 matrix came out 2 to 5% darker and
+  with less colour. A Y4M frame has no matrix, so FFmpeg read it as BT.601's, and `-colorspace bt709` made it convert
+  the picture. Sources without a matrix, and HDR ones (tagged since G21.2), were right.
+- The encode now tags the frames of these sources with their range and matrix (`setparams`), and nothing is converted.
+- Only these jobs' chunk keys change. Whether to tag is part of the job (`tag_frames`), so a job that was added before
+  is finished with the colours it began with. To make such a file again, add it with `--replace`.
+- Tests: `an_sdr_encode_keeps_its_colours`, `frames_are_tagged_when_their_colours_would_change`, and the pixels in
+  `a_real_sdr_clip_keeps_its_colour_tags` with `XDIS2_TEST_RUNTIME`.
+
 **G21.3 Resize and denoise.** P2 · M · **built** 2026-12-23
 - AC: `height = 1080` for a 4K source, with a good filter. Light denoising for old film. Both run before the cut, so
   chunks join without a seam.

@@ -3,12 +3,19 @@ on:
   push:
     branches: [claude/xxplorer-windows-8-test]
 jobs:
-  nfs:
+  dav:
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
       - shell: pwsh
-        run: Install-WindowsFeature NFS-Client | Out-Null
+        run: |
+          Get-Service WebClient, MRxDAV -ErrorAction SilentlyContinue | Out-Host
+          Get-WindowsFeature *WebDAV* | Out-Host
+          Install-WindowsFeature WebDAV-Redirector | Out-Host
+          Set-Service WebClient -StartupType Manual -ErrorAction Continue
+          Start-Service WebClient -ErrorAction Continue
+          Get-Service WebClient, MRxDAV -ErrorAction SilentlyContinue | Out-Host
+          sc.exe query MRxDAV
       - shell: pwsh
         run: |
           $env:WSL_UTF8 = 1
@@ -21,39 +28,40 @@ jobs:
           $script = @'
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q >/dev/null
-          uname -r; grep nfsd /proc/filesystems; modprobe nfsd; grep nfsd /proc/filesystems; zcat /proc/config.gz | grep NFSD
-          apt-get install -qy --no-install-recommends nfs-kernel-server rpcbind 2>&1 | tail -4
-          mkdir -p "/srv/media files/Album"; echo x > "/srv/media files/Album/one.txt"
-          echo '"/srv/media files" *(ro,insecure,no_subtree_check)' > /etc/exports
-          systemctl restart rpcbind nfs-server; systemctl --no-pager status nfs-server | tail -8; exportfs -v; rpcinfo -p | head -20
+          apt-get install -qy --no-install-recommends apache2 2>&1 | tail -2
+          a2enmod dav dav_fs >/dev/null
+          mkdir -p "/srv/dav/my files/Album"; echo x > "/srv/dav/my files/Album/one.txt"; chown -R www-data /srv/dav
+          cat > /etc/apache2/conf-available/dav.conf <<'X'
+          Alias /dav /srv/dav
+          <Directory /srv/dav>
+          Dav On
+          Options Indexes
+          Require all granted
+          </Directory>
+          X
+          a2enconf dav >/dev/null; systemctl restart apache2; curl -s -X PROPFIND -H 'Depth: 1' "http://localhost/dav/" | head -c 1500
           '@
           ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
           wsl -d $d -u root -- bash ./setup.sh | Out-Host
           Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
           $a = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
           echo "address $a"
-          & "$env:SystemRoot\System32\showmount.exe" -e $a
-          echo '--- top'; cmd /c "dir \\$a\srv"
-          echo '--- export'; cmd /c "dir ""\\$a\srv\media files"""
-          echo '--- inside'; cmd /c "dir ""\\$a\srv\media files\Album"""
-          cmd /c "type ""\\$a\srv\media files\Album\one.txt"""
-          net use Y: "\\$a\srv\media files" /persistent:no
-          net use X: "\\$a\srv\media files\Album" /persistent:no
-          & "$env:SystemRoot\System32\mount.exe" -o anon "\\$a\srv\media files" Z:
+          net use Z: "http://$a/dav" /persistent:no
+          net use
+          $u = "\\$a\DavWWWRoot\dav"
+          foreach ($p in $u, "$u\my files", 'Z:\', 'Z:\my files\Album') { echo "--- $p"; cmd /c "dir ""$p""" }
           Add-Type -Namespace W -Name N -MemberDefinition @'
           [DllImport("mpr.dll", CharSet=CharSet.Unicode)] public static extern int WNetGetConnectionW(string l, System.Text.StringBuilder r, ref int n);
           [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int QueryDosDeviceW(string l, System.Text.StringBuilder r, int n);
           [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int GetDriveTypeW(string l);
           '@
-          foreach ($l in 'X:','Y:','Z:','Q:') {
-            foreach ($size in 16, 64, 260, 512, 1024) {
-              $b = New-Object System.Text.StringBuilder $size; $n = $size
-              $e = [W.N]::WNetGetConnectionW($l, $b, [ref]$n)
-              echo "$l $size -> $e [$b] $n"
-            }
-            $b = New-Object System.Text.StringBuilder 2048
-            $e = [W.N]::QueryDosDeviceW($l, $b, 2048)
-            echo "$l dos $e [$b] type $([W.N]::GetDriveTypeW($l + '\')) or $([W.N]::GetDriveTypeW($l))"
-            cmd /c "dir $l\"; cmd /c "dir $l\Album"; cmd /c "type $l\Album\one.txt"; cmd /c "type $l\one.txt"
-          }
+          $b = New-Object System.Text.StringBuilder 512; $n = 512
+          echo "connection $([W.N]::WNetGetConnectionW('Z:', $b, [ref]$n)) [$b]"
+          $b = New-Object System.Text.StringBuilder 2048
+          echo "dos $([W.N]::QueryDosDeviceW('Z:', $b, 2048)) [$b] type $([W.N]::GetDriveTypeW('Z:\'))"
+          fsutil fsinfo volumeinfo Z:
+          'hello' > Z:\new.txt; Rename-Item Z:\new.txt newer.txt; Get-Content Z:\newer.txt; fsutil file queryfileid Z:\newer.txt
+          Get-Item Z:\newer.txt | Format-List Name, Length, CreationTime, LastWriteTime, Attributes
+          [IO.File]::SetLastWriteTime('Z:\newer.txt', [DateTime]'2020-01-02 03:04:06'); Get-Item Z:\newer.txt | Format-List LastWriteTime
+          Remove-Item Z:\newer.txt; cmd /c "dir Z:\"
           exit 0
