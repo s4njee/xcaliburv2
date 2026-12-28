@@ -246,7 +246,7 @@ fn now() -> u64 {
 }
 
 pub(crate) fn length(seconds: f64) -> String {
-    match seconds as u64 {
+    match seconds.round() as u64 {
         s if s < 60 => format!("{s} s"),
         s if s < 3600 => format!("{} min {} s", s / 60, s % 60),
         s => format!("{} h {} min", s / 3600, s % 3600 / 60),
@@ -515,6 +515,19 @@ mod tests {
         let open = record("desk", "aa", 1000, None);
         assert_eq!(open.state(1070), "still running");
         assert!(open.state(5000).contains("without closing"));
+    }
+
+    #[test]
+    fn lengths_are_rounded() {
+        for (seconds, text) in [
+            (0.4, "0 s"),
+            (0.964, "1 s"),
+            (1.4, "1 s"),
+            (59.7, "1 min 0 s"),
+            (3599.8, "1 h 0 min"),
+        ] {
+            assert_eq!(length(seconds), text);
+        }
     }
 
     #[test]
