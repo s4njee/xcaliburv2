@@ -5,39 +5,33 @@ on:
 jobs:
   dav:
     runs-on: windows-11-arm
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
-      - shell: pwsh
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - shell: bash
+        run: rustup toolchain install && rustc -vV
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dav-arm
+          cache-on-failure: true
+      - name: Build
+        shell: pwsh
+        run: cargo test --locked -p xx-ops -p xx-sys --tests --no-run
+      - name: Drive
+        shell: pwsh
         run: |
-          (Get-CimInstance Win32_OperatingSystem).Caption
-          Get-Service WebClient, MRxDAV -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType | Out-Host
-          Set-Service WebClient -StartupType Manual
           Start-Service WebClient
-          Get-Service WebClient | Out-Host
-          wsl --status | Out-Host
-          rustc --version; python --version
           python -m pip install -q wsgidav cheroot
-          New-Item -ItemType Directory C:\served\dav\'my files'\Album | Out-Null
-          'x' > 'C:\served\dav\my files\Album\one.txt'
-          Start-Process -NoNewWindow python -ArgumentList '-m', 'wsgidav.server.server_cli', '--host', '0.0.0.0', '--port', '8099', '--root', 'C:\served', '--auth', 'anonymous', '-q'
+          New-Item -ItemType Directory C:\served\dav\share | Out-Null
+          Start-Process -NoNewWindow python -ArgumentList '-m', 'wsgidav.server.server_cli', '--host', '127.0.0.1', '--port', '8099', '--root', 'C:\served', '--auth', 'anonymous', '-q'
           Start-Sleep 5
-          $a = 'localhost@8099'
-          net use Z: "http://localhost:8099/dav" /persistent:no
-          net use
-          $u = "\\$a\DavWWWRoot\dav"
-          foreach ($p in $u, "$u\my files", 'Z:\', 'Z:\my files\Album') { echo "--- $p"; cmd /c "dir ""$p""" }
-          Add-Type -Namespace W -Name N -MemberDefinition @'
-          [DllImport("mpr.dll", CharSet=CharSet.Unicode)] public static extern int WNetGetConnectionW(string l, System.Text.StringBuilder r, ref int n);
-          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int QueryDosDeviceW(string l, System.Text.StringBuilder r, int n);
-          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int GetDriveTypeW(string l);
-          '@
-          $b = New-Object System.Text.StringBuilder 512; $n = 512
-          echo "connection $([W.N]::WNetGetConnectionW('Z:', $b, [ref]$n)) [$b]"
-          $b = New-Object System.Text.StringBuilder 2048
-          echo "dos $([W.N]::QueryDosDeviceW('Z:', $b, 2048)) [$b] type $([W.N]::GetDriveTypeW('Z:\'))"
-          fsutil fsinfo volumeinfo Z:
-          'hello' > Z:\new.txt; Rename-Item Z:\new.txt newer.txt; Get-Content Z:\newer.txt; fsutil file queryfileid Z:\newer.txt
-          Get-Item Z:\newer.txt | Format-List Name, Length, CreationTime, LastWriteTime, Attributes
-          [IO.File]::SetLastWriteTime('Z:\newer.txt', [DateTime]'2020-01-02 03:04:06'); Get-Item Z:\newer.txt | Format-List LastWriteTime
-          Remove-Item Z:\newer.txt; cmd /c "dir Z:\"
+          net use Z: "http://localhost:8099/dav/share" /persistent:no
+          foreach ($place in 'Z:\', '\\localhost@8099\DavWWWRoot\dav\share') {
+            echo "=== $place"
+            $env:XXPLORER_TEST_FAT = $place
+            cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+            cargo test --locked -p xx-ops --test windows_attributes -- --ignored --test-threads=1 stick share
+            Get-ChildItem -Recurse -Force C:\served | Out-Host
+          }
           exit 0
