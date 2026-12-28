@@ -206,7 +206,7 @@ mod tests {
     #[gpui::test]
     fn a_change_in_the_folder_on_show_is_noticed(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(dir.path()).unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("a"), b"1234").unwrap();
         let (view, cx) = view(&root, cx);
@@ -234,7 +234,7 @@ mod tests {
     fn the_map_moves_from_one_view_to_the_next(cx: &mut TestAppContext) {
         use super::super::{Change, model};
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("sub/deep")).unwrap();
         std::fs::write(root.join("sub/deep/a.mkv"), vec![1; 50_000]).unwrap();
         std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
@@ -282,7 +282,7 @@ mod tests {
     #[gpui::test]
     fn the_map_and_the_legend_have_keys(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("a.mkv"), vec![1; 50_000]).unwrap();
         std::fs::write(root.join("b.txt"), vec![1; 50_000]).unwrap();
         let (view, cx) = view(&root, cx);
@@ -335,7 +335,7 @@ mod tests {
     #[gpui::test]
     fn a_delete_from_the_map_is_a_job(cx: &mut TestAppContext) {
         let dir = scratch().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(dir.path()).unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/a"), b"1234").unwrap();
         let (view, cx) = view(&root, cx);
@@ -365,7 +365,7 @@ mod tests {
     #[gpui::test]
     fn trash_from_the_map_asks_when_the_setting_is_on(cx: &mut TestAppContext) {
         let dir = scratch().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(dir.path()).unwrap();
         let file = root.join("a");
         std::fs::write(&file, b"1234").unwrap();
         let (view, cx) = view(&root, cx);

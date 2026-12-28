@@ -697,7 +697,7 @@ mod tests {
         write(&d.path().join("v/clip.mp4"), 300_000);
         write(&d.path().join("m/song.flac"), 500_000);
         write(&d.path().join("doc.pdf"), 100_000);
-        let root = d.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(d.path()).unwrap();
         let tree = xx_du::scan_path(
             &root,
             &ScanOptions::default(),
@@ -759,7 +759,7 @@ mod tests {
         write(&d.path().join("big/a.bin"), 400_000);
         write(&d.path().join("big/inner/b.bin"), 200_000);
         write(&d.path().join("small.txt"), 10_000);
-        let root = d.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(d.path()).unwrap();
         let tree = xx_du::scan_path(
             &root,
             &ScanOptions::default(),
@@ -820,7 +820,7 @@ mod tests {
         write(&d.path().join("A/1"), 100);
         write(&d.path().join("A/2"), 100);
         write(&d.path().join(".hidden"), 40_000);
-        let root = d.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(d.path()).unwrap();
         let tree = xx_du::scan_path(
             &root,
             &ScanOptions::default(),
@@ -879,7 +879,7 @@ mod tests {
             tile(60., 30., 40., 70., 1, 0, "bottom"),
         ];
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(d.path()).unwrap();
         let tree = xx_du::scan_path(
             &root,
             &ScanOptions::default(),
@@ -917,7 +917,7 @@ mod tests {
         write(&d.path().join("code/py/setup.py"), 10);
         write(&d.path().join("code/py/a/__pycache__/x.pyc"), 20_000);
         write(&d.path().join("code/py/b/__pycache__/y.pyc"), 20_000);
-        let root = d.path().canonicalize().unwrap();
+        let root = xx_core::paths::canonicalize(d.path()).unwrap();
         let tree = xx_du::scan_path(
             &root,
             &ScanOptions::default(),
