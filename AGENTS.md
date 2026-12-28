@@ -8,7 +8,7 @@ own plans. A more specific `AGENTS.md` (`xxplorer/`, `apps/xxbackup/`, `apps/xxv
 
 | Path | What |
 |---|---|
-| `xs/` | File sync and copy. The Rust engine is in `xs/rs/`. Work: `backlog.md`, `plan-mixed-order.md`, `plan-xdo.md` |
+| `xs/` | File sync and copy. The Rust engine is in `xs/rs/`. Work: `backlog.md`, `backlog-2.md`, `plan-mixed-order.md`, `plan-xdo.md` |
 | `xc/` | Archiver (`xc`, `xct`, the `xc-core` engine). Work: `backlog.md`, `plan.md`, `plan-library.md` |
 | `xxplorer/` | File manager. Work: `backlog.md`, `backlog-ui.md`, `backlog-experimental.md`, `plan.md`, `plan-*.md` |
 | `apps/` | The other desktop apps: xxtract, xxbackup, xview, xxv (plan and design only) |
