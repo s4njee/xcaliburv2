@@ -18,9 +18,9 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F10,
-    VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
-    mouse_event,
+    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6,
+    VK_F10, VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE,
+    VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -1373,6 +1373,83 @@ fn windows_search_answers() {
         }
     }
     picture("search with the index");
+}
+
+/// WIN-P06: in a provider's folder, here with this test as the provider, files say how they stand,
+/// and the menu frees their space or keeps them. Its items are clicked where a screen reader is told
+/// they are.
+#[test]
+#[ignore = "opens windows and types"]
+fn cloud_files_say_how_they_stand() {
+    use xx_core::cloud::online_only;
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Cloud");
+    fs::create_dir(&root).unwrap();
+    let mut cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    cloud.frees_space();
+    cloud.folder("Album").unwrap();
+    let here = cloud.file("here.txt", b"here").unwrap();
+    let online = cloud.file("online.txt", b"online").unwrap();
+    fs::read(&here).unwrap();
+    fs::write(root.join("new.txt"), "new").unwrap();
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let marks = |state: &str| {
+        (reader.read(window).iter())
+            .filter(|node| node.name == state)
+            .count()
+    };
+    until("the marks", 15, || {
+        (marks("Online only") == 1 && marks("Waiting to upload") == 1).then_some(())
+    });
+    screen_reader::print("a cloud folder", &reader.read(window));
+    picture("cloud folder");
+    assert_eq!(cloud.downloads(), 1, "only what this test read");
+
+    let menu = |what: &str| {
+        press_with(&[VK_SHIFT], VK_F10);
+        thread::sleep(Duration::from_secs(1));
+        picture(&format!("cloud {what}"));
+        let kind = if what.starts_with("Always") {
+            "menu item checkbox"
+        } else {
+            "menu item"
+        };
+        let (x, y) = reader.middle(window, kind, what).unwrap_or_else(|| {
+            screen_reader::print(what, &reader.read(window));
+            panic!("no {what}");
+        });
+        println!("{what} is at {x}, {y}");
+        click(x, y);
+        thread::sleep(Duration::from_secs(1));
+        picture(&format!("cloud after {what}"));
+    };
+    // Album, here, new, online.
+    press(VK_HOME);
+    press(VK_DOWN);
+    menu("Free up space");
+    let start = Instant::now();
+    while !online_only(&here) {
+        if start.elapsed() > Duration::from_secs(8) {
+            screen_reader::print("not freed", &reader.read(window));
+            println!("standing: {:?}", xx_winapi::cloud::standing(&here));
+            panic!("its space isn't free");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    until("two marks", 15, || {
+        (marks("Online only") == 2).then_some(())
+    });
+    press(VK_END);
+    menu("Always keep on this device");
+    until("it is here", 15, || (!online_only(&online)).then_some(()));
+    assert!(xx_winapi::cloud::is_kept(&online));
+    until("one mark", 15, || (marks("Online only") == 1).then_some(()));
+    picture("cloud folder afterwards");
+    assert_eq!((cloud.downloads(), cloud.listings()), (2, 0));
 }
 
 /// How many of the files' area's pixels have a colour of their own, looking at every second one.

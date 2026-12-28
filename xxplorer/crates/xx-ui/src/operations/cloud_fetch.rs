@@ -10,6 +10,7 @@ use xx_ops::{JobControl, JobOutcome, Transfer};
 use xx_sys::{cloud, downloads};
 
 use super::{ArchiveAction, Message, TransferProgress, Work};
+use crate::words::on_windows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CloudAction {
@@ -25,7 +26,7 @@ impl CloudAction {
     pub fn running(self) -> &'static str {
         match self {
             Self::Download | Self::Keep => "Downloading",
-            Self::Remove => "Removing downloads",
+            Self::Remove => on_windows("Freeing up space", "Removing downloads"),
             Self::LetGo => "Changing what is kept",
         }
     }
@@ -35,6 +36,7 @@ impl CloudAction {
         match self {
             Self::Download if items == 0 => "Already downloaded".into(),
             Self::Download => format!("Downloaded {items} file{s}"),
+            Self::Remove if cfg!(windows) => format!("Freed the space of {items} item{s}"),
             Self::Remove => format!("Removed the download{s} of {items} item{s}"),
             Self::Keep => format!("{items} item{s} will be kept downloaded"),
             Self::LetGo => format!("{items} item{s} no longer kept downloaded"),
@@ -172,7 +174,11 @@ pub(super) fn run(
         CloudAction::Remove => {
             let failed = downloads::remove(paths, &mut || control.check())?;
             if !failed.is_empty() {
-                return Err(failure("Couldn't remove the download of", &failed));
+                let what = on_windows(
+                    "Couldn't free the space of",
+                    "Couldn't remove the download of",
+                );
+                return Err(failure(what, &failed));
             }
             paths.len()
         }
@@ -229,7 +235,10 @@ mod tests {
         assert_eq!(CloudAction::Download.done(1), "Downloaded 1 file");
         assert_eq!(
             CloudAction::Remove.done(2),
-            "Removed the downloads of 2 items"
+            on_windows(
+                "Freed the space of 2 items",
+                "Removed the downloads of 2 items"
+            )
         );
         let gone = [(PathBuf::from("/a/b.txt"), "No connection".to_owned())];
         assert_eq!(

@@ -3,7 +3,7 @@
 //!
 //! macOS answers one item at a time and says nothing when an upload starts or ends, so this
 //! asks again while the folder is shown: what is on screen first, then the rest. Outside cloud
-//! folders it asks once, about the folder, and stops.
+//! folders it asks once, about the folder, and stops. Windows is asked the same way (WIN-P06).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -109,14 +109,26 @@ impl Shell {
         let all_kept = kept.iter().all(|kept| *kept);
         let mut menu = Vec::new();
         if items.iter().any(|e| e.online_only || e.is_dir) {
-            menu.push(MenuItem::new("cloud-get", "Download Now").icon("icons/cloud-download.svg"));
+            menu.push(
+                MenuItem::new(
+                    "cloud-get",
+                    crate::words::on_windows("Download now", "Download Now"),
+                )
+                .icon("icons/cloud-download.svg"),
+            );
         }
         if some
             .iter()
             .zip(&kept)
             .any(|(e, kept)| !e.online_only && !kept)
         {
-            menu.push(MenuItem::new("cloud-remove", "Remove Download").icon("icons/cloud.svg"));
+            menu.push(
+                MenuItem::new(
+                    "cloud-remove",
+                    crate::words::on_windows("Free up space", "Remove Download"),
+                )
+                .icon("icons/cloud.svg"),
+            );
         }
         menu.push(
             MenuItem::new(
@@ -125,7 +137,7 @@ impl Shell {
                 } else {
                     "cloud-keep"
                 },
-                "Keep Downloaded",
+                crate::words::on_windows("Always keep on this device", "Keep Downloaded"),
             )
             .checked(all_kept),
         );
