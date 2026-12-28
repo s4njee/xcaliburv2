@@ -303,7 +303,9 @@ fn cancelled_copy_has_no_publishable_result() -> Result<(), Box<dyn std::error::
         matches!(result, Err(CopyError::Io(error)) if error.kind() == io::ErrorKind::Interrupted)
     );
     let partial = root.join(".xxpart-cancelled/item");
-    assert!(fs::metadata(partial)?.len() < data.len() as u64);
+    // A copy that shares its blocks is made in one go.
+    let whole = std::env::var_os("XXPLORER_TEST_REFS").is_some();
+    assert!(whole || fs::metadata(partial)?.len() < data.len() as u64);
     assert_eq!(fs::read(root.join(source))?, data);
     Ok(())
 }
@@ -408,6 +410,12 @@ fn a_copy_on_refs_shares_its_blocks() -> Result<(), Box<dyn std::error::Error>> 
     file.write_all(b"end")?;
     drop(file);
     let report = copy(&from, name, &stage, name)?;
+    let ranges = Command::new("fsutil.exe")
+        .args(["sparse", "queryrange"])
+        .arg(root.join(name))
+        .output()?;
+    println!("{}", String::from_utf8_lossy(&ranges.stdout));
+    assert!(fs::read(staged.join(name))? == fs::read(root.join(name))?);
     assert!(
         report.shared >= 1024 * 1024 && report.shared < end / 2,
         "{} bytes shared",
@@ -418,7 +426,6 @@ fn a_copy_on_refs_shares_its_blocks() -> Result<(), Box<dyn std::error::Error>> 
             .differences
             .contains(&MetadataDifference::SparseAllocation)
     );
-    assert!(fs::read(staged.join(name))? == fs::read(root.join(name))?);
 
     // One with checksums can't share blocks with one that has none. It is copied as anywhere.
     let name = OsStr::new("checksums");

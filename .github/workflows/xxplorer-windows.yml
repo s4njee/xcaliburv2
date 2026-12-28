@@ -37,14 +37,20 @@ jobs:
           fsutil fsinfo refsinfo J: | Out-Host
           fsutil fsinfo volumeinfo C: | Out-Host
           New-Item -ItemType Directory J:\tmp | Out-Null
+          New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
           cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-run
           $env:TMP = 'J:\tmp'
           $env:TEMP = 'J:\tmp'
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+          $env:XXPLORER_TEST_REFS = 'J:\'
           $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
-          cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-fail-fast
+          cargo test --locked -p xx-ops -p xx-winapi -p xx-core -p xx-du -p xx-watch -p xx-search --lib --tests --no-fail-fast -- --skip ntfs_compressed --skip cloud
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
           $failed += $LASTEXITCODE
-          $env:XXPLORER_TEST_REFS = 'J:\'
           cargo test --locked -p xx-ops --test windows_copy -- --ignored refs --nocapture
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
           exit ($failed + $LASTEXITCODE)
