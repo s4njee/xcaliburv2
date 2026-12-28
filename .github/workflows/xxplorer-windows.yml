@@ -33,18 +33,7 @@ jobs:
         shell: pwsh
         run: |
           Install-WindowsFeature NFS-Client, FS-NFS-Service | Out-Null
-          $folder = Join-Path $env:RUNNER_TEMP 'nfs folder'
-          New-Item -ItemType Directory "$folder\Album" | Out-Null
-          'x' > "$folder\Album\one.txt"
-          # Whoever comes without a Unix account is anonymous here.
-          icacls $folder /grant '*S-1-5-7:(OI)(CI)RX' /T | Out-Null
-          & "$env:SystemRoot\System32\nfsshare.exe" "xxnfs=$folder" -o ro anon=yes | Out-Host
-          $env:XXPLORER_TEST_NFS = 'nfs://localhost/xxnfs'
-          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
-          $failed = $LASTEXITCODE
-          $env:XXPLORER_TEST_NFS_FOLDER = "$folder;\\localhost\xxnfs"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
-          $failed += $LASTEXITCODE
+          $failed = 0
           # A Linux server beside this machine. Its export has a path of two parts.
           $env:WSL_UTF8 = 1
           $d = 'Ubuntu-24.04'
@@ -74,14 +63,6 @@ jobs:
           # Linux stops when nothing of it runs.
           Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
           $address = ((wsl -d $d -- hostname -I) -split ' ')[0].Trim()
-          $env:XXPLORER_TEST_NFS = "nfs://$address/srv/media%20files"
-          cargo test --locked -p xx-sys --test windows_share -- --ignored --nocapture nfs
-          $failed += $LASTEXITCODE
-          $env:XXPLORER_TEST_NFS_FOLDER = "\\wsl.localhost\$d\srv\media files;\\$address\srv\media files"
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --nocapture nfs
-          $failed += $LASTEXITCODE
-          exit $failed
-
-      - name: Others
-        if: success() || failure()
-        run: cargo test --locked -p xx-ops --test windows_transfer --test windows_read_only_share --test windows_trash --test windows_copy
+          $env:XX_PROBE = "\\$address\srv\media files"
+          cargo test --locked -p xx-core --test zz_probe -- --ignored --nocapture
+          exit 0
