@@ -12,6 +12,7 @@ on:
       - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
+      - 'xxplorer/scripts/fetch-converters.sh'
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
@@ -21,6 +22,7 @@ on:
       - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
+      - 'xxplorer/scripts/fetch-converters.sh'
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
@@ -63,6 +65,10 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
+      - name: FFmpeg and libvips
+        # For the tests that convert real files.
+        shell: bash
+        run: xxplorer/scripts/fetch-converters.sh "$RUNNER_TEMP/converters"
       - name: Clippy
         # Examples are for Linux and the Mac.
         run: cargo clippy --locked $PACKAGES --lib --bins --tests -- -D warnings
@@ -576,6 +582,10 @@ jobs:
           Set-Service WSearch -StartupType Manual
           Start-Service WSearch
           'XXPLORER_TEST_INDEX=1' >> $env:GITHUB_ENV
+      - name: FFmpeg and libvips
+        # For the tests that convert real files.
+        shell: bash
+        run: xxplorer/scripts/fetch-converters.sh "$RUNNER_TEMP/converters"
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()

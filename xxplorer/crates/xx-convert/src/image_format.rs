@@ -125,6 +125,7 @@ impl Format {
             Self::Jxl => "libvips and libjxl",
             Self::Heic => "libvips with libheif and an HEVC encoder",
             Self::Avif => "libvips with libheif and an AV1 encoder",
+            _ if cfg!(windows) => "libvips (with vips.exe on the PATH)",
             _ => "libvips (libvips-tools on Debian/Ubuntu)",
         }
     }
