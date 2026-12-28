@@ -128,6 +128,8 @@ pub struct Model {
     socket: Option<PathBuf>,
     scope: Scope,
     refreshing: bool,
+    /// Something changed since the service was asked, so its answers can be old.
+    stale: bool,
     /// The service has said what plans and repositories there are.
     pub known: bool,
     _tasks: Vec<Task<()>>,
@@ -155,6 +157,7 @@ impl Model {
             socket: None,
             scope: Scope::Any,
             refreshing: false,
+            stale: false,
             known: false,
             _tasks: Vec::new(),
         }
@@ -331,10 +334,15 @@ impl Model {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing || !self.is_online() {
+        if self.refreshing {
+            self.stale = true;
+            return;
+        }
+        if !self.is_online() {
             return;
         }
         self.refreshing = true;
+        self.stale = false;
         let plans = self.ask::<Plans>(Call::Plans);
         let repositories = self.ask::<Vec<Repository>>(Call::Repositories);
         let history = self.ask::<Vec<Job>>(Call::History {
@@ -359,6 +367,9 @@ impl Model {
                 }
                 if let Ok(sizes) = answers.3 {
                     this.sizes = sizes;
+                }
+                if this.stale {
+                    this.refresh(cx);
                 }
                 cx.notify();
             });
@@ -630,6 +641,47 @@ pub(crate) mod tests {
                 });
             }
         });
+    }
+
+    #[gpui::test]
+    fn a_change_during_a_refresh_is_seen(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        service(&socket, move |call| match call {
+            Call::Repositories if first.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                asked.send(()).unwrap();
+                wait.lock().unwrap().recv().unwrap();
+                serde_json::json!([])
+            }
+            Call::Repositories => serde_json::json!([{"name": "new", "url": "/new"}]),
+            Call::Plans => serde_json::json!({"plans": []}),
+            Call::Sizes => serde_json::json!({}),
+            _ => serde_json::json!([]),
+        });
+        let mut event = online(Vec::new());
+        if let Event::Online(path, ..) = &mut event {
+            *path = socket;
+        }
+        let model = cx.new(|_| Model::empty());
+        model.update(cx, |model, cx| {
+            model.apply(event);
+            model.refresh(cx);
+        });
+        was_asked.recv_timeout(Duration::from_secs(60)).unwrap();
+        // The repository is made after the service has looked.
+        model.update(cx, |model, cx| model.refresh(cx));
+        go_on.send(()).unwrap();
+        let start = Instant::now();
+        while model.read_with(cx, |model, _| model.repositories.is_empty()) {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

@@ -190,6 +190,11 @@ impl Guide {
         self.run == Run::Done
     }
 
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn step(&self) -> usize {
+        self.step
+    }
+
     /// For pictures: `next`, `start`, `keep`, or the name of a repository.
     #[cfg(feature = "shots")]
     pub(crate) fn drive(&mut self, what: &str, cx: &mut Context<Self>) {
