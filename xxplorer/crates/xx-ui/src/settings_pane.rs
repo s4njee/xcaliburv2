@@ -784,6 +784,12 @@ impl GeneralControls {
                         ("spotlight", "Spotlight"),
                         ("walk", "A live search"),
                     ]
+                } else if cfg!(windows) {
+                    &[
+                        ("auto", "Automatic"),
+                        ("windows", "Windows Search"),
+                        ("walk", "A live search"),
+                    ]
                 } else {
                     &[
                         ("auto", "Automatic"),
@@ -2074,7 +2080,10 @@ const KEYWORDS: &[(&str, &str)] = &[
         "Rename",
         "rename name inline in place dialog select extension stem f2",
     ),
-    ("Search with", "index baloo spotlight plocate locate find"),
+    (
+        "Search with",
+        "index baloo spotlight windows plocate locate find",
+    ),
     ("Programs", "executable run script binary launch"),
     (
         "Start with",
@@ -3699,9 +3708,7 @@ impl SettingsPane {
                 )
                 .description("For one item; several get the batch dialog."),
             )
-            // Windows' own index isn't asked, so there is nothing to choose.
-            .row_if(
-                !cfg!(windows),
+            .row(
                 Row::new(
                     "Search with",
                     div()
@@ -3712,11 +3719,17 @@ impl SettingsPane {
                     SearchIndex::Auto if cfg!(target_os = "macos") => {
                         "Spotlight where it indexes the folder; else a live search."
                     }
+                    SearchIndex::Auto if cfg!(windows) => {
+                        "Windows Search for names where it indexes the folder; else a live search."
+                    }
                     SearchIndex::Auto => {
                         "Baloo where it indexes the folder; plocate for searches of home or above."
                     }
                     SearchIndex::Spotlight => {
                         "Spotlight's index wherever it can answer; else a live search."
+                    }
+                    SearchIndex::Windows => {
+                        "Windows Search wherever it can answer, for contents too; else a live search."
                     }
                     SearchIndex::Baloo => {
                         "Baloo's index wherever it can answer; else a live search."
