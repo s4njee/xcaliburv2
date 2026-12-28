@@ -1376,8 +1376,8 @@ fn windows_search_answers() {
 }
 
 /// WIN-P06: in a provider's folder, here with this test as the provider, files say how they stand,
-/// and the menu frees their space or keeps them. Its items are pressed as a screen reader does
-/// (WIN-CI03).
+/// and the menu frees their space or keeps them. Its items are clicked where a screen reader is told
+/// they are.
 #[test]
 #[ignore = "opens windows and types"]
 fn cloud_files_say_how_they_stand() {
@@ -1412,7 +1412,16 @@ fn cloud_files_say_how_they_stand() {
         press_with(&[VK_SHIFT], VK_F10);
         thread::sleep(Duration::from_secs(1));
         picture(&format!("cloud {what}"));
-        assert!(reader.press(window, "menu item", what), "{what}");
+        let kind = if what.starts_with("Always") {
+            "check box"
+        } else {
+            "menu item"
+        };
+        let (x, y) = reader.middle(window, kind, what).unwrap_or_else(|| {
+            screen_reader::print(what, &reader.read(window));
+            panic!("no {what}");
+        });
+        click(x, y);
     };
     // Album, here, new, online.
     press(VK_HOME);

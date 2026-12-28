@@ -26,5 +26,5 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Cloud
-        run: cargo test --locked -p xx-sys --lib downloads -- --nocapture && for n in 1 2 3 4 5; do cargo test --locked -p xx-sys --lib downloads || exit 1; done
+      - name: Disk usage and cloud
+        run: cargo test --locked -p xx-ui --lib -- diskusage cloud
