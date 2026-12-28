@@ -4,7 +4,7 @@
 //! sorting, file operations) can meet it. It stays in place while the items scroll.
 
 use super::*;
-use crate::widgets::row_fill;
+use crate::widgets::{FILE_ROWS, row_fill};
 
 /// The row's group, for the hover fill.
 const GROUP: &str = "parent-row";
@@ -103,7 +103,7 @@ impl Shell {
         let row = div()
             .id("parent-row")
             .debug_selector(|| "parent-row".into())
-            .role(Role::Row)
+            .role(FILE_ROWS.1)
             .aria_label(label)
             .aria_selected(selected)
             .flex_none()

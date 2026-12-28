@@ -14,8 +14,9 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME,
-    VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
+    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F10,
+    VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -28,6 +29,9 @@ use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
 use xx_sys::windows_app::{Instance, Service};
 use xx_winapi::{taskbar, virtual_files};
+
+#[path = "support/screen_reader.rs"]
+mod screen_reader;
 
 struct App(Child);
 
@@ -1845,4 +1849,106 @@ fn the_window_follows_windows_settings() {
     contrast_theme(false);
     turns("colours contrast over", &|| ground() != 0);
     fs::remove_file(config).unwrap();
+}
+
+/// WIN-X06: what Narrator learns of the window, its dialogs and menus.
+#[test]
+#[ignore = "opens windows and types"]
+fn a_screen_reader_reads_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir(root.join("Inner")).unwrap();
+    for name in ["apple.txt", "pear.txt"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let look = |what: &str| {
+        thread::sleep(Duration::from_millis(1500));
+        let nodes = reader.read(window);
+        screen_reader::print(what, &nodes);
+        for node in &nodes {
+            let named = [
+                "button",
+                "edit",
+                "list item",
+                "menu item",
+                "check box",
+                "combo box",
+            ];
+            assert!(
+                !named.contains(&node.kind.as_str()) || !node.name.is_empty(),
+                "{what}: a nameless {node:?}"
+            );
+        }
+        nodes
+    };
+    let at = || reader.focused().map(|node| node.name).unwrap_or_default();
+    let chosen = |nodes: &[screen_reader::Node]| -> Vec<String> {
+        (nodes.iter().filter(|node| node.selected))
+            .map(|node| node.name.clone())
+            .collect()
+    };
+    let has = |nodes: &[screen_reader::Node], kind: &str, name: &str| {
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.kind == kind && node.name == name),
+            "no {kind} {name:?}"
+        );
+    };
+
+    let folder = look("a folder");
+    for name in [
+        "Home",
+        "Desktop",
+        "Recycle Bin",
+        "Back",
+        "Forward",
+        "New tab",
+        "Hide sidebar",
+        "More options",
+    ] {
+        has(&folder, "button", name);
+    }
+    for name in ["Inner", "apple.txt", "pear.txt"] {
+        has(&folder, "option", name);
+    }
+    for name in ["Places", "Recent", "Search for", "Devices"] {
+        has(&folder, "heading", name);
+    }
+    assert_eq!(chosen(&folder), [""; 0]);
+
+    press(VK_HOME);
+    press(VK_DOWN);
+    assert_eq!(chosen(&look("the second item")), ["apple.txt"]);
+    assert_eq!(at(), "apple.txt");
+
+    press_with(&[VK_SHIFT], VK_F10);
+    has(&look("its menu"), "menu item", "Move to Recycle Bin");
+    press(VK_ESCAPE);
+
+    press(VK_F2);
+    let name = look("renaming");
+    assert!(
+        name.iter()
+            .any(|node| node.focused && node.value == "apple.txt")
+    );
+    press(VK_ESCAPE);
+
+    press_with(&[VK_SHIFT], VK_DELETE);
+    let dialog = look("deleting");
+    has(&dialog, "text", "Permanently delete 1 selected item?");
+    has(&dialog, "button", "Delete");
+    press(VK_ESCAPE);
+
+    press_with_ctrl(b'K'.into());
+    write("settings");
+    let palette = look("the palette");
+    let found = chosen(&palette);
+    assert_eq!(found.len(), 2, "the file, and the command: {found:?}");
+    answer("");
+    let settings = look("settings");
+    assert!(chosen(&settings).contains(&"Appearance".to_owned()));
 }

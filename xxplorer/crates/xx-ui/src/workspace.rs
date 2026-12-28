@@ -609,7 +609,10 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(format!("This window has {tabs} tabs open. Close them all?"))
+                    .child(crate::widgets::read_aloud(
+                        "question",
+                        format!("This window has {tabs} tabs open. Close them all?"),
+                    ))
                     .child(again.clone())
                     .child(
                         div()
