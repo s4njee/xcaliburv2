@@ -168,7 +168,7 @@ impl Browser {
                 Ok(Prepared::NeedsOptions(source, name, destination)) => {
                     if let Some(flow) = &mut this.desktop_flow {
                         flow.phase = Phase::Configuring;
-                        window.resize(gpui::size(px(920.), px(700.)));
+                        window.resize(crate::window::standalone_size(920., 700.));
                     }
                     this.open_unselected_extract_options(source, name, destination, window, cx);
                 }
@@ -220,7 +220,7 @@ impl Browser {
         // An Extract Here window already starts at the progress size.
         // Switch sizes when leaving an options form.
         if matches!(flow.phase, Phase::Configuring) {
-            window.resize(gpui::size(px(760.), px(620.)));
+            window.resize(crate::window::standalone_size(760., 620.));
         }
         flow.phase = Phase::Working;
     }

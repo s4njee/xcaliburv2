@@ -6,6 +6,7 @@ use xt_core::engine::questions::Secret;
 use crate::{
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
+    chrome,
     create_ui::{AddPage, ProfileName},
     create_view::{disabled_button, disabled_value, section},
     extract_view::{button, caption, checkbox, footer, modal_frame, title_bar},
@@ -49,7 +50,7 @@ impl Browser {
             .child(title_bar(title.into(), "", close, p))
             .child(div().flex_1().p(px(18.)).flex().flex_col().gap(px(8.))
                 .child("Save the format, compression level, and verification choices. Paths are not saved.")
-                .child(section("PROFILE NAME", p).child(div().id("create-profile-name")
+                .child(section("Profile name", p).child(div().id("create-profile-name")
                     .debug_selector(|| "create-profile-name".into()).child(d.field.clone())))
                 .when_some(d.error.as_deref(), |view, error| view.child(div().id("profile-save-error")
                     .debug_selector(|| "profile-save-error".into()).role(Role::Alert).text_color(p.error_text).child(error.to_owned()))))
@@ -84,9 +85,13 @@ fn card(label: &'static str, p: Palette) -> Div {
         .flex_col()
         .gap(px(10.))
         .p(px(14.))
-        .bg(p.bg_chrome)
-        .border_1()
-        .border_color(p.border_default)
+        .map(|d| {
+            if chrome::panels(p) {
+                d.bg(p.bg_control)
+            } else {
+                d.bg(p.bg_chrome).border_1().border_color(p.border_default)
+            }
+        })
         .rounded(px(p.radius_card))
         .child(caption(label, p))
 }
@@ -174,7 +179,7 @@ fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
         .child(
             column()
                 .child(
-                    card("RECOVERY", p)
+                    card("Recovery", p)
                         .child(unavailable_check(
                             "create-par2",
                             "Add recovery data (PAR2)",
@@ -191,7 +196,7 @@ fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
                         .child(note("Recovery records cannot be created by xc.")),
                 )
                 .child(
-                    card("FILTERS", p)
+                    card("Filters", p)
                         .child(field(
                             "Exclude",
                             "create-exclude",
@@ -209,7 +214,7 @@ fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
         .child(
             column()
                 .child(
-                    card("ARCHIVE", p)
+                    card("Archive", p)
                         .child(unavailable_check(
                             "create-newest",
                             "Set archive time to newest file",
@@ -233,7 +238,7 @@ fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
                         )),
                 )
                 .child(
-                    card("RUNNING", p)
+                    card("Running", p)
                         .child(inline_value(
                             "Priority",
                             "Normal",
@@ -263,7 +268,7 @@ fn encryption(p: Palette, cx: &Context<Browser>) -> AnyElement {
             .child(strength_meter(None, p))
             .child(unavailable_check("create-reveal-password", "Show password", REASON, p, cx)))
         .child(column()
-            .child(section("METHOD", p).child(disabled_value("Encryption method", "—", REASON, p)))
+            .child(section("Method", p).child(disabled_value("Encryption method", "—", REASON, p)))
             .child(unavailable_check("create-encrypt-names", "Encrypt file names", REASON, p, cx))
             .child(unavailable_check("create-save-password", "Save password to keyring", REASON, p, cx))
             .child(div().p(px(12.)).bg(p.bg_chrome).border_1().border_color(p.border_default)
@@ -280,7 +285,7 @@ fn comment(p: Palette) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(caption("ARCHIVE COMMENT", p))
+        .child(caption("Archive comment", p))
         .child(blocked_text(
             "create-comment-text",
             "Archive comment",

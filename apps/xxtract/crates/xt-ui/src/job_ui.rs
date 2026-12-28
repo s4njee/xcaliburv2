@@ -763,9 +763,15 @@ impl Browser {
             let moved = cx
                 .background_spawn(async move {
                     let file = source.checked_file().map_err(|error| error.to_string())?;
-                    ashpd::desktop::trash::trash_file(&file)
-                        .await
-                        .map_err(|error| error.to_string())
+                    // macOS takes a path, not the verified descriptor.
+                    #[cfg(target_os = "macos")]
+                    let moved = {
+                        drop(file);
+                        crate::mac::trash(source.path())
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let moved = ashpd::desktop::trash::trash_file(&file).await;
+                    moved.map_err(|error| error.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -2019,6 +2025,17 @@ impl Browser {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn trash_original(path: &Path) -> std::io::Result<()> {
+    crate::mac::trash(path).map_err(|error| {
+        std::io::Error::other(format!(
+            "Could not move {} to the Trash. {error}",
+            display_path(path)
+        ))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 fn trash_original(path: &Path) -> std::io::Result<()> {
     // GIO implements the Freedesktop Trash layout for files and directories.
     // Pass the path as a native argument and never fall back to deletion.
@@ -2137,9 +2154,9 @@ fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: P
                 .child(
                     caption(
                         if incoming {
-                            "FROM THE ARCHIVE"
+                            "From the archive"
                         } else {
-                            "IN THE FOLDER"
+                            "In the folder"
                         },
                         p,
                     )
@@ -2192,7 +2209,7 @@ fn stat(label: &'static str, value: String, p: Palette) -> Div {
         .px(px(12.))
         .py(px(9.))
         .bg(p.bg_chrome)
-        .child(caption(label, p))
+        .child(crate::extract_view::label(label, p))
         .child(
             div()
                 .text_size(px(15.))

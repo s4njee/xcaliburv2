@@ -319,6 +319,9 @@ impl Worker {
 }
 
 async fn session() -> Option<Connection> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     let builder = zbus::connection::Builder::session()
         .ok()?
         .method_timeout(CALL_TIMEOUT);

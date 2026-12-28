@@ -156,6 +156,7 @@ mod tests {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
     fn identity_uses_raw_path_size_and_modification_time() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(OsStr::from_bytes(b"a-\xff.zip"));

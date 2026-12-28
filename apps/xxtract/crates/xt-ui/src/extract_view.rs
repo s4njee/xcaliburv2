@@ -4,6 +4,7 @@
 use crate::{
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
+    chrome,
     extract_ui::{DismissModal, NextModalControl, POLICIES, PreviousModalControl, display_path},
     scale::px,
     theme::{Palette, box_shadow},
@@ -105,23 +106,30 @@ pub(crate) fn marked_title_bar(
         .bg(p.bg_toolbar)
         .border_b_1()
         .border_color(p.border_default)
-        .child(
-            div()
-                .flex_none()
-                .when_some(indicator, |d, color| {
-                    d.size(px(7.)).rounded_full().bg(color)
-                })
-                .when(indicator.is_none(), |d| {
-                    d.size(px(10.))
-                        .rounded(px(2.))
-                        .border_2()
-                        .border_color(p.accent)
-                }),
-        )
+        // Dark's titles have no app mark, as xxplorer's have none; a job's state still shows.
+        .when(indicator.is_some() || !chrome::panels(p), |bar| {
+            bar.child(
+                div()
+                    .flex_none()
+                    .when_some(indicator, |d, color| {
+                        d.size(px(7.)).rounded_full().bg(color)
+                    })
+                    .when(indicator.is_none(), |d| {
+                        d.size(px(10.))
+                            .rounded(px(2.))
+                            .border_2()
+                            .border_color(p.accent)
+                    }),
+            )
+        })
         .child(
             div()
                 .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(if chrome::panels(p) {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::SEMIBOLD
+                })
                 .text_color(p.text_primary)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -155,7 +163,7 @@ pub(crate) fn footer(p: Palette) -> Div {
         .items_center()
         .gap(px(8.))
         .px(px(16.))
-        .bg(p.bg_chrome)
+        .when(!chrome::panels(p), |d| d.bg(p.bg_chrome))
         .border_t_1()
         .border_color(p.border_default)
 }
@@ -180,12 +188,24 @@ where
     )
 }
 
-pub(crate) fn caption(value: &'static str, p: Palette) -> Div {
+/// The caption of a group of controls, in capitals in Blackbird.
+pub(crate) fn caption(value: &str, p: Palette) -> Div {
+    label(chrome::caption(value, p), p)
+}
+
+/// A caption written as it is in every theme.
+pub(crate) fn label(value: impl Into<gpui::SharedString>, p: Palette) -> Div {
     div()
-        .text_size(px(10.))
+        .map(|d| {
+            if chrome::panels(p) {
+                d.text_size(px(12.)).line_height(px(16.))
+            } else {
+                d.text_size(px(10.))
+            }
+        })
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_dim)
-        .child(value)
+        .child(value.into())
 }
 
 fn checkbox_indicator(checked: bool, p: Palette) -> impl IntoElement {
@@ -456,7 +476,7 @@ impl Browser {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(caption("DESTINATION", p))
+            .child(caption("Destination", p))
             .when(locked, |left| {
                 left.child(line_text(display_path(&d.destination)).font_family(p.mono))
                     .child(
@@ -561,7 +581,7 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(caption("EXTRACT", p))
+                    .child(caption("Extract", p))
                     .child(self.extract_scope(p, cx)),
             )
             .child(
@@ -576,7 +596,7 @@ impl Browser {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(caption("PATHS", p))
+                            .child(caption("Paths", p))
                             .child(radio(
                                 "Keep folder paths",
                                 true,
@@ -614,7 +634,7 @@ impl Browser {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(caption("IF A FILE EXISTS", p))
+                            .child(caption("If a file exists", p))
                             .children(POLICIES.map(|(name, policy)| {
                                 radio(
                                     name,
@@ -645,7 +665,7 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(9.))
-                    .child(caption("OPTIONS", p))
+                    .child(caption("Options", p))
                     .child(checkbox(
                         "extract-archive-folder",
                         "Put in a folder named after the archive",
@@ -743,7 +763,7 @@ impl Browser {
             )
         } else {
             right
-                .child(caption("OUTPUT", p))
+                .child(caption("Output", p))
                 .child(div().text_color(p.text_secondary).child(
                     "This stream decompresses to one file. The compressed source stays in place.",
                 ))
@@ -1023,8 +1043,22 @@ impl Browser {
                             } else {
                                 p.text_secondary
                             })
-                            .when(selected || new, |el| el.bg(p.accent.opacity(0.13)))
-                            .hover(move |el| el.bg(p.bg_chrome))
+                            .when(selected || new, |el| {
+                                el.bg(if chrome::panels(p) {
+                                    chrome::selected(p)
+                                } else {
+                                    p.accent.opacity(0.13).into()
+                                })
+                            })
+                            .when(!(selected || new) || !chrome::panels(p), |el| {
+                                el.hover(move |el| {
+                                    el.bg(if chrome::panels(p) {
+                                        chrome::hover(p)
+                                    } else {
+                                        p.bg_chrome.into()
+                                    })
+                                })
+                            })
                             .child(div().w(px(12.)).flex_none().when(!new && !empty, |el| {
                                 el.child(widgets::focusable_button(
                                     div().id("caret").child(widgets::icon(
@@ -1051,7 +1085,9 @@ impl Browser {
                             .child(widgets::icon(
                                 "folder",
                                 14.,
-                                if selected {
+                                if selected && chrome::panels(p) {
+                                    p.text_primary
+                                } else if selected {
                                     p.accent_text
                                 } else {
                                     p.text_muted

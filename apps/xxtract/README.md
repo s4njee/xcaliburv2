@@ -1,6 +1,6 @@
 # xxtract
 
-A Linux archive manager built with GPUI, the Blackbird-red theme, and the xc
+A Linux and macOS archive manager built with GPUI, xxplorer's look, and the xc
 archive engine. Browse, extract, create, test, and convert archives. Desktop
 integration is in local verification. Hosted CI remains deferred.
 
@@ -31,6 +31,24 @@ associations. Pass `--bin /path/to/xxtract` to install an existing build.
 `xxtract --extract-here FILE...`, `xxtract --extract-to FILE...`, and
 `xxtract --compress PATH...` start standalone actions. The extraction
 actions process multiple selected archives sequentially.
+
+### On a Mac
+
+Run `./scripts/install-macos.sh` to build `XXtract.app` and install it into `~/Applications`. It
+needs Xcode and CMake. Right-click archives in Finder for **Extract Here** and **Extract To…**; if
+macOS files them under **Services**, they are in that submenu. They can be turned off in System
+Settings → Keyboard → Keyboard Shortcuts → Services. The installer does not change which app opens
+archives: use Finder's **Open With** for that.
+
+Not on the Mac yet: passwords in the Keychain, progress and notifications outside the window.
+
+### Look
+
+xxtract looks like xxplorer: its Dark theme with the red background tint, a red accent and 85 %
+scale. `XCAL_XXTRACT_THEME` picks another theme (`blackbird` is the earlier dense look) and
+`XCAL_XXTRACT_SCALE` another scale, as a percentage.
+
+### Settings and single files
 
 Open **Tools → Settings** or press **Ctrl+,** to choose the default view
 and columns, extraction defaults, temporary copy limits, and whether to

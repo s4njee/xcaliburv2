@@ -11,7 +11,7 @@ own plans. A more specific `AGENTS.md` (`xxplorer/`, `apps/xxbackup/`, `apps/xxv
 | `xs/` | File sync and copy. The Rust engine is in `xs/rs/`. Work: `backlog.md`, `plan-mixed-order.md`, `plan-xdo.md` |
 | `xc/` | Archiver (`xc`, `xct`, the `xc-core` engine). Work: `backlog.md`, `plan.md`, `plan-library.md` |
 | `xxplorer/` | File manager. Work: `backlog.md`, `backlog-ui.md`, `backlog-experimental.md`, `plan.md`, `plan-*.md` |
-| `apps/` | The other desktop apps: xxtract, xxbackup, xview, xxv (plan and design only) |
+| `apps/` | The other desktop apps: xxtract, xxbackup, xview, xxv |
 | `tools/` | The other tools: xdis, xdis2, xdisk (plan only), xdu, xnet, xon, xq, xsend, xsh, xsum, xt, xtop, xv |
 | `crates/` | Shared code: `common/` (the `x-*` libraries), `gui/blackbird`, `xcalibur` (all tools in one binary) |
 | `backlog-*.md` | Suite backlogs: LLM work, planned utilities, the xv app |
