@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $Old, $New = (Resolve-Path $Old).Path, (Resolve-Path $New).Path
 $folder = "$env:LOCALAPPDATA\Programs\xxplorer"
 $link = "$([Environment]::GetFolderPath('Programs'))\xxplorer.lnk"
+$usage = "$([Environment]::GetFolderPath('Programs'))\Disk Usage.lnk"
 $state = "$env:LOCALAPPDATA\xxplorer"
 # Windows lists what one person installed here too.
 $uninstall = '\Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -55,7 +56,7 @@ That (-not (Test-Path $folder)) 'nothing is installed yet'
 That (-not (Test-Path $state)) 'there are no files of xxplorer yet'
 
 That ((Installer /i "`"$Old`"") -eq 0) 'the old version installs'
-foreach ($file in 'xxplorer.exe', 'xxplorer-thumbnailer.exe', 'THIRD-PARTY-NOTICES.txt') {
+foreach ($file in 'xxplorer.exe', 'xxplorer-thumbnailer.exe', 'xxdu.exe', 'THIRD-PARTY-NOTICES.txt') {
     That (Test-Path "$folder\$file") "$file is there"
 }
 That (@(Listed).Count -eq 1) 'Settings lists it once'
@@ -63,9 +64,12 @@ $before = (Listed).Version
 That (ForOnePerson (Listed).Code) 'it is installed for this person only'
 That (-not (Test-Path "$env:ProgramFiles\xxplorer")) 'nothing is in Program Files'
 $shell = New-Object -ComObject Shell.Application
-$item = $shell.NameSpace((Split-Path $link)).ParseName((Split-Path $link -Leaf))
-That ($item.ExtendedProperty('System.AppUserModel.ID') -eq 'dev.xxplorer.Xxplorer') 'the shortcut has its identity'
-That ($item.GetLink.Path -eq "$folder\xxplorer.exe") 'the shortcut leads to the program'
+foreach ($each in @($link, 'dev.xxplorer.Xxplorer', 'xxplorer.exe'), @($usage, 'dev.xxplorer.DiskUsage', 'xxdu.exe')) {
+    $at, $identity, $program = $each
+    $item = $shell.NameSpace((Split-Path $at)).ParseName((Split-Path $at -Leaf))
+    That ($item.ExtendedProperty('System.AppUserModel.ID') -eq $identity) "the shortcut of $program has its identity"
+    That ($item.GetLink.Path -eq "$folder\$program") "the shortcut leads to $program"
+}
 
 # It starts from the shortcut, and leaves its state.
 $app = Opened
@@ -73,6 +77,24 @@ $app.CloseMainWindow() | Out-Null
 That ($app.WaitForExit(20000)) 'its window closes'
 That (Test-Path $state) 'it has files of its own'
 Set-Content "$state\kept.txt" 'mine'
+
+# Disk Usage, from its own shortcut: its window alone, without a console.
+Invoke-Item $usage
+$end = (Get-Date).AddSeconds(60)
+do {
+    Start-Sleep -Milliseconds 500
+    $app = Get-Process xxdu -ErrorAction Ignore | Where-Object MainWindowHandle -ne 0
+} until ($app -or (Get-Date) -gt $end)
+That $app 'the window of Disk Usage opens'
+Write-Output "its title: $($app.MainWindowTitle)"
+$consoles = Get-CimInstance Win32_Process -Filter "Name = 'conhost.exe' AND ParentProcessId = $($app.Id)"
+That (-not $consoles) 'and no console with it'
+$app.CloseMainWindow() | Out-Null
+That ($app.WaitForExit(20000)) 'it closes'
+$report = Join-Path ([IO.Path]::GetTempPath()) 'xxdu-report.json'
+$run = Start-Process "$folder\xxdu.exe" "--export `"$report`" `"$folder`"" -Wait -PassThru
+That ($run.ExitCode -eq 0 -and (Get-Content $report -Raw).Contains('xxdu.exe')) 'it writes a report without a window'
+Remove-Item $report
 
 # A copy is cut off in the middle, as by a crash. Nobody finishes it before the upgrade.
 $work = Join-Path ([IO.Path]::GetTempPath()) "xxplorer-copy-$PID"
@@ -109,7 +131,7 @@ That ((Installer /i "`"$New`"") -eq 0) 'the new version installs over it'
 That (@(Listed).Count -eq 1) 'Settings still lists it once'
 That ((Listed).Version -gt $before) 'and it is the new one'
 That (Test-Path "$folder\xxplorer.exe") 'the program is there'
-That (Test-Path $link) 'the shortcut is there'
+That ((Test-Path $link) -and (Test-Path $usage)) 'the shortcuts are there'
 That ((Get-Content "$state\kept.txt") -eq 'mine') 'the files of the person are untouched'
 That (Same $jobs (Files "$state\jobs")) 'the unfinished job is untouched'
 That (Same $begun (Files "$work\to")) 'and what it copied so far'
@@ -130,7 +152,7 @@ New-Item "$verb\xxplorer\command" -Force | Out-Null
 Set-Item $verb 'xxplorer'
 That ((Installer /x "`"$New`"") -eq 0) 'it is removed'
 That (-not (Test-Path $folder)) 'its folder is gone'
-That (-not (Test-Path $link)) 'its shortcut is gone'
+That (-not (Test-Path $link) -and -not (Test-Path $usage)) 'its shortcuts are gone'
 That (@(Listed).Count -eq 0) 'Settings no longer lists it'
 That (-not (Test-Path "$verb\xxplorer") -and -not (Get-Item $verb -ErrorAction Ignore)) 'folders open as before'
 That (-not (Test-Path 'HKCU:\Software\xxplorer')) 'nothing is left in the registry'

@@ -27,7 +27,6 @@ pub mod keymap;
 mod keymap_editor;
 mod libraries;
 pub mod mac_frame;
-pub mod mac_icons;
 #[cfg(target_os = "macos")]
 mod mac_services;
 #[cfg(target_os = "macos")]
@@ -58,6 +57,7 @@ mod settings_pane;
 pub mod shell;
 pub mod sidebar_mode;
 mod spring;
+pub mod system_icons;
 pub mod tags;
 mod terminal_panel;
 #[cfg(all(target_os = "macos", feature = "test-socket"))]
@@ -268,9 +268,10 @@ pub fn init(cx: &mut App) {
     hidden::init(cx);
     plasma::init(cx);
     folder_looks::init(cx);
+    #[cfg(not(target_os = "linux"))]
+    system_icons::init(cx);
     #[cfg(target_os = "macos")]
     {
-        mac_icons::init(cx);
         text_keys::init(cx);
         shell::network::init(cx);
     }

@@ -8,15 +8,19 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetPixel, ReleaseDC, SRCCOPY,
+    SelectObject,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F10,
-    VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
-    mouse_event,
+    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6,
+    VK_F10, VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE,
+    VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -1330,7 +1334,225 @@ fn files_are_found_with_the_keyboard() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
-/// WIN-A05: Extract Here with the keyboard, and Undo.
+/// WIN-Q02: a search in the home folder is answered by Windows' index, which is in the status bar.
+#[test]
+#[ignore = "opens windows, types, writes in the home folder and needs Windows Search"]
+fn windows_search_answers() {
+    if std::env::var_os("XXPLORER_TEST_INDEX").is_none() {
+        return;
+    }
+    let home = std::env::var_os("USERPROFILE").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("xxindex")
+        .tempdir_in(home)
+        .unwrap();
+    let work = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::write(work.join("zebra one.txt"), "").unwrap();
+    fs::write(work.join(r"sub\two zebras.txt"), "").unwrap();
+    let windows = Windows::new();
+    let _app = with_the_keyboard_and_pipe(&work, windows.key);
+    let wanted = format!("search:{}?ebra#windows\t2", work.display());
+    // New files take the index a moment, and it isn't asked before it knows everything.
+    let start = Instant::now();
+    loop {
+        press_with_ctrl(b'F'.into());
+        thread::sleep(Duration::from_millis(300));
+        press_with_ctrl(b'A'.into());
+        write("ebra");
+        press(VK_RETURN);
+        thread::sleep(Duration::from_secs(3));
+        let lines = windows.pipe.locations().unwrap_or_default();
+        if lines.len() == 1 && lines[0] == wanted {
+            println!("the index answers after {:?}", start.elapsed());
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(240) {
+            picture("failed");
+            panic!("{lines:?}, not {wanted:?}");
+        }
+    }
+    picture("search with the index");
+}
+
+/// WIN-P06: in a provider's folder, here with this test as the provider, files say how they stand,
+/// and the menu frees their space or keeps them. Its items are clicked where a screen reader is told
+/// they are.
+#[test]
+#[ignore = "opens windows and types"]
+fn cloud_files_say_how_they_stand() {
+    use xx_core::cloud::online_only;
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Cloud");
+    fs::create_dir(&root).unwrap();
+    let mut cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    cloud.frees_space();
+    cloud.folder("Album").unwrap();
+    let here = cloud.file("here.txt", b"here").unwrap();
+    let online = cloud.file("online.txt", b"online").unwrap();
+    fs::read(&here).unwrap();
+    fs::write(root.join("new.txt"), "new").unwrap();
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let marks = |state: &str| {
+        (reader.read(window).iter())
+            .filter(|node| node.name == state)
+            .count()
+    };
+    until("the marks", 15, || {
+        (marks("Online only") == 1 && marks("Waiting to upload") == 1).then_some(())
+    });
+    screen_reader::print("a cloud folder", &reader.read(window));
+    picture("cloud folder");
+    assert_eq!(cloud.downloads(), 1, "only what this test read");
+
+    let menu = |what: &str| {
+        press_with(&[VK_SHIFT], VK_F10);
+        thread::sleep(Duration::from_secs(1));
+        picture(&format!("cloud {what}"));
+        let kind = if what.starts_with("Always") {
+            "menu item checkbox"
+        } else {
+            "menu item"
+        };
+        let (x, y) = reader.middle(window, kind, what).unwrap_or_else(|| {
+            screen_reader::print(what, &reader.read(window));
+            panic!("no {what}");
+        });
+        println!("{what} is at {x}, {y}");
+        click(x, y);
+        thread::sleep(Duration::from_secs(1));
+        picture(&format!("cloud after {what}"));
+    };
+    // Album, here, new, online.
+    press(VK_HOME);
+    press(VK_DOWN);
+    menu("Free up space");
+    let start = Instant::now();
+    while !online_only(&here) {
+        if start.elapsed() > Duration::from_secs(8) {
+            screen_reader::print("not freed", &reader.read(window));
+            println!("standing: {:?}", xx_winapi::cloud::standing(&here));
+            panic!("its space isn't free");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    until("two marks", 15, || {
+        (marks("Online only") == 2).then_some(())
+    });
+    press(VK_END);
+    menu("Always keep on this device");
+    until("it is here", 15, || (!online_only(&online)).then_some(()));
+    assert!(xx_winapi::cloud::is_kept(&online));
+    until("one mark", 15, || (marks("Online only") == 1).then_some(()));
+    picture("cloud folder afterwards");
+    assert_eq!((cloud.downloads(), cloud.listings()), (2, 0));
+}
+
+/// How many of the files' area's pixels have a colour of their own, looking at every second one.
+fn colourful() -> usize {
+    let (left, top, width, height) = (205, 100, 770, 580);
+    // SAFETY: the contexts and the bitmap are made and freed here, and the buffer holds the rows
+    // that `layout` describes.
+    let pixels = unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let old = SelectObject(memory, bitmap);
+        BitBlt(memory, 0, 0, width, height, screen, left, top, SRCCOPY);
+        SelectObject(memory, old);
+        let mut layout: BITMAPINFO = std::mem::zeroed();
+        layout.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        layout.bmiHeader.biWidth = width;
+        layout.bmiHeader.biHeight = -height;
+        layout.bmiHeader.biPlanes = 1;
+        layout.bmiHeader.biBitCount = 32;
+        layout.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0_u8; (width * height * 4) as usize];
+        let rows = GetDIBits(
+            memory,
+            bitmap,
+            0,
+            height as u32,
+            pixels.as_mut_ptr().cast(),
+            &mut layout,
+            DIB_RGB_COLORS,
+        );
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        assert_eq!(rows, height);
+        pixels
+    };
+    (pixels.as_chunks::<4>().0.iter().step_by(2))
+        .filter(|[blue, green, red, _]| {
+            let (most, least) = (red.max(green).max(blue), red.min(green).min(blue));
+            most - least > 90
+        })
+        .count()
+}
+
+/// WIN-S05: the "Windows" icon style has the Shell's icons, those of programs and shortcuts too.
+#[test]
+#[ignore = "opens windows and types"]
+fn files_have_the_icons_of_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Icons");
+    fs::create_dir_all(folder.join("folder")).unwrap();
+    let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    fs::copy(windows.join("regedit.exe"), folder.join("program.exe")).unwrap();
+    for name in [
+        "text.txt",
+        "page.html",
+        "settings.ini",
+        "unknown.qqq",
+        "none",
+    ] {
+        fs::write(folder.join(name), "text").unwrap();
+    }
+    let made = Command::new("powershell")
+        .env_remove("PSModulePath")
+        .args(["-NoProfile", "-Command"])
+        .arg(
+            "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:XX_LINK); \
+             $link.TargetPath = \"$env:SystemRoot\\regedit.exe\"; $link.Save()",
+        )
+        .env("XX_LINK", folder.join("shortcut.lnk"))
+        .status();
+    assert!(made.unwrap().success());
+    let [plain, theirs] = ["line", "system"].map(|style| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+        let key = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        command
+            .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+            .env("XXPLORER_ICONS", style);
+        let _app = with_the_keyboard_from(&mut command, &folder);
+        press_with_ctrl(b'1'.into());
+        thread::sleep(Duration::from_secs(2));
+        let list = colourful();
+        picture(&format!("icons {style} list"));
+        press_with_ctrl(b'2'.into());
+        thread::sleep(Duration::from_secs(2));
+        let large = colourful();
+        picture(&format!("icons {style} large"));
+        // The app remembers the view, and other tests expect the list.
+        press_with_ctrl(b'1'.into());
+        thread::sleep(Duration::from_secs(2));
+        [list, large]
+    });
+    println!("pixels with a colour: {plain:?} as lines, {theirs:?} from Windows");
+    assert!(theirs[0] > plain[0] + 100, "in the list");
+    assert!(theirs[1] > plain[1] + 1000, "as icons");
+}
+
 /// WIN-X07: scripts the window's own font doesn't have come from Windows' other fonts, and names
 /// that run from right to left do. A person looks at the picture.
 #[test]
@@ -1363,6 +1585,7 @@ fn names_in_every_script_are_drawn() {
     picture("names");
 }
 
+/// WIN-A05: Extract Here with the keyboard, and Undo.
 #[test]
 #[ignore = "opens windows and types"]
 fn an_archive_is_extracted_and_undone() {
@@ -1548,6 +1771,143 @@ fn settings_are_shown_and_changed() {
     }
     fs::remove_file(config).unwrap();
     assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// `xxdu-standalone` on Windows (WIN-U03): a report read back is the same, Disk Usage is an app
+/// of its own whose later starts open a window in the first, and what it moves to the Recycle Bin
+/// comes back with Undo.
+#[test]
+#[ignore = "opens windows and takes the keyboard"]
+fn disk_usage_is_an_app_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (first, next) = (root.join("first"), root.join("next one"));
+    let large = first.join("large.bin");
+    fs::create_dir_all(first.join("inner")).unwrap();
+    fs::create_dir(&next).unwrap();
+    fs::write(&large, vec![1; 3 << 20]).unwrap();
+    fs::write(first.join("inner/small Ελ.txt"), vec![2; 100 << 10]).unwrap();
+    fs::write(next.join("note.txt"), "text").unwrap();
+    // For "Clean up".
+    let built = first.join(r"app\target");
+    fs::create_dir_all(&built).unwrap();
+    fs::write(first.join(r"app\Cargo.toml"), "[package]").unwrap();
+    fs::write(built.join("app.exe"), vec![3; 200 << 10]).unwrap();
+
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let xxdu = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xxdu"));
+        command.env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string());
+        command
+    };
+    let run = |arguments: &[&Path]| {
+        let ran = xxdu().args(arguments).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        println!("{said}{}", String::from_utf8_lossy(&ran.stderr));
+        (ran.status.code().unwrap(), said)
+    };
+    let [one, two] = ["one.json", "two.json"].map(|name| root.join(name));
+    for report in [&one, &two] {
+        assert_eq!(run(&[Path::new("--export"), report, &first]).0, 0);
+    }
+    let (code, said) = run(&[Path::new("--compare"), &one, &two]);
+    assert!(code == 0 && said.contains("same: "), "{said}");
+    assert!(
+        said.contains("  large.bin") && !said.contains('?'),
+        "{said}"
+    );
+    assert_eq!(run(&[Path::new("--export"), &two, &next]).0, 0);
+    assert_eq!(run(&[Path::new("--compare"), &one, &two]).0, 1);
+    // Not a folder but a device.
+    assert_eq!(run(&[Path::new(r"\\.\PhysicalDrive0")]).0, 2);
+
+    let pipe = Instance::for_test(Service::DiskUsage, key).unwrap();
+    let lines = |what: &str, wanted: &dyn Fn(&[String]) -> bool| {
+        let mut last = Vec::new();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(40) {
+            last = pipe.locations().unwrap_or_default();
+            if wanted(&last) {
+                println!("{what}: {last:?}");
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        picture("disk usage failed");
+        panic!("{what}: {last:?}");
+    };
+    let scanned = |folder: &Path| format!("du\t{}\tdone\t", folder.display());
+    let chosen = format!("\t{}", large.display());
+
+    let mut app = App(xxdu().arg(&first).spawn().unwrap());
+    lines("the first folder", &|lines| {
+        lines.len() == 1 && lines[0].starts_with(&scanned(&first))
+    });
+    let window = windows_of(app.0.id())[0].0;
+    println!("its title is {:?}", windows_of(app.0.id()));
+    // SAFETY: plain calls with this app's window, and the pointer.
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 720, 0);
+        SetCursorPos(500, 12);
+    }
+    thread::sleep(Duration::from_secs(1));
+    // Windows lets nobody take the keyboard but the person, so click the title bar.
+    button(MOUSEEVENTF_LEFTDOWN);
+    button(MOUSEEVENTF_LEFTUP);
+    until("the keyboard", 10, || {
+        // SAFETY: no arguments.
+        (unsafe { GetForegroundWindow() } == window).then_some(())
+    });
+    picture("disk usage");
+    press(VK_DOWN);
+    lines("the largest is chosen", &|lines| {
+        lines[0].ends_with(&chosen)
+    });
+    press(VK_DELETE);
+    until("it is in the Recycle Bin", 20, || {
+        (!large.exists()).then_some(())
+    });
+    thread::sleep(Duration::from_secs(2));
+    picture("disk usage deleted");
+    press_with_ctrl(b'Z'.into());
+    until("it is back", 20, || large.exists().then_some(()));
+    assert_eq!(fs::read(&large).unwrap(), vec![1; 3 << 20]);
+    thread::sleep(Duration::from_secs(2));
+
+    click(851, 87);
+    thread::sleep(Duration::from_secs(1));
+    press(VK_DOWN);
+    picture("disk usage clean up");
+    let chosen = format!("\t{}", built.display());
+    lines("the build output is chosen", &|lines| {
+        lines[0].ends_with(&chosen)
+    });
+    press(VK_DELETE);
+    until("the build output is in the Recycle Bin", 20, || {
+        (!built.exists()).then_some(())
+    });
+    assert!(first.join(r"app\Cargo.toml").exists());
+
+    let mut second = App(xxdu().arg(&next).spawn().unwrap());
+    let ended = until("the second start", 15, || second.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    lines("another window in the first", &|lines| {
+        lines.len() == 2 && lines.iter().any(|line| line.starts_with(&scanned(&next)))
+    });
+    picture("disk usage twice");
+    let windows: Vec<HWND> = (windows_of(app.0.id()).into_iter())
+        .map(|(window, _)| window)
+        .collect();
+    assert_eq!(windows.len(), 2);
+    for window in windows {
+        // SAFETY: a message to this app's window, as its Close button sends.
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+    }
+    let ended = until("it ends", 20, || app.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
 }
 
 /// T-MIG-01's other half: files of a newer xxplorer are left alone, and it says so (WIN-C03).

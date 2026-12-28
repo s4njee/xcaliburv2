@@ -71,7 +71,7 @@ impl Trash {
     pub fn put(&self, path: &Path) -> anyhow::Result<PathBuf> {
         let parent = path.parent().context("A whole drive can't be recycled")?;
         let name = path.file_name().context("Missing source filename")?;
-        let original = Dir::open_shown(parent)?
+        let original = Dir::open_to_change(parent)?
             .prepare_trash(name)
             .map_err(|error| {
                 let refused = is_refusal(&error);
@@ -221,7 +221,7 @@ impl ErasePlan {
     pub(crate) fn prepare_with(path: &Path, control: &JobControl) -> anyhow::Result<Self> {
         let parent = path.parent().context("A whole drive can't be deleted")?;
         let name = path.file_name().context("A whole drive can't be deleted")?;
-        let dir = Dir::open_shown(parent)?;
+        let dir = Dir::open_to_change(parent)?;
         let read_only = read_only_files(path, control)?;
         let target = if dir.is_remote_delete_location()? {
             let held = dir.0.hold_remote_delete(name)?;

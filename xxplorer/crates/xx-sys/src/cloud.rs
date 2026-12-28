@@ -4,6 +4,8 @@
 //! **Measured on macOS 26.6:** each question is a message to another process, about 2 ms for a
 //! cloud item however many values are asked for, and 0.7 ms each from four threads. An item
 //! outside the cloud costs 0.05 ms. Asking downloads nothing.
+//!
+//! On Windows, OneDrive and the like tell Windows itself, which any program may ask (WIN-P06).
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +25,7 @@ pub fn available() -> bool {
 
 /// Whether items here can be without contents, and downloaded when read.
 pub fn can_be_online_only() -> bool {
-    cfg!(target_os = "macos") || xx_core::cloud::pretending()
+    cfg!(any(target_os = "macos", windows)) || xx_core::cloud::pretending()
 }
 
 /// A provider's folder, by the name people know it by (MAC-C4).
@@ -218,7 +220,9 @@ pub fn is_cloud_folder(folder: &Path) -> bool {
         std::fs::canonicalize(folder)
             .is_ok_and(|folder| below_a_root(&folder) || status(&folder).is_some())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return xx_winapi::cloud::provider(folder).is_some();
+    #[cfg(target_os = "linux")]
     std::fs::canonicalize(folder).is_ok_and(|folder| below_a_root(&folder))
 }
 
@@ -267,7 +271,35 @@ pub fn status(path: &Path) -> Option<CloudStatus> {
     #[cfg(target_os = "linux")]
     return crate::sync_clients::session().status(path);
     #[cfg(windows)]
-    None
+    windows_status(path)
+}
+
+/// Only for what is in a provider's folder.
+#[cfg(windows)]
+fn windows_status(path: &Path) -> Option<CloudStatus> {
+    use xx_core::cloud::{CloudFacts, is_online_only};
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let facts = match xx_winapi::cloud::standing(path).ok()? {
+        Some(standing) => {
+            let missing = is_online_only(path, &meta);
+            CloudFacts {
+                missing,
+                download_requested: missing && standing.kept && !meta.is_dir(),
+                uploaded: Some(standing.in_sync),
+                excluded: standing.excluded,
+                ..CloudFacts::default()
+            }
+        }
+        // A new file is the provider's only once it was uploaded.
+        None if meta.is_file() && xx_winapi::cloud::provider(path.parent()?).is_some() => {
+            CloudFacts {
+                uploaded: Some(false),
+                ..CloudFacts::default()
+            }
+        }
+        None => return None,
+    };
+    Some(facts.status())
 }
 
 /// Who has an iCloud item that is shared (MAC-C6). macOS names the owner and the last editor

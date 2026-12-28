@@ -673,13 +673,18 @@ impl Shell {
             // A folder on a share isn't asked whether it has an icon of its own: the server
             // may take its time for each.
             if (system || !self.on_share)
-                && let Some(image) = crate::mac_icons::get(e, size, system, cx)
+                && let Some(image) = crate::system_icons::get(e, size, system, self.on_share, cx)
             {
                 return Some(ImageSource::from(image));
             }
             if system {
                 return None;
             }
+        }
+        // Until it is drawn, the design's glyph stands there.
+        if cfg!(windows) && prefs.style == IconStyle::System {
+            return crate::system_icons::get(e, size, true, self.on_share, cx)
+                .map(ImageSource::from);
         }
         let mime = e.mime.as_deref().unwrap_or(if e.is_dir {
             xx_desktop::mime::DIRECTORY

@@ -1,10 +1,121 @@
-//! The folders that OneDrive and other cloud providers keep in step.
+//! The folders that OneDrive and other cloud providers keep in step, and how what is in them
+//! stands (WIN-P06). Nothing here downloads.
 
-use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::Path};
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::{ffi::c_void, path::Path};
 
-use windows_sys::Win32::Storage::CloudFilters::{
-    CF_SYNC_ROOT_INFO_PROVIDER, CF_SYNC_ROOT_PROVIDER_INFO, CfGetSyncRootInfoByPath,
+use windows_sys::Win32::Foundation::ERROR_NOT_A_CLOUD_FILE;
+use windows_sys::Win32::Storage::CloudFilters::*;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_UNPINNED, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
+
+use crate::errors::check;
+
+/// The identity a provider gives an item is at most 4 KiB, after the rest.
+const INFO: usize = size_of::<CF_PLACEHOLDER_STANDARD_INFO>() + 4096;
+
+/// What Windows knows of a provider's item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// The provider has it as it is here.
+    pub in_sync: bool,
+    /// It is to be always on this computer.
+    pub kept: bool,
+    /// The provider leaves it out.
+    pub excluded: bool,
+}
+
+fn open(path: &Path, access: u32) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(access)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+        )
+        .open(path)
+}
+
+/// How the item at `path` stands. None: no provider has it, or not yet.
+pub fn standing(path: &Path) -> io::Result<Option<Standing>> {
+    let file = open(path, FILE_READ_ATTRIBUTES)?;
+    // As whole numbers, for the alignment.
+    let mut buffer = [0_u64; INFO.div_ceil(8)];
+    let mut returned = 0;
+    // SAFETY: a live handle, and a buffer that is as long as it says.
+    let result = check(unsafe {
+        CfGetPlaceholderInfo(
+            file.as_raw_handle(),
+            CF_PLACEHOLDER_INFO_STANDARD,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut returned,
+        )
+    });
+    match result {
+        Err(error) if error.raw_os_error() == Some(ERROR_NOT_A_CLOUD_FILE as i32) => {
+            return Ok(None);
+        }
+        result => result?,
+    }
+    // SAFETY: Windows wrote one there, any bits of which are valid.
+    let info = unsafe { &*buffer.as_ptr().cast::<CF_PLACEHOLDER_STANDARD_INFO>() };
+    Ok(Some(Standing {
+        in_sync: info.InSyncState == CF_IN_SYNC_STATE_IN_SYNC,
+        kept: info.PinState == CF_PIN_STATE_PINNED,
+        excluded: info.PinState == CF_PIN_STATE_EXCLUDED,
+    }))
+}
+
+/// Whether the item is to be always on this computer, as Explorer's menu sets it.
+pub fn is_kept(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_PINNED != 0)
+}
+
+/// Set or clear that for the item, and for all that is in it.
+pub fn set_kept(path: &Path, kept: bool) -> io::Result<()> {
+    let state = if kept {
+        CF_PIN_STATE_PINNED
+    } else {
+        CF_PIN_STATE_UNSPECIFIED
+    };
+    set_pin(path, state)
+}
+
+fn set_pin(path: &Path, state: CF_PIN_STATE) -> io::Result<()> {
+    let file = open(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
+    let flags = if file.metadata()?.is_dir() {
+        CF_SET_PIN_FLAG_RECURSE
+    } else {
+        CF_SET_PIN_FLAG_NONE
+    };
+    // SAFETY: a live handle, and no overlapped call.
+    check(unsafe { CfSetPinState(file.as_raw_handle(), state, flags, std::ptr::null_mut()) })
+}
+
+/// Ask the provider to give back the space the file's contents take here, as Explorer's "Free up
+/// space" does. It does so when it sees the mark, and only it knows whether it may: Windows' own
+/// call for this is for providers, and **measured on Windows Server 2025** it never returns in
+/// another program.
+pub fn let_go(file: &Path) -> io::Result<()> {
+    set_pin(file, CF_PIN_STATE_UNPINNED)
+}
+
+/// Take back what [`let_go`] asked for, or a download would be given back at once.
+pub fn want(file: &Path) -> io::Result<()> {
+    let attributes = std::fs::symlink_metadata(file)?.file_attributes();
+    if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
+        set_pin(file, CF_PIN_STATE_UNSPECIFIED)?;
+    }
+    Ok(())
+}
 
 /// The name of the provider that has `folder`, as it gave it to Windows. Downloads nothing.
 /// None: no provider has it.

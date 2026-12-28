@@ -15,6 +15,10 @@
 //!   150 ms. It answers only for a folder it has in its index: not hidden folders,
 //!   `~/Library/Caches`, volumes with indexing off or network shares, which are walked. Folders
 //!   excluded below an indexed one (Spotlight's Privacy list) are missed; Search Live walks.
+//! - **Windows Search** (WIN-Q02) is live. Asked for parts of names, it finds what a walk does. It
+//!   reads the contents only of the types it has a reader for, so unless it was chosen a search in
+//!   contents walks. It covers the folders in Windows' Indexing Options, by default the home folder
+//!   without `AppData`; those left out below a covered one are missed.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -34,6 +38,7 @@ pub enum Backend {
     Baloo,
     Plocate,
     Spotlight,
+    Windows,
 }
 
 impl Backend {
@@ -43,6 +48,7 @@ impl Backend {
             Backend::Baloo => "Baloo",
             Backend::Plocate => "plocate",
             Backend::Spotlight => "Spotlight",
+            Backend::Windows => "Windows Search",
         }
     }
 
@@ -51,6 +57,7 @@ impl Backend {
             Backend::Baloo => "baloo",
             Backend::Plocate => "plocate",
             Backend::Spotlight => "spotlight",
+            Backend::Windows => "windows",
         }
     }
 }
@@ -88,6 +95,44 @@ pub struct Prune {
     pub filesystems: Vec<String>,
 }
 
+/// How Windows' own index stands (WIN-Q02), when it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsSearch {
+    Ready,
+    /// It doesn't know everything yet; about so many items are waiting.
+    Building(u64),
+    /// Windows holds it back, as on battery.
+    Paused,
+}
+
+impl WindowsSearch {
+    /// How it stands on this machine. `None`: it is turned off, as on any other system.
+    pub fn detect() -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use xx_winapi::search_index::{State, state};
+            match state() {
+                State::Off => None,
+                State::Ready => Some(Self::Ready),
+                State::Building(waiting) => Some(Self::Building(waiting)),
+                State::Paused => Some(Self::Paused),
+            }
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// What it may miss now, for people.
+    pub fn note(self) -> Option<String> {
+        match self {
+            Self::Ready => None,
+            Self::Building(0) => Some("Windows still builds it".into()),
+            Self::Building(waiting) => Some(format!("Windows still indexes {waiting} items")),
+            Self::Paused => Some("Windows has paused indexing".into()),
+        }
+    }
+}
+
 /// The indexes on this machine.
 #[derive(Clone, Debug, Default)]
 pub struct Indexes {
@@ -95,6 +140,8 @@ pub struct Indexes {
     pub plocate: Option<Plocate>,
     /// Spotlight can be asked (macOS).
     pub spotlight: bool,
+    /// Windows' own index, when it runs.
+    pub windows: Option<WindowsSearch>,
 }
 
 impl Indexes {
@@ -140,6 +187,7 @@ impl Indexes {
             baloo,
             plocate,
             spotlight: cfg!(target_os = "macos"),
+            windows: WindowsSearch::detect(),
         }
     }
 }
@@ -362,6 +410,8 @@ pub struct IndexRun {
     pub args: Vec<OsString>,
     /// When the index was last brought up to date; `None` for a live index (Baloo).
     pub updated: Option<SystemTime>,
+    /// What the index may miss now, for people.
+    pub note: Option<String>,
     /// The search folder with links resolved, as the index stores it.
     pub real_root: PathBuf,
 }
@@ -378,6 +428,8 @@ pub struct Folder<'a> {
     pub home: &'a Path,
     /// Spotlight has the folder in its index (macOS).
     pub spotlight: bool,
+    /// Windows' index covers the folder.
+    pub windows: bool,
 }
 
 /// [`choose`] for the folder `root` on this machine: its real path, filesystem type and the
@@ -399,7 +451,7 @@ pub fn plan(
             why: (setting != SearchIndex::Auto).then_some(why),
         };
     }
-    let Ok(real_root) = std::fs::canonicalize(root) else {
+    let Ok(real_root) = xx_core::paths::canonicalize(root) else {
         return Plan::Walk { why: None };
     };
     #[cfg(not(unix))]
@@ -423,18 +475,25 @@ pub fn plan(
         && (real_root == Path::new("/") || xx_sys::spotlight::knows(&real_root));
     #[cfg(not(target_os = "macos"))]
     let spotlight = false;
+    #[cfg(windows)]
+    let windows = indexes.windows.is_some()
+        && matches!(setting, SearchIndex::Auto | SearchIndex::Windows)
+        && xx_winapi::search_index::covers(&real_root).unwrap_or(false);
+    #[cfg(not(windows))]
+    let windows = false;
     let folder = Folder {
         root,
         real_root: &real_root,
         fstype: fstype.as_deref(),
         home: &home,
         spotlight,
+        windows,
     };
     choose(setting, &folder, query, options, indexes)
 }
 
-/// Decide how to search `folder` for `query`. `Auto` uses Spotlight or Baloo where it indexes
-/// the folder (both are live), and plocate only for searches of the home folder or above (it can
+/// Decide how to search `folder` for `query`. `Auto` uses Spotlight, Baloo or Windows Search where
+/// it indexes the folder (all are live), and plocate only for searches of the home folder or above (it can
 /// be a day old, and a smaller folder walks quickly). Choosing one index uses it wherever it can
 /// answer.
 pub fn choose(
@@ -466,6 +525,7 @@ pub fn choose(
             program: baloo.program.clone(),
             args,
             updated: None,
+            note: None,
             real_root: folder.real_root.to_owned(),
         })
     };
@@ -500,6 +560,7 @@ pub fn choose(
             program: plocate.program.clone(),
             args,
             updated: plocate.updated,
+            note: None,
             real_root: folder.real_root.to_owned(),
         })
     };
@@ -516,7 +577,7 @@ pub fn choose(
         if query
             .terms
             .iter()
-            .any(|term| term.negated && left_to_spotlight(&term.test))
+            .any(|term| term.negated && left_to_index(&term.test))
         {
             return Err("Spotlight can't leave out contents or metadata".into());
         }
@@ -526,11 +587,40 @@ pub fn choose(
             program: "/usr/bin/mdfind".into(),
             args: vec![words.into()],
             updated: None,
+            note: None,
             real_root: folder.real_root.to_owned(),
         })
     };
+    let windows = || -> Result<(IndexRun, WindowsSearch), String> {
+        let state = indexes.windows.ok_or("Windows Search is turned off")?;
+        if !folder.windows {
+            return Err("Windows Search doesn't index this folder".into());
+        }
+        if options.hidden {
+            return Err("Windows Search doesn't find every hidden file".into());
+        }
+        if (query.terms.iter()).any(|term| term.negated && left_to_index(&term.test)) {
+            return Err("Windows Search can't leave out contents or metadata".into());
+        }
+        let conditions = windows_query(query).ok_or("Windows Search can't look up this query")?;
+        Ok((
+            IndexRun {
+                backend: Backend::Windows,
+                program: PathBuf::new(),
+                args: vec![conditions.into()],
+                updated: None,
+                note: state.note(),
+                real_root: folder.real_root.to_owned(),
+            },
+            state,
+        ))
+    };
     match setting {
         SearchIndex::Walk => Plan::Walk { why: None },
+        SearchIndex::Windows => windows().map_or_else(
+            |why| Plan::Walk { why: Some(why) },
+            |(run, _)| Plan::Index(run),
+        ),
         SearchIndex::Spotlight => {
             spotlight().map_or_else(|why| Plan::Walk { why: Some(why) }, Plan::Index)
         }
@@ -543,6 +633,11 @@ pub fn choose(
                 return Plan::Index(run);
             }
             if let Ok(run) = baloo() {
+                return Plan::Index(run);
+            }
+            if let Ok((run, WindowsSearch::Ready)) = windows()
+                && !query.reads_content()
+            {
                 return Plan::Index(run);
             }
             let whole_home =
@@ -736,6 +831,72 @@ pub fn spotlight_query(query: &Query) -> Option<String> {
     })
 }
 
+/// Conditions in Windows Search's SQL that everything `query` finds meets, joined with `AND`: parts
+/// of names, extensions, folders, sizes, dates and words of contents. Terms with `-` are left to the
+/// check of every result. `None` when no term gives it anything, or it can't look one up.
+pub fn windows_query(query: &Query) -> Option<String> {
+    use crate::query::Kind;
+    /// `System.FileName` holds `text`, which case doesn't matter to.
+    fn named(text: &str, end: &str) -> String {
+        let mut pattern = String::new();
+        for c in text.chars() {
+            match c {
+                '%' | '_' | '[' => pattern.extend(['[', c, ']']),
+                '\'' => pattern.push_str("''"),
+                c => pattern.push(c),
+            }
+        }
+        format!("System.FileName LIKE '%{pattern}{end}'")
+    }
+    let holds = |word: &str| format!("CONTAINS(System.Search.Contents, '\"{word}*\"')");
+    let mut parts: Vec<String> = Vec::new();
+    for term in query.terms.iter().filter(|term| !term.negated) {
+        match &term.test {
+            Test::Name(text) if !text.is_empty() => parts.push(named(text, "%")),
+            Test::Glob(glob) => {
+                let runs = literal_runs(glob.glob().glob());
+                parts.extend(runs.iter().map(|run| named(run, "%")));
+            }
+            Test::Ext(list) if !list.is_empty() => {
+                let any: Vec<String> = (list.iter())
+                    .map(|ext| named(&format!(".{ext}"), ""))
+                    .collect();
+                parts.push(any.join(" OR "));
+            }
+            Test::Kind(Kind::Folder) => parts.push("System.ItemType = 'Directory'".into()),
+            Test::Size { min, max } => {
+                if *min > 0 {
+                    parts.push(format!("System.Size >= {min}"));
+                }
+                if *max < u64::MAX {
+                    parts.push(format!("System.Size <= {max}"));
+                }
+            }
+            Test::Modified { from, to } => {
+                // To the second, and the next one for what comes before a time.
+                let at = |time: jiff::Timestamp| time.strftime("%Y-%m-%d %H:%M:%S").to_string();
+                if let Some(from) = from {
+                    parts.push(format!("System.DateModified >= '{}'", at(*from)));
+                }
+                if let Some(to) = to {
+                    let to = to.saturating_add(jiff::SignedDuration::from_secs(1)).ok()?;
+                    parts.push(format!("System.DateModified <= '{}'", at(to)));
+                }
+            }
+            Test::Content(text) => parts.extend(words(text).map(holds)),
+            Test::Text(text) => parts
+                .extend(words(text).map(|word| format!("{} OR {}", named(word, "%"), holds(word)))),
+            // Nothing else checks it.
+            Test::Meta(..) => return None,
+            _ => {}
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        let parts: Vec<String> = parts.into_iter().map(|part| format!("({part})")).collect();
+        parts.join(" AND ")
+    })
+}
+
 /// The query in Spotlight's language when every term has a Spotlight equivalent, so that
 /// Spotlight alone finds what we would (MAC-X3: a Smart Folder Finder opens). Otherwise why not.
 pub fn spotlight_whole(query: &Query) -> Result<String, String> {
@@ -828,8 +989,8 @@ pub fn search_index(
     cancel: &AtomicBool,
     sink: &(dyn Fn(Vec<Hit>) + Sync),
 ) -> anyhow::Result<Stats> {
-    if run.backend == Backend::Spotlight {
-        return search_spotlight(run, root, query, options, cancel, sink);
+    if matches!(run.backend, Backend::Spotlight | Backend::Windows) {
+        return search_system(run, root, query, options, cancel, sink);
     }
     let mut child = Command::new(&run.program)
         .args(&run.args)
@@ -850,7 +1011,7 @@ pub fn search_index(
     let done = AtomicBool::new(false);
     let separator = match run.backend {
         Backend::Plocate => b'\0',
-        Backend::Baloo | Backend::Spotlight => b'\n',
+        Backend::Baloo | Backend::Spotlight | Backend::Windows => b'\n',
     };
     let mut stats = Stats::default();
     let status = std::thread::scope(|scope| {
@@ -912,19 +1073,21 @@ pub fn spotlight_run(raw: &str, real_root: &Path) -> IndexRun {
         program: "/usr/bin/mdfind".into(),
         args: vec![raw.into()],
         updated: None,
+        note: None,
         real_root: real_root.to_owned(),
     }
 }
 
-/// What only Spotlight can check: it reads PDFs and documents, and we don't.
-fn left_to_spotlight(test: &Test) -> bool {
+/// What only the system's index can check: it reads PDFs and documents, and we don't.
+fn left_to_index(test: &Test) -> bool {
     matches!(test, Test::Content(_) | Test::Text(_) | Test::Meta(..))
 }
 
-/// Spotlight's answer (MAC-X1), through its API so that the first results show at once. Words
+/// The answer of Spotlight (MAC-X1) or Windows Search (WIN-Q02), through its API so that the first
+/// results show at once. Words
 /// of contents and metadata are left to the index, which reads PDFs and documents; every other
 /// term is checked against the file as it is now.
-fn search_spotlight(
+fn search_system(
     run: &IndexRun,
     root: &Path,
     query: &Query,
@@ -934,7 +1097,7 @@ fn search_spotlight(
 ) -> anyhow::Result<Stats> {
     let checked = Query {
         terms: (query.terms.iter())
-            .filter(|term| term.negated || !left_to_spotlight(&term.test))
+            .filter(|term| term.negated || !left_to_index(&term.test))
             .cloned()
             .collect(),
     };
@@ -956,7 +1119,23 @@ fn search_spotlight(
         })
         .map_err(|why| anyhow::anyhow!("Spotlight failed: {why}"))?;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use anyhow::Context;
+        let mut words = xx_winapi::search_index::below(&run.real_root)?;
+        for condition in &run.args {
+            words.push_str(" AND ");
+            words.push_str(&condition.to_string_lossy());
+        }
+        xx_winapi::search_index::find(&words, cancel, &mut |paths| {
+            for path in paths {
+                keep.offer_path(path);
+            }
+            keep.flush();
+        })
+        .context("Windows Search failed")?;
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = &mut keep;
     let mut stats = keep.finish();
     stats.cancelled = cancel.load(Ordering::Relaxed);
@@ -1006,6 +1185,9 @@ struct Keep<'a> {
     found: Vec<Hit>,
     since: Instant,
     stats: Stats,
+    /// Folders asked for the Hidden attribute.
+    #[cfg(windows)]
+    hidden: std::collections::HashMap<PathBuf, bool>,
 }
 
 impl<'a> Keep<'a> {
@@ -1026,6 +1208,8 @@ impl<'a> Keep<'a> {
             found: Vec::new(),
             since: Instant::now(),
             stats: Stats::default(),
+            #[cfg(windows)]
+            hidden: Default::default(),
         }
     }
 
@@ -1035,7 +1219,10 @@ impl<'a> Keep<'a> {
         if !record.starts_with(b"/") {
             return;
         }
-        let real = PathBuf::from(native(record.to_vec()));
+        self.offer_path(PathBuf::from(native(record.to_vec())));
+    }
+
+    fn offer_path(&mut self, real: PathBuf) {
         let Ok(below) = real.strip_prefix(&self.run.real_root) else {
             return;
         };
@@ -1059,6 +1246,10 @@ impl<'a> Keep<'a> {
             // Gone since the index was written.
             return;
         };
+        #[cfg(windows)]
+        if !self.options.hidden && self.is_hidden(&path, &meta) {
+            return;
+        }
         let is_symlink = meta.file_type().is_symlink();
         if self.query.reads_content() && is_symlink {
             return;
@@ -1091,6 +1282,25 @@ impl<'a> Keep<'a> {
         {
             (self.sink)(std::mem::take(&mut self.found));
         }
+    }
+
+    /// Whether the item or a folder it is in, below the search's, has the attribute.
+    #[cfg(windows)]
+    fn is_hidden(&mut self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        if xx_core::fs::platform_hidden(path, meta) {
+            return true;
+        }
+        let root = self.root;
+        let above = path.ancestors().skip(1);
+        above.take_while(|folder| *folder != root).any(|folder| {
+            if let Some(known) = self.hidden.get(folder) {
+                return *known;
+            }
+            let hidden = std::fs::symlink_metadata(folder)
+                .is_ok_and(|meta| xx_core::fs::platform_hidden(folder, &meta));
+            self.hidden.insert(folder.to_owned(), hidden);
+            hidden
+        })
     }
 
     fn flush(&mut self) {
@@ -1136,6 +1346,74 @@ mod tests {
                 },
             }),
             spotlight: false,
+            windows: None,
+        }
+    }
+
+    #[test]
+    fn windows_search_is_asked_what_it_can_answer() {
+        assert_eq!(
+            windows_query(&query("50%_a's ext:rs,toml size:>1kb")).unwrap(),
+            "(System.FileName LIKE '%50[%][_]a''s%') \
+             AND (System.FileName LIKE '%.rs' OR System.FileName LIKE '%.toml') \
+             AND (System.Size >= 1001)"
+        );
+        assert_eq!(
+            windows_query(&query("*report*.p?f")).unwrap(),
+            "(System.FileName LIKE '%report%') AND (System.FileName LIKE '%.p%') \
+             AND (System.FileName LIKE '%f%')"
+        );
+        assert_eq!(
+            windows_query(&query("content:o'clock kind:folder")).unwrap(),
+            "(CONTAINS(System.Search.Contents, '\"o*\"')) \
+             AND (CONTAINS(System.Search.Contents, '\"clock*\"')) \
+             AND (System.ItemType = 'Directory')"
+        );
+        assert_eq!(windows_query(&query("-draft")), None);
+
+        let run = |setting, windows, covered, text: &str, hidden| {
+            let indexes = Indexes {
+                windows,
+                ..Indexes::default()
+            };
+            let folder = Folder {
+                root: Path::new("/a"),
+                real_root: Path::new("/a"),
+                fstype: None,
+                home: Path::new("/home"),
+                spotlight: false,
+                windows: covered,
+            };
+            let options = Options {
+                hidden,
+                ..Options::default()
+            };
+            choose(setting, &folder, &query(text), &options, &indexes)
+        };
+        let (auto, chosen) = (SearchIndex::Auto, SearchIndex::Windows);
+        let ready = Some(WindowsSearch::Ready);
+        let building = Some(WindowsSearch::Building(7));
+        let used = |plan: Plan| match plan {
+            Plan::Index(run) => Ok(run.note),
+            Plan::Walk { why } => Err(why),
+        };
+        assert_eq!(used(run(auto, ready, true, "a", false)), Ok(None));
+        // An index that isn't whole answers only when it was asked for, and says so.
+        assert_eq!(used(run(auto, building, true, "a", false)), Err(None));
+        let note = used(run(chosen, building, true, "a", false)).unwrap();
+        assert_eq!(note.unwrap(), "Windows still indexes 7 items");
+        // It doesn't know the contents of every type.
+        assert_eq!(used(run(auto, ready, true, "content:a", false)), Err(None));
+        assert_eq!(used(run(chosen, ready, true, "content:a", false)), Ok(None));
+        for (windows, covered, text, hidden) in [
+            (None, true, "a", false),
+            (ready, false, "a", false),
+            (ready, true, "a", true),
+            (ready, true, "a -content:b", false),
+            (ready, true, "-a", false),
+        ] {
+            let why = used(run(chosen, windows, covered, text, hidden)).unwrap_err();
+            assert!(why.unwrap().starts_with("Windows Search "), "{text}");
         }
     }
 
@@ -1259,6 +1537,7 @@ mod tests {
             fstype: Some("ext4"),
             home: &home,
             spotlight: false,
+            windows: false,
         };
         let mut idx = indexes(dir.path());
         let ask =
@@ -1349,6 +1628,7 @@ mod tests {
                 fstype: Some("apfs"),
                 home: &home,
                 spotlight: indexed,
+                windows: false,
             };
             let opts = Options {
                 hidden,
@@ -1388,6 +1668,7 @@ mod tests {
         // Without Spotlight (Linux), Auto goes on to the others as before.
         let linux = Indexes {
             spotlight: false,
+            windows: None,
             ..idx.clone()
         };
         let folder = Folder {
@@ -1396,6 +1677,7 @@ mod tests {
             fstype: Some("apfs"),
             home: &home,
             spotlight: true,
+            windows: false,
         };
         let auto = choose(
             SearchIndex::Auto,
@@ -1420,6 +1702,7 @@ mod tests {
             fstype: Some("zfs"),
             home: Box::leak(Box::new(home.clone())),
             spotlight: false,
+            windows: false,
         };
         let at = |setting, root: &Path, text| {
             let root: &'static Path = Box::leak(root.to_owned().into_boxed_path());
@@ -1534,6 +1817,7 @@ mod tests {
             program: "/bin/cat".into(),
             args: vec![dir.path().join("list").into()],
             updated: None,
+            note: None,
             real_root: real.clone(),
         };
         let found = std::sync::Mutex::new(Vec::new());
@@ -1575,6 +1859,7 @@ mod tests {
             program: program.into(),
             args: args.iter().map(OsString::from).collect(),
             updated: None,
+            note: None,
             real_root: "/".into(),
         };
         let cancel = AtomicBool::new(false);

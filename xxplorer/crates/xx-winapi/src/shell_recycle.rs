@@ -8,6 +8,7 @@ use std::{
     io,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
+    sync::{Mutex, PoisonError},
 };
 use windows::{
     Win32::{
@@ -35,6 +36,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The Shell takes no longer path, and Explorer recycles none either.
 pub(crate) const LONGEST: usize = 259;
 
+/// Windows makes a drive's bin with the first item in it, and fails for the others that come at
+/// the same moment. So they go one at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// Plain values only cross the worker boundary. No COM pointer is stored in undo.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Receipt(pub(crate) PathBuf);
@@ -53,6 +58,7 @@ pub(crate) fn recycle(
         let transfer: ITransferSource =
             unsafe { parent.BindToHandler(None, &BHID_Transfer) }.map_err(com)?;
         let _quiet = QuietTransfer::install(&transfer)?;
+        let _turn = (ONE_AT_A_TIME.lock()).unwrap_or_else(PoisonError::into_inner);
         verify()?;
         // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
         // replacement or permanent-removal flag. Never invoke any other method on error.

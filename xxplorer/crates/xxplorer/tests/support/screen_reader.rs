@@ -52,6 +52,41 @@ impl ScreenReader {
         nodes
     }
 
+    /// The middle of the `kind` of thing called `name`, on the screen.
+    pub fn middle(
+        &self,
+        window: *mut std::ffi::c_void,
+        kind: &str,
+        name: &str,
+    ) -> Option<(i32, i32)> {
+        // SAFETY: a window that is gone is an error.
+        let root = unsafe { self.automation.ElementFromHandle(HWND(window)) }.ok()?;
+        let element = self.find(&root, &|node| node.kind == kind && node.name == name)?;
+        // SAFETY: a getter, on an element that lives through it.
+        let at = unsafe { element.CurrentBoundingRectangle() }.ok()?;
+        Some(((at.left + at.right) / 2, (at.top + at.bottom) / 2))
+    }
+
+    fn find(
+        &self,
+        element: &IUIAutomationElement,
+        wanted: &dyn Fn(&Node) -> bool,
+    ) -> Option<IUIAutomationElement> {
+        if node(element, 0).is_some_and(|node| wanted(&node)) {
+            return Some(element.clone());
+        }
+        // SAFETY: the walker and the elements live through the calls.
+        let mut next = unsafe { self.walker.GetFirstChildElement(element) };
+        while let Ok(child) = next {
+            if let Some(found) = self.find(&child, wanted) {
+                return Some(found);
+            }
+            // SAFETY: as above.
+            next = unsafe { self.walker.GetNextSiblingElement(&child) };
+        }
+        None
+    }
+
     /// Where the keyboard is, as Windows has it.
     pub fn focused(&self) -> Option<Node> {
         // SAFETY: no arguments; nothing focused is an error.

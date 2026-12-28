@@ -131,8 +131,13 @@ pub fn glyph(path: Option<&Path>, usual: &str, size: f32, colour: Hsla, cx: &App
     // Finder's custom icon, which is where one set on a Mac is kept.
     #[cfg(target_os = "macos")]
     if let Some(path) = local
-        && let Some(own) =
-            crate::mac_icons::get(&Entry::new(path.to_owned(), true, 0, None), size, false, cx)
+        && let Some(own) = crate::system_icons::get(
+            &Entry::new(path.to_owned(), true, 0, None),
+            size,
+            false,
+            false,
+            cx,
+        )
     {
         return (gpui::img(own).size(crate::scale::px(size)).flex_none()).into_any_element();
     }
