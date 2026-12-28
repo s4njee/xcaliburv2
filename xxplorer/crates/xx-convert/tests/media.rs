@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
@@ -14,7 +12,13 @@ fn fixture_name(bytes: &[u8]) -> std::ffi::OsString {
     #[cfg(target_os = "macos")]
     return String::from_utf8_lossy(bytes).into_owned().into();
     #[cfg(target_os = "linux")]
-    std::ffi::OsString::from_vec(bytes.to_vec())
+    return std::ffi::OsString::from_vec(bytes.to_vec());
+    // Windows' names have no colons or newlines either.
+    #[cfg(windows)]
+    (String::from_utf8_lossy(bytes).chars())
+        .map(|c| if c == ':' || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .into()
 }
 
 fn tool_fails(tool: &str) -> bool {
@@ -495,7 +499,7 @@ fn software_two_pass_bitrate_encodes_a_trim_and_keeps_opus_audio() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let src = tmp.path().join("two passes : ' source.mp4");
+    let src = tmp.path().join(fixture_name(b"two passes : ' source.mp4"));
     run(Command::new("ffmpeg")
         .args([
             "-v",
@@ -2110,7 +2114,7 @@ fn overwrite_batch_accepts_only_the_planned_destinations_and_can_be_undone() {
         return;
     }
     let area = tempfile::tempdir().unwrap();
-    let root = area.path();
+    let root = &xx_core::paths::canonicalize(area.path()).unwrap();
     let source = root.join("photo.png");
     let target = root.join("photo.webp");
     run(Command::new("vips")
@@ -2130,7 +2134,10 @@ fn overwrite_batch_accepts_only_the_planned_destinations_and_can_be_undone() {
         execute(tools, &job, paths, &control, |_| {}).is_err(),
         "overwrite requires journal"
     );
+    #[cfg(unix)]
     let trash = Trash::new(&root.join("trash-data"));
+    #[cfg(windows)]
+    let trash = Trash;
     let history = UndoHistory::new(root.join("jobs"));
     let mut undo = history.begin_conversion(trash.clone()).unwrap();
     let result = execute_with_undo(tools, &job, paths, &control, &mut undo, |_| {}).unwrap();

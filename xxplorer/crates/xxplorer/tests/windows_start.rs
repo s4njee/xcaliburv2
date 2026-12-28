@@ -1538,6 +1538,50 @@ fn cloud_folders_are_in_the_sidebar_and_in_searches() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// A picture is converted in the Convert dialog, with the libvips that the user has.
+#[test]
+#[ignore = "opens a window, takes the keyboard and the mouse, and needs libvips"]
+fn a_picture_is_converted() {
+    if Command::new("vips").arg("--version").output().is_err() {
+        println!("skipped: no libvips");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let made = Command::new("vips")
+        .args(["gaussnoise", "photo.png[compression=1]", "640", "480"])
+        .current_dir(&work)
+        .status();
+    assert!(made.unwrap().success());
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    let here = work.display().to_string();
+    windows.counts("the folder", &here, 1);
+    press(VK_HOME);
+    press_with(&[VK_CONTROL, VK_SHIFT], b'E'.into());
+    let accept = mouse.wait("Convert 1 image", false);
+    thread::sleep(Duration::from_secs(1));
+    picture("convert");
+    click(accept.0, accept.1);
+    windows.counts("the result", &here, 2);
+    picture("converted");
+    let result: Vec<_> = (fs::read_dir(&work).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name() != Some("photo.png".as_ref()))
+        .collect();
+    let [result] = result.as_slice() else {
+        panic!("{result:?}");
+    };
+    println!("made {}", result.display());
+    assert_eq!(result.file_stem(), Some("photo".as_ref()));
+    assert!(fs::metadata(result).unwrap().len() > 1000);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// How many of the files' area's pixels have a colour of their own, looking at every second one.
 fn colourful() -> usize {
     let (left, top, width, height) = (205, 100, 770, 580);
