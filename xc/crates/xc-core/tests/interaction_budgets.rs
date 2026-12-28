@@ -4,33 +4,56 @@
 //! `cancel_latency.rs`.
 //!
 //! The limits are for builds with optimization, and three times as long without. A miss is tried
-//! again, since a busy machine can keep any program waiting.
+//! again, since a busy machine can keep any program waiting; after five the limit grows only by how
+//! crowded the machine is measured to be. The tests run one at a time, so that they don't measure
+//! each other.
 
+#[path = "support/crowding.rs"]
+mod crowding;
 #[path = "support/zip.rs"]
 mod zip;
 
+use crowding::crowding;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use xc_core::browse::{ArchiveIndex, EntryId, IndexCache, ListOptions, OpenOptions, SortBy};
 use xc_core::job::Engine;
 
 const PREVIEW: usize = 64 * 1024;
 
+/// Held by the test that runs. nextest also keeps other files' tests away (xc/nextest.toml).
+fn alone() -> MutexGuard<'static, ()> {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Run `work` until it takes no longer than `limit` milliseconds, five times at most.
 fn within<T>(what: &str, limit: f64, mut work: impl FnMut() -> T) -> T {
     let limit = limit * if cfg!(debug_assertions) { 3.0 } else { 1.0 };
     let mut best = f64::INFINITY;
-    for _ in 0..5 {
+    let mut tries = 0;
+    let crowding = loop {
+        tries += 1;
         let started = Instant::now();
         let result = work();
         best = best.min(started.elapsed().as_secs_f64() * 1000.0);
-        if best <= limit {
-            println!("{what}: {best:.2} ms of {limit}");
+        let crowding = match tries {
+            _ if best <= limit => 1.0,
+            5 => crowding(),
+            _ => continue,
+        };
+        println!("{what}: {best:.2} ms of {limit}");
+        if best <= limit * crowding {
             return result;
         }
-    }
-    panic!("{what} took {best:.2} ms, and may take {limit}");
+        break crowding;
+    };
+    panic!(
+        "{what} took {best:.2} ms, and may take {limit}, \
+         with the machine {crowding:.1} times slowed by others"
+    );
 }
 
 struct Limits {
@@ -54,6 +77,7 @@ fn write_zip(path: &Path, count: usize) {
 }
 
 fn browse(limits: Limits) {
+    let _alone = alone();
     let Limits { entries, .. } = limits;
     let what = |step: &str| format!("{step} of {entries} entries");
     let dir = tempfile::tempdir().unwrap();
@@ -136,6 +160,7 @@ fn an_archive_of_a_million_entries_can_be_browsed() {
 /// Whatever phase the opening is in when the user closes the window.
 #[test]
 fn an_opening_stops_when_it_is_cancelled() {
+    let _alone = alone();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("many.tar.gz");
     let mut tar = tar::Builder::new(Vec::new());
