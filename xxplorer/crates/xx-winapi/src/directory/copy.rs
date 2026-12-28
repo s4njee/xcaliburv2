@@ -671,8 +671,9 @@ impl Sharing {
         end: u64,
         advance: &mut impl FnMut(u64) -> io::Result<()>,
     ) -> io::Result<u64> {
-        // One call takes less than 4 GiB. Small enough to stop between two of them.
-        const STEP: u64 = 256 * 1024 * 1024;
+        // Small enough to stop between two of them. Windows also sets aside space for each until
+        // it is shared.
+        const STEP: u64 = 64 * 1024 * 1024;
         let Some(cluster) = self
             .cluster
             .filter(|cluster| start.is_multiple_of(*cluster))

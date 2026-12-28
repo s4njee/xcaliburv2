@@ -1405,13 +1405,18 @@ fn a_copy_on_refs_needs_no_space() -> Result {
     let folder = tempfile::tempdir_in(&disk)?;
     let (from, to) = (folder.path().join("large"), folder.path().join("to"));
     fs::create_dir(&to)?;
-    let (free, _) = xx_core::fs::free_space(&disk)?;
-    // Windows reserves the space without writing anything.
-    let size = free / 10 * 7;
+    const MB: u64 = 1 << 20;
+    let data: Vec<u8> = (0..MB as u32).map(|n| (n % 251) as u8).collect();
+    let size = 600 * MB;
     let mut file = File::create(&from)?;
-    io::Write::write_all(&mut file, b"begin")?;
-    file.set_len(size)?;
+    for _ in 0..600 {
+        io::Write::write_all(&mut file, &data)?;
+    }
+    file.sync_all()?;
     drop(file);
+    // Windows reserves this without writing anything.
+    let (free, _) = xx_core::fs::free_space(&disk)?;
+    File::create(folder.path().join("filler"))?.set_len(free - 400 * MB)?;
     let (left, _) = xx_core::fs::free_space(&disk)?;
     assert!(left < size, "{left} bytes are free, for {size}");
 
@@ -1421,9 +1426,12 @@ fn a_copy_on_refs_needs_no_space() -> Result {
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     let copy = to.join("large");
     assert_eq!(fs::metadata(&copy)?.len(), size);
-    let mut start = [0; 5];
-    io::Read::read_exact(&mut File::open(&copy)?, &mut start)?;
-    assert_eq!(&start, b"begin");
+    let mut file = File::open(&copy)?;
+    let mut part = vec![0; data.len()];
+    for _ in 0..600 {
+        io::Read::read_exact(&mut file, &mut part)?;
+        assert!(part == data);
+    }
     let (now, _) = xx_core::fs::free_space(&disk)?;
     assert!(now > left / 2, "{now} of {left} bytes are left");
     Ok(())
