@@ -25,7 +25,7 @@ use xx_winapi::directory::rename::RenameStamp;
 use xx_winapi::file_identity::Stamp;
 
 use super::blame::Blame;
-use super::copy::{CopyError, MetadataDifference};
+use super::copy::{CopyError, MetadataDifference, SHARED_FROM};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
 use super::redo::{self, Again};
@@ -339,6 +339,8 @@ impl Job {
             unit: to.0.volume_space()?.allocation_unit.max(1),
             longest: to.0.longest_file()?,
             links: to.0.holds_links()?,
+            shares: (!target.identity.in_place && to.0.shares_blocks()?)
+                .then_some(target.identity.volume_guid),
         };
         let above = folders_above(&target)?;
         let mut items: Vec<Item> = Vec::with_capacity(sources.len());
@@ -1660,6 +1662,8 @@ struct Limits {
     unit: u64,
     longest: Option<u64>,
     links: bool,
+    /// The volume, if a copy of a file on it shares its blocks there and takes no space.
+    shares: Option<[u8; 16]>,
 }
 
 /// Count what a copy will hold, and refuse what can't be copied before anything is written.
@@ -1697,7 +1701,11 @@ fn scan(
             Path::new(name).display()
         );
     }
-    let clusters = proof.len_of_file().div_ceil(limits.unit).max(1);
+    let shared = proof.len_of_file() >= SHARED_FROM && limits.shares == Some(proof.volume);
+    let clusters = match shared {
+        true => 1,
+        false => proof.len_of_file().div_ceil(limits.unit).max(1),
+    };
     tally.space = tally
         .space
         .saturating_add(clusters.saturating_mul(limits.unit));
