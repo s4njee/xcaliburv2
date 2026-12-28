@@ -69,6 +69,17 @@ jobs:
         # With the real permission and killed-process tests. Those that need a disk of their own
         # are ignored.
         run: cargo test --locked $PACKAGES --lib --bins --tests --no-fail-fast
+      - name: Windows Search
+        # Turned off on this machine, and on by default on a PC (WIN-Q02).
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Set-Service WSearch -StartupType Manual
+          Start-Service WSearch
+          cargo test --locked -p xx-winapi --lib -- --ignored --nocapture the_index
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-search --test windows_index -- --ignored --nocapture
+          exit ($failed -bor $LASTEXITCODE)
       - name: Between drives
         if: success() || failure()
         # The runner's temporary folder is on another drive than the account's.
@@ -438,6 +449,14 @@ jobs:
             'assign letter=V') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
           'XXPLORER_TEST_EJECT_SHOWN=V:\' >> $env:GITHUB_ENV
+      - name: Windows Search
+        # Turned off on this machine, and on by default on a PC (WIN-Q02).
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Set-Service WSearch -StartupType Manual
+          Start-Service WSearch
+          'XXPLORER_TEST_INDEX=1' >> $env:GITHUB_ENV
       - name: App
         # Opens the app's real windows: a later start hands its folder to the first.
         if: success() || failure()

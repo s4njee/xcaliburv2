@@ -1334,10 +1334,50 @@ fn files_are_found_with_the_keyboard() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
-/// WIN-A05: Extract Here with the keyboard, and Undo.
+/// WIN-Q02: a search in the home folder is answered by Windows' index, which is in the status bar.
+#[test]
+#[ignore = "opens windows, types, writes in the home folder and needs Windows Search"]
+fn windows_search_answers() {
+    if std::env::var_os("XXPLORER_TEST_INDEX").is_none() {
+        return;
+    }
+    let home = std::env::var_os("USERPROFILE").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("xxindex")
+        .tempdir_in(home)
+        .unwrap();
+    let work = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::write(work.join("zebra one.txt"), "").unwrap();
+    fs::write(work.join(r"sub\two zebras.txt"), "").unwrap();
+    let windows = Windows::new();
+    let _app = with_the_keyboard_and_pipe(&work, windows.key);
+    let wanted = format!("search:{}?ebra#windows\t2", work.display());
+    // New files take the index a moment, and it isn't asked before it knows everything.
+    let start = Instant::now();
+    loop {
+        press_with_ctrl(b'F'.into());
+        thread::sleep(Duration::from_millis(300));
+        press_with_ctrl(b'A'.into());
+        write("ebra");
+        press(VK_RETURN);
+        thread::sleep(Duration::from_secs(3));
+        let lines = windows.pipe.locations().unwrap_or_default();
+        if lines.len() == 1 && lines[0] == wanted {
+            println!("the index answers after {:?}", start.elapsed());
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(240) {
+            picture("failed");
+            panic!("{lines:?}, not {wanted:?}");
+        }
+    }
+    picture("search with the index");
+}
+
 /// How many of the files' area's pixels have a colour of their own, looking at every second one.
 fn colourful() -> usize {
-    let (left, top, width, height) = (230, 110, 740, 560);
+    let (left, top, width, height) = (205, 100, 770, 580);
     // SAFETY: the contexts and the bitmap are made and freed here, and the buffer holds the rows
     // that `layout` describes.
     let pixels = unsafe {
@@ -1465,6 +1505,7 @@ fn names_in_every_script_are_drawn() {
     picture("names");
 }
 
+/// WIN-A05: Extract Here with the keyboard, and Undo.
 #[test]
 #[ignore = "opens windows and types"]
 fn an_archive_is_extracted_and_undone() {
