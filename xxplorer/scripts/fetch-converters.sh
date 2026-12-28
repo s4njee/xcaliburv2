@@ -15,7 +15,9 @@ cd "$1"
 fetch() { # NAME URL SHA256
   curl --fail --silent --show-error --location --retry 5 --retry-all-errors -o "$1.zip" "$2"
   echo "$3 *$1.zip" | sha256sum --check
-  unzip -q -o "$1.zip" -d "$1"
+  mkdir -p "$1"
+  # Git Bash has no unzip, and its own tar reads no zip files. Windows' does.
+  "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$1.zip" -C "$1"
   rm "$1.zip"
   local bin
   bin=$(dirname "$(find "$PWD/$1" -name "$1.exe" -print -quit)")
