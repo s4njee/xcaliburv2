@@ -35,6 +35,7 @@ mod rights;
 pub mod secrets;
 pub mod send_to;
 pub mod shares;
+pub mod shell_icons;
 pub mod shell_item;
 pub mod shell_new;
 mod shell_recycle;

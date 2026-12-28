@@ -52,7 +52,10 @@ pub fn icon(id: &str) -> Option<Icon> {
 
 /// Icon `index` in `file` as a PNG, `size` pixels square.
 pub fn draw(file: &Path, index: i32, size: u32) -> Option<Vec<u8>> {
-    let picture = xx_winapi::openers::draw(file, index, size)?;
+    png(xx_winapi::openers::draw(file, index, size)?)
+}
+
+pub(crate) fn png(picture: xx_winapi::openers::Picture) -> Option<Vec<u8>> {
     let image = image::RgbaImage::from_raw(picture.width, picture.height, picture.pixels)?;
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).ok()?;
