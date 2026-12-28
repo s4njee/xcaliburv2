@@ -1538,7 +1538,8 @@ fn cloud_folders_are_in_the_sidebar_and_in_searches() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
-/// A picture is converted in the Convert dialog, with the libvips that the user has.
+/// A picture is converted in the Convert dialog, with the libvips that the user has. The original
+/// goes to the Recycle Bin and comes back with Undo.
 #[test]
 #[ignore = "opens a window, takes the keyboard and the mouse, and needs libvips"]
 fn a_picture_is_converted() {
@@ -1566,8 +1567,20 @@ fn a_picture_is_converted() {
     let accept = mouse.wait("Convert 1 image", false);
     thread::sleep(Duration::from_secs(1));
     picture("convert");
+    // Where it goes and what becomes of the original are further down.
+    // SAFETY: moves the pointer over the options and turns the wheel.
+    unsafe {
+        SetCursorPos(400, 560);
+        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -120 * 20, 0);
+    }
+    thread::sleep(Duration::from_millis(700));
+    mouse.click("Move originals to Recycle Bin afterwards");
+    thread::sleep(Duration::from_millis(500));
+    picture("convert-options");
     click(accept.0, accept.1);
-    windows.counts("the result", &here, 2);
+    until("the original's removal", 20, || {
+        (!work.join("photo.png").exists()).then_some(())
+    });
     picture("converted");
     // The preset puts it in a folder beside the picture.
     let result = work.join("converted").join("photo.webp");
@@ -1576,12 +1589,13 @@ fn a_picture_is_converted() {
     until("no stage", 5, || {
         (fs::read_dir(work.join("converted")).unwrap().count() == 1).then_some(())
     });
-    assert!(work.join("photo.png").exists());
-    // Undo takes the result back, and leaves the original alone.
-    press_with(&[VK_CONTROL], b'Z'.into());
-    until("Undo", 15, || (!result.exists()).then_some(()));
+    // Undo brings the original back. The new file took no other's place, so it stays.
+    windows.counts("the folder without it", &here, 1);
+    press_with_ctrl(b'Z'.into());
+    until("Undo", 15, || work.join("photo.png").exists().then_some(()));
+    windows.counts("the folder with it", &here, 2);
     picture("convert-undone");
-    assert!(work.join("photo.png").exists());
+    assert!(result.exists());
     assert!(app.0.try_wait().unwrap().is_none());
 }
 

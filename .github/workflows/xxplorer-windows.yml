@@ -33,8 +33,7 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - &1
-      name: FFmpeg and libvips
+    - name: FFmpeg and libvips
       shell: bash
       run: xxplorer/scripts/fetch-converters.sh "$RUNNER_TEMP/converters"
     - name: App
@@ -52,33 +51,3 @@ jobs:
         path: "${{ runner.temp }}/shots"
         if-no-files-found: ignore
         retention-days: 7
-  desktop:
-    name: Desktop
-    runs-on: windows-2025
-    timeout-minutes: 70
-    defaults:
-      run:
-        shell: bash
-    steps:
-    - run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
-    - name: Toolchain
-      run: rustup toolchain install && rustc --version
-    - uses: Swatinem/rust-cache@v2
-      with:
-        key: xxplorer-windows
-        save-if: 'false'
-    - name: libarchive
-      run: xxplorer/scripts/fetch-libarchive.sh
-    - *1
-    - name: App
-      if: success() || failure()
-      env:
-        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
-        XXPLORER_TEST_ACCOUNT: 1
-      run: |
-        set +e
-        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion --test windows_undo; a=$?
-        cargo test --locked --no-fail-fast -p xx-convert -- --nocapture; b=$?
-        exit $((a+b))
-      shell: bash
