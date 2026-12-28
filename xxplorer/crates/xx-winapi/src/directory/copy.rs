@@ -265,10 +265,13 @@ impl Directory {
             file.flush_status = FlushStatus::Unconfirmed(limit);
         }
         let mut after = self.open_entry(staged_name)?;
+        let wanted = basic.FileAttributes & COPYABLE;
         if self.is_in_place()?
-            && file.stamp.modified.abs_diff(basic.LastWriteTime) > self.date_grain()?
+            && (file.stamp.modified.abs_diff(basic.LastWriteTime) > self.date_grain()?
+                || after.is_unnumbered()? && after.attributes()? & COPYABLE != wanted)
         {
             // Closing a written file on exFAT sometimes dates it now, over the date it was given.
+            // A WebDAV server gets the file only then, and forgets what it was told before.
             // This handle writes nothing, so what it sets stays.
             drop(after);
             after = MetadataHandle(self.relative(
@@ -324,7 +327,7 @@ impl Directory {
                 differences.push(MetadataDifference::NamedStream(stream.name()));
             }
         }
-        let target = MetadataHandle(self.relative(
+        let mut target = MetadataHandle(self.relative(
             name,
             DIRECTORY_ACCESS | FILE_WRITE_ATTRIBUTES,
             SHARE,
@@ -334,6 +337,11 @@ impl Directory {
         )?);
         refuse_reparse(target.attributes()?)?;
         put_basic(&target, basic)?;
+        if target.is_unnumbered()? {
+            // Only another handle shows what the server kept.
+            drop(target);
+            target = self.open_entry(name)?;
+        }
         compare_metadata(
             basic.into(),
             target.basic_info()?.into(),

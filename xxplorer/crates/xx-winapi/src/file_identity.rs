@@ -18,11 +18,13 @@ use windows_sys::Win32::Foundation::{
     ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_BASIC_INFO, FILE_COMPRESSION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED,
-    FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_STANDARD_INFO, FileBasicInfo, FileCompressionInfo, FileIdInfo, FileStandardInfo,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_BASIC_INFO, FILE_COMPRESSION_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_NAME_OPENED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FileBasicInfo, FileCompressionInfo, FileIdInfo, FileStandardInfo,
     GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
 };
@@ -81,6 +83,13 @@ pub(crate) enum FileSystem {
 /// Stands in a [`Stamp`] for a date that says nothing about the item, on shares where it isn't
 /// the item's own: a WebDAV server can give any, such as the last change of its name.
 pub(crate) const NO_DATE: i64 = 1;
+
+/// Left out of a [`Stamp`] on the same shares.
+const UNSURE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_ARCHIVE
+    | FILE_ATTRIBUTE_HIDDEN
+    | FILE_ATTRIBUTE_NORMAL
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+    | FILE_ATTRIBUTE_SYSTEM;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stamp {
@@ -292,7 +301,13 @@ impl MetadataHandle {
             })?,
             directory: standard.directory != 0,
             delete_pending: standard.delete_pending != 0,
-            attributes: basic.FileAttributes,
+            // The client shows the others as they were set, until the item is opened again. Then
+            // they are what the server kept, which may be nothing.
+            attributes: if unnumbered {
+                basic.FileAttributes & !UNSURE_ATTRIBUTES
+            } else {
+                basic.FileAttributes
+            },
             // NFS keeps none. Windows makes one up from the other dates, so reading a file is
             // enough to change it.
             created: if unnumbered || matches!(system, Ok(FileSystem::Nfs)) {

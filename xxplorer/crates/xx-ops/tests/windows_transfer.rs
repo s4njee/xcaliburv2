@@ -130,15 +130,19 @@ fn whole(album: &Path) -> Result {
 fn whole_without_mark(album: &Path) -> Result {
     let text = album.join("a.txt");
     assert_eq!(fs::read(&text)?, b"first");
-    let meta = fs::metadata(&text)?;
-    assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
     let inner = album.join("Été 雪");
-    for folder in [album, &inner, &inner.join("empty")] {
-        assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
-    }
     assert_eq!(fs::read(inner.join("b.bin"))?, vec![7; 300_000]);
     assert_eq!(fs::read_dir(inner.join("empty"))?.count(), 0);
     assert_eq!(fs::read(album.join("none"))?, b"");
+    assert_eq!(fs::read_dir(album)?.count(), 5);
+    if through_webdav()? {
+        return Ok(());
+    }
+    let meta = fs::metadata(&text)?;
+    assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
+    for folder in [album, &inner, &inner.join("empty")] {
+        assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
+    }
     assert_ne!(
         fs::metadata(album.join("hidden.ini"))?.file_attributes() & 2,
         0
@@ -148,9 +152,19 @@ fn whole_without_mark(album: &Path) -> Result {
             .permissions()
             .readonly()
     );
-    assert_eq!(fs::read_dir(album)?.count(), 5);
     assert_eq!(fs::metadata(album)?.file_attributes() & 0x2002, 0);
     Ok(())
+}
+
+/// Whether the test's drive is a WebDAV server's. That keeps no attributes, and dates as it likes
+/// (WIN-N07).
+fn through_webdav() -> io::Result<bool> {
+    let Some(place) = std::env::var_os("XXPLORER_TEST_FAT") else {
+        return Ok(false);
+    };
+    let place = Path::new(&place);
+    Ok(xx_winapi::volumes::is_remote(place)
+        && xx_winapi::file_identity::filesystem_of(place)? == "FAT")
 }
 
 fn junction(link: &Path, target: &Path) -> Result {
@@ -1044,16 +1058,19 @@ fn a_move_between_drives_comes_back() -> Result {
     fixture.tidy()
 }
 
-/// The marks of downloaded files are all that a stick may leave out.
+/// The marks of downloaded files are all that a stick may leave out. A WebDAV server may leave out
+/// more, and then it is said.
 fn done_on_a_stick(job: &mut Job) -> Result {
     let outcome = run(job)?;
     if let Some(error) = outcome.errors.first() {
         return Err(format!("{:#}", error.error).into());
     }
     let lost = &outcome.metadata_dropped;
+    let webdav = through_webdav()?;
     assert!(
         lost.iter()
-            .all(|&what| what == "the marks of downloaded files"),
+            .all(|&what| what == "the marks of downloaded files"
+                || webdav && what != "extra data streams"),
         "{lost:?}"
     );
     Ok(())

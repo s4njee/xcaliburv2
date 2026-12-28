@@ -119,7 +119,11 @@ impl Directory {
 
     /// Acquire metadata only, without following or recalling the selected entry.
     pub fn observe_attributes(&self, name: &OsStr) -> io::Result<Stamp> {
-        checked(&self.attribute_open(name, false, false)?)
+        let handle = self.attribute_open(name, false, false)?;
+        let mut stamp = checked(&handle)?;
+        // All of them, also where a stamp leaves some out.
+        stamp.attributes = handle.attributes()?;
+        Ok(stamp)
     }
 
     /// Return the same directory handle on which the caller's identity check succeeded.
