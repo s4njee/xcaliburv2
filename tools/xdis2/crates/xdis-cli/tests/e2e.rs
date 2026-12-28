@@ -4748,9 +4748,19 @@ fn a_machine_follows_its_schedule() {
     use x_time::jiff::{ToSpan, tz::TimeZone};
 
     let f = FleetFixture::new();
-    // Far from every machine that runs this, or not: the times are the zone's.
-    let zone = TimeZone::get("Pacific/Auckland").unwrap();
-    let now = x_time::now().with_time_zone(zone);
+    // Far from every machine that runs this, or not: the times are the zone's. It is one where the
+    // day does not end soon, or the text would say "from tomorrow 00:01", and where no clock change
+    // is near. At least one of the two always is.
+    let (zone, now) = ["Pacific/Auckland", "Europe/Berlin"]
+        .into_iter()
+        .map(|zone| {
+            (
+                zone,
+                x_time::now().with_time_zone(TimeZone::get(zone).unwrap()),
+            )
+        })
+        .find(|(_, now)| (6..22).contains(&now.hour()))
+        .unwrap();
     let clock = |at: x_time::jiff::Zoned| format!("{:02}:{:02}", at.hour(), at.minute());
     let from = clock(now.checked_sub(2.hours()).unwrap());
     // At least a minute, for a slow machine to see the first state.
@@ -4758,7 +4768,7 @@ fn a_machine_follows_its_schedule() {
     let text = std::fs::read_to_string(&f.hosts).unwrap();
     let at = text.find("slots = 1\n").unwrap() + "slots = 1\n".len();
     let schedule = format!(
-        "time_zone = \"Pacific/Auckland\"\nyield = true\n[[host.xdis.schedule]]\nfrom = \"{from}\"\nto = \"{to}\"\nslots = 2\n"
+        "time_zone = \"{zone}\"\nyield = true\n[[host.xdis.schedule]]\nfrom = \"{from}\"\nto = \"{to}\"\nslots = 2\n"
     );
     let name = text[..at].rsplit("name = \"").next().unwrap();
     let name = name.split('"').next().unwrap().to_owned();
