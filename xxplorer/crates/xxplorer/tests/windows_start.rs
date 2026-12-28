@@ -14,8 +14,9 @@ use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    SendInput, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F11, VK_HOME,
-    VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
+    SendInput, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_F5, VK_F6, VK_F10,
+    VK_F11, VK_HOME, VK_OEM_1, VK_OEM_MINUS, VK_OEM_PERIOD, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
@@ -28,6 +29,9 @@ use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
 use xx_sys::windows_app::{Instance, Service};
 use xx_winapi::{taskbar, virtual_files};
+
+#[path = "support/screen_reader.rs"]
+mod screen_reader;
 
 struct App(Child);
 
@@ -1162,6 +1166,8 @@ fn files_are_dragged_to_explorer_and_back() {
             };
             hold(0);
             drag(point, LEFT, &format!("drag {what}"));
+            // Let go after the drop, as a person does: Explorer looks at the key as it is then.
+            thread::sleep(Duration::from_millis(500));
             hold(KEYEVENTF_KEYUP);
             let start = Instant::now();
             while names(to).is_empty() && start.elapsed() < Duration::from_secs(8) {
@@ -1843,4 +1849,41 @@ fn the_window_follows_windows_settings() {
     contrast_theme(false);
     turns("colours contrast over", &|| ground() != 0);
     fs::remove_file(config).unwrap();
+}
+
+/// WIN-X06: what Narrator learns of the window, its dialogs and menus.
+#[test]
+#[ignore = "opens windows and types"]
+fn a_screen_reader_reads_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir(root.join("Inner")).unwrap();
+    for name in ["apple.txt", "pear.txt"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let look = |what: &str| {
+        thread::sleep(Duration::from_millis(1500));
+        screen_reader::print(what, &reader.read(window));
+        println!("the keyboard is at {:?}", reader.focused());
+    };
+    look("a folder");
+    press(VK_HOME);
+    press(VK_DOWN);
+    look("the second item");
+    press_with(&[VK_SHIFT], VK_F10);
+    look("its menu");
+    press(VK_ESCAPE);
+    press(VK_F2);
+    look("renaming");
+    press(VK_ESCAPE);
+    press_with(&[VK_SHIFT], VK_DELETE);
+    look("deleting");
+    press(VK_ESCAPE);
+    press_with_ctrl(b'K'.into());
+    look("the palette");
+    answer("settings");
+    look("settings");
 }

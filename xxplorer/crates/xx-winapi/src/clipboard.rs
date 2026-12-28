@@ -295,7 +295,8 @@ mod tests {
             put_files(&real, true).unwrap();
             assert_eq!(files().unwrap(), Some((real.clone(), true)));
             let bytes = lists().unwrap().unwrap();
-            assert_eq!(crate::id_list::tests::paths(&bytes), (real, together));
+            let found = crate::id_list::tests::paths(&bytes);
+            assert_eq!(found, (real, together), "{bytes:?}");
         }
 
         put_text("a line").unwrap();
