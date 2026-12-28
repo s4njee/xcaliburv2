@@ -1104,6 +1104,11 @@ fn on_sticks(test: impl Fn(PathBuf) -> Result) -> Result {
 fn a_folder_goes_onto_a_stick_and_back() -> Result {
     on_sticks(|stick| {
         for operation in [Transfer::Copy, Transfer::Move] {
+            if operation == Transfer::Move && through_webdav()? {
+                // For a minute Windows gives the dates of what had the same path before. A move
+                // off the drive would then keep both.
+                std::thread::sleep(std::time::Duration::from_secs(65));
+            }
             // Into the top folder, which has neither dates nor an ID.
             let fixture = Fixture::new(None)?;
             let sources = [fixture.album()];
