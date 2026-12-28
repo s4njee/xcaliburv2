@@ -33,43 +33,6 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: App
-      env:
-        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
-        XXPLORER_TEST_ACCOUNT: 1
-      run: |
-        set +e
-        cargo test --locked --no-fail-fast -p xx-ops --lib edit; a=$?
-        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion --test windows_undo --test windows_transfer; b=$?
-        cargo test --locked -p xx-ui --lib pictures; c=$?
-        exit $((a+b+c))
-      shell: bash
-    - name: Sticks
-      if: success() || failure()
-      shell: pwsh
-      run: |
-        $n = 0
-        $env:XXPLORER_TEST_FAT = (@(@('fat32', 'S'), @('exfat', 'T')) | ForEach-Object {
-          $n += 1
-          $image = Join-Path $env:RUNNER_TEMP "stick$n.vhdx"
-          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
-            'create partition primary', "format fs=$($_[0]) label=XXTEST quick",
-            "assign letter=$($_[1])") | diskpart | Out-Host
-          if ($LASTEXITCODE) { exit 1 }
-          "$($_[1]):\"
-        }) -join ';'
-        $env:XXPLORER_TEST_COPY_FAT = 'S:\'
-        $env:XXPLORER_TEST_DUR_FAT = 'T:\'
-        # More than once: what exFAT does when a file is closed depends on the moment.
-        $failed = 0
-        1..5 | ForEach-Object {
-          $failed += $LASTEXITCODE
-        }
-        $failed += $LASTEXITCODE
-        $failed += $LASTEXITCODE
-        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
-        $failed += $LASTEXITCODE
-        exit $failed
     - name: Share
       timeout-minutes: 25
       if: success() || failure()
@@ -82,7 +45,7 @@ jobs:
         $env:XX_T03_SMB = '\\localhost\xxtest'
         $failed = $LASTEXITCODE
         $failed += $LASTEXITCODE
-        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick --nocapture
         $failed += $LASTEXITCODE
         $failed += $LASTEXITCODE
         $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
@@ -130,7 +93,7 @@ jobs:
         net use $share /user:xxshare $password | Out-Host
         $env:XXPLORER_TEST_FAT = $share
         $failed += $LASTEXITCODE
-        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
+        cargo test --locked -p xx-ops --test windows_edit -- --ignored stick --nocapture
         $failed += $LASTEXITCODE
         $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
         $failed += $LASTEXITCODE

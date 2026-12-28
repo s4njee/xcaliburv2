@@ -40,6 +40,7 @@ fn a_file_on_a_stick_is_changed_and_put_back() {
             assert_eq!(fs::read_to_string(&path).unwrap(), contents);
             assert_eq!(modified(), date);
         }
+        for e in fs::read_dir(disk.path()).unwrap() { println!("LEFT {:?}", e.unwrap().path()); }
         assert_eq!(fs::read_dir(disk.path()).unwrap().count(), 1);
     }
 }

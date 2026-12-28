@@ -806,6 +806,18 @@ pub(super) fn staged<T>(
     }
     let stamp = stage.stamp()?;
     drop(stage);
-    let _ = dir.0.remove_empty_stage(&name, stamp);
+    for wait in [0, 50, 500, 3000] {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let now = dir.0.open_dir(OsStr::new(&name)).and_then(|d| d.stamp());
+        eprintln!("STAGE {wait} before {stamp:?}\n now {now:?}");
+        let gone = dir.0.remove_empty_stage(&name, stamp);
+        eprintln!("STAGE result {gone:?}");
+        if gone.is_ok() { break; }
+        if let Ok(now) = now {
+            let gone = dir.0.remove_empty_stage(&name, now);
+            eprintln!("STAGE with now {gone:?}");
+            if gone.is_ok() { break; }
+        }
+    }
     result
 }
