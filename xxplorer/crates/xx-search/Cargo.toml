@@ -25,6 +25,10 @@ rustix = { workspace = true, features = ["fs"] }
 # Spotlight (MAC-X1, X4).
 xx-sys.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Windows' own index (WIN-Q02).
+xx-winapi.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

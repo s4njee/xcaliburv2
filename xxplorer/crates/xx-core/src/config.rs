@@ -36,8 +36,8 @@
 //! recent_by_activity = false # Plasma: recent items without those of other activities (B25)
 //!
 //! [search]
-//! index = "auto"     # auto (Spotlight or Baloo where it indexes the folder, plocate for
-//!                    # searches of home or above, else a live walk), spotlight, baloo, plocate
+//! index = "auto"     # auto (what the system has where it indexes the folder, plocate for
+//!                    # searches of home or above, else a live walk), spotlight, windows, baloo, plocate
 //!                    # or walk (never an index)
 //! # Where a search starts from (S35); its own menu changes these for the pane.
 //! scope = "here"     # here (the folder) or everywhere (This Mac; the home folder on Linux)
@@ -831,13 +831,15 @@ token_enum!(
     /// Which desktop index answers searches (`[search] index`, plan §6.8, M8). Whatever answers,
     /// every result is checked against the files as they are now.
     SearchIndex {
-        /// Spotlight or Baloo where it indexes the folder; plocate for searches of home or
+        /// Spotlight, Baloo or Windows Search where it indexes the folder; plocate for searches of home or
         /// above; else walk.
         Auto = "auto",
         Baloo = "baloo",
         Plocate = "plocate",
         /// macOS (MAC-X1).
         Spotlight = "spotlight",
+        /// Windows' own (WIN-Q02).
+        Windows = "windows",
         /// Always walk the folder.
         Walk = "walk",
     }
@@ -3742,7 +3744,7 @@ mod tests {
             problem
                 .unwrap()
                 .0
-                .contains("\"auto\", \"baloo\", \"plocate\", \"spotlight\" or \"walk\"")
+                .contains("\"auto\", \"baloo\", \"plocate\", \"spotlight\", \"walk\" or \"windows\"")
         );
         assert_eq!(config.general.search_index, SearchIndex::Auto);
 
