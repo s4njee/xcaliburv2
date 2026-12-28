@@ -112,6 +112,36 @@ jobs:
           cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
           $failed += $LASTEXITCODE
           exit $failed
+      - name: ReFS
+        # As on a Dev Drive: the tests with their temporary folder there. ReFS has no compression as
+        # NTFS has, and Windows keeps no cloud folders on it.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
+          @("create vdisk file=`"$image`" maximum=12000 type=expandable", 'attach vdisk',
+            'create partition primary', 'format fs=refs label=XXREFS quick',
+            'assign letter=J') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory J:\tmp | Out-Null
+          New-SmbShare -Name xxrefs -Path J:\ -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Host
+          $env:TMP = 'J:\tmp'
+          $env:TEMP = 'J:\tmp'
+          # Without the modules of this PowerShell, which the older one that some tests start can't use.
+          $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+          $env:XXPLORER_TEST_REFS = 'J:\'
+          cargo test --locked $env:PACKAGES.Split() --lib --bins --tests --no-fail-fast -- --skip ntfs_compressed --skip cloud
+          $failed = $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_copy -- --ignored refs
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_MOVE_VOLUME = 'C:\Users\Public'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_FAT = '\\localhost\xxrefs'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
+          $failed += $LASTEXITCODE
+          Remove-SmbShare -Name xxrefs -Force
+          exit $failed
       - name: Pulled
         # Drives that go away in the middle of a job, on disk images made here.
         if: success() || failure()
