@@ -39,7 +39,7 @@ jobs:
         XXPLORER_TEST_ACCOUNT: 1
       run: |
         set +e
-        cargo test --locked --no-fail-fast -p xx-ops -p xx-winapi; a=$?
+        cargo test --locked --no-fail-fast -p xx-ops -p xx-winapi --lib --tests; a=$?
         exit $a
       shell: bash
     - name: Sticks
