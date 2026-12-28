@@ -105,7 +105,8 @@ impl Inverse {
     }
 
     /// Nothing it needs has changed. For Redo, which looks at everything before it starts.
-    pub(super) fn check(&self) -> anyhow::Result<()> {
+    /// `before` are the steps that are done first: one of them may free the name.
+    pub(super) fn check(&self, before: &[Self]) -> anyhow::Result<()> {
         let name = self.name()?;
         let (Self::Created { parent, .. } | Self::Trashed { parent, .. }) = self;
         let live = look(&open(parent)?, &name)?;
@@ -117,12 +118,18 @@ impl Inverse {
             ),
             Self::Trashed {
                 parent,
+                name: encoded,
                 stored,
                 recycled,
                 waiting,
                 ..
             } => {
-                redo::require_free(live.is_none(), &name, &parent.path)?;
+                let freed = |step: &Self| {
+                    matches!(step, Self::Created { parent: folder, name, .. }
+                        if folder == parent && name == encoded)
+                };
+                let free = live.is_none() || before.iter().any(freed);
+                redo::require_free(free, &name, &parent.path)?;
                 if waiting.is_none() {
                     Recycled::saved(decode(stored)?.into(), recycled.stamp())
                         .check()

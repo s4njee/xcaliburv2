@@ -54,5 +54,8 @@ jobs:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
       run: |
-        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion -- --nocapture
-        cargo test --locked --no-fail-fast -p xx-convert -- --nocapture
+        set +e
+        cargo test --locked --no-fail-fast -p xx-ops --test windows_conversion --test windows_undo -- --nocapture; a=$?
+        cargo test --locked --no-fail-fast -p xx-convert -- --nocapture; b=$?
+        exit $((a+b))
+      shell: bash

@@ -139,7 +139,11 @@ impl Again {
     /// Every step can be done: nothing has changed since the Undo.
     fn check(&self) -> anyhow::Result<()> {
         let (target, folder, made_for_it, items) = match self {
-            Self::Steps(steps) => return steps.iter().try_for_each(Inverse::check),
+            Self::Steps(steps) => {
+                // They are done from the last to the first.
+                return (steps.iter().enumerate())
+                    .try_for_each(|(index, step)| step.check(&steps[index + 1..]));
+            }
             Self::Moves {
                 target,
                 folder,
