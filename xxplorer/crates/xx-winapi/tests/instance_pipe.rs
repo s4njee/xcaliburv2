@@ -3,8 +3,9 @@
 
 use std::{
     io, thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
+use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 use xx_winapi::instance_pipe::{Endpoint, MAX_FRAME, Service};
 
 fn key() -> u64 {
@@ -44,8 +45,15 @@ fn the_first_listener_owns_the_name_and_services_multiple_clients() -> io::Resul
         );
     }
     work.join().unwrap()?;
-    // Closing the primary releases the name for the next process.
-    let _new = app.listen()?;
+    // Closing the primary releases the name for the next process. Windows may take a moment.
+    let start = Instant::now();
+    while let Err(error) = app.listen() {
+        let busy = error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32);
+        if !busy || start.elapsed() > Duration::from_secs(2) {
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }
 

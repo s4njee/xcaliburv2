@@ -143,13 +143,24 @@ impl Directory {
         let mut buffer = vec![0u64; 8192];
         let mut entries = Vec::new();
         let mut restart = true;
-        let ids = DirectoryIds::of(checked(&self.0)?.reliability);
+        let mut ids = DirectoryIds::of(checked(&self.0)?.reliability);
         loop {
             let current = checked(&self.0)?;
             if !current.directory {
                 return Err(io::ErrorKind::NotADirectory.into());
             }
-            let Some(batch) = ids.batch(self, &mut buffer, restart)? else {
+            let batch = match ids.batch(self, &mut buffer, restart) {
+                Err(error)
+                    if restart
+                        && matches!(ids, DirectoryIds::Short)
+                        && crate::file_identity::id_not_supported(&error) =>
+                {
+                    ids = DirectoryIds::Absent;
+                    continue;
+                }
+                batch => batch?,
+            };
+            let Some(batch) = batch else {
                 break;
             };
             ids.parse(batch, &mut entries)?;

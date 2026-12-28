@@ -1434,3 +1434,42 @@ fn a_copy_on_refs_needs_no_space() -> Result {
     }
     Ok(())
 }
+
+/// WIN-N05: `XXPLORER_TEST_NFS_FOLDER` is `folder;shared`, a folder of this computer that is
+/// exported read-only, and the name Windows' NFS client opens it under.
+#[test]
+#[ignore = "needs an NFS export"]
+fn a_folder_comes_off_an_nfs_share_and_nothing_goes_onto_it() -> Result {
+    let given = std::env::var("XXPLORER_TEST_NFS_FOLDER")?;
+    let (folder, shared) = given.split_once(';').unwrap();
+    let source = Path::new(folder).join("Off");
+    fs::create_dir_all(source.join("inner"))?;
+    fs::write(source.join("a.txt"), b"first")?;
+    fs::write(source.join("inner").join("b.bin"), vec![7; 3_000_000])?;
+    let shared = Path::new(shared);
+    let fixture = Fixture::new(None)?;
+    let create = |sources: &[PathBuf], to: &Path, operation| {
+        Job::create(&fixture.jobs, sources, to, operation, |_| Ok(()))
+    };
+    let off = [shared.join("Off")];
+    let mut job = create(&off, &fixture.to, Transfer::Copy)?;
+    done(&mut job)?;
+    let copy = fixture.to.join("Off");
+    assert_eq!(fs::read(copy.join("a.txt"))?, b"first");
+    assert_eq!(
+        fs::read(copy.join("inner").join("b.bin"))?,
+        vec![7; 3_000_000]
+    );
+    for (sources, to, operation) in [
+        (&off[..], &*fixture.to, Transfer::Move),
+        (&[fixture.album()][..], shared, Transfer::Copy),
+    ] {
+        let error = match create(sources, to, operation) {
+            Err(error) => error,
+            Ok(mut job) => run(&mut job)?.errors.remove(0).error,
+        };
+        assert!(xx_core::shares::is_read_only_share(&error), "{error:#}");
+    }
+    assert_eq!(fs::read(source.join("a.txt"))?, b"first");
+    Ok(())
+}

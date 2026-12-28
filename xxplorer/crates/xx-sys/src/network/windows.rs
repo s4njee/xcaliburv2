@@ -1,10 +1,14 @@
 //! Shares on Windows. The system connects to `\\server\share` by itself, as this session's user
 //! or with what Credential Manager holds; xxplorer only signs in where that is refused, until the
 //! user signs out of Windows, or for good with Remember.
+//!
+//! NFS exports open in the same way, `\\server\folder`, where Windows' own Client for NFS is turned
+//! on (WIN-N05). xxplorer never turns it on, and only reads there ([`xx_core::shares`]).
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, bail, ensure};
 use percent_encoding::percent_decode_str;
@@ -14,10 +18,14 @@ use super::{Authentication, Credentials, MountResult, Protocol, Server, Share, S
 
 /// `\\server`, for an address Windows can take: it has no way to name a port.
 fn host(server: &Server) -> anyhow::Result<String> {
-    ensure!(server.protocol == Protocol::Smb, "Expected an SMB address");
+    let own = match server.protocol {
+        Protocol::Smb => 445,
+        Protocol::Nfs => 2049,
+        _ => bail!("Expected an SMB or NFS address"),
+    };
     ensure!(
-        server.uri.port().is_none_or(|port| port == 445),
-        "Windows connects to shared folders on port 445 only"
+        server.uri.port().is_none_or(|port| port == own),
+        "Windows connects to these folders on port {own} only"
     );
     let host = server.host();
     ensure!(!host.is_empty(), "Server address is missing its host");
@@ -211,7 +219,8 @@ pub fn list_smb_shares(
 }
 
 /// The share that holds `path`, as Connect to Server takes it (`\\server\name`), and its root
-/// folder: a drive letter's, or the one the path names. Nothing is asked of the server.
+/// folder: a drive letter's, or the one the path names. For an NFS share that is its `nfs://`
+/// address. Nothing is asked of the server.
 pub fn share_at(path: &Path) -> Option<(String, PathBuf)> {
     use std::path::{Component, Prefix};
     let Component::Prefix(prefix) = path.components().next()? else {
@@ -232,19 +241,79 @@ pub fn share_at(path: &Path) -> Option<(String, PathBuf)> {
     };
     let mut root = prefix.as_os_str().to_owned();
     root.push(r"\");
-    Some((share.into_string().ok()?, root.into()))
+    let share = share.into_string().ok()?;
+    if xx_core::shares::windows::known_nfs(path) {
+        // An export's path can have more than one part, which only its server knows.
+        if let Some(export) = EXPORTS.lock().ok().and_then(|exports| {
+            (exports.iter())
+                .filter(|(_, root)| path.starts_with(root))
+                .max_by_key(|(_, root)| root.components().count())
+                .cloned()
+        }) {
+            return Some(export);
+        }
+        let (host, folder) = share.trim_start_matches('\\').split_once('\\')?;
+        let server = Server::parse(&format!("nfs://{host}")).ok()?;
+        let folder = format!("/{}", folder.replace('\\', "/"));
+        let address = server.with_share(folder.as_bytes()).uri().to_owned();
+        return Some((address, root.into()));
+    }
+    Some((share, root.into()))
 }
 
 /// Windows connects again by itself.
 pub fn remount(server: &Server) -> anyhow::Result<()> {
+    if server.protocol == Protocol::Nfs {
+        return mount_nfs(server).map(drop);
+    }
     match mount_smb(server, None)? {
         MountResult::Mounted(_) => Ok(()),
         MountResult::Authentication(_) => bail!("needs a password that isn't remembered"),
     }
 }
 
-pub fn mount_nfs(_: &Server) -> anyhow::Result<PathBuf> {
-    bail!("xxplorer can't connect to NFS servers on Windows")
+/// The NFS exports opened in this run: their addresses and folders.
+static EXPORTS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+/// Open an NFS export, or a folder in one. Windows does it, if it has its client for that.
+pub fn mount_nfs(server: &Server) -> anyhow::Result<PathBuf> {
+    ensure!(server.protocol == Protocol::Nfs, "Expected an NFS address");
+    ensure!(
+        has_nfs_client(),
+        "Windows' Client for NFS isn't turned on. Turn it on in “Turn Windows features on or off”, \
+         under Services for NFS, and try again. Windows Home doesn't have it."
+    );
+    let host = server.host();
+    let (shown, export) = super::nfs_folder_exported(server)?;
+    let (_, folder) = paths(server)?;
+    match std::fs::metadata(&folder) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => bail!("{shown} on “{host}” is not a folder"),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("Windows couldn't open {shown} on “{host}”. Its allowed hosts may leave this computer out")
+            });
+        }
+    }
+    // Windows asks its own kind of server first, and both can have a folder of this name.
+    ensure!(
+        xx_core::shares::windows::look(&folder),
+        "“{host}” offers this folder as a Windows share too, and Windows opens that one. \
+         Connect to smb://{host} instead"
+    );
+    let export = server.with_share(&export);
+    if let (Ok((_, root)), Ok(mut exports)) = (paths(&export), EXPORTS.lock())
+        && !exports.iter().any(|(_, known)| *known == root)
+    {
+        exports.push((export.uri().to_owned(), root));
+    }
+    Ok(folder)
+}
+
+/// Whether Windows can open NFS exports. It is a feature that somebody has to turn on.
+fn has_nfs_client() -> bool {
+    std::env::var_os("SystemRoot")
+        .is_some_and(|root| Path::new(&root).join(r"System32\nfsclnt.exe").exists())
 }
 
 pub fn unmount_gvfs(_: &Path) -> anyhow::Result<()> {
@@ -289,6 +358,11 @@ mod tests {
         ] {
             assert_eq!(path(address).unwrap(), PathBuf::from(expected));
         }
+        assert_eq!(
+            path("nfs://nas/srv/media%20files").unwrap(),
+            PathBuf::from(r"\\nas\srv\media files")
+        );
+        assert!(path("nfs://nas:111/srv").is_err());
         assert!(path("smb://nas").is_err());
         assert!(path("smb://nas:1445/media").is_err());
         assert!(path("smb://nas/media/a%5C..%5Cb").is_err());
