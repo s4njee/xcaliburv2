@@ -19,6 +19,7 @@ use xx_winapi::file_identity::filesystem_of;
 fn probe() {
     let place = PathBuf::from(std::env::var("XX_DAV").unwrap());
     let base = place.join("probe");
+    let served = PathBuf::from(std::env::var("XX_SERVED").unwrap()).join("probe");
     let _ = fs::remove_dir_all(&base);
     fs::create_dir(&base).unwrap();
     println!("fs {:?}", filesystem_of(&base));
@@ -45,149 +46,83 @@ fn probe() {
             dir.open_entry(OsStr::new(name)).and_then(|h| h.stamp())
         );
     };
-    let a = base.join("a.txt");
-    let mut writer = File::create(&a).unwrap();
-    see("created", "a.txt");
-    writer.write_all(b"hello").unwrap();
-    println!("sync {:?}", writer.sync_all());
-    see("written", "a.txt");
-    let old = SystemTime::now() - Duration::from_secs(90_000);
-    println!("dates {:?}", writer.set_modified(old));
-    see("dated", "a.txt");
-    drop(writer);
-    see("closed", "a.txt");
-    see("closed 2", "a.txt");
-    std::thread::sleep(Duration::from_secs(3));
-    see("later", "a.txt");
-    fs::write(base.join("b.txt"), b"other").unwrap();
-    fs::create_dir(base.join("sub")).unwrap();
-    fs::write(base.join("sub").join("in.txt"), b"in").unwrap();
-    see("sub", "sub");
-
-    // The product's own stage.
-    let own = (|| -> std::io::Result<()> {
-        let mut writer = dir.create_staged_file(OsStr::new("own.xxpart"))?;
-        writer.write_all(b"staged")?;
-        let done = writer.finish()?;
-        println!("own done {:?} {:?}", done.stamp(), done.flush_status());
-        see("own seen", "own.xxpart");
-        std::thread::sleep(Duration::from_secs(2));
-        see("own later", "own.xxpart");
+    let here = std::env::temp_dir().join("zz-dav");
+    let _ = fs::remove_dir_all(&here);
+    fs::create_dir(&here).unwrap();
+    let attrib = |args: &[&str], path: &Path| {
         println!(
-            "own publish onto b {:?}",
-            dir.publish_from(
-                &dir,
-                OsStr::new("own.xxpart"),
-                done.stamp(),
-                OsStr::new("b.txt")
-            )
-            .map(drop)
+            "{:?}",
+            std::process::Command::new("attrib")
+                .args(args)
+                .arg(path)
+                .status()
         );
-        println!(
-            "own publish {:?}",
-            dir.publish_from(
-                &dir,
-                OsStr::new("own.xxpart"),
-                done.stamp(),
-                OsStr::new("own.txt")
-            )
-            .map(drop)
-        );
-        see("published", "own.txt");
-        Ok(())
-    })();
-    println!("own {own:?}");
-    println!("b is {:?}", fs::read_to_string(base.join("b.txt")));
-
-    // What a server-side change by another looks like.
-    let served = std::env::var("XX_SERVED")
-        .map(PathBuf::from)
-        .unwrap()
-        .join("probe");
-    println!(
-        "served {:?}",
-        fs::read_dir(&served).map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
-    );
-    fs::write(served.join("theirs.txt"), b"theirs").unwrap();
-    let to = OsStr::new("theirs.txt");
-    let stamp = dir.inspect_rename(OsStr::new("a.txt"));
-    println!("a before {stamp:?}");
-    if let Ok(stamp) = stamp {
-        let moved = dir.rename_item_from(&dir, OsStr::new("a.txt"), stamp, to, false);
-        println!("rename onto theirs {:?}", moved.map(drop));
-    }
-    println!(
-        "theirs is {:?}",
-        fs::read_to_string(served.join("theirs.txt"))
-    );
-    println!(
-        "create_new onto theirs {:?}",
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(base.join("theirs.txt"))
-            .map(drop)
-    );
-
-    for (what, class) in [
-        ("extended", FileIdExtdDirectoryInformation),
-        ("short", FileIdFullDirectoryInformation),
-        ("plain", FileFullDirectoryInformation),
+    };
+    for (name, args) in [
+        ("plain", &["-a"][..]),
+        ("archive", &["+a"]),
+        ("hidden", &["+h", "+a"]),
+        ("ro", &["+r", "+a"]),
     ] {
-        let handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(0x0200_0000)
-            .open(&base)
-            .unwrap();
-        let mut restart = true;
-        loop {
-            let mut buffer = vec![0u64; 2048];
-            let mut block = IO_STATUS_BLOCK::default();
-            // SAFETY: a live handle, and writable buffers of the sizes given.
-            let status = unsafe {
-                NtQueryDirectoryFile(
-                    handle.as_raw_handle(),
-                    std::ptr::null_mut(),
-                    None,
-                    std::ptr::null(),
-                    &mut block,
-                    buffer.as_mut_ptr().cast(),
-                    16384,
-                    class,
-                    false,
-                    std::ptr::null(),
-                    restart,
-                )
-            };
-            restart = false;
-            println!("{what}: status {status:#x} bytes {}", block.Information);
-            if status != 0 {
-                break;
-            }
-            let bytes: Vec<u8> = buffer
-                .iter()
-                .flat_map(|unit| unit.to_ne_bytes())
-                .take(block.Information.min(1000))
-                .collect();
-            let mut at = 0;
-            while at + 64 <= bytes.len() {
-                let field =
-                    |o: usize| u32::from_ne_bytes(bytes[at + o..at + o + 4].try_into().unwrap());
+        fs::write(here.join(name), b"text").unwrap();
+        attrib(args, &here.join(name));
+    }
+    fs::create_dir(here.join("folder")).unwrap();
+    fs::write(here.join("folder").join("in"), b"text").unwrap();
+    let from = Directory::open_verbatim(&verbatim(&here)).unwrap();
+    let name = ".xxpart-0123456789abcdef-0t0";
+    let stage = dir.create_stage(name).unwrap();
+    println!("stage {:?}", stage.stamp());
+    for item in ["plain", "archive", "hidden", "ro"] {
+        let item = OsStr::new(item);
+        let stamp = from.open_entry(item).unwrap().stamp().unwrap();
+        match stage.copy_regular_from(&from, item, stamp, item, |_| Ok(())) {
+            Ok(copy) => {
+                println!("{item:?} {:?} {:?}", copy.differences, copy.file.stamp());
+                println!("again {:?}", stage.open_entry(item).and_then(|h| h.stamp()));
                 println!(
-                    "  at {at} next {} attributes {:#x} name length {} ea {:#x} rest {:02x?}",
-                    field(0),
-                    field(56),
-                    field(60),
-                    field(64),
-                    &bytes[at + 64..(at + 110).min(bytes.len())]
+                    "published {:?}",
+                    dir.publish_from(&stage, item, copy.file.stamp(), item)
                 );
-                if field(0) == 0 {
-                    break;
-                }
-                at += field(0) as usize;
+                see("out", item.to_str().unwrap());
             }
+            Err(error) => println!("{item:?} {error:?}"),
         }
     }
-    println!("trash {:?}", xx_winapi::volumes::is_remote(&base));
-    println!("cleanup {:?}", fs::remove_dir_all(&base));
+    fs::create_dir(base.join("made")).unwrap();
+    let folder = Directory::open_verbatim(&verbatim(&here.join("folder"))).unwrap();
+    println!(
+        "folder {:?}",
+        dir.finish_directory_copy(OsStr::new("made"), &folder)
+    );
+    see("made", "made");
+    let list = |when: &str| {
+        for entry in fs::read_dir(base.join(name))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            println!("{when} in the stage {entry:?}");
+        }
+        for entry in fs::read_dir(served.join(name))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            println!("{when} served in the stage {entry:?}");
+        }
+    };
+    list("after");
+    println!("stage {:?}", stage.stamp());
+    let stamp = stage.stamp().unwrap();
+    println!("held {:?}", dir.remove_empty_stage(name, stamp));
+    drop(stage);
+    for _ in 0..3 {
+        see("stage", name);
+        println!("let go {:?}", dir.remove_empty_stage(name, stamp));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    list("last");
+    println!("std {:?}", fs::remove_dir(base.join(name)));
+    println!("served {}", served.join(name).exists());
 }

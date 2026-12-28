@@ -15,11 +15,6 @@ jobs:
         with:
           key: dav-arm
           cache-on-failure: true
-      - shell: bash
-        run: xxplorer/scripts/fetch-libarchive.sh
-      - name: Build
-        shell: pwsh
-        run: cargo test --locked -p xx-ops -p xx-sys --tests --no-run
       - name: Drive
         shell: pwsh
         run: |
@@ -29,11 +24,10 @@ jobs:
           Start-Process -NoNewWindow python -ArgumentList '-m', 'wsgidav.server.server_cli', '--host', '127.0.0.1', '--port', '8099', '--root', 'C:\served', '--auth', 'anonymous', '-q'
           Start-Sleep 5
           net use Z: "http://localhost:8099/dav/share" /persistent:no
-          foreach ($place in 'Z:\') {
+          $env:XX_SERVED = 'C:\served\dav\share'
+          foreach ($place in 'Z:\', '\\localhost@8099\DavWWWRoot\dav\share') {
             echo "=== $place"
-            $env:XXPLORER_TEST_FAT = $place
-            cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick share
-            cargo test --locked -p xx-ops --test windows_attributes -- --ignored --test-threads=1 stick share
-            Get-ChildItem -Recurse -Force -Name C:\served | Out-Host
+            $env:XX_DAV = $place
+            cargo test --locked -p xx-winapi --test zz_dav -- --ignored --nocapture
           }
           exit 0
