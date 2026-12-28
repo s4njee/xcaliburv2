@@ -45,6 +45,11 @@ pub fn expected(bytes: u64, ratio: Option<f64>) -> u64 {
     (bytes as f64 * ratio.unwrap_or(USUAL_RATIO)) as u64
 }
 
+/// Whether a disk with `free` bytes has less than `floor` left once the `incoming` ones are there.
+pub fn short(free: u64, floor: u64, incoming: u64) -> bool {
+    free < floor.saturating_add(incoming)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +63,16 @@ mod tests {
         assert!(here.free > 0);
         assert_eq!(expected(1000, None), 400);
         assert_eq!(expected(1000, Some(0.25)), 250);
+    }
+
+    #[test]
+    fn what_is_on_its_way_needs_room_too() {
+        let gib = |n: u64| n << 30;
+        assert!(!short(gib(5), gib(4), 0));
+        assert!(short(gib(3), gib(4), 0));
+        // It fits, but would leave less than the floor.
+        assert!(short(gib(12), gib(4), gib(9)));
+        assert!(!short(gib(13), gib(4), gib(9)));
+        assert!(short(gib(5), u64::MAX, gib(9)));
     }
 }

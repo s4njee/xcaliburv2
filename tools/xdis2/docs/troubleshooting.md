@@ -75,8 +75,9 @@ Other states:
 
 ## The disk fills up
 
-- **On a worker.** Normally there are only the pieces for its next chunks. Whole sources are deleted when less than 4 GiB is
-  free; `min_scratch_free_mib` in [hosts.toml](reference/hosts-toml.md#hostxdis) raises that.
+- **On a worker.** Normally there are only the pieces for its next chunks. Whole sources that no job
+  needs are deleted when less than 4 GiB is free, or would be after the next copy; `min_scratch_free_mib` in
+  [hosts.toml](reference/hosts-toml.md#hostxdis) raises that.
 - **On the coordinator.** The scratch folder has the checked chunks of unfinished episodes, and an index for each source. A lower `open`
   in the queue means fewer of them.
 - **In the output folder.** A finished file that does not fit waits until there is room, and nothing is lost.
