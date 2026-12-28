@@ -1394,3 +1394,37 @@ fn links_are_refused_for_a_stick_before_anything_is_written() -> Result {
         fixture.tidy()
     })
 }
+
+/// WIN-O05: a copy on ReFS shares its blocks with the original, so a file can be copied that is
+/// larger than what is free. Elsewhere the same is refused before anything is written.
+#[test]
+#[ignore = "needs a ReFS disk"]
+fn a_copy_on_refs_needs_no_space() -> Result {
+    let disk = PathBuf::from(std::env::var_os("XXPLORER_TEST_REFS").expect("a ReFS disk"));
+    let fixture = Fixture::new(None)?;
+    let folder = tempfile::tempdir_in(&disk)?;
+    let (from, to) = (folder.path().join("large"), folder.path().join("to"));
+    fs::create_dir(&to)?;
+    let (free, _) = xx_core::fs::free_space(&disk)?;
+    // Windows reserves the space without writing anything.
+    let size = free / 10 * 7;
+    let mut file = File::create(&from)?;
+    io::Write::write_all(&mut file, b"begin")?;
+    file.set_len(size)?;
+    drop(file);
+    let (left, _) = xx_core::fs::free_space(&disk)?;
+    assert!(left < size, "{left} bytes are free, for {size}");
+
+    let sources = [from.clone()];
+    let mut job = Job::create(&fixture.jobs, &sources, &to, Transfer::Copy, |_| Ok(()))?;
+    let outcome = job.run(|_| Ok(()))?;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    let copy = to.join("large");
+    assert_eq!(fs::metadata(&copy)?.len(), size);
+    let mut start = [0; 5];
+    io::Read::read_exact(&mut File::open(&copy)?, &mut start)?;
+    assert_eq!(&start, b"begin");
+    let (now, _) = xx_core::fs::free_space(&disk)?;
+    assert!(now > left / 2, "{now} of {left} bytes are left");
+    Ok(())
+}

@@ -34,6 +34,9 @@ const COPYABLE: u32 = FILE_ATTRIBUTE_ARCHIVE
     | FILE_ATTRIBUTE_SYSTEM
     | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
 
+/// Smaller files are written again even where they could share their blocks.
+pub const SHARED_FROM: u64 = 128 * 1024;
+
 #[derive(Debug)]
 pub enum CopyError {
     Io(io::Error),
@@ -119,6 +122,11 @@ impl From<FILE_BASIC_INFO> for FileMetadata {
 }
 
 impl Directory {
+    /// Whether files on this volume can share their blocks, as on ReFS.
+    pub fn shares_blocks(&self) -> io::Result<bool> {
+        Ok(self.0.volume_info()?.1 & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0)
+    }
+
     /// Copy an unchanged regular file into a new staging name under `self`. The new file is
     /// created with the destination directory's normal security inheritance, not the source's
     /// security descriptor. On error, a partially written stage may remain and is not publishable.
@@ -184,7 +192,7 @@ impl Directory {
         // ReFS, as on a Dev Drive, can let two files share their blocks until one is changed.
         let mut sharing = Sharing::default();
         if target_flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0
-            && expected.len >= buffer.len() as u64
+            && expected.len >= SHARED_FROM
             && expected.volume_guid.is_some()
             && expected.volume_guid == self.0.stamp()?.volume_guid
         {
