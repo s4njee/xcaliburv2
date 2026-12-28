@@ -14,45 +14,59 @@ jobs:
       - name: Export
         shell: pwsh
         run: |
-          New-Item -ItemType Directory C:\exported\Inner, C:\writable | Out-Null
+          New-Item -ItemType Directory C:\exported\Inner, C:\writable, 'C:\srv\media files' | Out-Null
           'hello' > C:\exported\hello.txt
           'x' > C:\exported\Inner\deep.txt
-          icacls C:\exported /grant 'Everyone:(OI)(CI)RX' /T | Out-Null
-          icacls C:\writable /grant 'Everyone:(OI)(CI)F' | Out-Null
-          & C:\Windows\System32\nfsshare.exe exported=C:\exported -o ro anon=yes ; "exit $LASTEXITCODE"
-          & C:\Windows\System32\nfsshare.exe writable=C:\writable -o rw anon=yes root ; "exit $LASTEXITCODE"
-          & C:\Windows\System32\nfsshare.exe
-          & C:\Windows\System32\nfsshare.exe exported
-          & rpcinfo.exe -p localhost
+          'y' > 'C:\srv\media files\film.txt'
+          foreach ($f in 'C:\exported', 'C:\writable', 'C:\srv') {
+            icacls $f /grant '*S-1-5-7:(OI)(CI)F' '*S-1-1-0:(OI)(CI)F' /T | Out-Null }
+          $n = 'C:\Windows\System32\nfsshare.exe'
+          & $n exported=C:\exported -o ro unmapped=yes anon=yes root
+          & $n writable=C:\writable -o rw unmapped=yes anon=yes root
+          & $n 'media=C:\srv\media files' -o ro unmapped=yes anon=yes root
           exit 0
       - name: Use
         if: success() || failure()
         shell: cmd
         run: |
-          echo --- showmount
-          C:\Windows\System32\showmount.exe -e localhost
           echo --- unc
           dir \\localhost\exported
           type \\localhost\exported\hello.txt
           type \\localhost\exported\Inner\deep.txt
+          type \\localhost\exported\HELLO.txt
           echo no > \\localhost\exported\new.txt
-          echo --- slash
-          dir \\localhost\/exported
           echo --- writable
-          dir \\localhost\writable
           echo yes > \\localhost\writable\new.txt
           dir \\localhost\writable
           fsutil file queryfileid \\localhost\writable\new.txt
-          fsutil fsinfo volumeinfo \\localhost\writable\
-          echo --- mount
-          C:\Windows\System32\mount.exe -o anon,ro \\localhost\exported Z:
-          dir Z:\
-          echo no > Z:\new.txt
-          fsutil fsinfo volumeinfo Z:\
-          fsutil fsinfo drivetype Z:
+          echo --- folder in it
+          dir \\localhost\media
           net use
-          C:\Windows\System32\mount.exe
-          C:\Windows\System32\umount.exe -f Z:
-          echo --- missing
-          dir \\localhost\nothing
+          exit 0
+      - name: Names
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Add-Type -Namespace W -Name N -MemberDefinition @'
+          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+          public static extern bool GetVolumeInformationW(string root, System.Text.StringBuilder name, int n, out uint serial, out uint max, out uint flags, System.Text.StringBuilder fs, int m);
+          [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+          public static extern bool GetDiskFreeSpaceExW(string root, out ulong a, out ulong b, out ulong c);
+          [DllImport("mpr.dll", CharSet=CharSet.Unicode)]
+          public static extern uint WNetGetResourceInformationW(ref NR nr, IntPtr buf, ref uint len, out IntPtr system);
+          [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+          public struct NR { public uint scope, type, display, usage; public string local, remote, comment, provider; }
+          '@
+          foreach ($r in '\\localhost\exported\', '\\localhost\writable\', '\\localhost\C$\', '\\localhost\media\') {
+            $a = [Text.StringBuilder]::new(300); $b = [Text.StringBuilder]::new(300); $s = 0; $m = 0; $f = 0
+            $ok = [W.N]::GetVolumeInformationW($r, $a, 300, [ref]$s, [ref]$m, [ref]$f, $b, 300)
+            "$r $ok fs=$b max=$m flags=$('{0:x}' -f $f)"
+            $x = 0; $y = 0; $z = 0
+            $ok = [W.N]::GetDiskFreeSpaceExW($r, [ref]$x, [ref]$y, [ref]$z); "  space $ok $x $y $z"
+            $nr = [W.N+NR]::new(); $nr.remote = $r.TrimEnd('\')
+            $buf = [Runtime.InteropServices.Marshal]::AllocHGlobal(4096); $len = 4096; $sys = [IntPtr]::Zero
+            $e = [W.N]::WNetGetResourceInformationW([ref]$nr, $buf, [ref]$len, [ref]$sys)
+            $out = if ($e -eq 0) { [Runtime.InteropServices.Marshal]::PtrToStructure($buf, [type][W.N+NR]) }
+            "  resource $e $($out.remote) by $($out.provider)"
+          }
           exit 0
