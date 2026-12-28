@@ -157,7 +157,11 @@ impl Directory {
             .require_unchanged(source.stamp()?)
             .map_err(io::Error::other)?;
         let basic = source.basic_info()?;
-        let (_, source_flags) = source.volume_info()?;
+        let (source_system, source_flags) = source.volume_info()?;
+        let holes = match source_system {
+            FileSystem::Ntfs => Holes::Listed,
+            _ => Holes::Read,
+        };
         let streams = if source_flags & FILE_NAMED_STREAMS != 0 {
             stream_info(&source)?
         } else {
@@ -197,7 +201,7 @@ impl Directory {
             &mut source.0,
             &mut writer.writer.0,
             expected.len,
-            sparse,
+            sparse.then_some(holes),
             sparse_target,
             &mut sharing,
             &mut buffer,
@@ -228,7 +232,7 @@ impl Directory {
                 &mut input,
                 &mut output,
                 stream.size,
-                stream_sparse,
+                stream_sparse.then_some(holes),
                 sparse_target,
                 &mut Sharing::default(),
                 &mut buffer,
@@ -712,25 +716,44 @@ impl Sharing {
     }
 }
 
+/// How the holes of a file are found.
+#[derive(Clone, Copy)]
+enum Holes {
+    /// NTFS lists what is outside them.
+    Listed,
+    /// By reading it all. ReFS has a list too, but leaves out data that has only just been written.
+    Read,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn copy_data(
     source: &mut File,
     output: &mut File,
     size: u64,
-    sparse: bool,
+    sparse: Option<Holes>,
     sparse_target: bool,
     sharing: &mut Sharing,
     buffer: &mut [u8],
     advance: &mut impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<bool> {
-    if sparse && sparse_target && set_sparse(output)? {
+    if let Some(holes) = sparse
+        && sparse_target
+        && set_sparse(output)?
+    {
         output.set_len(size)?;
-        let copied = for_each_allocated(source, size, |source, start, end| {
-            let start = sharing.share(source, output, start, end, advance)?;
-            source.seek(SeekFrom::Start(start))?;
-            output.seek(SeekFrom::Start(start))?;
-            transfer(source, output, end - start, buffer, advance)
-        })?;
+        let copied = match holes {
+            Holes::Listed => for_each_allocated(source, size, |source, start, end| {
+                source.seek(SeekFrom::Start(start))?;
+                output.seek(SeekFrom::Start(start))?;
+                transfer(source, output, end - start, buffer, advance)
+            })?,
+            Holes::Read => {
+                // Blocks are shared with the holes between them.
+                let start = sharing.share(source, output, 0, size, advance)?;
+                transfer_with_holes(source, output, start, size, buffer, advance)?;
+                true
+            }
+        };
         if copied {
             return Ok(true);
         }
@@ -738,15 +761,47 @@ fn copy_data(
         output.seek(SeekFrom::Start(0))?;
     }
     // A file with holes can only share its blocks with another that has them.
-    if !sparse {
-        let start = sharing.share(source, output, 0, size, advance)?;
-        source.seek(SeekFrom::Start(start))?;
-        output.seek(SeekFrom::Start(start))?;
-        transfer(source, output, size - start, buffer, advance)?;
-        return Ok(true);
+    let start = match sparse {
+        Some(_) => 0,
+        None => sharing.share(source, output, 0, size, advance)?,
+    };
+    source.seek(SeekFrom::Start(start))?;
+    output.seek(SeekFrom::Start(start))?;
+    transfer(source, output, size - start, buffer, advance)?;
+    Ok(sparse.is_none())
+}
+
+/// Copy `start` to `end` of a file into one that reads as zeros there, writing only what isn't.
+fn transfer_with_holes(
+    source: &mut File,
+    output: &mut File,
+    start: u64,
+    end: u64,
+    buffer: &mut [u8],
+    advance: &mut impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<()> {
+    // As large as the holes of NTFS.
+    const BLOCK: usize = 64 * 1024;
+    source.seek(SeekFrom::Start(start))?;
+    let mut at = start;
+    while at < end {
+        let count = buffer
+            .len()
+            .min(usize::try_from(end - at).unwrap_or(usize::MAX));
+        crate::errors::read_exact(&mut *source, &mut buffer[..count])?;
+        let mut written = 0;
+        for block in buffer[..count].chunks(BLOCK) {
+            if block.iter().any(|byte| *byte != 0) {
+                output.seek(SeekFrom::Start(at))?;
+                output.write_all(block)?;
+                written += block.len() as u64;
+            }
+            at += block.len() as u64;
+        }
+        // Also in a hole, so that the copy can be stopped there.
+        advance(written)?;
     }
-    transfer(source, output, size, buffer, advance)?;
-    Ok(false)
+    Ok(())
 }
 
 fn transfer(

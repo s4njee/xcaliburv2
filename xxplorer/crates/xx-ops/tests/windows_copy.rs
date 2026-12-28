@@ -410,22 +410,40 @@ fn a_copy_on_refs_shares_its_blocks() -> Result<(), Box<dyn std::error::Error>> 
     file.write_all(b"end")?;
     drop(file);
     let report = copy(&from, name, &stage, name)?;
-    let ranges = Command::new("fsutil.exe")
-        .args(["sparse", "queryrange"])
-        .arg(root.join(name))
-        .output()?;
-    println!("{}", String::from_utf8_lossy(&ranges.stdout));
     assert!(fs::read(staged.join(name))? == fs::read(root.join(name))?);
+    assert_eq!(report.shared, end);
+    let physical = |path: &Path| -> io::Result<u64> {
+        let said = Command::new("fsutil.exe")
+            .args(["sparse", "queryrange"])
+            .arg(path)
+            .output()?;
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        println!("{said}");
+        Ok(said
+            .split("Length: 0x")
+            .skip(1)
+            .filter_map(|rest| u64::from_str_radix(rest.split_whitespace().next()?, 16).ok())
+            .sum())
+    };
     assert!(
-        report.shared >= 1024 * 1024 && report.shared < end / 2,
-        "{} bytes shared",
-        report.shared
+        physical(&staged.join(name))? < end / 2,
+        "the holes were filled"
     );
     assert!(
         !report
             .differences
             .contains(&MetadataDifference::SparseAllocation)
     );
+
+    // The same onto a drive that can't share them.
+    let elsewhere = tempfile::tempdir_in(std::env::var_os("USERPROFILE").expect("a home"))?;
+    let other = Dir::open_absolute(elsewhere.path())?;
+    let there = other.create_stage(".xxpart-other")?;
+    let report = copy(&from, name, &there, name)?;
+    assert_eq!(report.shared, 0);
+    let away = elsewhere.path().join(".xxpart-other").join(name);
+    assert!(fs::read(&away)? == fs::read(root.join(name))?);
+    assert!(physical(&away)? < end / 2, "the holes were filled");
 
     // One with checksums can't share blocks with one that has none. It is copied as anywhere.
     let name = OsStr::new("checksums");
