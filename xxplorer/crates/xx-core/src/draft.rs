@@ -726,7 +726,10 @@ pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
     Ok(match stamp.file_id {
         FileId::Full { serial, id } => {
             let id = u128::from_le_bytes(id);
-            (serial, (id >> 64) as u64 ^ id as u64)
+            // The upper half tells the folder and the lower one the file in it. Both are small
+            // numbers, so different pairs would meet if they were only put over each other.
+            let folder = ((id >> 64) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            (serial, folder ^ id as u64)
         }
         FileId::Legacy { serial, id } => (serial.into(), id),
     })
