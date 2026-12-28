@@ -1565,6 +1565,11 @@ fn disk_usage_is_an_app_of_its_own() {
     fs::write(&large, vec![1; 3 << 20]).unwrap();
     fs::write(first.join("inner/small Ελ.txt"), vec![2; 100 << 10]).unwrap();
     fs::write(next.join("note.txt"), "text").unwrap();
+    // For "Clean up".
+    let built = first.join(r"app\target");
+    fs::create_dir_all(&built).unwrap();
+    fs::write(first.join(r"app\Cargo.toml"), "[package]").unwrap();
+    fs::write(built.join("app.exe"), vec![3; 200 << 10]).unwrap();
 
     let key = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1587,6 +1592,10 @@ fn disk_usage_is_an_app_of_its_own() {
     }
     let (code, said) = run(&[Path::new("--compare"), &one, &two]);
     assert!(code == 0 && said.contains("same: "), "{said}");
+    assert!(
+        said.contains("  large.bin") && !said.contains('?'),
+        "{said}"
+    );
     assert_eq!(run(&[Path::new("--export"), &two, &next]).0, 0);
     assert_eq!(run(&[Path::new("--compare"), &one, &two]).0, 1);
     // Not a folder but a device.
@@ -1643,6 +1652,21 @@ fn disk_usage_is_an_app_of_its_own() {
     press_with_ctrl(b'Z'.into());
     until("it is back", 20, || large.exists().then_some(()));
     assert_eq!(fs::read(&large).unwrap(), vec![1; 3 << 20]);
+    thread::sleep(Duration::from_secs(2));
+
+    click(851, 87);
+    thread::sleep(Duration::from_secs(1));
+    press(VK_DOWN);
+    picture("disk usage clean up");
+    let chosen = format!("\t{}", built.display());
+    lines("the build output is chosen", &|lines| {
+        lines[0].ends_with(&chosen)
+    });
+    press(VK_DELETE);
+    until("the build output is in the Recycle Bin", 20, || {
+        (!built.exists()).then_some(())
+    });
+    assert!(first.join(r"app\Cargo.toml").exists());
 
     let mut second = App(xxdu().arg(&next).spawn().unwrap());
     let ended = until("the second start", 15, || second.0.try_wait().unwrap());

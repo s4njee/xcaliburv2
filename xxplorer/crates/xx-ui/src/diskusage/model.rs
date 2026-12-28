@@ -301,7 +301,7 @@ pub fn build(tree: &Tree, req: &Request) -> Snapshot {
         .find(&req.zoom)
         .filter(|&n| tree.is_dir(n))
         .unwrap_or(ROOT);
-    let zoom_path = tree.path(zoom);
+    let zoom_path = tree.plain_path(zoom);
     let (w, h) = (
         f64::from(req.size.0.max(1.0)),
         f64::from(req.size.1.max(1.0)),
@@ -381,7 +381,7 @@ pub fn build(tree: &Tree, req: &Request) -> Snapshot {
         ListTab::Folders => add_rows(tree, zoom, &zoom_path, 0, req, &mut rows),
         ListTab::Largest => {
             for f in tree.largest_files(zoom, 1000, req.mode) {
-                let path = tree.path(f);
+                let path = tree.plain_path(f);
                 let size = tree.size(f, req.mode);
                 rows.push(Row {
                     depth: 0,
@@ -515,7 +515,7 @@ fn add_rows(
     let mut children: Vec<(NodeId, Option<SystemTime>)> = tree
         .sorted_children(node, req.mode)
         .into_iter()
-        .filter(|&c| !req.no_hidden || !tree.name(c).starts_with(b"."))
+        .filter(|&c| !req.no_hidden || !tree.name_text(c).starts_with('.'))
         .map(|c| {
             let modified = (req.sort.by == SortBy::Modified).then(|| tree.newest(c));
             (c, modified.flatten())
@@ -524,7 +524,7 @@ fn add_rows(
     match req.sort.by {
         SortBy::Size => {}
         SortBy::Name => children.sort_by_cached_key(|&(c, _)| {
-            let name = String::from_utf8_lossy(tree.name(c)).to_lowercase();
+            let name = tree.name_text(c).to_lowercase();
             (
                 std::cmp::Reverse(name),
                 std::cmp::Reverse(tree.name(c).to_vec()),
@@ -573,11 +573,11 @@ fn clean_rows(
     rows: &mut Vec<Row>,
 ) {
     for item in devclean::find(tree, zoom, mode) {
-        let folders: Vec<PathBuf> = item.folders.iter().map(|&f| tree.path(f)).collect();
+        let folders: Vec<PathBuf> = item.folders.iter().map(|&f| tree.plain_path(f)).collect();
         let command =
             devclean::CleanCommand::for_item(tree, &item).filter(|c| c.resolve().is_some());
         let when = item.touched.map(super::ago);
-        let (name, detail) = match item.project.map(|p| tree.path(p)) {
+        let (name, detail) = match item.project.map(|p| tree.plain_path(p)) {
             Some(project) => {
                 let name = match project.strip_prefix(zoom_path) {
                     Ok(rel) if !rel.as_os_str().is_empty() => rel.as_os_str().to_owned(),

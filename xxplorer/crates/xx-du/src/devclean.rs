@@ -630,6 +630,16 @@ pub fn find_with(
     items
 }
 
+/// The top of the system's disk, where no project's settings apply.
+fn top() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(mut drive) = std::env::var_os("SystemDrive") {
+        drive.push(r"\");
+        return drive.into();
+    }
+    PathBuf::from("/")
+}
+
 /// A project's own way of emptying its build output, run without a shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CleanCommand {
@@ -645,20 +655,17 @@ pub struct CleanCommand {
 impl CleanCommand {
     /// The command for `item`, if its kind has one. Every path is given in full, so a
     /// `CARGO_TARGET_DIR` or `GOCACHE` elsewhere can't point it at another folder.
-    ///
-    /// None on Windows for now.
     pub fn for_item(tree: &Tree, item: &Item) -> Option<Self> {
-        if cfg!(windows) {
-            return None;
-        }
         let [folder] = item.folders.as_slice() else {
             return None;
         };
-        let folder = tree.path(*folder);
-        let project = item.project.map(|p| tree.path(p));
+        // Not every tool takes `\\?\C:\`.
+        let path = |id| tree.plain_path(id);
+        let folder = path(*folder);
+        let project = item.project.map(path);
         let os = |s: &str| OsString::from(s);
         Some(match item.what {
-            // Run from `/`: a `rust-toolchain.toml` in the project would otherwise have rustup
+            // Run from the top: a `rust-toolchain.toml` in the project would otherwise have rustup
             // install a toolchain just to delete a folder.
             What::RustTarget => CleanCommand {
                 program: "cargo",
@@ -670,7 +677,7 @@ impl CleanCommand {
                     folder.into(),
                 ],
                 env: Vec::new(),
-                cwd: PathBuf::from("/"),
+                cwd: top(),
                 label: "cargo clean",
             },
             What::MavenTarget => {
@@ -705,7 +712,7 @@ impl CleanCommand {
                 program: "go",
                 args: vec![os("clean"), os("-cache")],
                 env: vec![("GOCACHE", folder.into())],
-                cwd: PathBuf::from("/"),
+                cwd: top(),
                 label: "go clean -cache",
             },
             // The module cache is read-only on disk, so Trash can't take it: Go's way can.
@@ -713,7 +720,7 @@ impl CleanCommand {
                 program: "go",
                 args: vec![os("clean"), os("-modcache")],
                 env: vec![("GOMODCACHE", folder.into())],
-                cwd: PathBuf::from("/"),
+                cwd: top(),
                 label: "go clean -modcache",
             },
             // Only the simulators of runtimes no longer installed: the "old" ones (MAC-D9).
@@ -721,14 +728,14 @@ impl CleanCommand {
                 program: "xcrun",
                 args: vec![os("simctl"), os("delete"), os("unavailable")],
                 env: Vec::new(),
-                cwd: PathBuf::from("/"),
+                cwd: top(),
                 label: "xcrun simctl delete unavailable",
             },
             What::HomebrewCache => CleanCommand {
                 program: "brew",
                 args: vec![os("cleanup"), os("--prune=all")],
                 env: vec![("HOMEBREW_CACHE", folder.into())],
-                cwd: PathBuf::from("/"),
+                cwd: top(),
                 label: "brew cleanup",
             },
             _ => return None,
@@ -741,13 +748,19 @@ impl CleanCommand {
         let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        if let Some(home) = std::env::var_os(home).map(PathBuf::from) {
             dirs.extend([
                 home.join(".cargo/bin"),
                 home.join(".local/bin"),
                 home.join("go/bin"),
             ]);
         }
+        #[cfg(windows)]
+        if let Some(programs) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            dirs.extend([programs.join(r"Go\bin"), programs.join(r"CMake\bin")]);
+        }
+        #[cfg(unix)]
         dirs.extend(
             [
                 "/usr/local/go/bin",
@@ -760,11 +773,12 @@ impl CleanCommand {
         self.resolve_in(&dirs)
     }
 
-    /// The program in the first of `dirs` that has it as an executable file.
+    /// The program in the first of `dirs` that has it as an executable file. On Windows that is an
+    /// `.exe`: a `.cmd`, such as Maven's, would read some names in a path as commands.
     pub fn resolve_in(&self, dirs: &[PathBuf]) -> Option<PathBuf> {
         dirs.iter()
             .filter(|d| d.is_absolute())
-            .map(|d| d.join(self.program))
+            .map(|d| d.join(format!("{}{}", self.program, std::env::consts::EXE_SUFFIX)))
             .find(|p| {
                 std::fs::metadata(p).is_ok_and(|m| {
                     #[cfg(unix)]
@@ -779,7 +793,14 @@ impl CleanCommand {
     /// Run it with `program` (from [`resolve`](Self::resolve)) and wait. The error is the
     /// last line it wrote to stderr, or how it ended.
     pub fn run_with(&self, program: &Path) -> Result<(), String> {
-        let out = Command::new(program)
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = command
             .args(&self.args)
             .envs(self.env.iter().map(|(k, v)| (*k, v)))
             .current_dir(&self.cwd)
@@ -1248,13 +1269,56 @@ mod tests {
         let rows = find(&cached, crate::ROOT, SizeMode::Apparent);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].what, What::RustTarget);
-        assert_eq!(cached.path(rows[0].folders[0]), root.join("rust/target"));
+        let target = root.join("rust/target");
+        assert_eq!(cached.path(rows[0].folders[0]), target);
+        // Both spellings find it, and the plain one is shown.
+        let plain = cached.plain_path(rows[0].folders[0]);
+        assert_eq!(plain, xx_core::windows_path::ordinary(target.clone()));
+        assert!(!plain.to_string_lossy().contains('?'));
+        assert_eq!(cached.find(&plain), cached.find(&target));
+        assert_eq!(cached.find(&plain), Some(rows[0].folders[0]));
+        assert_eq!(cached.name_text(rows[0].folders[0]), "target");
         assert_eq!(rows[0].size, 8192);
 
         let mut report = Vec::new();
         crate::ncdu::export(&live, &mut report).unwrap();
         let imported = crate::ncdu::import(&report).unwrap();
         assert!(find(&imported, crate::ROOT, SizeMode::Apparent).is_empty());
+    }
+
+    /// With the cargo that runs this test, on a project with an awkward name.
+    #[cfg(windows)]
+    #[test]
+    fn cargo_cleans_a_project_on_windows() {
+        let d = tempfile::tempdir().unwrap();
+        let r = &d.path().canonicalize().unwrap();
+        let project = r.join("my & project %PATH%");
+        write(&project, "src/main.rs", 0);
+        std::fs::write(project.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
+        write(&project, "target/debug/p.exe", 8192);
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+        std::fs::write(project.join("target/CACHEDIR.TAG"), tag).unwrap();
+        write(r, "m/pom.xml", 10);
+        write(r, "m/target/x.jar", 8192);
+        let tree = scan(r);
+        let items = find(&tree, crate::ROOT, SizeMode::Apparent);
+        let by = |w: What| items.iter().find(|i| i.what == w).unwrap();
+        let cargo = CleanCommand::for_item(&tree, by(What::RustTarget)).unwrap();
+        assert!(
+            cargo
+                .args
+                .iter()
+                .all(|a| !a.to_string_lossy().contains(r"\\?\"))
+        );
+        cargo.run().unwrap();
+        assert!(!project.join("target").exists() && project.join("src/main.rs").exists());
+
+        // A batch file isn't run.
+        let bin = tempfile::tempdir().unwrap();
+        std::fs::write(bin.path().join("mvn.cmd"), "").unwrap();
+        std::fs::write(bin.path().join("mvn"), "").unwrap();
+        let maven = CleanCommand::for_item(&tree, by(What::MavenTarget)).unwrap();
+        assert_eq!(maven.resolve_in(&[bin.path().into()]), None);
     }
 
     #[cfg(unix)]
