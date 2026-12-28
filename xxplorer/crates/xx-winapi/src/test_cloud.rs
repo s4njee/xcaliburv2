@@ -7,6 +7,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::{mem, ptr, slice};
 
 use windows_sys::Win32::Foundation::STATUS_SUCCESS;
@@ -33,11 +34,16 @@ pub struct Cloud {
     key: CF_CONNECTION_KEY,
     /// Windows holds its address until the connection ends.
     asked: Box<Asked>,
+    /// Windows can mix up two that come and go at once under one provider's name.
+    _alone: MutexGuard<'static, ()>,
 }
+
+static ALONE: Mutex<()> = Mutex::new(());
 
 impl Cloud {
     /// Make the empty folder `root` a provider's. It must be on NTFS.
     pub fn new(root: &Path) -> io::Result<Self> {
+        let alone = ALONE.lock().unwrap_or_else(|error| error.into_inner());
         let path = wide(root);
         let name = wide(Path::new("xxplorer tests"));
         let version = wide(Path::new("1"));
@@ -68,6 +74,7 @@ impl Cloud {
             root: root.to_owned(),
             key: 0,
             asked: Box::default(),
+            _alone: alone,
         };
         let callbacks = [
             CF_CALLBACK_REGISTRATION {
