@@ -1421,13 +1421,25 @@ fn cloud_files_say_how_they_stand() {
             screen_reader::print(what, &reader.read(window));
             panic!("no {what}");
         });
+        println!("{what} is at {x}, {y}");
         click(x, y);
+        thread::sleep(Duration::from_secs(1));
+        picture(&format!("cloud after {what}"));
     };
     // Album, here, new, online.
     press(VK_HOME);
     press(VK_DOWN);
     menu("Free up space");
-    until("its space is free", 15, || online_only(&here).then_some(()));
+    let start = Instant::now();
+    while !online_only(&here) {
+        if start.elapsed() > Duration::from_secs(8) {
+            screen_reader::print("not freed", &reader.read(window));
+            println!("standing: {:?}", xx_winapi::cloud::standing(&here));
+            println!("here: {:?}", xx_winapi::cloud::free_space(&here));
+            panic!("its space isn't free");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
     until("two marks", 15, || {
         (marks("Online only") == 2).then_some(())
     });
