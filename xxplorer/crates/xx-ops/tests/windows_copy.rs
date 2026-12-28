@@ -165,8 +165,10 @@ fn sparse_copy_preserves_holes_and_logical_contents() -> Result<(), Box<dyn std:
             .differences
             .contains(&MetadataDifference::SparseAllocation)
     );
+    // On ReFS it shares all of its blocks, with the holes.
+    let whole = std::env::var_os("XXPLORER_TEST_REFS").is_some();
     assert!(
-        transferred > 0 && transferred < end / 2,
+        transferred > 0 && (whole || transferred < end / 2),
         "copied {transferred} physical bytes"
     );
     let mut copy = File::open(root.join(".xxpart-sparse/item"))?;
@@ -450,7 +452,7 @@ fn a_copy_on_refs_shares_its_blocks() -> Result<(), Box<dyn std::error::Error>> 
     fs::write(root.join(name), [])?;
     let path = root.join(name);
     let script = format!(
-        "Set-FileIntegrity -Enable $true -LiteralPath '{}' -ErrorAction Stop",
+        "Set-FileIntegrity -Enable $true -FileName '{}' -ErrorAction Stop",
         path.display()
     );
     // Without the module path of a newer PowerShell, which this one can't use.

@@ -389,3 +389,68 @@ fn a_folder_is_changed_as_properties_asks_and_an_interrupted_job_is_offered() ->
     set_readonly(&file, false)?;
     Ok(())
 }
+
+/// WIN-O10: the same in the folders that `XXPLORER_TEST_FAT` names, on sticks or a share.
+#[test]
+#[ignore = "needs a stick or a share"]
+fn a_folder_on_a_stick_is_changed_with_its_contents() -> anyhow::Result<()> {
+    use xx_ops::{AttributeChange, AttributeJob, EntryAttributes, pending_attribute_jobs};
+    let places = std::env::var("XXPLORER_TEST_FAT").expect("folders on sticks or a share");
+    let here = tempfile::tempdir()?;
+    for (n, place) in places.split(';').enumerate() {
+        println!("{place}");
+        let disk = tempfile::tempdir_in(place)?;
+        let (tree, jobs) = (disk.path().join("tree"), here.path().join(n.to_string()));
+        let inside = tree.join("inside");
+        fs::create_dir_all(&inside)?;
+        let files: Vec<_> = (0..30).map(|i| inside.join(format!("{i}.txt"))).collect();
+        for file in &files {
+            fs::write(file, "x")?;
+        }
+        let edit = |desired| AttributeChange::Windows {
+            mask: READONLY | HIDDEN,
+            desired,
+        };
+        let known = || Ok::<_, io::Error>(EntryAttributes::from(&fs::symlink_metadata(&tree)?));
+
+        // Stopped halfway, and gone on with.
+        let mut job = AttributeJob::create(&jobs, &tree, known()?, edit(READONLY | HIDDEN))?;
+        assert_eq!(job.item_count(), 32);
+        let stopped = job.run(|done, _| match done {
+            10 => Err(io::ErrorKind::Interrupted.into()),
+            _ => Ok(()),
+        });
+        assert!(stopped.is_err());
+        drop(job);
+        let pending = pending_attribute_jobs(&jobs);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].done, 10);
+        let mut job = AttributeJob::open(&pending[0].journal)?;
+        let outcome = job.run(|_, _| Ok(()))?;
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        assert_eq!(outcome.updated, 32);
+        drop(job);
+        assert_eq!(attrs(&tree)? & 3, HIDDEN);
+        for file in &files {
+            assert_eq!(attrs(file)? & 3, READONLY | HIDDEN);
+            assert_eq!(fs::read(file)?, b"x");
+        }
+
+        // Back, but for one that another file has taken the place of.
+        let mut job = AttributeJob::create(&jobs, &tree, known()?, edit(0))?;
+        set_readonly(&files[7], false)?;
+        fs::rename(&files[7], disk.path().join("moved"))?;
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        fs::write(&files[7], "another")?;
+        let outcome = job.run(|_, _| Ok(()))?;
+        assert_eq!(outcome.updated, 31, "{:?}", outcome.failed);
+        assert_eq!(outcome.failed.len(), 1);
+        assert!(outcome.failed[0].path.ends_with("7.txt"));
+        assert_eq!(fs::read(&files[7])?, b"another");
+        job.discard()?;
+        assert_eq!(attrs(&tree)? & 3, 0);
+        assert_eq!(attrs(&files[8])? & 3, 0);
+        assert!(pending_attribute_jobs(&jobs).is_empty());
+    }
+    Ok(())
+}
