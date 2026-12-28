@@ -52,7 +52,7 @@ pub(super) enum DirectoryIds {
     Extended,
     /// The 64-bit IDs of FAT, exFAT and older servers.
     Short,
-    /// None, all zeros: Windows' NFS client lists no IDs.
+    /// None, all zeros: Windows' NFS and WebDAV clients list no IDs.
     Absent,
 }
 
@@ -160,12 +160,16 @@ impl DirectoryIds {
             {
                 return Err(bad_record());
             }
-            let wide: Vec<_> = data[name_offset..end]
+            let mut wide: Vec<_> = data[name_offset..end]
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|&unit| u16::from_ne_bytes(unit))
                 .collect();
+            // The WebDAV client counts the NUL after a name too.
+            if matches!(self, Self::Absent) && wide.last() == Some(&0) {
+                wide.pop();
+            }
             if !matches!(wide.as_slice(), [46] | [46, 46]) {
                 let name = OsString::from_wide(&wide);
                 if !valid_component(&name) {

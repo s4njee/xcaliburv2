@@ -285,6 +285,11 @@ impl Directory {
                 );
             }
             put_basic(&after, basic)?;
+            if after.is_unnumbered()? {
+                // A WebDAV server may keep its own date.
+                drop(after);
+                after = self.open_entry(staged_name)?;
+            }
             file.stamp = after.stamp()?;
         }
         // On a weaker target this can still be a staging result, but not authorization to

@@ -63,7 +63,8 @@ pub enum Reliability {
     Strong,
     /// On FAT and exFAT the ID tells where the entry is in its folder, so a rename changes it.
     /// It tells two entries apart while both stay where they are. A network share is taken the
-    /// same way: its server says what the ID is, and may be anything.
+    /// same way: its server says what the ID is, and may be anything. A WebDAV server says none,
+    /// so there the item's path stands for it.
     InPlace,
     Weak(WeakIdentity),
 }
@@ -260,10 +261,19 @@ impl MetadataHandle {
         let volume_guid = local.or_else(|| self.share());
         let share = local.is_none() && volume_guid.is_some();
         let system = self.file_system();
+        let mut unnumbered = false;
         let (file_id, reliability) = if share
             || local.is_some() && matches!(system, Ok(FileSystem::Fat | FileSystem::Exfat))
         {
-            (self.place_id()?, Reliability::InPlace)
+            let mut place = self.place_id()?;
+            if share
+                && let FileId::Full { id, .. } = &mut place
+                && *id == [0; 16]
+            {
+                unnumbered = true;
+                *id = self.path_id()?;
+            }
+            (place, Reliability::InPlace)
         } else {
             let id = self.file_id()?;
             let known = matches!(system, Ok(FileSystem::Ntfs | FileSystem::Refs));
@@ -280,10 +290,12 @@ impl MetadataHandle {
             delete_pending: standard.delete_pending != 0,
             attributes: basic.FileAttributes,
             // NFS keeps none. Windows makes one up from the other dates, so reading a file is
-            // enough to change it.
-            created: match system {
-                Ok(FileSystem::Nfs) => 0,
-                _ => basic.CreationTime,
+            // enough to change it. A WebDAV server can give any date, such as the last change of
+            // the item's name. So one that never changes stands for it.
+            created: if unnumbered || matches!(system, Ok(FileSystem::Nfs)) {
+                1
+            } else {
+                basic.CreationTime
             },
             modified: basic.LastWriteTime,
             changed: basic.ChangeTime,
@@ -462,6 +474,22 @@ impl MetadataHandle {
             serial: u64::from(serial),
             id,
         })
+    }
+
+    /// Whether it is on a share whose items have no IDs, as Windows' WebDAV client shows them.
+    pub(crate) fn is_unnumbered(&self) -> io::Result<bool> {
+        Ok(self.legacy_id()?.1 == 0 && self.volume_path().is_err() && self.share().is_some())
+    }
+
+    /// Where it is on its share, in place of an ID.
+    fn path_id(&self) -> io::Result<[u8; 16]> {
+        let path = self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED)?;
+        let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let end = units.iter().rposition(|&unit| unit != 0x5c);
+        let units = &units[..end.map_or(0, |last| last + 1)];
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&fnv(0, units.iter().copied()).max(1).to_le_bytes());
+        Ok(id)
     }
 
     fn legacy_id(&self) -> io::Result<(u32, u64)> {
@@ -666,24 +694,25 @@ fn share_key(path: &Path) -> Option<VolumeGuid> {
         return None;
     }
     let half = |seed: u64| {
-        // FNV-1a: it only has to be the same in the next run.
-        let mut hash = 0xcbf2_9ce4_8422_2325 ^ seed;
-        let units = server
-            .encode_wide()
-            .chain([0x5c])
-            .chain(share.encode_wide());
-        for unit in units {
-            let unit = u8::try_from(unit).map_or(unit, |byte| byte.to_ascii_lowercase().into());
-            for byte in unit.to_le_bytes() {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        hash
+        let units = server.encode_wide().chain([0x5c]);
+        fnv(seed, units.chain(share.encode_wide()))
     };
     let mut key = [0; 16];
     key[..8].copy_from_slice(&half(0).to_le_bytes());
     key[8..].copy_from_slice(&half(0x9e37_79b9_7f4a_7c15).to_le_bytes());
     Some(VolumeGuid(key))
+}
+
+/// FNV-1a, the same in either case. It only has to be the same in the next run.
+fn fnv(seed: u64, units: impl Iterator<Item = u16>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325 ^ seed;
+    for unit in units {
+        let unit = u8::try_from(unit).map_or(unit, |byte| byte.to_ascii_lowercase().into());
+        for byte in unit.to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
 }
 
 /// The volume or share that a locator path names.
