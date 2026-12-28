@@ -52,7 +52,7 @@ pub(super) enum DirectoryIds {
     Extended,
     /// The 64-bit IDs of FAT, exFAT and older servers.
     Short,
-    /// None, all zeros: Windows' NFS client lists no IDs.
+    /// None, all zeros: Windows' NFS and WebDAV clients list no IDs.
     Absent,
 }
 
@@ -66,12 +66,37 @@ impl DirectoryIds {
         }
     }
 
+    /// The next records. Turns to [`Absent`](Self::Absent) where a share has no IDs to list.
     pub(super) fn batch<'a>(
-        self,
+        &mut self,
         directory: &Directory,
         buffer: &'a mut [u64],
         restart: bool,
     ) -> io::Result<Option<&'a [u8]>> {
+        match self.query(directory, buffer, restart) {
+            Err(error)
+                if restart
+                    && matches!(self, Self::Short)
+                    && crate::file_identity::id_not_supported(&error) =>
+            {
+                *self = Self::Absent;
+                self.query(directory, buffer, restart)
+            }
+            result => result,
+        }
+        .map(|length| {
+            // SAFETY: only expose bytes reported within the live, initialized allocation.
+            length.map(|length| unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), length) })
+        })
+    }
+
+    /// How many bytes of records are in `buffer` now.
+    fn query(
+        self,
+        directory: &Directory,
+        buffer: &mut [u64],
+        restart: bool,
+    ) -> io::Result<Option<usize>> {
         let mut status_block = IO_STATUS_BLOCK::default();
         let capacity = size_of_val(buffer);
         // SAFETY: the synchronous directory handle is live and both outputs are writable.
@@ -99,10 +124,7 @@ impl DirectoryIds {
             STATUS_NO_MORE_FILES => Ok(None),
             STATUS_NO_SUCH_FILE if restart => Ok(None),
             STATUS_SUCCESS if (1..=capacity).contains(&status_block.Information) => {
-                // SAFETY: only expose bytes reported within the live, initialized allocation.
-                Ok(Some(unsafe {
-                    slice::from_raw_parts(buffer.as_ptr().cast(), status_block.Information)
-                }))
+                Ok(Some(status_block.Information))
             }
             STATUS_SUCCESS => Err(bad_record()),
             _ => Err(nt_error(status)),
@@ -160,12 +182,16 @@ impl DirectoryIds {
             {
                 return Err(bad_record());
             }
-            let wide: Vec<_> = data[name_offset..end]
+            let mut wide: Vec<_> = data[name_offset..end]
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|&unit| u16::from_ne_bytes(unit))
                 .collect();
+            // The WebDAV client counts the NUL after a name too.
+            if matches!(self, Self::Absent) && wide.last() == Some(&0) {
+                wide.pop();
+            }
             if !matches!(wide.as_slice(), [46] | [46, 46]) {
                 let name = OsString::from_wide(&wide);
                 if !valid_component(&name) {

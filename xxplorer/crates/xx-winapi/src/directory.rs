@@ -148,6 +148,14 @@ impl StagedWriter<'_> {
             ));
         }
         drop(self.writer);
+        // Windows' WebDAV client sends the file when it is closed, and only a new handle knows what
+        // the server made of it.
+        let held = if held.is_unnumbered()? {
+            drop(held);
+            self.parent.open_entry(self.name)?
+        } else {
+            held
+        };
         let stamp = held.stamp()?;
         if stamp.file_id != written.file_id
             || stamp.volume_guid != written.volume_guid

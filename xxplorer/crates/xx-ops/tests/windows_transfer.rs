@@ -130,15 +130,20 @@ fn whole(album: &Path) -> Result {
 fn whole_without_mark(album: &Path) -> Result {
     let text = album.join("a.txt");
     assert_eq!(fs::read(&text)?, b"first");
-    let meta = fs::metadata(&text)?;
-    assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
     let inner = album.join("Été 雪");
-    for folder in [album, &inner, &inner.join("empty")] {
-        assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
-    }
     assert_eq!(fs::read(inner.join("b.bin"))?, vec![7; 300_000]);
     assert_eq!(fs::read_dir(inner.join("empty"))?.count(), 0);
     assert_eq!(fs::read(album.join("none"))?, b"");
+    assert_eq!(fs::read_dir(album)?.count(), 5);
+    let meta = fs::metadata(&text)?;
+    if through_webdav()? {
+        assert!(!keeps_dates() || meta.modified()? == old());
+        return Ok(());
+    }
+    assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
+    for folder in [album, &inner, &inner.join("empty")] {
+        assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
+    }
     assert_ne!(
         fs::metadata(album.join("hidden.ini"))?.file_attributes() & 2,
         0
@@ -148,9 +153,19 @@ fn whole_without_mark(album: &Path) -> Result {
             .permissions()
             .readonly()
     );
-    assert_eq!(fs::read_dir(album)?.count(), 5);
     assert_eq!(fs::metadata(album)?.file_attributes() & 0x2002, 0);
     Ok(())
+}
+
+/// Whether the test's drive is a WebDAV server's. That keeps no attributes, and dates as it likes
+/// (WIN-N07).
+fn through_webdav() -> io::Result<bool> {
+    let Some(place) = std::env::var_os("XXPLORER_TEST_FAT") else {
+        return Ok(false);
+    };
+    let place = Path::new(&place);
+    Ok(xx_winapi::volumes::is_remote(place)
+        && xx_winapi::file_identity::filesystem_of(place)? == "FAT")
 }
 
 fn junction(link: &Path, target: &Path) -> Result {
@@ -205,7 +220,8 @@ fn done(job: &mut Job) -> Result {
     if let Some(error) = outcome.errors.first() {
         return Err(format!("{:#}", error.error).into());
     }
-    assert!(outcome.metadata_dropped.is_empty());
+    // A WebDAV server's dates may be out of reach of anything here.
+    assert!(outcome.metadata_dropped.is_empty() || through_webdav()?);
     Ok(())
 }
 
@@ -1044,25 +1060,41 @@ fn a_move_between_drives_comes_back() -> Result {
     fixture.tidy()
 }
 
-/// The marks of downloaded files are all that a stick may leave out.
-fn done_on_a_stick(job: &mut Job) -> Result {
+/// The marks of downloaded files are all that a stick may leave out. A WebDAV server may leave out
+/// more, and then it is said.
+fn done_on_a_stick(job: &mut Job) -> Result<Vec<&'static str>> {
     let outcome = run(job)?;
     if let Some(error) = outcome.errors.first() {
         return Err(format!("{:#}", error.error).into());
     }
     let lost = &outcome.metadata_dropped;
+    let webdav = through_webdav()?;
     assert!(
         lost.iter()
-            .all(|&what| what == "the marks of downloaded files"),
+            .all(|&what| what == "the marks of downloaded files"
+                || webdav && what != "extra data streams"),
         "{lost:?}"
     );
-    Ok(())
+    assert!(
+        !lost.contains(&"modification dates") || !keeps_dates(),
+        "{lost:?}"
+    );
+    Ok(outcome.metadata_dropped)
+}
+
+/// Whether a server is known to keep the dates it is given.
+fn keeps_dates() -> bool {
+    std::env::var_os("XXPLORER_TEST_DATES").is_some_and(|dates| dates == "kept")
 }
 
 fn on_sticks(test: impl Fn(PathBuf) -> Result) -> Result {
     let sticks = std::env::var("XXPLORER_TEST_FAT").expect("disks made for this test");
     for stick in sticks.split(';') {
-        test(stick.into()).map_err(|error| format!("on {stick}: {error}"))?;
+        test(stick.into()).map_err(|error| {
+            let causes = std::iter::successors(error.source(), |cause| cause.source());
+            let causes: Vec<_> = causes.map(ToString::to_string).collect();
+            format!("on {stick}: {error}: {}", causes.join(": "))
+        })?;
     }
     Ok(())
 }
@@ -1072,11 +1104,19 @@ fn on_sticks(test: impl Fn(PathBuf) -> Result) -> Result {
 fn a_folder_goes_onto_a_stick_and_back() -> Result {
     on_sticks(|stick| {
         for operation in [Transfer::Copy, Transfer::Move] {
+            if operation == Transfer::Move && through_webdav()? {
+                // For a minute Windows gives the dates of what had the same path before. A move
+                // off the drive would then keep both.
+                std::thread::sleep(std::time::Duration::from_secs(65));
+            }
             // Into the top folder, which has neither dates nor an ID.
             let fixture = Fixture::new(None)?;
             let sources = [fixture.album()];
             let mut job = Job::create(&fixture.jobs, &sources, &stick, operation, |_| Ok(()))?;
-            done_on_a_stick(&mut job)?;
+            let lost = done_on_a_stick(&mut job)?;
+            if through_webdav()? {
+                assert_eq!(!lost.contains(&"modification dates"), keeps_dates());
+            }
             let there = stick.join("Album");
             whole_without_mark(&there)?;
             assert_eq!(fixture.album().try_exists()?, operation == Transfer::Copy);
@@ -1118,7 +1158,11 @@ fn undo_of_a_move_takes_it_off_a_stick_and_a_copy_stays() -> Result {
         done_on_a_stick(&mut job)?;
         // Taking it back would need a Recycle Bin.
         assert_eq!(job.undo(&Trash)?, 0);
-        fs::remove_file(fixture.to.join("Album").join("hidden.ini"))?;
+        // Windows remembers for a while that a name is gone from a WebDAV server, also once it is
+        // back.
+        if !through_webdav()? {
+            fs::remove_file(fixture.to.join("Album").join("hidden.ini"))?;
+        }
         fs::rename(fixture.to.join("Album"), fixture.to.join("first"))?;
         let mut job = fixture.job(Transfer::Move)?;
         done_on_a_stick(&mut job)?;

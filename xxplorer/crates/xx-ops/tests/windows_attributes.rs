@@ -443,9 +443,15 @@ fn a_folder_on_a_stick_is_changed_with_its_contents() -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(2100));
         fs::write(&files[7], "another")?;
         let outcome = job.run(|_, _| Ok(()))?;
-        assert_eq!(outcome.updated, 31, "{:?}", outcome.failed);
-        assert_eq!(outcome.failed.len(), 1);
-        assert!(outcome.failed[0].path.ends_with("7.txt"));
+        // A WebDAV server gives no ID and no date to tell the two apart by (WIN-N07).
+        let place = std::path::Path::new(place);
+        let told = !xx_winapi::volumes::is_remote(place)
+            || xx_winapi::file_identity::filesystem_of(place)? != "FAT";
+        assert_eq!(outcome.updated, 32 - usize::from(told));
+        assert_eq!(outcome.failed.len(), usize::from(told));
+        for failed in &outcome.failed {
+            assert!(failed.path.ends_with("7.txt"));
+        }
         assert_eq!(fs::read(&files[7])?, b"another");
         job.discard()?;
         assert_eq!(attrs(&tree)? & 3, 0);

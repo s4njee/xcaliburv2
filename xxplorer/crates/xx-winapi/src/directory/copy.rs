@@ -34,6 +34,9 @@ const COPYABLE: u32 = FILE_ATTRIBUTE_ARCHIVE
     | FILE_ATTRIBUTE_SYSTEM
     | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
 
+/// The name a file has while it goes to a WebDAV server. A copy that was cut off can leave it.
+pub const UPLOAD: &str = ".xxpart-upload";
+
 /// Smaller files are written again even where they could share their blocks.
 pub const SHARED_FROM: u64 = 128 * 1024;
 
@@ -186,7 +189,21 @@ impl Directory {
         }
 
         progress(0)?;
-        let mut writer = self.create_staged_file(staged_name)?;
+        // Windows shows the dates and attributes that a file on a WebDAV server was given, whether
+        // the server kept them or not, until the file has another path. So it gets its name last.
+        let mut upload = OsString::from(UPLOAD);
+        if self.0.is_unnumbered()? {
+            for count in 2..100 {
+                if self.open_entry(&upload).is_err() {
+                    break;
+                }
+                upload = format!("{UPLOAD}{count}").into();
+            }
+        } else {
+            staged_name.clone_into(&mut upload);
+        }
+        let written = upload.as_os_str();
+        let mut writer = self.create_staged_file(written)?;
         let mut differences = Vec::new();
         let mut buffer = vec![0; 128 * 1024];
         // ReFS, as on a Dev Drive, can let two files share their blocks until one is changed.
@@ -229,7 +246,7 @@ impl Directory {
             // binding can be replaced between enumerating and opening an ADS.
             let mut input =
                 source_dir.open_stream(source_name, &stream, GENERIC_READ, FILE_OPEN)?;
-            let mut output = self.open_stream(staged_name, &stream, GENERIC_WRITE, FILE_CREATE)?;
+            let mut output = self.open_stream(written, &stream, GENERIC_WRITE, FILE_CREATE)?;
             let stream_meta = input.metadata()?;
             use std::os::windows::fs::MetadataExt;
             let stream_sparse = stream_meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0;
@@ -264,15 +281,18 @@ impl Directory {
         {
             file.flush_status = FlushStatus::Unconfirmed(limit);
         }
-        let mut after = self.open_entry(staged_name)?;
+        let mut after = self.open_entry(written)?;
+        let wanted = basic.FileAttributes & COPYABLE;
         if self.is_in_place()?
-            && file.stamp.modified.abs_diff(basic.LastWriteTime) > self.date_grain()?
+            && (file.stamp.modified.abs_diff(basic.LastWriteTime) > self.date_grain()?
+                || after.is_unnumbered()? && after.attributes()? & COPYABLE != wanted)
         {
             // Closing a written file on exFAT sometimes dates it now, over the date it was given.
+            // A WebDAV server gets the file only then, and forgets what it was told before.
             // This handle writes nothing, so what it sets stays.
             drop(after);
             after = MetadataHandle(self.relative(
-                staged_name,
+                written,
                 ENTRY_ACCESS | FILE_WRITE_ATTRIBUTES,
                 FILE_SHARE_READ,
                 FILE_NON_DIRECTORY_FILE,
@@ -285,12 +305,26 @@ impl Directory {
                 );
             }
             put_basic(&after, basic)?;
+            if after.is_unnumbered()? {
+                // This handle's stamp is older than the change.
+                drop(after);
+                after = self.open_entry(written)?;
+            }
             file.stamp = after.stamp()?;
         }
         // On a weaker target this can still be a staging result, but not authorization to
         // publish. Normal rename/overwrite must verify strong identity separately.
         if file.stamp != after.stamp()? {
             return Err(io::Error::other("The copied staging file changed after finishing").into());
+        }
+        if written != staged_name {
+            drop(after);
+            self.publish_from(self, written, file.stamp, staged_name)?;
+            after = self.open_entry(staged_name)?;
+            file.stamp = after.stamp()?;
+            if file.stamp.len != expected.len {
+                return Err(io::Error::other("The server kept another size than was sent").into());
+            }
         }
         let source = basic.into();
         let staged = after.basic_info()?.into();
@@ -319,7 +353,7 @@ impl Directory {
                 differences.push(MetadataDifference::NamedStream(stream.name()));
             }
         }
-        let target = MetadataHandle(self.relative(
+        let mut target = MetadataHandle(self.relative(
             name,
             DIRECTORY_ACCESS | FILE_WRITE_ATTRIBUTES,
             SHARE,
@@ -329,6 +363,12 @@ impl Directory {
         )?);
         refuse_reparse(target.attributes()?)?;
         put_basic(&target, basic)?;
+        if target.is_unnumbered()? {
+            // Windows' own answer, not the server's, as for a file. Its path can't change here
+            // without taking everything in it along, so a loss may go unsaid.
+            drop(target);
+            target = self.open_entry(name)?;
+        }
         compare_metadata(
             basic.into(),
             target.basic_info()?.into(),
