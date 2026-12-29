@@ -12,6 +12,7 @@ pub mod crash;
 pub mod directory;
 pub mod drag_out;
 pub mod drive_dialogs;
+pub mod drive_health;
 mod drive_leaving;
 pub mod drops;
 pub mod eject;
